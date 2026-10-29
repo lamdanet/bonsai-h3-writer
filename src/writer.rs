@@ -209,8 +209,13 @@ pub fn build_messages(library: &Library, job: &WriteJob) -> Vec<ChatMessage> {
     }
 }
 
+/// Said after every fix: change everything the fix touches, not only the words it names.
+pub const CARRY_THROUGH: &str = "Carry this fix through the whole prompt: change every place in every section that \
+     describes what it changes, and drop details that no longer fit (a man changed into a boy also loses his \
+     beard). Everything else stays as it is.";
+
 /// The last turn of a follow-up: the new fix after the most recent [`EARLIER_FIXES`] earlier
-/// fixes of the chain (each once, not the new one again); only the fix when there are none.
+/// fixes of the chain (each once, not the new one again), then [`CARRY_THROUGH`].
 pub fn fix_message(earlier: &[&str], fix: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     for f in earlier.iter().rev().map(|f| f.trim()) {
@@ -218,13 +223,14 @@ pub fn fix_message(earlier: &[&str], fix: &str) -> String {
             kept.push(f);
         }
     }
+    let fix = fix.trim_end();
     if kept.is_empty() {
-        return fix.to_string();
+        return format!("{fix}\n\n{CARRY_THROUGH}");
     }
     let list: Vec<String> = kept.iter().rev().map(|f| format!("- {}", f.replace('\n', "\n  "))).collect();
     format!(
         "Earlier fixes of this prompt - the new version keeps all of them (carry out any the prompt above \
-         does not show yet, e.g. where it was cut off):\n{}\n\nNow this fix:\n{fix}",
+         does not show yet, e.g. where it was cut off):\n{}\n\nNow this fix:\n{fix}\n\n{CARRY_THROUGH}",
         list.join("\n")
     )
 }
@@ -999,7 +1005,8 @@ non_diegetic_music: N/A";
         assert_eq!(msgs[1].images, vec![img]);
         assert_eq!(msgs[2].content, "old prompt");
         assert!(msgs[2].images.is_empty());
-        assert!(msgs[3].content.ends_with(":\n- Make it longer.\n\nNow this fix:\nRemove the music."));
+        let tail = format!(":\n- Make it longer.\n\nNow this fix:\nRemove the music.\n\n{CARRY_THROUGH}");
+        assert!(msgs[3].content.ends_with(&tail));
         assert!(msgs[3].images.is_empty());
 
         // An empty fix falls back to the job's request.
@@ -1009,7 +1016,7 @@ non_diegetic_music: N/A";
         job.request = "Use a film look.".into();
         let msgs = build_messages(&lib, &job);
         assert_eq!(msgs[1].content, "Ref 1: a woman.");
-        assert!(msgs[3].content.ends_with("\n\nNow this fix:\nUse a film look."));
+        assert!(msgs[3].content.contains("\n\nNow this fix:\nUse a film look.\n\n"));
 
         // No earlier request at all: a placeholder keeps user/assistant alternating.
         if let Some(f) = job.followup.as_mut() {
@@ -1017,7 +1024,8 @@ non_diegetic_music: N/A";
         }
         let msgs = build_messages(&lib, &job);
         assert_eq!(msgs[1].content, PLACEHOLDER_REQUEST);
-        assert_eq!(msgs[3].content, "Use a film look.");
+        // Every fix asks for the change to be carried through the whole prompt.
+        assert_eq!(msgs[3].content, format!("Use a film look.\n\n{CARRY_THROUGH}"));
     }
 
     #[test]
@@ -1470,7 +1478,9 @@ non_diegetic_music: N/A";
             msgs[3].content,
             "Earlier fixes of this prompt - the new version keeps all of them (carry out any the prompt \
              above does not show yet, e.g. where it was cut off):\n- Make it longer.\n\nNow this fix:\n\
-             Remove the music."
+             Remove the music.\n\n"
+                .to_string()
+                + CARRY_THROUGH
         );
         let saved =
             build_history_entry(&job, &chat_result(CLEAN_F2V), CLEAN_F2V, &job.lint_ctx, &report(Mode::F2v, 9, 0));
@@ -1505,7 +1515,7 @@ non_diegetic_music: N/A";
         let many = ["a", "b", "c", "d", "e"];
         assert_eq!(fix_message(&many, "f").matches("\n- ").count(), EARLIER_FIXES);
         assert!(fix_message(&many, "f").contains("- b\n- c\n- d\n- e\n\nNow this fix:\nf"));
-        assert_eq!(fix_message(&["x", " "], "x"), "x");
+        assert_eq!(fix_message(&["x", " "], "x"), format!("x\n\n{CARRY_THROUGH}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1528,7 +1538,7 @@ non_diegetic_music: N/A";
         assert_eq!(msgs[0].content, Library::builtin().system_prompt(Mode::F2v));
         assert_eq!(msgs[1].content, PLACEHOLDER_REQUEST);
         assert_eq!(msgs[2].content, cut.trim());
-        assert_eq!(msgs[3].content, fix);
+        assert_eq!(msgs[3].content, format!("{fix}\n\n{CARRY_THROUGH}"));
 
         // A complete prompt with a smaller problem (a short description) keeps the short lead.
         let fix = fix_from_report(&lint::lint(CLEAN_F2V, &ctx)).expect("a short description");

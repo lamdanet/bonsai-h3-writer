@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use crate::gen::{GenParams, Mode};
+use crate::gen::{GenParams, Mode, ThinkingMode};
 
 /// Environment variable that overrides the config/data directory (tests, portable use).
 pub const CONFIG_DIR_ENV: &str = "BH3_CONFIG_DIR";
@@ -85,6 +85,12 @@ pub struct AppConfig {
     pub extra_args: String,
     /// Defaults for prompt writing.
     pub writer_params: GenParams,
+    /// Thinking of a fix (a follow-up on a written prompt): reasoning first carries a change
+    /// through the whole prompt (a man made into a boy also loses his beard). See
+    /// [`AppConfig::fix_params`].
+    pub fix_thinking: ThinkingMode,
+    /// Most new tokens of a fix: reasoning and the prompt share it.
+    pub fix_max_tokens: u32,
     /// Defaults for free chat.
     pub chat_params: GenParams,
     /// Last prompt mode used.
@@ -109,6 +115,11 @@ pub struct AppConfig {
     #[serde(default)]
     pub ui_style: u32,
 }
+
+/// Thinking of fixes by default: high, so a fix is carried through the whole prompt.
+pub const DEFAULT_FIX_THINKING: ThinkingMode = ThinkingMode::High;
+/// Most new tokens of a fix by default: room for the reasoning and a whole prompt.
+pub const DEFAULT_FIX_MAX_TOKENS: u32 = 8000;
 
 /// The default accent colour (violet).
 pub const DEFAULT_ACCENT: [u8; 3] = [139, 92, 246];
@@ -136,6 +147,8 @@ impl Default for AppConfig {
             kv_cache_4bit: false,
             extra_args: String::new(),
             writer_params: GenParams::prompt_writer(),
+            fix_thinking: DEFAULT_FIX_THINKING,
+            fix_max_tokens: DEFAULT_FIX_MAX_TOKENS,
             chat_params: GenParams::chat(),
             last_mode: Mode::R2v,
             default_duration: 6,
@@ -166,6 +179,11 @@ pub fn config_path() -> PathBuf {
 }
 
 impl AppConfig {
+    /// Generation settings of a fix: the prompt writer's, with the fix's thinking and token budget.
+    pub fn fix_params(&self) -> GenParams {
+        GenParams { thinking: self.fix_thinking, max_tokens: self.fix_max_tokens, ..self.writer_params.clone() }
+    }
+
     /// Load the config; a missing or unreadable file gives the defaults.
     pub fn load() -> Self {
         Self::load_from(&config_path()).unwrap_or_default()
@@ -353,6 +371,10 @@ mod tests {
         let old = AppConfig::load_from(&path).unwrap();
         assert_eq!(old.runtime, RuntimeConfig::default());
         assert_eq!((old.accent, old.ui_style), (DEFAULT_ACCENT, UI_STYLE));
+        // Fixes of an old config think first, with room for it.
+        let fix = old.fix_params();
+        assert_eq!((fix.thinking, fix.max_tokens), (DEFAULT_FIX_THINKING, DEFAULT_FIX_MAX_TOKENS));
+        assert_eq!(fix.temperature, old.writer_params.temperature);
         // The old look's default orange becomes the new default once; a picked colour stays.
         std::fs::write(&path, r#"{"accent": [232, 125, 13]}"#).unwrap();
         assert_eq!(AppConfig::load_from(&path).unwrap().accent, DEFAULT_ACCENT);
