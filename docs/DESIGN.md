@@ -128,6 +128,19 @@ server.
   `--from-lint`, GUI Fix from check) asks for the whole prompt again when it finds that,
   `missing-section`, `empty-section` or `f2v-line1-missing`, so the answer is not only the end.
 
+## Fix workspace
+- `gui/fix_ws.rs`: `FixState` holds the versions (`Version`: prompt, the fix that made it, the
+  parent version, its `LintContext` and report, History id, time, `at_limit`), the source request
+  (`write::SentRequest` with the fixes before v1; `None` for a pasted prompt) and one running
+  `FixJob`. A fix on version k: `write::followup_job(sent_of(k), ...)` where `sent_of` is the
+  source with the fixes of k's line (`line_of` follows `parent`), so branches keep only their own
+  line. `WriteDone` adds the new version (`writer::lint_context_for` for its facts).
+- Ways in: `open_from_write` (`WriteState::handoff`; a prompt that is already a version selects
+  it; Fix from check sends at once), `open_entries` (History's chain via `parent_id`), paste.
+  Way out: Use in Write = `WriteState::show_fixed` (Undo-able). Write no longer sends fixes itself.
+- The prompt view is a read-only `TextEdit` with a layouter (`prompt_layout`) that colours the
+  section names and tags.
+
 ## Chains of fixes
 - A fix of a fix used to send only the original request, the latest prompt and the new fix: when
   a fix came back cut off and the next fix asked for the whole prompt again, Bonsai rebuilt it
@@ -195,7 +208,7 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   orange once) for the active workspace, focused fields and the main action.
 - Every action reachable by mouse; important ones also by shortcut (Ctrl+Enter write/send,
   Esc cancel, Ctrl+S save, Ctrl+C copy prompt when not editing). Global ones live in `gui/topbar.rs`:
-  Ctrl+1..7 workspaces, Ctrl+PageDown/PageUp next/previous workspace, Ctrl+Plus/Minus/0 zoom (egui's
+  Ctrl+1..8 workspaces, Ctrl+PageDown/PageUp next/previous workspace, Ctrl+Plus/Minus/0 zoom (egui's
   own keyboard zoom is turned off; the app's zoom is saved as `ui_scale`, 0.75-2.0).
 - Screenshot check: `BH3_SCREENSHOT=out.png BH3_WORKSPACE=write cargo run` saves a PNG after ~45
   frames and exits (`BH3_SETUP=1` shows the setup dialog, `BH3_SETUP=0` hides it).

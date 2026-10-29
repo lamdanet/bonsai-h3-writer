@@ -110,15 +110,32 @@ Turn a request into a prompt.
   loading the model, writing).
 - **Prompt** area: Bonsai's reasoning (collapsible, when thinking is on), the prompt (monospace,
   editable, re-checked while you edit), Copy, Save .txt, word count and the check badge.
-- **N-panel**: Bonsai (status, start / stop, auto-start), Generation (thinking, temperature, max
-  tokens; advanced: top-p, top-k, min-p, seed), Check (score and issues, and **Fix from check**,
-  which puts them into the fix field), Fix (the library's follow-up fixes as buttons, or your own
-  fix, sent as a follow-up), Checklist (before you render)
-  and Last run (new and cached tokens, generated tokens, tokens per second, time).
-- **Fix a pasted prompt**: paste any H3 prompt into the Prompt area, also one that is cut off
-  mid-sentence (it is checked as the kind it is; a cut-off end is reported as `prompt-cut-off`).
-  **Fix from check**, then **Send fix**, asks Bonsai to write it again whole and fix the problems.
+- **Right panel**: Bonsai (status, start / stop, auto-start), Generation (thinking, temperature,
+  max tokens; advanced: top-p, top-k, min-p, seed), Check (score ring and issues, and **Fix from
+  check**, which fixes them in the Fix workspace), Fix (**Fix this prompt** opens it in the Fix
+  workspace), Checklist (before you render) and Last run (new and cached tokens, generated
+  tokens, tokens per second, time).
+- **A pasted prompt** in the Prompt area, also one that is cut off mid-sentence, is checked as
+  the kind it is (a cut-off end is reported as `prompt-cut-off`).
 - The draft is saved: the request you are working on is still there after a restart.
+
+### Fix
+
+Fix a prompt step by step: every fix becomes a version, so nothing a fix changed is lost.
+
+- **Where the prompt comes from**: Write (**Fix this prompt**, or **Fix from check**, which sends
+  the check's problems at once), History (**Open in Fix**: the entry and the fixes before it
+  that History still has become the versions) or pasted on the empty page, also cut off.
+- **Timeline** on the left: v1, v2, v3 ... with their score rings, the fix that made each one,
+  the time and "from v1" when a version was fixed from an older one; the running fix at the end
+  with its step, time and Cancel. Click a version to see it.
+- **Centre**: the fix that made the version, then the prompt with its sections and the
+  `<Subject N>` / `<Picture N>` / `[Shot N]` tags coloured; **Copy** and **Use in Write** (shows
+  it in Write with the request and fixes behind it; Undo there brings yours back).
+- **Right**: the version's check with **Fix from check**, the library's fixes as buttons and a
+  field for your own; **Fix vN** (Ctrl+Enter in the field) makes a new version from the one
+  selected. The fixes before it go along with the new fix, so a version written again whole
+  (after a fix came back cut off) keeps them.
 
 ### Nodes
 
@@ -172,7 +189,7 @@ stored separately, so the built-in texts are never lost.
 
 Every written prompt is saved with its request, settings, timings and check score (unless you turn
 history off in Settings). Search, filter by mode or stars, preview the request and the prompt,
-Copy, **Open in Write**, Export .txt, Star and Delete.
+Copy, **Open in Write**, **Open in Fix**, Export .txt, Star and Delete.
 
 ### Bonsai
 
@@ -509,11 +526,11 @@ connects. The tools, their arguments and the setup for other clients are in
 
 | Keys | Action |
 |---|---|
-| Ctrl+1 ... Ctrl+6 | Write, Chat, Library, History, Bonsai, Settings |
+| Ctrl+1 ... Ctrl+8 | Write, Nodes, Fix, History, Chat, Library, Bonsai, Settings |
 | Ctrl+PageDown / Ctrl+PageUp | next / previous workspace |
 | Ctrl+Plus (or Ctrl+=) / Ctrl+Minus | zoom the interface in / out in 10 % steps, saved as the UI scale |
 | Ctrl+0 | zoom back to 100 % |
-| Ctrl+Enter | Write prompt (Write) / send (Chat) |
+| Ctrl+Enter | Write prompt (Write) / Run (Nodes) / send the fix (Fix, in the fix field) / send (Chat) |
 | Esc | cancel the running job |
 | Ctrl+C | copy the prompt (when no text field is being edited) |
 | Ctrl+S | save the library item (Library) |
@@ -553,7 +570,7 @@ the app and delete the folder.
   timeout (`start_timeout_secs` in `config.json`).
 - **Something else uses port 8080**: the Bonsai launcher always serves on `127.0.0.1:8080` and does
   not start when another program answers there. Stop that program.
-- **The prompt has check errors**: click a Fix or write your own; for a badly wrong answer, write it
+- **The prompt has check errors**: **Fix from check**, or a fix of your own, in the Fix workspace; for a badly wrong answer, write it
   again.
 - **Chat gets slow or the context bar is full**: start a new conversation.
 - **SmartScreen blocks the exe**: see [Install](#install), step 4.

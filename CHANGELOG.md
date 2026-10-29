@@ -10,6 +10,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Fix workspace.** Fixing moved out of Write into its own workspace: every fix becomes a version
+  (v1, v2, v3 ...) in a timeline with its score ring, the fix that made it and the time; click a
+  version to see it, fix any version further (a branch keeps only its own fixes), copy it or take
+  it back to Write (**Use in Write**, undoable). The prompt is shown with its sections and tags
+  coloured, next to its check with **Fix from check**, the library's fixes and a field for your
+  own (Ctrl+Enter). Prompts come from Write (**Fix this prompt**, **Fix from check**), from
+  History (**Open in Fix**, with the fixes before it as versions) or pasted.
 - **Nodes workspace.** A node canvas next to Write builds r2v prompts like a ComfyUI workflow:
   Picture nodes give Face, Hair, Body, Outfit, Pose, Place, Object, Style and First frame
   outputs, wired into Person, Place, Object and Style nodes, a Shot (with LoRA nodes) and a
