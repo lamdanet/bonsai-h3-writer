@@ -546,14 +546,14 @@ fn last_line(log: &str) -> &str {
     log.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("no message")
 }
 
-/// One frame of `video` at `t` seconds, scaled by `scale` (an ffmpeg `scale=` value), as an image.
-fn grab(ffmpeg: &Path, video: &Path, t: f32, scale: &str, tmp: &Path) -> anyhow::Result<image::RgbImage> {
-    if let Some(dir) = tmp.parent() {
+/// Run ffmpeg on `video` from `seek` seconds with the video filter `filter`, writing the first
+/// output picture as JPEG to `out`.
+fn picture(ffmpeg: &Path, video: &Path, seek: f32, filter: &str, out: &Path) -> anyhow::Result<()> {
+    if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    let seek = format!("{:.3}", t.max(0.0));
-    let filter = format!("scale={scale}");
-    let args: [&std::ffi::OsStr; 14] = [
+    let seek = format!("{:.3}", seek.max(0.0));
+    let args: [&std::ffi::OsStr; 18] = [
         "-hide_banner".as_ref(),
         "-loglevel".as_ref(),
         "error".as_ref(),
@@ -561,30 +561,23 @@ fn grab(ffmpeg: &Path, video: &Path, t: f32, scale: &str, tmp: &Path) -> anyhow:
         seek.as_ref(),
         "-i".as_ref(),
         video.as_os_str(),
-        "-frames:v".as_ref(),
-        "1".as_ref(),
+        "-an".as_ref(),
         "-vf".as_ref(),
         filter.as_ref(),
-        "-an".as_ref(),
+        "-fps_mode".as_ref(),
+        "vfr".as_ref(),
+        "-frames:v".as_ref(),
+        "1".as_ref(),
+        "-q:v".as_ref(),
+        "3".as_ref(),
         "-y".as_ref(),
-        tmp.as_os_str(),
+        out.as_os_str(),
     ];
     let (ok, log) = run_ffmpeg(ffmpeg, &args)?;
-    if !ok || !tmp.is_file() {
-        bail!("ffmpeg could not take the frame at {seek} s of {}: {}", video.display(), last_line(&log));
+    if !ok || !out.is_file() {
+        bail!("ffmpeg could not take the frames at {seek} s of {}: {}", video.display(), last_line(&log));
     }
-    let img = image::open(tmp).with_context(|| format!("reading {}", tmp.display()))?.to_rgb8();
-    let _ = std::fs::remove_file(tmp);
-    Ok(img)
-}
-
-fn save_jpeg(img: &image::RgbImage, out: &Path) -> anyhow::Result<()> {
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
-    let file = std::fs::File::create(out).with_context(|| format!("writing {}", out.display()))?;
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 88);
-    encoder.encode_image(img).with_context(|| format!("writing {}", out.display()))
+    Ok(())
 }
 
 /// The times of a shot's frames in a still: three for a shot of 0.6 s or more, else its middle.
@@ -598,7 +591,8 @@ pub fn strip_times(start: f32, end: f32) -> Vec<f32> {
 }
 
 /// One still of a shot for Bonsai: its frames in time order, side by side (portrait) or stacked
-/// (landscape), written as JPEG to `out`.
+/// (landscape) on white, written as JPEG to `out` - one ffmpeg run (`select` the frames by number
+/// from the shot's start, `tile` them).
 pub fn shot_strip(
     ffmpeg: &Path,
     video: &Path,
@@ -607,23 +601,20 @@ pub fn shot_strip(
     end: f32,
     out: &Path,
 ) -> anyhow::Result<()> {
-    let scale = if info.portrait() { format!("-2:{STRIP_FRAME_HEIGHT}") } else { format!("{STRIP_FRAME_WIDTH}:-2") };
-    let tmp = out.with_extension("frame.png");
-    let mut frames = Vec::new();
-    for t in strip_times(start, end) {
-        frames.push(grab(ffmpeg, video, t.min((info.length_s - 0.05).max(0.0)), &scale, &tmp)?);
-    }
-    let (fw, fh) = frames.iter().fold((0, 0), |(w, h), f| (w.max(f.width()), h.max(f.height())));
-    let n = frames.len() as u32;
-    let gaps = STRIP_GAP * n.saturating_sub(1);
-    let (w, h) = if info.portrait() { (fw * n + gaps, fh) } else { (fw, fh * n + gaps) };
-    let mut canvas = image::RgbImage::from_pixel(w.max(1), h.max(1), image::Rgb([255, 255, 255]));
-    for (i, frame) in frames.iter().enumerate() {
-        let i = i as u32;
-        let (x, y) = if info.portrait() { (i * (fw + STRIP_GAP), 0) } else { (0, i * (fh + STRIP_GAP)) };
-        image::imageops::overlay(&mut canvas, frame, i64::from(x), i64::from(y));
-    }
-    save_jpeg(&canvas, out)
+    let fps = if info.fps > 0.0 { info.fps } else { 24.0 };
+    let last = ((info.length_s - start) * fps).floor().max(0.0) as u64;
+    let mut numbers: Vec<u64> = strip_times(start, end)
+        .iter()
+        .map(|t| (((t - start) * fps).round() as u64).min(last.saturating_sub(1)))
+        .collect();
+    numbers.dedup();
+    let select: Vec<String> = numbers.iter().map(|n| format!("eq(n,{n})")).collect();
+    let (scale, tile) = match info.portrait() {
+        true => (format!("-2:{STRIP_FRAME_HEIGHT}"), format!("{}x1", numbers.len())),
+        false => (format!("{STRIP_FRAME_WIDTH}:-2"), format!("1x{}", numbers.len())),
+    };
+    let filter = format!("select='{}',scale={scale},tile={tile}:padding={STRIP_GAP}:color=white", select.join("+"));
+    picture(ffmpeg, video, start, &filter, out)
 }
 
 /// The shot stills and frames of a video live in `config_dir()\video_frames\<key>`, the key from
@@ -686,8 +677,7 @@ pub fn scan(
     let person = dir.join(format!("person-{}.jpg", ms(middle)));
     if !person.is_file() {
         let scale = if info.portrait() { format!("-2:{PERSON_FRAME_SIDE}") } else { format!("{PERSON_FRAME_SIDE}:-2") };
-        let frame = grab(ffmpeg, video, middle, &scale, &person.with_extension("frame.png"))?;
-        save_jpeg(&frame, &person)?;
+        picture(ffmpeg, video, middle, &format!("scale={scale}"), &person)?;
     }
     Ok(VideoScan { video: video.to_path_buf(), info, starts, strips, person_frame: Some(person) })
 }
