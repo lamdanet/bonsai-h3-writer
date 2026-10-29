@@ -902,7 +902,10 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         });
         hint(
             ui,
-            "Fixes (the Fix workspace, bh3 fix, MCP fix_prompt) think first - High by default - so a change              reaches the whole prompt: a man made into a boy also loses his beard. Thinking and the prompt share              Max tokens.",
+            "Fixes (the Fix workspace, bh3 fix, MCP fix_prompt) think first - Low by default, about a minute - \
+             so a change reaches the whole prompt: a man made into a boy also loses his beard. Off is fastest but \
+             may change only the words the fix names; High can think for minutes and run out of tokens. \
+             Thinking and the prompt share Max tokens.",
         );
     });
     widgets::panel(ui, "settings-writer-requests", "Requests", true, |ui| {
@@ -928,12 +931,14 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         });
         widgets::prop_row(ui, "Pictures", |ui| {
             ui.checkbox(&mut c.auto_describe, "Describe pictures automatically").on_hover_text(
-                "When you pick a picture for a reference with an empty description, Bonsai looks at it once and                  writes the description",
+                "When you pick a picture for a reference with an empty description, Bonsai looks at it once and \
+                 writes the description",
             );
         });
         hint(
             ui,
-            "Bonsai's vision input describes each picture once (~18 s, saved for next time); prompts are then              written from text, without ~1,100 picture tokens each time. Text you type is never replaced.",
+            "Bonsai's vision input describes each picture once (~18 s, saved for next time); prompts are then \
+             written from text, without ~1,100 picture tokens each time. Text you type is never replaced.",
         );
     });
 }

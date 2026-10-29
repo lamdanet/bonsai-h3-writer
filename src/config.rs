@@ -87,7 +87,7 @@ pub struct AppConfig {
     pub writer_params: GenParams,
     /// Thinking of a fix (a follow-up on a written prompt): reasoning first carries a change
     /// through the whole prompt (a man made into a boy also loses his beard). See
-    /// [`AppConfig::fix_params`].
+    /// [`AppConfig::fix_params`] and [`DEFAULT_FIX_THINKING`].
     pub fix_thinking: ThinkingMode,
     /// Most new tokens of a fix: reasoning and the prompt share it.
     pub fix_max_tokens: u32,
@@ -116,8 +116,11 @@ pub struct AppConfig {
     pub ui_style: u32,
 }
 
-/// Thinking of fixes by default: high, so a fix is carried through the whole prompt.
-pub const DEFAULT_FIX_THINKING: ThinkingMode = ThinkingMode::High;
+/// Thinking of fixes by default: low. Measured on the 8 GB laptop with "Change the man into a boy
+/// of about ten": off took 26 s but kept the man's broad shoulders, deep voice and grey hair; low
+/// took 64 s (~700 words of reasoning) and changed every section; high (xhigh) thought 4,000+
+/// words for 5 minutes, was cut off at 8,000 tokens and still kept the grey hair.
+pub const DEFAULT_FIX_THINKING: ThinkingMode = ThinkingMode::Low;
 /// Most new tokens of a fix by default: room for the reasoning and a whole prompt.
 pub const DEFAULT_FIX_MAX_TOKENS: u32 = 8000;
 

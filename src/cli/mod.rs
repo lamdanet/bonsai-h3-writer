@@ -1745,7 +1745,8 @@ struct WriteJson<'a> {
 fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
     if args.describe && args.spec_file.is_none() {
         return Err(CliError::usage(
-            "--describe needs --spec-file (it fills the form's empty descriptions); for a typed request run              `bh3 describe <picture>` first and put its text into the request",
+            "--describe needs --spec-file (it fills the form's empty descriptions); for a typed request run \
+             `bh3 describe <picture>` first and put its text into the request",
         ));
     }
     let cfg = ctx.config();
@@ -2027,7 +2028,7 @@ fn fix_job(ctx: &Ctx, args: &FixArgs) -> Result<(WriteJob, Vec<String>), CliErro
     }
     let entry = find_entry(args.id.as_deref().unwrap_or("last"))?;
     let cfg = ctx.config();
-    // Fixes think first (`fix_thinking`, high by default) so a change reaches the whole prompt.
+    // Fixes think first (`fix_thinking`, low by default) so a change reaches the whole prompt.
     let params = args.gen.apply(cfg.fix_params());
     let mut job = WriteJob::followup_of(&entry, typed.unwrap_or_default(), params);
     if entry.lint_context.is_none() && entry.spec.is_none() {
@@ -3944,8 +3945,8 @@ mod tests {
         assert_eq!(cfg.writer_params.seed, Some(42));
         config_set(&mut cfg, "writer.seed", "random").unwrap();
         assert_eq!(cfg.writer_params.seed, None);
-        // Fixes think on their own setting, high by default.
-        assert_eq!((cfg.fix_thinking, cfg.fix_max_tokens), (ThinkingMode::High, 8000));
+        // Fixes think on their own setting, low by default.
+        assert_eq!((cfg.fix_thinking, cfg.fix_max_tokens), (ThinkingMode::Low, 8000));
         config_set(&mut cfg, "fix_thinking", "off").unwrap();
         config_set(&mut cfg, "fix_max_tokens", "12000").unwrap();
         assert_eq!((cfg.fix_params().thinking, cfg.fix_params().max_tokens), (ThinkingMode::Off, 12000));

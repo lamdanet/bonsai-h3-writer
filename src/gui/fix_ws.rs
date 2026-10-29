@@ -1073,9 +1073,10 @@ fn thinking_settings(ui: &mut Ui, settings: FixSettings<'_>, acts: &mut Actions)
         acts.save_config = true;
     }
     let hint = match settings.thinking {
-        ThinkingMode::Off => ("Fastest, but may change only the words the fix names.", Palette::WARN),
-        ThinkingMode::Low | ThinkingMode::Medium => ("Thinks a little before it writes.", Palette::TEXT_FAINT),
-        ThinkingMode::High => ("Thinks the fix through first: about 1-3 minutes.", Palette::TEXT_FAINT),
+        ThinkingMode::Off => ("Fastest (~25 s), but may change only the words the fix names.", Palette::WARN),
+        ThinkingMode::Low => ("Thinks the fix through first: about a minute. Tested best.", Palette::TEXT_FAINT),
+        ThinkingMode::Medium => ("Thinks longer: slower than Low.", Palette::TEXT_FAINT),
+        ThinkingMode::High => ("Thinks for minutes and may run out of tokens before the prompt.", Palette::WARN),
     };
     ui.label(RichText::new(hint.0).small().color(hint.1));
     widgets::prop_row(ui, "Max tokens", |ui| {
