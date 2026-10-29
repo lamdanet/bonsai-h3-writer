@@ -293,7 +293,7 @@ fn nav_item(ui: &mut Ui, category: Category, selected: bool) -> egui::Response {
         if selected {
             painter.rect_filled(rect, CornerRadius::same(4), Palette::BLUE);
         } else if hovered {
-            painter.rect_filled(rect, CornerRadius::same(4), Color32::from_gray(52));
+            painter.rect_filled(rect, CornerRadius::same(4), Palette::WIDGET);
         }
         let fg = if selected {
             Color32::WHITE

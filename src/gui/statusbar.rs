@@ -484,8 +484,8 @@ fn paint_parts(ui: &Ui, parts: &[Laid], rect: Rect) {
                 painter.rect(
                     cap,
                     CornerRadius::same(3),
-                    Color32::from_gray(48),
-                    Stroke::new(1.0_f32, Color32::from_gray(78)),
+                    Palette::WIDGET,
+                    Stroke::new(1.0_f32, Color32::from_rgb(56, 62, 74)),
                     egui::StrokeKind::Inside,
                 );
                 painter.galley(egui::pos2(x + 5.0, cy - g.size().y / 2.0), g.clone(), Palette::TEXT);
@@ -513,5 +513,5 @@ fn paint_spinner(ui: &Ui, center: egui::Pos2) {
 
 fn separator(ui: &Ui, x: f32, bar: Rect) {
     let y = bar.center().y;
-    ui.painter().vline(x.round() + 0.5, (y - 7.0)..=(y + 7.0), Stroke::new(1.0_f32, Color32::from_gray(58)));
+    ui.painter().vline(x.round() + 0.5, (y - 7.0)..=(y + 7.0), Stroke::new(1.0_f32, Palette::OUTLINE));
 }

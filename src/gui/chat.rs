@@ -54,14 +54,14 @@ const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 /// Shown in the message box with `BH3_DEMO=1` (screenshots only).
 const DEMO_INPUT: &str = "Good. Now make it 10 s: add a slow push-in while she turns the page, keep the rain sound.";
 
-const ROW_SELECTED: Color32 = Color32::from_rgb(54, 80, 124);
-const ROW_HOVER: Color32 = Color32::from_rgb(52, 52, 52);
-const CARD_USER: Color32 = Color32::from_rgb(46, 50, 57);
-const CARD_ASSISTANT: Color32 = Color32::from_rgb(50, 50, 50);
-const CARD_SYSTEM: Color32 = Color32::from_rgb(39, 39, 39);
-const CARD_ERROR: Color32 = Color32::from_rgb(62, 42, 40);
-const THINK_FILL: Color32 = Color32::from_rgb(40, 40, 40);
-const DANGER: Color32 = Color32::from_rgb(170, 60, 50);
+const ROW_SELECTED: Color32 = Color32::from_rgb(36, 54, 98);
+const ROW_HOVER: Color32 = Color32::from_rgb(29, 32, 39);
+const CARD_USER: Color32 = Color32::from_rgb(31, 38, 56);
+const CARD_ASSISTANT: Color32 = Color32::from_rgb(25, 28, 34);
+const CARD_SYSTEM: Color32 = Color32::from_rgb(20, 22, 27);
+const CARD_ERROR: Color32 = Color32::from_rgb(56, 30, 32);
+const THINK_FILL: Color32 = Color32::from_rgb(20, 22, 27);
+const DANGER: Color32 = Color32::from_rgb(200, 62, 62);
 
 // ---------------------------------------------------------------------------------------------
 // Saved data
@@ -2374,7 +2374,7 @@ fn flat_icon(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 18.0), Sense::click());
     let color = if resp.hovered() { Palette::TEXT } else { Palette::TEXT_DIM };
     if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_gray(66));
+        ui.painter().rect_filled(rect, CornerRadius::same(3), Palette::WIDGET_HOVER);
     }
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(12.0), color);
     resp.on_hover_text(tooltip)

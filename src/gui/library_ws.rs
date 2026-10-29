@@ -31,8 +31,8 @@ use super::util;
 use super::widgets::{self, icons};
 
 /// Active row of the item list (Blender's active list item).
-const ROW_SELECTED: Color32 = Color32::from_rgb(51, 77, 128);
-const ROW_HOVER: Color32 = Color32::from_rgb(48, 48, 48);
+const ROW_SELECTED: Color32 = Color32::from_rgb(36, 54, 98);
+const ROW_HOVER: Color32 = Color32::from_rgb(29, 32, 39);
 /// "edited" badge: Blender's library-override teal.
 const EDITED: Color32 = Color32::from_rgb(80, 190, 190);
 /// Mode badges in the templates preview.

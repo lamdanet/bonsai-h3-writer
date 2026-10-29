@@ -487,7 +487,7 @@ fn way_picker(ui: &mut Ui, way: &mut Way) {
                 col.painter().rect_stroke(
                     rect,
                     CornerRadius::same(5),
-                    Stroke::new(1.0_f32, Color32::from_gray(96)),
+                    Stroke::new(1.0_f32, Color32::from_rgb(64, 71, 85)),
                     StrokeKind::Inside,
                 );
             }
@@ -1156,7 +1156,7 @@ fn card_ui(ui: &mut Ui, card: &Card, selected: bool, current: bool) -> egui::Res
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(5),
-            Stroke::new(1.0_f32, Color32::from_gray(96)),
+            Stroke::new(1.0_f32, Color32::from_rgb(64, 71, 85)),
             StrokeKind::Inside,
         );
     }
@@ -1188,7 +1188,7 @@ fn radio(ui: &mut Ui, on: bool) {
         ui.painter().circle(c, 6.5, Palette::BLUE, Stroke::new(1.0_f32, Palette::BLUE_HOVER));
         ui.painter().circle_filled(c, 2.6, Color32::WHITE);
     } else {
-        ui.painter().circle(c, 6.5, Palette::INPUT, Stroke::new(1.0_f32, Color32::from_gray(90)));
+        ui.painter().circle(c, 6.5, Palette::INPUT, Stroke::new(1.0_f32, Color32::from_rgb(64, 71, 85)));
     }
 }
 

@@ -653,7 +653,7 @@ fn table(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     let selected = st.selected.as_deref();
     egui::Frame::new().inner_margin(Margin { left: 4, right: 4, top: 2, bottom: 0 }).show(ui, |ui| {
         // Blender lists hover subtly; the default hover fill is a bright widget grey.
-        ui.visuals_mut().widgets.hovered.bg_fill = Color32::from_gray(60);
+        ui.visuals_mut().widgets.hovered.bg_fill = Palette::WIDGET;
         let mut builder = TableBuilder::new(ui)
             .id_salt("history-table")
             .striped(true)

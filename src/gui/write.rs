@@ -54,11 +54,11 @@ use super::widgets::{self, icons};
 
 /// Thumbnail size of a reference picture.
 const THUMB: f32 = 56.0;
-/// Box around one reference (like Blender's darker `layout.box()`).
-const CARD_FILL: Color32 = Color32::from_rgb(44, 44, 44);
-const CARD_LINE: Color32 = Color32::from_rgb(36, 36, 36);
+/// Box around one reference (an inset darker than the card it sits in).
+const CARD_FILL: Color32 = Color32::from_rgb(19, 21, 26);
+const CARD_LINE: Color32 = Color32::from_rgb(40, 44, 53);
 /// Hover fill of clickable list rows (lint issues).
-const ROW_HOVER: Color32 = Color32::from_rgb(62, 62, 62);
+const ROW_HOVER: Color32 = Color32::from_rgb(36, 40, 49);
 /// Height of the bar with the Write button under the request.
 const ACTION_BAR_H: f32 = 46.0;
 /// Width of the Write / Cancel button.
@@ -2880,9 +2880,18 @@ fn prompt_editor(ui: &mut Ui, ws: &mut WriteState, monospace: bool, running: boo
             } else {
                 "The prompt appears here. You can also paste an H3 prompt, even a cut-off one, to check and fix it."
             };
+            // Section names in the accent colour, `<Subject N>` / `[Shot N]` tags in blue.
+            let font = ui.style().text_styles.get(&style).cloned().unwrap_or_default();
+            let accent = theme::accent(ui.ctx());
+            let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
+                let mut job = widgets::prompt_layout(text, font.clone(), accent);
+                job.wrap.max_width = wrap_width;
+                ui.fonts(|f| f.layout_job(job))
+            };
             let output = TextEdit::multiline(&mut ws.prompt)
                 .id(id)
                 .font(style.clone())
+                .layouter(&mut layouter)
                 .desired_rows(rows)
                 .desired_width(f32::INFINITY)
                 .lock_focus(true)

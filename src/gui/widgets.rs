@@ -1,7 +1,13 @@
 //! Building blocks shared by every workspace: cards, headers, property rows, segmented buttons,
 //! badges and the icon set.
 
-use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, Response, RichText, Sense, Stroke, Ui};
+use std::sync::OnceLock;
+
+use eframe::egui::{
+    self, text::LayoutJob, Align, Color32, CornerRadius, FontId, Layout, Margin, Response, RichText, Sense, Stroke,
+    TextFormat, Ui,
+};
+use regex::Regex;
 
 use super::theme::{self, Palette};
 
@@ -215,6 +221,29 @@ pub fn score_ring(ui: &mut Ui, score: u8, color: Color32, diameter: f32) -> Resp
         painter.text(center, egui::Align2::CENTER_CENTER, score.to_string(), theme::semibold(diameter * 0.36), color);
     }
     response
+}
+
+/// The layout of a prompt: section names (`summary:`) in the accent colour, `<Subject 1>`,
+/// `<Picture 2>` and `[Shot 1]` tags in blue, the rest in the text colour.
+pub fn prompt_layout(text: &str, font: FontId, accent: Color32) -> LayoutJob {
+    static TOKENS: OnceLock<Regex> = OnceLock::new();
+    let re = TOKENS.get_or_init(|| {
+        Regex::new(
+            r"(?m)^(subject_definitions|summary|retention_analysis|detailed_description|integrated_multimodal_description|overall_soundscape|non_diegetic_music):|<(?:Subject|Picture) \d+>|\[Shot \d+\]",
+        )
+        .expect("prompt token pattern")
+    });
+    let plain = TextFormat { font_id: font.clone(), color: Palette::TEXT, ..Default::default() };
+    let mut job = LayoutJob::default();
+    let mut at = 0;
+    for m in re.find_iter(text) {
+        job.append(&text[at..m.start()], 0.0, plain.clone());
+        let color = if m.as_str().ends_with(':') { accent } else { Palette::INFO };
+        job.append(m.as_str(), 0.0, TextFormat { color, ..plain.clone() });
+        at = m.end();
+    }
+    job.append(&text[at..], 0.0, plain);
+    job
 }
 
 /// Small icon button with a tooltip.
@@ -491,5 +520,32 @@ mod tests {
         let generic = short_model_name("averyveryverylongmodelnamewithoutanydashes.gguf", 20);
         assert_eq!(generic.chars().count(), 20);
         assert!(generic.contains('…'));
+    }
+
+    #[test]
+    fn prompt_sections_and_tags_are_coloured() {
+        let accent = eframe::egui::Color32::from_rgb(1, 2, 3);
+        let job = super::prompt_layout(
+            "summary:\n<Subject 1> in [Shot 1] waves.",
+            eframe::egui::FontId::monospace(13.0),
+            accent,
+        );
+        let colours: Vec<(String, eframe::egui::Color32)> = job
+            .sections
+            .iter()
+            .map(|s| (job.text[s.byte_range.clone()].to_string(), s.format.color))
+            .filter(|(t, _)| !t.is_empty())
+            .collect();
+        assert_eq!(
+            colours,
+            vec![
+                ("summary:".to_string(), accent),
+                ("\n".to_string(), super::Palette::TEXT),
+                ("<Subject 1>".to_string(), super::Palette::INFO),
+                (" in ".to_string(), super::Palette::TEXT),
+                ("[Shot 1]".to_string(), super::Palette::INFO),
+                (" waves.".to_string(), super::Palette::TEXT),
+            ]
+        );
     }
 }

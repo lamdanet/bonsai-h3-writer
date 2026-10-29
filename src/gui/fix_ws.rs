@@ -11,8 +11,6 @@
 //! selected version (the fix that made it, the prompt with its sections and tags coloured). Right:
 //! its check with Fix from check, the fixes of the library and a field for your own.
 
-use std::sync::OnceLock;
-
 use bh3::gen::GenParams;
 use bh3::history::HistoryEntry;
 use bh3::library::Library;
@@ -20,10 +18,9 @@ use bh3::lint::{self, LintContext, LintIssue, LintReport};
 use bh3::service::{phase, Event, JobId, JobKind};
 use bh3::writer::{self, WriteJob, WriteOutcome};
 use eframe::egui::{
-    self, text::LayoutJob, Align, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, TextFormat, Ui,
+    self, Align, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText, ScrollArea,
+    Sense, Stroke, TextEdit, Ui,
 };
-use regex::Regex;
 
 use super::app::{AppState, ToastKind, Workspace};
 use super::theme::{self, Palette};
@@ -804,7 +801,7 @@ fn prompt_view(ui: &mut Ui, id_salt: impl std::hash::Hash, text: &str, monospace
                 ui,
                 |ui| {
                     let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
-                        let mut job = prompt_layout(text, font.clone(), accent);
+                        let mut job = widgets::prompt_layout(text, font.clone(), accent);
                         job.wrap.max_width = wrap_width;
                         ui.fonts(|f| f.layout_job(job))
                     };
@@ -819,29 +816,6 @@ fn prompt_view(ui: &mut Ui, id_salt: impl std::hash::Hash, text: &str, monospace
                 },
             );
         });
-}
-
-/// The layout of a prompt: section names (`summary:`) in the accent colour, `<Subject 1>`,
-/// `<Picture 2>` and `[Shot 1]` tags in blue, the rest in the text colour.
-fn prompt_layout(text: &str, font: FontId, accent: Color32) -> LayoutJob {
-    static TOKENS: OnceLock<Regex> = OnceLock::new();
-    let re = TOKENS.get_or_init(|| {
-        Regex::new(
-            r"(?m)^(subject_definitions|summary|retention_analysis|detailed_description|integrated_multimodal_description|overall_soundscape|non_diegetic_music):|<(?:Subject|Picture) \d+>|\[Shot \d+\]",
-        )
-        .expect("prompt token pattern")
-    });
-    let plain = TextFormat { font_id: font.clone(), color: Palette::TEXT, ..Default::default() };
-    let mut job = LayoutJob::default();
-    let mut at = 0;
-    for m in re.find_iter(text) {
-        job.append(&text[at..m.start()], 0.0, plain.clone());
-        let color = if m.as_str().ends_with(':') { accent } else { Palette::INFO };
-        job.append(m.as_str(), 0.0, TextFormat { color, ..plain.clone() });
-        at = m.end();
-    }
-    job.append(&text[at..], 0.0, plain);
-    job
 }
 
 /// The right panel: the selected version's check, the library's fixes, your own fix.
@@ -1104,28 +1078,5 @@ mod tests {
         assert_eq!(sent.fixes, vec!["red dress".to_string()]);
         assert_eq!(fs.job_for(1, "x".into(), GenParams::prompt_writer()).mode, Mode::R2v);
         assert_eq!(fs.find(&format!("  {PROMPT}\n")), Some(1), "the latest version with that prompt");
-    }
-
-    #[test]
-    fn prompt_sections_and_tags_are_coloured() {
-        let accent = Color32::from_rgb(1, 2, 3);
-        let job = prompt_layout("summary:\n<Subject 1> in [Shot 1] waves.", FontId::monospace(13.0), accent);
-        let colours: Vec<(String, Color32)> = job
-            .sections
-            .iter()
-            .map(|s| (job.text[s.byte_range.clone()].to_string(), s.format.color))
-            .filter(|(t, _)| !t.is_empty())
-            .collect();
-        assert_eq!(
-            colours,
-            vec![
-                ("summary:".to_string(), accent),
-                ("\n".to_string(), Palette::TEXT),
-                ("<Subject 1>".to_string(), Palette::INFO),
-                (" in ".to_string(), Palette::TEXT),
-                ("[Shot 1]".to_string(), Palette::INFO),
-                (" waves.".to_string(), Palette::TEXT),
-            ]
-        );
     }
 }
