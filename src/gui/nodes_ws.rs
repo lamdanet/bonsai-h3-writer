@@ -24,7 +24,7 @@ use bh3::gen::Mode;
 use bh3::history::HistoryEntry;
 use bh3::lora::{Lora, LoraList};
 use bh3::nodes::{
-    self, Compiled, Graph, GraphNode, NodeKind, PictureNode, Pin, PromptNode, ShotNode, SubjectNode, Wire,
+    self, Compiled, Graph, GraphNode, NodeKind, PictureNode, Pin, PromptNode, ShotNode, SubjectNode, VideoNode, Wire,
 };
 use bh3::request::{CameraPreset, RefRole, StylePreset};
 use bh3::service::{phase, Event, JobId, JobKind};
@@ -41,6 +41,7 @@ use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId, Snarl};
 use super::app::{AppState, ToastKind, Workspace};
 use super::theme::{self, Palette};
 use super::util;
+use super::video_panel::{self, VideoEvent, VideoSlot, VideoWork};
 use super::widgets::{self, icons};
 use super::write;
 
@@ -56,13 +57,14 @@ const NODE_THUMB: f32 = 120.0;
 const RUNNING: Color32 = Color32::from_rgb(70, 200, 90);
 
 /// The kinds the Add buttons and menus offer, in order (see [`new_node`]).
-const ADD_KINDS: [(&str, &str); 8] = [
+const ADD_KINDS: [(&str, &str); 9] = [
     ("Picture", "A photo: wire its face, hair, outfit, pose, place ... into the nodes that use them"),
     ("Person", "Someone in the clip: takes a face, hair, body, outfit and pose"),
     ("Place", "Where it happens: takes a picture's place"),
     ("Object", "A thing in the clip: takes a picture's object"),
     ("Style", "The look only: takes a picture's style"),
     ("LoRA", "A LoRA's trigger words, asked for word for word"),
+    ("Video", "A reference video (<Video 1>): its shots, cuts, camera and movement go into the Shot"),
     ("Shot", "Length, cuts, action, camera and look: the people and places go into it"),
     ("Prompt", "The output: Run writes the prompt of the Shot wired into it and shows it here"),
 ];
@@ -97,6 +99,8 @@ pub struct NodesState {
     saved: String,
     last_save: f64,
     saved_loras: LoraList,
+    /// The jobs behind each Video node's card.
+    video_work: HashMap<NodeId, VideoWork>,
 }
 
 /// Fit the view to the graph (Fit button, `.`, and when the workspace is first shown).
@@ -187,6 +191,8 @@ enum Act {
     Cancel,
     OpenInWrite(NodeId),
     Fit,
+    /// What a Video node's card (or its Choose button) asked for.
+    Video(NodeId, Vec<VideoEvent>),
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -203,8 +209,8 @@ fn starter() -> Snarl<NodeKind> {
     let mut snarl = Snarl::new();
     let picture = snarl.insert_node(Pos2::new(40.0, 40.0), new_node(0));
     let person = snarl.insert_node(Pos2::new(400.0, 60.0), new_node(1));
-    let shot = snarl.insert_node(Pos2::new(700.0, 60.0), new_node(6));
-    let prompt = snarl.insert_node(Pos2::new(1040.0, 60.0), new_node(7));
+    let shot = snarl.insert_node(Pos2::new(700.0, 60.0), NodeKind::Shot(ShotNode::default()));
+    let prompt = snarl.insert_node(Pos2::new(1040.0, 60.0), NodeKind::Prompt(PromptNode::default()));
     for role in [RefRole::Face, RefRole::Hair, RefRole::Body, RefRole::Outfit] {
         let output = output_of(&new_node(0), Pin::Aspect(role));
         let input = input_of(&new_node(1), Pin::Aspect(role));
@@ -304,7 +310,8 @@ fn new_node(index: usize) -> NodeKind {
         3 => NodeKind::Prop(SubjectNode::default()),
         4 => NodeKind::Style(SubjectNode::default()),
         5 => NodeKind::Lora(Lora::default()),
-        6 => NodeKind::Shot(ShotNode::default()),
+        6 => NodeKind::Video(VideoNode::default()),
+        7 => NodeKind::Shot(ShotNode::default()),
         _ => NodeKind::Prompt(PromptNode::default()),
     }
 }
@@ -324,6 +331,7 @@ fn pin_color(pin: Pin) -> Color32 {
         Pin::Subject => Color32::from_rgb(84, 132, 204),
         Pin::Lora => Color32::from_rgb(230, 85, 70),
         Pin::Request => Color32::from_rgb(200, 150, 230),
+        Pin::Video => Color32::from_rgb(90, 160, 240),
     }
 }
 
@@ -334,6 +342,7 @@ fn header_text(kind: &NodeKind, refs: &BTreeMap<usize, usize>, id: NodeId) -> St
             None => "Picture".to_string(),
         },
         NodeKind::Lora(l) if !l.name.trim().is_empty() => format!("LoRA  ·  {}", l.name.trim()),
+        NodeKind::Video(VideoNode { video: Some(v) }) => format!("Video  ·  {}", v.role.label()),
         other => match other.subject().map(|s| s.name.trim()).filter(|n| !n.is_empty()) {
             Some(name) => format!("{}  ·  {name}", other.title()),
             None => other.title().to_string(),
@@ -383,6 +392,7 @@ fn kind_look(kind: &NodeKind) -> (Color32, &'static str) {
         NodeKind::Prop(_) => (Color32::from_rgb(170, 176, 190), ph::CUBE),
         NodeKind::Style(_) => (Color32::from_rgb(232, 200, 70), ph::PALETTE),
         NodeKind::Lora(_) => (Color32::from_rgb(240, 96, 110), ph::LIGHTNING),
+        NodeKind::Video(_) => (Color32::from_rgb(90, 160, 240), ph::VIDEO_CAMERA),
         NodeKind::Shot(_) => (Color32::from_rgb(170, 130, 245), ph::FILM_SLATE),
         NodeKind::Prompt(_) => (Palette::OK, ph::SPARKLE),
     }
@@ -614,6 +624,11 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
                 });
             }
             NodeKind::Lora(l) => lora_widgets(ui, node, l, self.saved_loras, scale),
+            NodeKind::Video(v) => {
+                if let Some(event) = video_widgets(ui, v, scale) {
+                    self.acts.push(Act::Video(node, vec![event]));
+                }
+            }
             NodeKind::Shot(s) => shot_widgets(ui, node, s, scale),
             NodeKind::Prompt(p) => {
                 if let Some(act) = prompt_widgets(ui, node, p, writing.as_deref(), scale) {
@@ -658,6 +673,15 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
             NodeKind::Picture(_) => {
                 if ui.button("Choose picture...").clicked() {
                     self.acts.push(Act::Pick(node));
+                    ui.close_menu();
+                }
+                ui.separator();
+            }
+            NodeKind::Video(_) => {
+                if ui.button("Choose video...").clicked() {
+                    if let Some(path) = video_panel::pick_video(None) {
+                        self.acts.push(Act::Video(node, vec![VideoEvent::Picked(path)]));
+                    }
                     ui.close_menu();
                 }
                 ui.separator();
@@ -745,6 +769,37 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
     fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NodeKind>) {
         self.wire(from.id, to.id, snarl);
     }
+}
+
+/// The Video node's body: the file, its role and shots (the shots are edited in Properties).
+fn video_widgets(ui: &mut Ui, v: &VideoNode, scale: f32) -> Option<VideoEvent> {
+    let mut event = None;
+    ui.vertical(|ui| {
+        ui.set_min_width(190.0 * scale);
+        let Some(video) = &v.video else {
+            if ui.button(format!("{} Choose video...", icons::ADD)).clicked() {
+                event = video_panel::pick_video(None).map(VideoEvent::Picked);
+            }
+            ui.label(RichText::new("its shots go into the Shot").small().color(Palette::TEXT_DIM));
+            return;
+        };
+        ui.label(RichText::new(short(&video.file_name(), 26)).small());
+        let length = video.length_s.map_or(String::new(), |l| format!("{l:.2} s · "));
+        let shots = match video.shots.len() {
+            1 => "1 shot".to_string(),
+            n => format!("{n} shots"),
+        };
+        let undescribed = video.shots.iter().filter(|s| s.description.trim().is_empty()).count();
+        ui.label(RichText::new(format!("{length}{shots}")).small().color(Palette::TEXT_DIM));
+        if undescribed > 0 {
+            ui.label(
+                RichText::new(format!("{undescribed} not described yet (Run describes them)"))
+                    .small()
+                    .color(Palette::WARN),
+            );
+        }
+    });
+    event
 }
 
 /// The Shot's widgets: length, cuts, action, camera, look (the rest is in Properties).
@@ -916,6 +971,11 @@ fn short(text: &str, max: usize) -> String {
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     ensure_loaded(app);
+    let videos: Vec<NodeId> =
+        app.nodes.snarl.node_ids().filter(|(_, k)| matches!(k, NodeKind::Video(_))).map(|(id, _)| id).collect();
+    for node in videos {
+        video_panel::ask_stills(app, VideoSlot::Node(node));
+    }
     let graph = graph_of(&app.nodes.snarl);
     let compiled = nodes::compile(&graph);
     let wired = graph.wired_aspects();
@@ -1172,6 +1232,10 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
     let node = *node;
     let now = app.time;
     let ns = &mut app.nodes;
+    if matches!(ns.snarl.get_node(node), Some(NodeKind::Video(_))) {
+        video_properties(ui, ns, node, now, acts);
+        return;
+    }
     let Some(kind) = ns.snarl.get_node_mut(node) else { return };
     let title = format!("Properties  ·  {}", kind.title());
     widgets::panel(ui, "nodes-properties", &title, true, |ui| match kind {
@@ -1180,6 +1244,7 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
             picture_properties(ui, node, p, &wired, &ns.describes, &mut ns.notes, now, acts);
         }
         NodeKind::Lora(l) => lora_properties(ui, l, &ns.saved_loras),
+        NodeKind::Video(_) => {}
         NodeKind::Shot(s) => {
             ui.label(
                 RichText::new("Everything except the pictures: they come from the wires.")
@@ -1220,6 +1285,46 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
             );
         }
     });
+}
+
+/// The Shot a node's first output is wired into.
+fn shot_of(snarl: &Snarl<NodeKind>, node: NodeId) -> Option<NodeId> {
+    snarl
+        .out_pin(OutPinId { node, output: 0 })
+        .remotes
+        .iter()
+        .map(|r| r.node)
+        .find(|n| matches!(snarl.get_node(*n), Some(NodeKind::Shot(_))))
+}
+
+/// A Video node's card (the same as Write's), with the clip length of the Shot it feeds.
+fn video_properties(ui: &mut Ui, ns: &mut NodesState, node: NodeId, now: f64, acts: &mut Vec<Act>) {
+    let shot = shot_of(&ns.snarl, node);
+    let mut duration = match shot.and_then(|s| ns.snarl.get_node(s)) {
+        Some(NodeKind::Shot(s)) => s.spec.duration_s,
+        _ => 0,
+    };
+    let before = duration;
+    let work = ns.video_work.entry(node).or_default();
+    let Some(NodeKind::Video(v)) = ns.snarl.get_node_mut(node) else { return };
+    let events = video_panel::video_panel(ui, &mut v.video, &mut duration, &work.view(now));
+    if !events.is_empty() {
+        acts.push(Act::Video(node, events));
+    }
+    if let (true, Some(NodeKind::Shot(s))) = (duration != before, shot.and_then(|s| ns.snarl.get_node_mut(s))) {
+        s.spec.duration_s = duration;
+    }
+    if shot.is_none() {
+        ui.label(RichText::new("Wire it into a Shot's Video input.").small().color(Palette::TEXT_DIM));
+    }
+}
+
+/// What the shared video jobs reach for a Video node (the clip length is the Shot's: a new
+/// video sets it in [`on_event`]).
+pub(super) fn video_parts(app: &mut AppState, node: NodeId) -> Option<video_panel::Parts<'_>> {
+    let NodesState { video_work, snarl, .. } = &mut app.nodes;
+    let Some(NodeKind::Video(v)) = snarl.get_node_mut(node) else { return None };
+    Some(video_panel::Parts { work: video_work.entry(node).or_default(), video: &mut v.video, duration: None })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1400,11 +1505,16 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Vec<Act>, selected: &[No
             Act::Add(index) => add_node(app, index, selected),
             Act::Remove(ids) => {
                 for id in ids {
+                    if app.nodes.video_work.contains_key(&id) {
+                        video_panel::cancel_describes(app, VideoSlot::Node(id));
+                        app.nodes.video_work.remove(&id);
+                    }
                     if app.nodes.snarl.get_node(id).is_some() {
                         app.nodes.snarl.remove_node(id);
                     }
                 }
             }
+            Act::Video(node, events) => video_panel::apply_events(app, VideoSlot::Node(node), events),
             Act::Run => start_run(app),
             Act::Cancel => cancel_run(app),
             Act::OpenInWrite(node) => open_in_write(app, node),
@@ -1494,10 +1604,27 @@ fn start_run(app: &mut AppState) {
             _ => false,
         })
         .collect();
+    let video = compiled.shot.and_then(|shot| {
+        let snarl = &app.nodes.snarl;
+        snarl.in_pin(egui_snarl::InPinId { node: NodeId(shot), input: 3 }).remotes.first().map(|r| r.node)
+    });
+    let video_needs = video.filter(|node| match app.nodes.snarl.get_node(*node) {
+        Some(NodeKind::Video(VideoNode { video: Some(v) })) => {
+            v.shots.iter().any(|s| s.description.trim().is_empty())
+                || (v.role == bh3::video::VideoRole::Recreate && v.person.trim().is_empty())
+        }
+        _ => false,
+    });
     app.nodes.run =
         Some(Run { output, started: app.time, stage: Stage::Describing, describe_failed: false, previous: None });
     for (node, role) in needed {
         start_describe(app, node, role, false, true);
+    }
+    if let Some(node) = video_needs {
+        if let Some(work) = app.nodes.video_work.get_mut(&node) {
+            work.error = None;
+        }
+        video_panel::describe_all(app, VideoSlot::Node(node), false, true);
     }
     advance(app);
 }
@@ -1506,7 +1633,20 @@ fn start_run(app: &mut AppState) {
 fn advance(app: &mut AppState) {
     let ns = &mut app.nodes;
     let Some(run) = ns.run.as_ref() else { return };
-    if !matches!(run.stage, Stage::Describing) || ns.describes.iter().any(|d| d.for_run) {
+    let video_busy = ns.video_work.values().any(VideoWork::run_busy);
+    if !matches!(run.stage, Stage::Describing) || ns.describes.iter().any(|d| d.for_run) || video_busy {
+        return;
+    }
+    let video_failed = ns.video_work.values().find_map(|w| w.error.clone());
+    if let Some(error) = video_failed {
+        ns.run = None;
+        ns.run_error = Some(RunError {
+            title: "The video's shots could not be described".to_string(),
+            problems: vec![
+                error,
+                "Fix it in the Video node's Properties (or type the shots), then Run again".to_string(),
+            ],
+        });
         return;
     }
     if run.describe_failed {
@@ -1557,6 +1697,13 @@ fn advance(app: &mut AppState) {
 
 /// Stop the run: its describes and its write job.
 fn cancel_run(app: &mut AppState) {
+    let videos: Vec<NodeId> = app.nodes.video_work.iter().filter(|(_, w)| w.run_busy()).map(|(id, _)| *id).collect();
+    for node in videos {
+        video_panel::cancel_describes(app, VideoSlot::Node(node));
+        if let Some(work) = app.nodes.video_work.get_mut(&node) {
+            work.scan = None;
+        }
+    }
     let ids: Vec<JobId> = app.nodes.describes.iter().filter(|d| d.for_run).map(|d| d.id).collect();
     app.nodes.describes.retain(|d| !d.for_run);
     for id in ids {
@@ -1648,6 +1795,29 @@ fn cancel_stale(app: &mut AppState) {
 
 /// Events of this workspace's describe and write jobs.
 pub fn on_event(app: &mut AppState, ev: &Event) {
+    let videos: Vec<NodeId> = app.nodes.video_work.keys().copied().collect();
+    for node in videos {
+        let new_video = match ev {
+            Event::VideoScanned { id, scan } => app
+                .nodes
+                .video_work
+                .get(&node)
+                .and_then(|w| w.scan.as_ref())
+                .filter(|s| s.id == *id && s.new_video)
+                .map(|_| bh3::video::suggested_duration(scan.info.length_s)),
+            _ => None,
+        };
+        if video_panel::on_event(app, VideoSlot::Node(node), ev) {
+            if let Some(duration) = new_video {
+                let ns = &mut app.nodes;
+                if let Some(NodeKind::Shot(s)) = shot_of(&ns.snarl, node).and_then(|s| ns.snarl.get_node_mut(s)) {
+                    s.spec.duration_s = duration;
+                }
+            }
+            advance(app);
+            return;
+        }
+    }
     let id = match ev {
         Event::JobPhase { id, .. }
         | Event::JobDelta { id, .. }

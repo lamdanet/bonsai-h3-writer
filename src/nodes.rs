@@ -20,7 +20,9 @@
 //! - notes for what the role line does not say: `Put the outfit of Ref 2 on the woman: only the
 //!   clothes, not the person wearing them.`, `Use the place from Ref 2.`; people without a picture
 //!   go into the form's people field, a place in words into its place field;
-//! - the Shot's settings and the LoRAs as they are.
+//! - the Shot's settings and the LoRAs as they are;
+//! - a [`NodeKind::Video`] wired into the Shot's Video input as the form's reference video
+//!   (`<Video 1>`, [`crate::video`]): its role and shots.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,6 +33,7 @@ use crate::gen::Mode;
 use crate::lint::LintContext;
 use crate::lora::Lora;
 use crate::request::{RefImage, RefRole, RequestSpec, MAX_R2V_REFS};
+use crate::video::RefVideo;
 
 /// What travels along a wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,6 +47,8 @@ pub enum Pin {
     Lora,
     /// The Shot's request, into a Prompt (output) node.
     Request,
+    /// A reference video, into the Shot.
+    Video,
 }
 
 impl Pin {
@@ -62,6 +67,7 @@ impl Pin {
             Pin::Subject => "Subject",
             Pin::Lora => "LoRA",
             Pin::Request => "Request",
+            Pin::Video => "Video",
         }
     }
 
@@ -93,9 +99,11 @@ const PERSON_INPUTS: [Pin; 5] = [
 const PLACE_INPUTS: [Pin; 1] = [Pin::Aspect(RefRole::Place)];
 const PROP_INPUTS: [Pin; 1] = [Pin::Aspect(RefRole::Prop)];
 const STYLE_INPUTS: [Pin; 1] = [Pin::Aspect(RefRole::Style)];
-/// The Shot's inputs: subjects, the first frame, LoRAs.
-pub const SHOT_INPUTS: [Pin; 3] = [Pin::Subject, Pin::Aspect(RefRole::FirstFrame), Pin::Lora];
+/// The Shot's inputs: subjects, the first frame, LoRAs, the reference video (last, so the wires of
+/// canvases saved before it keep their pins).
+pub const SHOT_INPUTS: [Pin; 4] = [Pin::Subject, Pin::Aspect(RefRole::FirstFrame), Pin::Lora, Pin::Video];
 const SUBJECT_OUTPUT: [Pin; 1] = [Pin::Subject];
+const VIDEO_OUTPUT: [Pin; 1] = [Pin::Video];
 const LORA_OUTPUT: [Pin; 1] = [Pin::Lora];
 const REQUEST: [Pin; 1] = [Pin::Request];
 
@@ -192,6 +200,13 @@ pub struct SubjectNode {
     pub notes: String,
 }
 
+/// A reference video (`<Video 1>`) and its shots; `None` until a video is chosen.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoNode {
+    pub video: Option<RefVideo>,
+}
+
 /// The clip: everything of the Builder form except the pictures.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -238,6 +253,8 @@ pub enum NodeKind {
     Prop(SubjectNode),
     Style(SubjectNode),
     Lora(Lora),
+    /// A reference video, into the Shot's Video input.
+    Video(VideoNode),
     Shot(ShotNode),
     /// The output node: Run writes the prompt of the Shot wired into it and shows it here.
     Prompt(PromptNode),
@@ -252,6 +269,7 @@ impl NodeKind {
             NodeKind::Prop(_) => "Object",
             NodeKind::Style(_) => "Style",
             NodeKind::Lora(_) => "LoRA",
+            NodeKind::Video(_) => "Video",
             NodeKind::Shot(_) => "Shot",
             NodeKind::Prompt(_) => "Prompt",
         }
@@ -259,7 +277,7 @@ impl NodeKind {
 
     pub fn inputs(&self) -> &'static [Pin] {
         match self {
-            NodeKind::Picture(_) | NodeKind::Lora(_) => &[],
+            NodeKind::Picture(_) | NodeKind::Lora(_) | NodeKind::Video(_) => &[],
             NodeKind::Person(_) => &PERSON_INPUTS,
             NodeKind::Place(_) => &PLACE_INPUTS,
             NodeKind::Prop(_) => &PROP_INPUTS,
@@ -274,6 +292,7 @@ impl NodeKind {
             NodeKind::Picture(_) => &PICTURE_OUTPUTS,
             NodeKind::Person(_) | NodeKind::Place(_) | NodeKind::Prop(_) | NodeKind::Style(_) => &SUBJECT_OUTPUT,
             NodeKind::Lora(_) => &LORA_OUTPUT,
+            NodeKind::Video(_) => &VIDEO_OUTPUT,
             NodeKind::Shot(_) => &REQUEST,
             NodeKind::Prompt(_) => &[],
         }
@@ -437,7 +456,8 @@ pub fn compile(graph: &Graph) -> Compiled {
         *count += 1;
         b.subject(node, *count, &mut fields);
     }
-    if subjects.is_empty() && first_frame.is_none() {
+    let has_video = !graph.sources(shot.id, 3).is_empty();
+    if subjects.is_empty() && first_frame.is_none() && !has_video {
         b.out.problems.push("Wire a Person (or a Place, Object, Style) into the Shot's Subject input".to_string());
     }
     let people = counts.get("Person").copied().unwrap_or(0);
@@ -457,6 +477,16 @@ pub fn compile(graph: &Graph) -> Compiled {
             spec.loras.push(l.clone());
         }
     }
+    match graph.sources(shot.id, 3).into_iter().next().map(|(n, _)| n) {
+        Some(GraphNode { kind: NodeKind::Video(VideoNode { video: Some(v) }), .. }) => {
+            if v.path.is_none() && v.shots.is_empty() {
+                out.problems.push("The Video node has no video: choose one".to_string());
+            }
+            spec.video = Some(v.clone());
+        }
+        Some(_) => out.problems.push("The Video node has no video: choose one".to_string()),
+        None => spec.video = None,
+    }
     spec.extra_people = join_nonempty(&[fields.people.join("; ").as_str(), spec.extra_people.as_str()], "; ");
     if spec.place.trim().is_empty() {
         spec.place = fields.place.join("; ");
@@ -465,11 +495,18 @@ pub fn compile(graph: &Graph) -> Compiled {
     }
     let notes: Vec<String> = hints.into_iter().chain(fields.notes).collect();
     spec.notes = join_nonempty(&[notes.join("\n").as_str(), spec.notes.as_str()], "\n");
-    if spec.action.trim().is_empty() {
+    let video_action = spec.video.as_ref().is_some_and(|v| v.role.gives_action() && !v.shots.is_empty());
+    if spec.action.trim().is_empty() && !video_action {
         out.warnings.push("The Shot has no action: say what happens".to_string());
     }
-    // The form's own warnings, except the missing descriptions (Run asks Bonsai for them).
-    out.warnings.extend(spec.warnings().into_iter().filter(|w| !w.contains("has no description")));
+    // The form's own warnings, except the missing descriptions (Run asks Bonsai for them) and the
+    // ones said above.
+    out.warnings.extend(spec.warnings().into_iter().filter(|w| {
+        !w.contains("has no description")
+            && !w.starts_with("The action is empty")
+            && !w.starts_with("Video 1: describe the person")
+            && !w.starts_with("Video 1 has no shots yet")
+    }));
 
     if pictures.len() > MAX_R2V_REFS {
         out.problems.push(format!(
@@ -729,6 +766,9 @@ impl<'g> Builder<'g, '_> {
                 NodeKind::Picture(p) if !self.graph.wires.iter().any(|w| w.from.0 == node.id) => {
                     self.out.warnings.push(format!("The picture {} is not wired into anything", p.file_name()));
                 }
+                NodeKind::Video(_) if !reaches_shot(node.id) => {
+                    self.out.warnings.push("The Video node is not connected to the Shot: it is left out".to_string());
+                }
                 _ => {}
             }
         }
@@ -797,6 +837,45 @@ mod tests {
     }
     fn wire(from: usize, out: usize, to: usize, input: usize) -> Wire {
         Wire { from: (from, out), to: (to, input) }
+    }
+
+    #[test]
+    fn a_video_node_is_the_forms_reference_video() {
+        let mut video = RefVideo { path: Some("dance.mp4".into()), length_s: Some(11.75), ..RefVideo::default() };
+        video.set_starts(&[0.0, 3.04]);
+        video.shots[0].description = "a medium shot; the woman sways".into();
+        let face = &[(RefRole::Face, "a young woman with dark eyes.")];
+        let mut graph = Graph {
+            nodes: vec![
+                picture(1, 0.0, "a.jpg", face),
+                node(2, 0.0, NodeKind::Person(SubjectNode::default())),
+                node(3, 300.0, NodeKind::Video(VideoNode { video: Some(video) })),
+                node(4, 0.0, shot("")),
+            ],
+            wires: vec![
+                wire(1, out_of(RefRole::Face), 2, into_person(RefRole::Face)),
+                wire(2, 0, 4, 0),
+                wire(3, 0, 4, 3),
+            ],
+        };
+        let c = run(&graph);
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        assert!(c.text.contains("Video 1: motion reference"), "{}", c.text);
+        assert!(c.text.contains("Shot 2 (cut at 00:03.040)."), "{}", c.text);
+        assert_eq!(c.lint_ctx.video.as_ref().map(|v| v.shot_starts.len()), Some(2));
+        assert!(!c.warnings.iter().any(|w| w.contains("no action")), "the shots carry the action: {:?}", c.warnings);
+        // Without a picture the video alone is enough to run.
+        graph.wires.retain(|w| w.from.0 != 2);
+        assert!(run(&graph).problems.is_empty());
+        // A Video node without a video stops the run; one not wired in is left out.
+        graph.nodes[2].kind = NodeKind::Video(VideoNode::default());
+        assert!(run(&graph).problems.iter().any(|p| p.contains("no video")));
+        graph.wires.retain(|w| w.from.0 != 3);
+        graph.wires.push(wire(2, 0, 4, 0));
+        let left_out = run(&graph);
+        assert!(left_out.spec.video.is_none());
+        assert!(left_out.warnings.iter().any(|w| w.contains("Video node is not connected")));
+        assert!(can_connect(Pin::Video, SHOT_INPUTS[3]) && !can_connect(Pin::Video, Pin::Subject));
     }
 
     #[test]
