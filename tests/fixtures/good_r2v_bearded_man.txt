@@ -1,0 +1,18 @@
+subject_definitions:
+<Subject 1> is the man in <Picture 1>, a man in his forties with a thick black beard, short grey-streaked hair, broad shoulders and a deep voice, wearing a dark grey wool suit.
+<Subject 2> is the quiet old library environment in <Picture 2>, with tall wooden shelves and warm lamps.
+
+summary:
+[reference generation] The target video shows <Subject 1> walking to a shelf in <Subject 2>, taking down a book and smiling, in one continuous take.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1]): fully_preserved - his thick black beard, grey-streaked hair, broad shoulders and dark grey wool suit are retained.
+<Subject 2> (appears in [Shot 1]): fully_preserved - the tall wooden shelves and warm lamps are retained in the quiet old library.
+
+detailed_description:
+The target video is a cinematic live-action clip with a 35mm look, warm amber light, soft film grain and shallow depth of field. No subtitles, captions, text, watermarks or logos.
+[Shot 1] A wide shot frames <Subject 1>, the man from <Picture 1>, walking slowly through <Subject 2>, the quiet old library with tall wooden shelves and warm lamps. Warm light from the lamps falls across his dark grey wool suit, catching the fine texture of the fabric and the grey streaks in his short hair, while his thick black beard is softly illuminated. His broad shoulders move with a steady, deliberate pace as he approaches a tall wooden shelf, his footsteps producing a soft, muted sound on the floor. The camera tracks with him at slow speed, keeping him in sharp focus while the surrounding shelves and warm lamps fall into a gentle bokeh. He reaches the shelf, raises his hand, and carefully takes down a book, his fingers gripping the spine as he pulls it from the row of volumes. The warm lamp light catches the edges of the book and the fabric of his suit, and a few strands of grey-streaked hair shift slightly as he moves. He holds the book in front of him, looks down at it for a moment, and then a calm, genuine smile spreads across his face, softening the lines around his eyes and mouth. The camera pushes in with small amplitude at slow speed, gradually bringing his face and the book into closer view, the warm light from the lamps behind him creating a soft rim of glow around his beard and shoulders. His expression remains content and satisfied as he holds the book, the quiet library staying still and hushed around him, the tall wooden shelves and warm lamps forming a stable, atmospheric backdrop.
+
+overall_soundscape: Quiet library room tone with the soft, muted sound of his footsteps on the floor and the faint rustle of the book as he takes it from the shelf.
+
+non_diegetic_music: Soft piano at a slow tempo with light, sparse notes, staying quiet throughout.

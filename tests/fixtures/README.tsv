@@ -14,4 +14,5 @@ good_r2v_romance_4.txt	mode=r2v	duration=10	refs=2	pinned=false	last_frame=false
 good_r2v_romance_5.txt	mode=r2v	duration=15	refs=2	pinned=false	last_frame=false
 good_r2v_romance_6.txt	mode=r2v	duration=15	refs=2	pinned=false	last_frame=false
 good_r2v_romance_7.txt	mode=r2v	duration=6	refs=2	pinned=false	last_frame=false
+good_r2v_bearded_man.txt	mode=r2v	duration=6	refs=2	pinned=false	last_frame=false
 bad_r2v_markdown_fake_shots.txt	mode=r2v	duration=15	refs=2	pinned=false	last_frame=false	expect=errors: markdown-headings, shot-time-format (Around), single-take-with-shots

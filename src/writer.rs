@@ -1,5 +1,13 @@
 //! Turning a request into an H3 prompt with Bonsai: message building, output cleanup, lint, history.
 //! Used by both the GUI service and the CLI.
+//!
+//! A fix is a follow-up on a written prompt. A **focused** fix ([`WriteJob::focused`], the
+//! default) does not send the conversation the prompt came from - its original request would pull
+//! the answer back (a man made into a boy kept the man's beard). It takes two requests, each in a
+//! fresh context: first Bonsai reads only the prompt, the fix, the fixes before it and the
+//! problems the check finds, and lists every place to change ([`locate_messages`]); then it writes
+//! the prompt again with that list, under the H3 system prompt ([`build_messages`]). A plain
+//! follow-up (`focused: None`) sends request -> prompt -> fix in one conversation.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -41,6 +49,17 @@ pub struct WriteJob {
     pub spec: Option<RequestSpec>,
     /// Save to history when finished.
     pub save_history: bool,
+    /// A follow-up done as a focused fix (see the module docs).
+    pub focused: Option<Focused>,
+}
+
+/// The second request of a focused fix and, once the first has answered, its list of edits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Focused {
+    /// Generation settings of the second request (the first uses the job's `params`).
+    pub apply_params: GenParams,
+    /// What to change, as Bonsai listed it in the first request.
+    pub edits: Option<String>,
 }
 
 impl WriteJob {
@@ -55,6 +74,7 @@ impl WriteJob {
             followup: None,
             spec: None,
             save_history: true,
+            focused: None,
         }
     }
 
@@ -69,6 +89,7 @@ impl WriteJob {
             followup: None,
             spec: Some(spec.clone()),
             save_history: true,
+            focused: None,
         })
     }
 }
@@ -112,6 +133,7 @@ impl WriteJob {
             }),
             spec: entry.spec.clone(),
             save_history: true,
+            focused: None,
         }
     }
 
@@ -134,6 +156,39 @@ impl WriteJob {
             }),
             spec: None,
             save_history: true,
+            focused: None,
+        }
+    }
+
+    /// This follow-up as a focused fix: the edits are found with `params`, the prompt is written
+    /// with `apply_params`. No pictures go along (the prompt says everything).
+    pub fn focused(mut self, apply_params: GenParams) -> Self {
+        if self.followup.is_some() {
+            self.images.clear();
+            self.focused = Some(Focused { apply_params, edits: None });
+        }
+        self
+    }
+
+    /// A focused fix still waiting for its list of edits (the first request comes next).
+    pub fn needs_edits(&self) -> bool {
+        self.focused.as_ref().is_some_and(|f| f.edits.is_none())
+    }
+
+    /// Settings of the request that writes the prompt.
+    pub fn prompt_params(&self) -> &GenParams {
+        self.focused.as_ref().map_or(&self.params, |f| &f.apply_params)
+    }
+
+    /// Store the first request's answer of a focused fix. `false` when it lists nothing.
+    pub fn set_edits(&mut self, answer: &str) -> bool {
+        let edits = clean_edits(answer);
+        match self.focused.as_mut() {
+            Some(focused) if !edits.is_empty() => {
+                focused.edits = Some(edits);
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -175,6 +230,9 @@ pub struct WriteOutcome {
     pub result: ChatResult,
     /// History id when saved.
     pub history_id: Option<String>,
+    /// The edits a focused fix found first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<String>,
 }
 
 /// First user turn of a follow-up that has no earlier request (keeps user/assistant alternating).
@@ -194,6 +252,9 @@ const EARLIER_FIXES: usize = 4;
 /// fix was cut off) keeps them instead of going back to the original request.
 pub fn build_messages(library: &Library, job: &WriteJob) -> Vec<ChatMessage> {
     let system = ChatMessage::system(library.system_prompt(job.mode));
+    if let (Some(followup), Some(edits)) = (&job.followup, job.focused.as_ref().and_then(|f| f.edits.as_deref())) {
+        return vec![system, ChatMessage::user(apply_message(&followup.previous_output, edits))];
+    }
     match &job.followup {
         None => vec![system, ChatMessage::user(job.request.as_str()).with_images(job.images.clone())],
         Some(followup) => {
@@ -233,6 +294,72 @@ pub fn fix_message(earlier: &[&str], fix: &str) -> String {
          does not show yet, e.g. where it was cut off):\n{}\n\nNow this fix:\n{fix}\n\n{CARRY_THROUGH}",
         list.join("\n")
     )
+}
+
+/// System prompt of the first request of a focused fix: find what to change, do not write.
+pub const LOCATE_SYSTEM: &str = "You edit MiniMax H3 video prompts. You get a finished prompt and a change the user \
+     wants. Find every place in the prompt that the change touches: the words it names, and everything that \
+     describes the same person, thing or moment in any section (subject_definitions, summary, \
+     retention_analysis, detailed_description, integrated_multimodal_description, overall_soundscape). When \
+     who someone is changes, their age, face, hair, body, voice, clothes and the way they move change \
+     everywhere they are described, and details that no longer fit go (a man made into a boy has no beard). \
+     Keep the prompt's format: section names, <Subject N> / <Picture N> tags, [Shot N] and times stay.\n\n\
+     Do not write the prompt. Answer only with a numbered list, one line per place: the section, the exact \
+     words now in the prompt in quotes, then -> and what they become, or -> remove. Add one line per \
+     thing to add, if any. Leave out everything that stays the same.";
+
+/// The first request of a focused fix: [`LOCATE_SYSTEM`], then the prompt, the fix, the fixes before
+/// it (they must stay) and the problems the check finds in the prompt. No conversation, no
+/// original request. `None` unless `job` is a focused fix that still needs its edits.
+pub fn locate_messages(job: &WriteJob) -> Option<Vec<ChatMessage>> {
+    if !job.needs_edits() {
+        return None;
+    }
+    let followup = job.followup.as_ref()?;
+    let (_, earlier, fix) = followup_parts(job, followup);
+    let prompt = followup.previous_output.trim();
+    let mut text = format!("Prompt:\n<<<\n{prompt}\n>>>\n\nChange: {}", fix.trim());
+    let earlier: Vec<&str> = earlier.iter().map(|f| f.trim()).filter(|f| !f.is_empty() && *f != fix.trim()).collect();
+    if !earlier.is_empty() {
+        let list: Vec<String> = earlier.iter().map(|f| format!("- {}", f.replace('\n', "\n  "))).collect();
+        text.push_str(&format!(
+            "\n\nEarlier changes of this prompt - keep them, and list any the prompt does not show yet:\n{}",
+            list.join("\n")
+        ));
+    }
+    // The check runs first: what the prompt breaks of the guide is fixed along with the change.
+    let report = lint::lint(prompt, &job.lint_ctx);
+    let problems: Vec<String> = report
+        .issues
+        .iter()
+        .filter(|i| i.severity != lint::Severity::Info && !fix.contains(i.message.trim()))
+        .map(|i| format!("- {}", i.message.trim()))
+        .collect();
+    if !problems.is_empty() {
+        text.push_str(&format!(
+            "\n\nThe check also found these problems - list their fixes too:\n{}",
+            problems.join("\n")
+        ));
+    }
+    Some(vec![ChatMessage::system(LOCATE_SYSTEM), ChatMessage::user(text)])
+}
+
+/// The second request's message of a focused fix: the prompt and the edits to make in it.
+fn apply_message(prompt: &str, edits: &str) -> String {
+    format!(
+        "Here is a finished H3 prompt and a list of edits. Write the whole prompt again with every edit \
+         made, in the same format; keep every other word as it is.\n\nPrompt:\n<<<\n{}\n>>>\n\nEdits:\n{}\n\n\
+         Answer only with the prompt.",
+        prompt.trim(),
+        edits.trim()
+    )
+}
+
+/// The list of edits from the first request's answer: a leaked `<think>` block and fences go,
+/// lines are trimmed, blank lines dropped.
+fn clean_edits(answer: &str) -> String {
+    let text = after_think(&crate::library::normalize_text(answer)).to_string();
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("```")).collect::<Vec<_>>().join("\n")
 }
 
 /// `original` with `fixes` appended, each after a [`history::FIX_MARKER`].
@@ -325,7 +452,8 @@ fn finish_with(
     } else {
         None
     };
-    WriteOutcome { prompt, reasoning, lint: report, result, history_id }
+    let edits = job.focused.as_ref().and_then(|f| f.edits.clone());
+    WriteOutcome { prompt, reasoning, lint: report, result, history_id, edits }
 }
 
 /// The check facts of a saved entry, for checking it again or following it up: the facts its own
@@ -1491,7 +1619,7 @@ non_diegetic_music: N/A";
     #[test]
     fn a_fix_of_a_fix_keeps_the_earlier_fixes() {
         // The user's case: a fix, its answer cut off, then "complete it" - the first fix goes along.
-        let dir = temp_dir("fix-chain");
+        let dir = temp_dir("fix-of-a-fix");
         let save = |e: &HistoryEntry| history::save_in(&dir, e);
         let ctx = LintContext { mode: Mode::R2v, duration_s: Some(6.0), ..LintContext::default() };
         let pasted = WriteJob::fix_of_prompt(CLEAN_R2V, "She wears a red dress.", ctx, GenParams::prompt_writer());
@@ -1517,6 +1645,71 @@ non_diegetic_music: N/A";
         assert!(fix_message(&many, "f").contains("- b\n- c\n- d\n- e\n\nNow this fix:\nf"));
         assert_eq!(fix_message(&["x", " "], "x"), format!("x\n\n{CARRY_THROUGH}"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_two_step_fix_finds_the_edits_in_the_prompt_alone_then_writes_it() {
+        let request =
+            format!("Ref 1: a man in his forties with a thick black beard.{}Make it 10 s.", history::FIX_MARKER);
+        let entry = HistoryEntry::new(Mode::R2v, &request, CLEAN_R2V);
+        let params = GenParams::prompt_writer();
+        let mut job = WriteJob::followup_of(&entry, "Change the man into a boy.", params.clone());
+        assert!(!job.needs_edits() && locate_messages(&job).is_none(), "a one-step fix");
+        let apply = GenParams { max_tokens: 4000, ..params };
+        job = job.focused(apply.clone());
+        assert!(job.needs_edits() && job.images.is_empty());
+        assert_eq!(job.prompt_params(), &apply);
+
+        // Step 1: the editor's instructions, the prompt, the change and the fixes before it -
+        // not the request the prompt came from.
+        let find = locate_messages(&job).expect("step 1");
+        assert_eq!((find.len(), find[0].content.as_str()), (2, LOCATE_SYSTEM));
+        let asked = &find[1].content;
+        assert!(asked
+            .starts_with(&format!("Prompt:\n<<<\n{}\n>>>\n\nChange: Change the man into a boy.", CLEAN_R2V.trim())));
+        assert!(asked.contains("Earlier changes of this prompt - keep them") && asked.contains("- Make it 10 s."));
+        assert!(!asked.contains("thick black beard"), "the original request stays out: {asked}");
+
+        // An answer without a list is no answer; the list is cleaned.
+        assert!(!job.set_edits("  \n```\n```"));
+        assert!(job.set_edits("<think>hm</think>\n1. subject_definitions: \"a man\" -> \"a boy\"\n\n  2. summary: \"his beard\" -> remove\n"));
+        assert_eq!(
+            job.focused.as_ref().and_then(|f| f.edits.as_deref()),
+            Some("1. subject_definitions: \"a man\" -> \"a boy\"\n2. summary: \"his beard\" -> remove")
+        );
+        assert!(locate_messages(&job).is_none(), "step 1 is done");
+
+        // Step 2: the H3 system prompt, then the prompt and the edits - again without the request.
+        let lib = Library::builtin();
+        let write = build_messages(&lib, &job);
+        assert_eq!((write.len(), write[0].content.as_str()), (2, lib.system_prompt(Mode::R2v)));
+        assert!(write[1].content.contains(&format!("Prompt:\n<<<\n{}\n>>>", CLEAN_R2V.trim())));
+        assert!(write[1].content.contains("Edits:\n1. subject_definitions: \"a man\" -> \"a boy\"\n2. summary"));
+        assert!(!write[1].content.contains("thick black beard"));
+
+        // The answer is checked and saved like any fix, with its edits.
+        let out = finish_with(&job, chat_result(CLEAN_R2V), &FAKE_LINTER, |_| Ok(PathBuf::new()));
+        assert_eq!(out.edits.as_deref().map(|e| e.lines().count()), Some(2));
+        let saved =
+            build_history_entry(&job, &chat_result(CLEAN_R2V), CLEAN_R2V, &job.lint_ctx, &report(Mode::R2v, 9, 0));
+        assert_eq!(saved.fix_text(), Some("Change the man into a boy."));
+        assert_eq!(saved.original_request(), "Ref 1: a man in his forties with a thick black beard.");
+    }
+
+    #[test]
+    fn step_one_lists_the_problems_the_check_finds_too() {
+        let cut = &CLEAN_F2V[..CLEAN_F2V.find("overall_soundscape").unwrap() - 12];
+        let ctx = LintContext { mode: Mode::F2v, duration_s: Some(6.0), ..LintContext::default() };
+        let job = WriteJob::fix_of_prompt(cut, "Make him smile.", ctx.clone(), GenParams::prompt_writer())
+            .focused(GenParams::prompt_writer());
+        let asked = &locate_messages(&job).unwrap()[1].content;
+        assert!(asked.contains("The check also found these problems - list their fixes too:\n- "), "{asked}");
+        assert!(asked.contains("the prompt stops mid-sentence"), "{asked}");
+        // A fix made of the check's problems does not get them twice.
+        let fix = fix_from_report(&lint::lint(cut, &ctx)).unwrap();
+        let job =
+            WriteJob::fix_of_prompt(cut, fix, ctx, GenParams::prompt_writer()).focused(GenParams::prompt_writer());
+        assert!(!locate_messages(&job).unwrap()[1].content.contains("The check also found"));
     }
 
     #[test]

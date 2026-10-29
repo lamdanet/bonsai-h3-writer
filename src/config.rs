@@ -89,8 +89,13 @@ pub struct AppConfig {
     /// through the whole prompt (a man made into a boy also loses his beard). See
     /// [`AppConfig::fix_params`] and [`DEFAULT_FIX_THINKING`].
     pub fix_thinking: ThinkingMode,
-    /// Most new tokens of a fix: reasoning and the prompt share it.
+    /// Most new tokens of a fix: reasoning and the prompt share it (per request of a two-step fix).
     pub fix_max_tokens: u32,
+    /// How a fix is sent: one request, or two (find what to change, then fix) - see
+    /// [`FixMethod`].
+    pub fix_method: FixMethod,
+    /// Thinking of both requests of a two-step fix.
+    pub fix_steps_thinking: ThinkingMode,
     /// Defaults for free chat.
     pub chat_params: GenParams,
     /// Last prompt mode used.
@@ -123,6 +128,34 @@ pub struct AppConfig {
 pub const DEFAULT_FIX_THINKING: ThinkingMode = ThinkingMode::Low;
 /// Most new tokens of a fix by default: room for the reasoning and a whole prompt.
 pub const DEFAULT_FIX_MAX_TOKENS: u32 = 8000;
+/// Thinking of a two-step fix by default: off. The numbered list of edits is the reasoning: with
+/// "man into a boy" two steps without thinking took 47 s and changed every place (even "the lines
+/// around his eyes"); with thinking low or high the first step thought until it ran out of 8,000
+/// tokens and listed nothing, medium took 4.7 minutes.
+pub const DEFAULT_FIX_STEPS_THINKING: ThinkingMode = ThinkingMode::Off;
+
+/// How a fix is sent to Bonsai (`crate::writer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixMethod {
+    /// One request after the conversation the prompt came from (request, prompt, fix), thinking
+    /// [`AppConfig::fix_thinking`].
+    OneStep,
+    /// Two requests in fresh contexts, thinking [`AppConfig::fix_steps_thinking`]: Bonsai first
+    /// lists every place the fix touches in the prompt alone, then writes it with that list. The
+    /// default: the original request is not there to pull the answer back.
+    #[default]
+    TwoSteps,
+}
+
+impl FixMethod {
+    pub fn label(&self) -> &'static str {
+        match self {
+            FixMethod::OneStep => "One step",
+            FixMethod::TwoSteps => "Two steps",
+        }
+    }
+}
 
 /// The default accent colour (violet).
 pub const DEFAULT_ACCENT: [u8; 3] = [139, 92, 246];
@@ -152,6 +185,8 @@ impl Default for AppConfig {
             writer_params: GenParams::prompt_writer(),
             fix_thinking: DEFAULT_FIX_THINKING,
             fix_max_tokens: DEFAULT_FIX_MAX_TOKENS,
+            fix_method: FixMethod::TwoSteps,
+            fix_steps_thinking: DEFAULT_FIX_STEPS_THINKING,
             chat_params: GenParams::chat(),
             last_mode: Mode::R2v,
             default_duration: 6,
@@ -182,9 +217,19 @@ pub fn config_path() -> PathBuf {
 }
 
 impl AppConfig {
-    /// Generation settings of a fix: the prompt writer's, with the fix's thinking and token budget.
+    /// Generation settings of a fix (of the first request of a two-step fix): the prompt writer's,
+    /// with the thinking of the fix method and the fix's token budget.
     pub fn fix_params(&self) -> GenParams {
-        GenParams { thinking: self.fix_thinking, max_tokens: self.fix_max_tokens, ..self.writer_params.clone() }
+        self.fix_params_for(self.fix_method)
+    }
+
+    /// [`fix_params`](Self::fix_params) for `method`.
+    pub fn fix_params_for(&self, method: FixMethod) -> GenParams {
+        let thinking = match method {
+            FixMethod::OneStep => self.fix_thinking,
+            FixMethod::TwoSteps => self.fix_steps_thinking,
+        };
+        GenParams { thinking, max_tokens: self.fix_max_tokens, ..self.writer_params.clone() }
     }
 
     /// Load the config; a missing or unreadable file gives the defaults.
@@ -374,10 +419,12 @@ mod tests {
         let old = AppConfig::load_from(&path).unwrap();
         assert_eq!(old.runtime, RuntimeConfig::default());
         assert_eq!((old.accent, old.ui_style), (DEFAULT_ACCENT, UI_STYLE));
-        // Fixes of an old config think first, with room for it.
+        // Fixes of an old config go in two steps without thinking; one step thinks low.
+        assert_eq!(old.fix_method, FixMethod::TwoSteps);
         let fix = old.fix_params();
-        assert_eq!((fix.thinking, fix.max_tokens), (DEFAULT_FIX_THINKING, DEFAULT_FIX_MAX_TOKENS));
+        assert_eq!((fix.thinking, fix.max_tokens), (DEFAULT_FIX_STEPS_THINKING, DEFAULT_FIX_MAX_TOKENS));
         assert_eq!(fix.temperature, old.writer_params.temperature);
+        assert_eq!(old.fix_params_for(FixMethod::OneStep).thinking, DEFAULT_FIX_THINKING);
         // The old look's default orange becomes the new default once; a picked colour stays.
         std::fs::write(&path, r#"{"accent": [232, 125, 13]}"#).unwrap();
         assert_eq!(AppConfig::load_from(&path).unwrap().accent, DEFAULT_ACCENT);

@@ -208,6 +208,10 @@ pub mod phase {
     pub const WRITING: &str = "Writing...";
     /// Cancel requested for the running job; it ends at the next token.
     pub const CANCELLING: &str = "Cancelling...";
+    /// A focused fix's first request starts: Bonsai lists what to change.
+    pub const FIND_EDITS: &str = "Step 1 of 2: finding what to change...";
+    /// A focused fix's second request starts: Bonsai writes the prompt with the edits.
+    pub const APPLY_EDITS: &str = "Step 2 of 2: writing the fixed prompt...";
 }
 
 /// UI side of the service.
@@ -1511,30 +1515,74 @@ fn job_thread(ctx: JobContext, done: Sender<Internal>) {
     let _ = done.send(Internal::JobFinished(id));
 }
 
-/// Run one job, sending phases and deltas on the way; returns the final event.
+/// Run one job, sending phases and deltas on the way; returns the final event. A focused fix
+/// makes two requests ([`writer::locate_messages`], then the prompt); the second starts with
+/// [`phase::APPLY_EDITS`], and both stream their deltas.
 fn run_job(ctx: &JobContext) -> Event {
     let id = ctx.id;
     let out = &ctx.out;
-    out.send(Event::JobPhase { id, phase: phase::PROMPT.to_string() });
     let describe_params = describe::params();
     let mut model = String::new();
-    let (messages, params): (Cow<'_, [ChatMessage]>, &GenParams) = match &ctx.kind {
+    // A focused fix gets its edits in the first request; the job then carries them.
+    let mut write_job = match &ctx.kind {
+        JobKind::Write(job) => Some(job.clone()),
+        _ => None,
+    };
+    if let Some(job) = write_job.as_mut() {
+        if let Some(messages) = writer::locate_messages(job) {
+            out.send(Event::JobPhase { id, phase: phase::FIND_EDITS.to_string() });
+            let found = match stream_request(ctx, &messages, &job.params) {
+                Ok(result) => result,
+                Err(event) => return event,
+            };
+            if !job.set_edits(&found.content) {
+                let reason = if found.finish_reason == "length" {
+                    format!(" (it used all {} tokens thinking: raise Max tokens)", job.params.max_tokens)
+                } else {
+                    String::new()
+                };
+                return Event::JobFailed { id, error: format!("Bonsai did not list what to change{reason}") };
+            }
+            out.send(Event::JobPhase { id, phase: phase::APPLY_EDITS.to_string() });
+        } else {
+            out.send(Event::JobPhase { id, phase: phase::PROMPT.to_string() });
+        }
+    } else {
+        out.send(Event::JobPhase { id, phase: phase::PROMPT.to_string() });
+    }
+    let (messages, params): (Cow<'_, [ChatMessage]>, &GenParams) = match (&ctx.kind, &write_job) {
         // Loaded per job so Library edits apply to the next prompt.
-        JobKind::Write(job) => (Cow::Owned(writer::build_messages(&Library::load(), job)), &job.params),
-        JobKind::Chat { messages, params } => (Cow::Borrowed(messages.as_slice()), params),
-        JobKind::Describe { image, role, .. } => match describe_request(&ctx.client, image, *role) {
+        (JobKind::Write(_), Some(job)) => {
+            (Cow::Owned(writer::build_messages(&Library::load(), job)), job.prompt_params())
+        }
+        (JobKind::Chat { messages, params }, _) => (Cow::Borrowed(messages.as_slice()), params),
+        (JobKind::Describe { image, role, .. }, _) => match describe_request(&ctx.client, image, *role) {
             Ok((messages, name)) => {
                 model = name;
                 (Cow::Owned(messages), &describe_params)
             }
             Err(e) => return Event::JobFailed { id, error: format!("{e:#}") },
         },
+        (JobKind::Write(_), None) => unreachable!("a write job is cloned above"),
     };
+    match stream_request(ctx, &messages, params) {
+        Ok(result) => match &write_job {
+            Some(job) => finish_write(id, job, result),
+            None => finish_job(id, &ctx.kind, result, &model),
+        },
+        Err(event) => event,
+    }
+}
 
+/// Send one request and stream its phases and deltas. `Err` is the job's final event (failed or
+/// cancelled).
+fn stream_request(ctx: &JobContext, messages: &[ChatMessage], params: &GenParams) -> Result<ChatResult, Event> {
+    let id = ctx.id;
+    let out = &ctx.out;
     let mut batcher = DeltaBatcher::new(DELTA_EVERY);
     let mut current: Option<StreamPhase> = None;
     let send_delta = |(reasoning, content): (String, String)| out.send(Event::JobDelta { id, reasoning, content });
-    let streamed = ctx.client.chat_stream(&messages, params, &ctx.cancel, &mut |piece| {
+    let streamed = ctx.client.chat_stream(messages, params, &ctx.cancel, &mut |piece| {
         let now = Instant::now();
         match next_phase(current, &piece) {
             Some(next) => {
@@ -1563,10 +1611,10 @@ fn run_job(ctx: &JobContext) -> Event {
 
     let cancelled = ctx.cancel.load(Ordering::SeqCst);
     match streamed {
-        Err(_) if cancelled => Event::JobCancelled(id),
-        Err(e) => Event::JobFailed { id, error: format!("Request to Bonsai failed: {e:#}") },
-        Ok(result) if result.cancelled => Event::JobCancelled(id),
-        Ok(result) => finish_job(id, &ctx.kind, result, &model),
+        Err(_) if cancelled => Err(Event::JobCancelled(id)),
+        Err(e) => Err(Event::JobFailed { id, error: format!("Request to Bonsai failed: {e:#}") }),
+        Ok(result) if result.cancelled => Err(Event::JobCancelled(id)),
+        Ok(result) => Ok(result),
     }
 }
 
@@ -1583,17 +1631,20 @@ fn describe_request(
     Ok((describe::messages(picture, role), props.model_name))
 }
 
+/// Final event of a write job (`job` as it ran: a focused fix carries its edits).
+fn finish_write(id: JobId, job: &WriteJob, result: ChatResult) -> Event {
+    // Checked before `finish` so an empty answer is not saved to history.
+    if writer::clean_output(&result.content).trim().is_empty() {
+        Event::JobFailed { id, error: empty_answer_message(&result.finish_reason, job.prompt_params()) }
+    } else {
+        Event::WriteDone { id, outcome: Box::new(writer::finish(job, result)) }
+    }
+}
+
 /// Final event of a completed request (`model`: the server's model, for describe jobs).
 fn finish_job(id: JobId, kind: &JobKind, result: ChatResult, model: &str) -> Event {
     match kind {
-        JobKind::Write(job) => {
-            // Checked before `finish` so an empty answer is not saved to history.
-            if writer::clean_output(&result.content).trim().is_empty() {
-                Event::JobFailed { id, error: empty_answer_message(&result.finish_reason, &job.params) }
-            } else {
-                Event::WriteDone { id, outcome: Box::new(writer::finish(job, result)) }
-            }
-        }
+        JobKind::Write(job) => finish_write(id, job, result),
         JobKind::Chat { .. } => Event::ChatDone { id, result: Box::new(result) },
         JobKind::Describe { image, role, .. } => match describe::finish(image, *role, &result, model) {
             Ok(outcome) => {
@@ -1684,6 +1735,7 @@ mod tests {
     use super::*;
     use crate::client::Health;
     use crate::gen::Mode;
+    use crate::lint::LintContext;
 
     // ---- pure decision logic ------------------------------------------------------------
 
@@ -2105,6 +2157,59 @@ mod tests {
         problems.check(confirmed, || "no ShutdownComplete".into());
         problems.check(probe.health() == Health::Ready, || "the user's Bonsai stopped".into());
         assert!(problems.0.is_empty(), "live problems:\n{}", problems.0.join("\n"));
+    }
+
+    /// A two-step fix through the service, on the user's running Bonsai (never started or
+    /// stopped here): step 1 lists the edits, step 2 writes the prompt, both announced with their
+    /// phases; the man made into a boy loses his beard everywhere.
+    #[test]
+    #[ignore = "needs the user's Bonsai server on http://127.0.0.1:8080; run with --ignored"]
+    fn live_two_step_fix() {
+        const URL: &str = "http://127.0.0.1:8080";
+        assert_eq!(BonsaiClient::new(URL).health(), Health::Ready, "start Bonsai first (bh3 start --wait)");
+        let cfg = AppConfig {
+            bonsai_dir: Some(PathBuf::from(r"D:\Bonsai-demo")),
+            server_url: URL.into(),
+            auto_start: false,
+            stop_on_exit: false,
+            ..AppConfig::default()
+        };
+        let svc = spawn(cfg.clone(), Arc::new(|| {}));
+        let mut ev = Events::new(&svc);
+        let prompt = include_str!("../tests/fixtures/good_r2v_bearded_man.txt");
+        let ctx = LintContext { mode: Mode::R2v, duration_s: Some(6.0), ref_count: Some(2), ..LintContext::default() };
+        let mut job = WriteJob::fix_of_prompt(prompt, "Change the man into a boy of about ten.", ctx, cfg.fix_params())
+            .focused(cfg.fix_params());
+        job.save_history = false;
+        svc.send(Command::Submit { id: 9, kind: JobKind::Write(job) });
+        let done = ev.wait_for(Duration::from_secs(600), |e| {
+            matches!(e, Event::WriteDone { id: 9, .. } | Event::JobFailed { id: 9, .. } | Event::JobCancelled(9))
+        });
+        svc.send(Command::Shutdown);
+        svc.wait_shutdown(Duration::from_secs(30));
+        let Some(Event::WriteDone { outcome, .. }) = done else {
+            panic!(
+                "the fix did not finish: {done:?}
+{:#?}",
+                ev.job_events()
+            );
+        };
+        let phases: Vec<&str> = ev
+            .seen
+            .iter()
+            .filter_map(|e| match e {
+                Event::JobPhase { id: 9, phase } if phase == phase::FIND_EDITS || phase == phase::APPLY_EDITS => {
+                    Some(phase.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(phases, vec![phase::FIND_EDITS, phase::APPLY_EDITS]);
+        let edits = outcome.edits.as_deref().unwrap_or_default();
+        assert!(edits.lines().count() >= 3, "edits: {edits}");
+        let lower = outcome.prompt.to_lowercase();
+        assert!(lower.contains("boy") && !lower.contains("beard"), "{}", outcome.prompt);
+        assert!(outcome.lint.errors() == 0, "{:?}", outcome.lint.issues);
     }
 
     /// Stopped on the dead URL, then a new server URL in `UpdateConfig` (the manager is rebuilt).
