@@ -26,6 +26,13 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
 - Fix with follow-ups (`bh3 fix`), not by editing the prompt. If an answer is badly wrong (wrong
   mode, wrong people), write it again with `bh3 write` instead of piling up fixes.
 - Keep the history on: `--no-history` means `bh3 fix --last` would fix an older prompt.
+- A prompt the user pastes (also a cut-off one) is fixed from a file or stdin:
+  `bh3 fix --file p.txt --from-lint --duration 6 --json` (`--mode` when the kind cannot be
+  detected). `prompt-cut-off` means it stops mid-sentence; `--from-lint` asks for it whole.
+- LoRAs only fire on their exact trigger words. When the user renders with LoRAs, pass
+  `--lora NAME` (saved ones: `bh3 loras list --json`) or `--trigger "words"` to `write`: the
+  request asks for the triggers and the check reports `lora-trigger-missing`. Fix that with
+  `bh3 fix --last --from-lint`, never by retyping the trigger into the prompt yourself.
 
 ## Recommended flow
 
@@ -109,8 +116,9 @@ She says "Good morning."
 | `status` | is Bonsai ready? install, model, GPU |
 | `write --mode r2v\|f2v --request-file F` | request -> prompt, checked and saved |
 | `describe IMAGE --role ROLE` | a picture file -> one paragraph for its Ref line (cached; needs the vision projector) |
-| `fix --last \| --id ID` + `--fix TEXT \| --from-lint` | follow-up change of a saved prompt |
+| `fix --last \| --id ID \| --file F \| --stdin` + `--fix TEXT \| --from-lint` | follow-up change of a saved or a pasted prompt |
 | `lint [--file F]` | check any prompt (stdin without `--file`) |
+| `loras list \| show NAME \| add NAME --trigger T \| remove NAME` | saved LoRAs; `--lora NAME` / `--trigger T` on write, fix, lint |
 | `templates`, `template ID`, `fixes [--mode r2v\|f2v]` | request templates and tested fix texts |
 | `history list \| show ID\|last \| export ID FILE` | saved prompts |
 | `lengths` | requested seconds -> frames, real length, max cuts, laptop size |
@@ -133,8 +141,8 @@ runtime is reported with Microsoft's link - the user has to install it.
 `bh3 mcp` is an MCP server on stdin/stdout, so an MCP client calls the writer as native tools
 instead of running commands: `claude mcp add bonsai-h3 -- "<path>\bh3.exe" mcp`. Tools:
 `bonsai_status`, `write_prompt`, `describe_image`, `fix_prompt`, `lint_prompt`, `clip_length`,
-`get_guide`, `list_templates`, `list_history`, `get_history_entry`, `start_bonsai`, `stop_bonsai`,
-`chat`. The rules above apply: thinking off, describe the pictures in words (`describe_image` for a
+`get_guide`, `list_templates`, `list_loras`, `list_history`, `get_history_entry`, `start_bonsai`,
+`stop_bonsai`, `chat` (`write_prompt`, `fix_prompt` and `lint_prompt` take `loras` / `triggers`). The rules above apply: thinking off, describe the pictures in words (`describe_image` for a
 picture file), fix with `fix_prompt` (`from_lint:
-true` or `fix`), give the user the prompt unchanged, and call `stop_bonsai` only when the user wants
+true` or `fix`; a pasted prompt goes in `prompt`), give the user the prompt unchanged, and call `stop_bonsai` only when the user wants
 the GPU back. A failed call is a result with `isError: true` and the reason. See `docs/MCP.md`.

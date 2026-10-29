@@ -10,6 +10,39 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Nodes workspace.** A node canvas next to Write builds r2v prompts like a ComfyUI workflow:
+  Picture nodes give Face, Hair, Body, Outfit, Pose, Place, Object, Style and First frame
+  outputs, wired into Person, Place, Object and Style nodes, a Shot (with LoRA nodes) and a
+  Prompt output node. Nothing runs while you wire: **Run** (Ctrl+Enter) validates the graph, has
+  Bonsai describe the wired aspects without text (cached per picture and aspect), then writes the
+  prompt into the Prompt node with its score; the running node is outlined green, a failed one
+  red, Cancel stops it. Widgets sit in the nodes, the rest in Properties; the mouse wheel zooms.
+  The face, the outfit and the pose can come from different photos. The graph becomes the same
+  Builder form Write sends (one `Ref N: ... (role).` line per picture, notes for what comes
+  from another photo), so the prompt follows the guide like one from Write. Open in Write fixes a result. Saved in `nodes.json`.
+- Picture roles `face`, `hair`, `body` and `pose` (Builder, `bh3 describe --role`, MCP
+  `describe_image`): Bonsai describes only that part of the picture, and the request uses only
+  it ("Copy only the pose of Ref 3, not the person in it.").
+
+- **LoRA trigger words.** A LoRA used with H3 only fires on its exact trigger words. The Write
+  form has a **LoRAs** panel: add a saved LoRA or a new one (name, trigger phrases, optional hint
+  for Bonsai), save it for later or delete saved ones. Each LoRA adds a line to the request
+  (`LoRA "Wind" trigger words, write each one word for word in the description: "..."`), and
+  both system prompts tell Bonsai to copy those phrases exactly. The check reports a missing
+  trigger as `lora-trigger-missing` (error) and one with other case or apostrophes as
+  `lora-trigger-altered` (warning); the triggers are saved with the history entry, so fixes and
+  re-checks keep them. Saved LoRAs live in `loras.json` in the config folder.
+- CLI: `bh3 loras list | show | add <NAME> --trigger T [--hint H] | remove | path`, and
+  `--lora NAME` / `--trigger TEXT` on `write`, `fix` and `lint`. MCP: `list_loras`, and
+  `loras` / `triggers` on `write_prompt`, `fix_prompt` and `lint_prompt`. Spec files take
+  `loras`.
+- **Fix a pasted or cut-off prompt.** The check reports a prompt that stops mid-sentence as
+  `prompt-cut-off` (warning), and a fix from the check of an incomplete prompt (cut off, or a
+  section missing) asks Bonsai to write the whole prompt again. In the Write workspace the
+  Check panel has **Fix from check**, and a pasted prompt of the other kind is checked and fixed
+  as that kind. CLI: `bh3 fix --file FILE` / `--stdin` [`--mode`] fixes a prompt that is not in
+  History; MCP: `fix_prompt` takes `prompt` (and `mode`, `duration_s`, `refs`, ...).
+
 - **Bonsai describes reference pictures once.** In the Write workspace, a picture picked for a
   reference is described by Bonsai's vision input for the card's role (person, place, outfit,
   prop, style, first/last frame...) into its empty description, and the prompt is then written
@@ -56,6 +89,18 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 - New config fields (`runtime.*`, `gpu_layers`, `image_max_tokens`, `kv_cache_4bit`,
   `extra_args`); config files of 0.1.0 load unchanged.
 - HTTPS support in the HTTP client (ureq `tls`), plus the `sha2` and `zip` (deflate) crates.
+- `egui-snarl` 0.7.1 (the release for egui 0.31) draws the node canvas.
+- The `missing-section` message reads as an instruction ("the section `summary:` is missing:
+  write it ..."), so a fix from the check asks for it.
+
+### Fixed
+
+- **A fix of a fix lost the earlier fixes.** Each follow-up sent only the original request, the
+  latest prompt and the new fix, so when a fix came back cut off and the next one asked for the
+  whole prompt again, Bonsai wrote it from the original request without the first fix. Follow-ups
+  now send the earlier fixes of the chain along (the latest four) and History saves the whole
+  chain (`bh3 history show` lists it). Also for pasted prompts, in Write, `bh3 fix` and MCP
+  `fix_prompt`.
 
 ## [0.1.0] - 2026-10-28
 

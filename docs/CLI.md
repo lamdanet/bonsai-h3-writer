@@ -25,6 +25,7 @@ A compact guide for LLM agents is in [AGENT_GUIDE.md](AGENT_GUIDE.md) (also `bh3
 - [describe](#describe)
 - [fix](#fix)
 - [lint](#lint)
+- [loras](#loras)
 - [chat](#chat)
 - [Library: templates, template, fixes, system-prompt, guide](#library-templates-template-fixes-system-prompt-guide)
 - [history](#history)
@@ -267,9 +268,13 @@ from the request; these options override them:
 | `--refs N` | the highest `Ref N` / `Picture N` (f2v: 1, or 2 with a last frame) | `<Picture N>` numbers, unused pictures |
 | `--pinned[=BOOL]` | r2v: `Ref 1 is the first frame` (off when not mentioned) | keyframe tags and first-frame lines |
 | `--last-frame[=BOOL]` | f2v: `Picture 2` or `last frame` (off when not mentioned) | I2VA vs FL2VA first line |
+| `--lora NAME` | the quoted triggers of `LoRA ... trigger words ...: "..."` lines | the LoRA triggers word for word ([loras](#loras)) |
+| `--trigger TEXT` | (same) | the same, for one phrase without a saved LoRA |
 
 `--pinned` alone means true; write `--pinned=false` to say it is off (also `yes`/`no`, `1`/`0`).
-In f2v, `--refs 2` implies a last frame and `--last-frame` implies 2 pictures. A spec file gives
+In f2v, `--refs 2` implies a last frame and `--last-frame` implies 2 pictures. `--lora` and
+`--trigger` are repeatable and add to the triggers the request already names; on `write` they
+also add their `LoRA ...` line to the request (a spec file gets the LoRA in its `loras`). A spec file gives
 all facts exactly. `lint_context` in the JSON shows the facts that were used.
 
 The request is read the way the templates write it, so other numbers can be misread (an age
@@ -420,7 +425,7 @@ time). It is what the app does when you pick a picture for a reference.
 | Option | Meaning |
 |---|---|
 | `IMAGE` | the picture: png, jpg, webp, gif or bmp (bigger than 1024 px: scaled down before sending) |
-| `--role ROLE` | what the picture gives the video, and so what is described [default: `person`]: `person` / `same-person` (age range, face, hair, skin, build, clothing with colours and materials, accessories, pose), `place` (setting, light, time of day, key objects, colours, mood; no people), `person-and-place`, `outfit` (the garments only), `prop` (the object only), `style` (colour grade, light, lens and film look; not the content), `first-frame` / `last-frame` / `keyframe` (exactly what the frame shows: who, pose, framing, camera angle, setting), `storyboard`. Also accepted: `background`, `object`, `look`, `first`, `last`, and `_` instead of `-` |
+| `--role ROLE` | what the picture gives the video, and so what is described [default: `person`]: `person` / `same-person` (age range, face, hair, skin, build, clothing with colours and materials, accessories, pose), `face` (only the face: age range, eyes, lips, skin, makeup, expression), `hair` (only the hairstyle), `body` (only the build), `pose` (only the body position, limbs, head and gaze; not who it is), `place` (setting, light, time of day, key objects, colours, mood; no people), `person-and-place`, `outfit` (the garments only), `prop` (the object only), `style` (colour grade, light, lens and film look; not the content), `first-frame` / `last-frame` / `keyframe` (exactly what the frame shows: who, pose, framing, camera angle, setting), `storyboard`. Also accepted: `background`, `object`, `look`, `identity`, `figure`, `first`, `last`, and `_` instead of `-` |
 | `--no-cache` | ask Bonsai again even when this picture and role were described before |
 | `--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy` | as for `write` |
 
@@ -467,7 +472,7 @@ cached descriptions are filled in. `--describe` needs `--spec-file`.
 ## fix
 
 ```text
-bh3 fix (--id ID | --last) (--fix TEXT | --from-lint) [options]
+bh3 fix (--id ID | --last | --file FILE | --stdin [--mode r2v|f2v]) (--fix TEXT | --from-lint) [options]
 ```
 
 Sends a follow-up fix for a saved prompt: Bonsai gets the same system prompt, the entry's request,
@@ -477,6 +482,8 @@ hundred new tokens. The result is saved as a new history entry whose `parent_id`
 | Option | Meaning |
 |---|---|
 | `--id ID` / `--last` | the entry to fix (`bh3 history list`); `--last` is the newest |
+| `--file FILE` / `--stdin` | fix this prompt instead of a saved one (see [Fixing a pasted prompt](#fixing-a-pasted-prompt)) |
+| `--mode r2v\|f2v` | kind of the `--file` / `--stdin` prompt [default: detected from it] |
 | `--fix TEXT` | what to change. Tested texts: `bh3 fixes` (fill their `<...>` parts) |
 | `--from-lint` | check the saved prompt again and send its errors and warnings as the fix ("Fix these problems and keep everything else the same: - ..."). Exit 1 when the check finds nothing to fix |
 
@@ -486,7 +493,8 @@ override them, and after "Make it 10 s ..." the new length is taken from the fix
 form sent to Bonsai's vision input are sent again; one that cannot be read any more is a
 warning, and the fix goes without the pictures. All generation, result and server options of
 `write` work the same, `--dry-run` included (it prints the fix text that would be sent). The JSON
-is the same as for `write`, with `parent_id` set.
+is the same as for `write`, with `parent_id` set. The entry's LoRA triggers stay checked;
+`--lora` / `--trigger` add more (with `--fix`, their `LoRA ...` lines are added to the fix).
 
 ```powershell
 bh3 fix --last --fix "Make the detailed_description longer (about 350 words): add light, fabric, hair movement, small gestures and the camera." --json
@@ -496,10 +504,31 @@ bh3 fix --id 20261028-121637-817 --from-lint --dry-run
 If an answer goes badly wrong, write it again instead of piling up fixes: every fix adds the
 previous prompt to the conversation.
 
+### Fixing a pasted prompt
+
+`--file FILE` or `--stdin` fixes a prompt that is not in History: one from another chat, an
+edited one, or one that is cut off (copied in part, or an answer that hit `--max-tokens`).
+Bonsai gets the system prompt of its kind, the prompt as its earlier answer and the fix; there
+are no pictures and no `parent_id`. The kind is detected from the text (`--mode` when it
+cannot be). The check knows only the facts you give (`--duration`, `--refs`, `--pinned`,
+`--last-frame`, `--lora`, `--trigger`); unknown facts skip their checks.
+
+With `--from-lint`, a prompt that stops mid-sentence (`prompt-cut-off`) or misses a section is
+asked for again whole: "This prompt is incomplete. Write the whole prompt again from the start,
+complete, fix these problems and keep everything else the same: - the prompt stops mid-sentence
+at the end of `detailed_description:` (...) - the section `overall_soundscape:` is missing:
+write it ...". The answer is saved to History like any fix.
+
+```powershell
+bh3 fix --file cut.txt --from-lint --duration 6 --refs 2 --json
+Get-Clipboard | bh3 fix --stdin --fix "Finish the last shot: she sits down and smiles."
+```
+
 ## lint
 
 ```text
-bh3 lint [--mode r2v|f2v] [--file FILE] [--duration N] [--refs N] [--pinned[=BOOL]] [--last-frame[=BOOL]] [--json]
+bh3 lint [--mode r2v|f2v] [--file FILE] [--duration N] [--refs N] [--pinned[=BOOL]] [--last-frame[=BOOL]]
+         [--lora NAME]... [--trigger TEXT]... [--json]
 ```
 
 Checks a prompt against the official H3 format: sections and their order, task tags, picture
@@ -542,6 +571,43 @@ JSON: the check report with counts and the facts used:
 ```
 
 Issues are sorted errors first, then by line. `line` is 1-based or `null`.
+
+## loras
+
+```text
+bh3 loras list                                            # the saved LoRAs and their trigger words
+bh3 loras show <NAME>                                     # one LoRA and the request line it adds
+bh3 loras add <NAME> --trigger TEXT [--trigger TEXT]... [--hint TEXT]   # save (replaces the same name)
+bh3 loras remove <NAME>
+bh3 loras path                                            # where loras.json is
+```
+
+A LoRA loaded next to H3 in ComfyUI only works when the prompt holds its trigger words word for
+word. Save a LoRA once (here or in the app's Write form, LoRAs panel; both use `loras.json` in
+the config folder), then name it on `write`, `fix` or `lint` with `--lora NAME` (any case):
+
+- the request gets one line per LoRA, before the notes:
+  `LoRA "Wind" trigger words, write each one word for word in the description: "hair blowing in the wind"; "dress fluttering". Tie it to the gusts.`
+  (the hint, if any, ends the line). The system prompts tell Bonsai to copy such phrases exactly
+  into the description.
+- the check reports a trigger that is not in the prompt word for word as `lora-trigger-missing`
+  (error) and one written with other case or apostrophes as `lora-trigger-altered` (warning). The
+  words must not be part of longer words: `bounce` is not found in `bounces`. Line breaks between
+  the words do not matter.
+- the triggers are saved with the history entry (`lint_context.lora_triggers`), so `fix` and
+  `fix --from-lint` keep checking them.
+
+Triggers are tidied when saved: spaces collapsed, a closing `.` `,` `;` dropped, `"` becomes `'`.
+A typed request can name triggers itself with a line such as `LoRA trigger: "slow motion"` or
+`LoRA triggers: "rim light"; "lens flare"`. `--trigger TEXT` adds a phrase without saving a LoRA.
+
+```powershell
+bh3 loras add Wind --trigger "hair blowing in the wind" --trigger "dress fluttering" --hint "Tie it to the gusts"
+bh3 write --mode f2v --request-file req.txt --lora wind --json
+bh3 lint --file prompt.txt --lora Wind
+```
+
+JSON (`list`): `{ "path": "...", "loras": [{ "name", "triggers", "hint", "request_line" }] }`.
 
 ## chat
 
@@ -644,7 +710,8 @@ bh3 history show <ID|last> [--field prompt|request|fix|reasoning|json]
 
 Without `--field`: a readable view (facts, request, fix, reasoning, prompt). With `--field`: only
 that part, e.g. `--field prompt` for the prompt alone. `request` is the original request without
-the fix of a follow-up; `fix` is the follow-up's fix (empty otherwise).
+the fixes of a follow-up; `fix` is the follow-up's latest fix (empty otherwise). The readable view
+also lists the earlier fixes of a fix of a fix.
 
 With `--json` (or `--field json`): the whole entry as saved:
 
@@ -668,7 +735,9 @@ With `--json` (or `--field json`): the whole entry as saved:
 }
 ```
 
-A follow-up's `request` holds the original request, `\n\nFollow-up fix: ` and the fix.
+A follow-up's `request` holds the original request (empty for a fix of a pasted prompt), then
+each fix of the chain after `\n\nFollow-up fix: `, oldest first. `bh3 fix` on such an entry sends
+the earlier fixes along with the new one, so a prompt written again keeps them.
 `--json --field prompt` gives `{"id": "...", "prompt": "..."}`.
 
 ### history export / delete
@@ -886,7 +955,8 @@ fields get these defaults:
   "dialogue": [{ "speaker": "she", "words": "Good evening." }],
   "extra_people": "",
   "notes": "",
-  "first_frame_pinned": false
+  "first_frame_pinned": false,
+  "loras": [{ "name": "Wind", "triggers": ["hair blowing in the wind"], "hint": "" }]
 }
 ```
 
@@ -900,6 +970,7 @@ fields get these defaults:
 | `style` | `film35mm`, `natural`, `documentary`, `commercial`, `noir`, `anime`, `custom` (then `style_custom`) |
 | `camera` | `auto`, `static`, `push_in`, `pull_out`, `tracking`, `arc`, `handheld`, `close_side_view`, `custom` (then `camera_custom`) |
 | `first_frame_pinned` | r2v: Ref 1 is the exact first frame (First-frame pin on) |
+| `loras` | LoRAs and their trigger words (see [loras](#loras)); default none. `--lora NAME` adds saved ones |
 
 r2v uses up to 9 refs, f2v up to 2. The form becomes a request text like the templates (see it
 with `--dry-run`), and its facts drive the check. Problems such as an empty action are printed as
@@ -922,6 +993,7 @@ Codes are stable: scripts and agents can match on them. Severity `error` breaks 
 | `empty-section` | error | both | a section has no text |
 | `text-before-sections` | warning | both | lead-in text before the first section (f2v: besides line 1) |
 | `text-after-sections` | warning | both | notes after the last section, separated by a blank line |
+| `prompt-cut-off` | warning | both | the last section stops mid-sentence: the prompt is cut off ([fix it](#fixing-a-pasted-prompt)) |
 | `missing-task-tag` | error | r2v | summary does not start with a `[task]` tag |
 | `bad-task-tag` | error | r2v | unknown, repeated or video/audio-only task tag |
 | `keyframe-without-frame` | error | r2v | keyframe tag, `is the first frame` or `begins from <Picture N>` with the First-frame pin off |
@@ -975,6 +1047,8 @@ Codes are stable: scripts and agents can match on them. Severity `error` breaks 
 | `fl2va-length` | error | f2v | FL2VA seconds differ from the real length of the duration (`bh3 lengths`) |
 | `fl2va-shot` | error | f2v | FL2VA `Picture 2 (from Shot N)` is not the last shot |
 | `fl2va-ending` | warning | f2v | with a last frame, the description never reaches Picture 2 |
+| `lora-trigger-missing` | error | both | a LoRA trigger is not in the prompt word for word ([loras](#loras)) |
+| `lora-trigger-altered` | warning | both | a LoRA trigger is there only with other case or apostrophes |
 
 ## Text encoding on Windows
 

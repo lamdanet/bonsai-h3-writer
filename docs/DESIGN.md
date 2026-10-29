@@ -32,9 +32,13 @@ server.
 | `src/history.rs` | saved prompts (`history\<id>.json`) |
 | `src/writer.rs` | messages, output cleanup, lint, history for one job |
 | `src/describe.rs` | describe a reference picture once with the vision input: request per role, cleanup, cache by sha256 + role |
+| `src/nodes.rs` | the node builder: node kinds and pins, `compile` of a graph into a request + check facts |
+| `src/lora.rs` | LoRAs and their trigger words: saved list (`loras.json`), request lines, finding a trigger in a prompt |
 | `src/service.rs` | GUI background thread (commands in, events out) |
 | `src/cli/mod.rs` | `bh3` CLI (clap): commands, `--json` reports, exit codes; `src/bin/bh3.rs` only calls it |
 | `src/cli/models.rs` | `bh3 models ...` / `bh3 runtime ...` |
+| `src/gui/nodes_ws.rs` | Nodes workspace: the canvas, Properties, Run (describe, then write into the Prompt node) |
+| `src/cli/loras.rs` | `bh3 loras ...` |
 | `src/cli/mcp.rs` | `bh3 mcp`: MCP server (JSON-RPC over stdin/stdout) whose tools run the CLI's code paths (docs/MCP.md) |
 | `src/main.rs`, `src/gui/*` | desktop app (bin `bonsai-h3-writer`) |
 | `rust-toolchain.toml` | pinned Rust (1.99.0) for local builds, CI and releases; bump it on purpose |
@@ -94,6 +98,59 @@ server.
   Describe jobs are not "unsaved work" for the close dialog.
 - CLI `bh3 describe <image> --role R [--no-cache]`, `bh3 write --spec-file F --describe`; MCP
   `describe_image`.
+
+## Nodes workspace
+- `bh3::nodes` is canvas-free: `NodeKind` (Picture with `Aspect`s per `RefRole`, Person / Place /
+  Prop / Style `SubjectNode`, `Lora`, Shot = a `RequestSpec` without refs), `Pin` (`Aspect(role)`,
+  `Subject`, `Lora`; an output feeds an input of the same pin, Subject and LoRA inputs take many
+  wires) and `compile(&Graph)` -> a Builder `RequestSpec` (one ref per picture, role from the wired
+  aspects via `main_role`, notes for transfers), its text and `LintContext`, Ref order, problems,
+  warnings; Run sends it with `WriteJob::from_spec` like Write. It starts
+  at the first `Prompt` (output) node with a Shot wired into it (none: "Nothing to run").
+  Refs: the first frame first, then subjects by canvas position (y, x, id), inputs in pin order.
+- `gui/nodes_ws.rs` draws it with egui-snarl 0.7 (the egui 0.31 release; `Snarl<NodeKind>` is
+  what `nodes.json` stores). Like ComfyUI nothing runs on edits: Run compiles (problems are
+  listed), describes `Graph::used_aspects` without text (`JobKind::Describe`, cache per picture +
+  role), then submits a `JobKind::Write` itself and streams it into the `NodeKind::Prompt` output
+  node (score, History id; restored on failure or cancel). Running / failed nodes get a green /
+  red frame (`SnarlViewer::node_frame`). `Aspect::apply` keeps typed text (Bonsai's is offered).
+  Open in Write loads the History entry (or an unsaved one) with `WriteState::load_entry`. The
+  plain mouse wheel zooms: `App::raw_input_hook` adds Ctrl to wheel events over the canvas.
+- New `RefRole`s `Face`, `Hair`, `Body`, `Pose` (r2v only) with their own describe instructions.
+
+## Fixing a pasted prompt
+- `WriteJob::fix_of_prompt`: a follow-up on a prompt that is not in History (placeholder
+  request, the prompt as the earlier answer, no pictures, no parent); `bh3 fix --file/--stdin`,
+  MCP `fix_prompt` `prompt`. The GUI's pasted prompt already went through `fix_job` with no
+  `last_sent`; it is now checked as the kind `lint::detect_mode` finds.
+- `lint` `prompt-cut-off`: the last section does not end a sentence (`.` `!` `?` `…`, maybe in
+  quotes or `</d>`; `N/A` is fine; skipped when notes follow). `writer::fix_from_report` (CLI
+  `--from-lint`, GUI Fix from check) asks for the whole prompt again when it finds that,
+  `missing-section`, `empty-section` or `f2v-line1-missing`, so the answer is not only the end.
+
+## Chains of fixes
+- A fix of a fix used to send only the original request, the latest prompt and the new fix: when
+  a fix came back cut off and the next fix asked for the whole prompt again, Bonsai rebuilt it
+  from the original request and the first fix was lost.
+- The History `request` of a follow-up now holds every fix of its chain (`split_fixes`; the
+  original is empty for a pasted prompt). `followup_of` and the GUI (`SentRequest::fixes`, also
+  for a pasted prompt) put them into `FollowUp::previous_request`. `build_messages` keeps only the
+  original in the first turn (the cached prefix stays the same) and `fix_message` lists the latest
+  four earlier fixes before the new one in the last turn.
+
+## LoRA trigger words
+- A LoRA next to H3 only fires on its exact trigger words. `lora::Lora` = name, triggers, hint;
+  `RequestSpec::loras` holds copies (History keeps them even when the saved one changes), the
+  saved ones are `LoraList` in `config_dir()\loras.json` (GUI LoRAs panel, `bh3 loras`, MCP
+  `list_loras` / `loras`).
+- Request: one `lora::request_line` per LoRA before the notes; `lora::triggers_in_request` reads
+  such lines back, so typed requests and edited text keep their triggers. Both system prompts
+  have one rule: copy each quoted phrase exactly into the description.
+- Check: `LintContext::lora_triggers` (saved with the history entry, kept when a fix flips the
+  mode); `lora::find_trigger` matches word for word with any whitespace between words and word
+  boundaries at the ends -> `lora-trigger-missing` (error) / `lora-trigger-altered` (case or
+  apostrophes, warning). The messages are written as instructions, so `fix --from-lint` sends
+  them to Bonsai as they are.
 
 ## Threading model (GUI)
 UI thread never blocks. `service::spawn` runs a control thread that owns `ServerManager`, polls status

@@ -50,6 +50,9 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
   what it shows for its role (a person, a place, an outfit, the look) into the description, in
   about 18 s. Prompts are then written from that text: fast, cache-friendly, and you can correct
   the description. The same picture is never described twice.
+- **Keeps your LoRA trigger words.** A LoRA only fires on its exact trigger words, so save each
+  LoRA once with its triggers and add it to a request: Bonsai is asked to write them word for
+  word, and the check flags a trigger that is missing or was changed.
 - **Uses the real clip length.** H3 renders 24 fps on a 17k+5 frame grid, so a requested 6 s clip
   is really 6.58 s. Shot timestamps and the FL2VA alignment line use the real length.
 - **Checks every prompt** against the guides: sections and their order, task tags, picture
@@ -82,7 +85,14 @@ Turn a request into a prompt.
     description; an optional image with a thumbnail and a "send to Bonsai" switch with a token
     warning; reorder and remove; up to 9 in r2v, first and last frame in f2v), the shot (duration
     with the real H3 length, cuts, action), the look (style, camera, place, outfit, people
-    without a photo), dialogue lines and notes.
+    without a photo), dialogue lines, LoRAs and notes.
+  - **LoRAs**: add a saved LoRA with **Use**, or **New LoRA** with its name, trigger phrases
+    (exactly as the LoRA expects them) and an optional hint for Bonsai ("tie the movement to her
+    steps"). The request asks for every trigger word for word, and the Check panel reports a
+    missing one as an error and one with other case as a warning (a Fix from the check puts it
+    back). The card's save button keeps the LoRA in your saved LoRAs (`loras.json`, also used by
+    `bh3 --lora` and MCP); a badge shows whether the card is *saved*, *changed* or only in
+    *this request*. Saved LoRAs are deleted with a second click on Delete.
   - **Pictures are described for you**: pick a picture (click the slot; pick several at once to
     add a reference for each) and Bonsai looks at it once for the card's role - "Describing...
     12 s" with Cancel - and writes one paragraph into the empty description, marked *written by
@@ -100,10 +110,45 @@ Turn a request into a prompt.
 - **Prompt** area: Bonsai's reasoning (collapsible, when thinking is on), the prompt (monospace,
   editable, re-checked while you edit), Copy, Save .txt, word count and the check badge.
 - **N-panel**: Bonsai (status, start / stop, auto-start), Generation (thinking, temperature, max
-  tokens; advanced: top-p, top-k, min-p, seed), Check (score and issues), Fix (the library's
-  follow-up fixes as buttons, or your own fix, sent as a follow-up), Checklist (before you render)
+  tokens; advanced: top-p, top-k, min-p, seed), Check (score and issues, and **Fix from check**,
+  which puts them into the fix field), Fix (the library's follow-up fixes as buttons, or your own
+  fix, sent as a follow-up), Checklist (before you render)
   and Last run (new and cached tokens, generated tokens, tokens per second, time).
+- **Fix a pasted prompt**: paste any H3 prompt into the Prompt area, also one that is cut off
+  mid-sentence (it is checked as the kind it is; a cut-off end is reported as `prompt-cut-off`).
+  **Fix from check**, then **Send fix**, asks Bonsai to write it again whole and fix the problems.
 - The draft is saved: the request you are working on is still there after a restart.
+
+### Nodes
+
+Build an r2v prompt like a ComfyUI workflow: pictures are nodes, you wire what each picture gives
+into the people, the place, objects and the style, and press **Run**.
+
+- **Picture** nodes have one output per aspect: Face, Hair, Body, Outfit, Pose, Place, Object,
+  Style and First frame. So the face can come from one photo, the outfit from a second and the
+  pose from a third.
+- **Person** takes a face, hair, body, outfit and pose; **Place**, **Object** and **Style** take
+  their aspect. Each has a name and notes in the node. Wire them into the **Shot** (length, cuts,
+  action, camera and look in the node; dialogue and the rest in Properties), which also takes a
+  First frame (pinned as Ref 1) and **LoRA** nodes. The Shot's Request goes into a **Prompt**
+  node: the output, like ComfyUI's Save Image.
+- Nothing happens while you wire. **Run** (Ctrl+Enter) checks the graph and lists what is
+  missing, has Bonsai describe the wired aspects that have no text yet (pictures it saw before
+  come from the description cache), then writes the prompt into the Prompt node, live, with its
+  check score. The running node has a green outline, a failed one a red outline; **Cancel**
+  stops the run. The prompt is saved to History; **Open in Write** checks and fixes it there.
+- The graph becomes the same form the Builder makes, so Bonsai gets the request it is tuned for
+  and the prompt follows the guide like one from Write: one `Ref N: ... (role).` line per
+  picture in the order they are used (shown on the node; people from top to bottom), its role
+  from the wires (face -> person, face + place -> person and place, only an outfit -> outfit
+  ...), then the shot line. What the role line does not say becomes a note ("Put the outfit of
+  Ref 2 on the woman: only the clothes, not the person wearing them"). History keeps the form,
+  so Open in Write opens it in the Builder. In ComfyUI, load the pictures in the same Ref order.
+- Right panel: the selected node's Properties (the aspect descriptions, editable, with
+  Re-describe; all Shot settings) and the request the graph makes.
+- Right-click the canvas to add a node, drop a wire on empty space to add a node that fits,
+  Delete removes the selected nodes. The mouse wheel zooms; drag the empty canvas to move
+  around. The canvas is saved in `nodes.json` in the config folder.
 
 ### Chat
 
@@ -392,6 +437,9 @@ bh3 write --mode f2v --request-file req.txt --json --stop-after
 # Fix the newest prompt: with your own words, or with what the check found
 bh3 fix --last --fix "Make the detailed_description longer (about 350 words)."
 bh3 fix --last --from-lint
+
+# Fix a prompt you pasted into a file, also a cut-off one (written again whole)
+bh3 fix --file cut.txt --from-lint --duration 6
 
 # Check a prompt you already have
 bh3 lint --file p.txt --duration 6 --refs 2

@@ -42,13 +42,14 @@ The client starts `bh3 mcp` itself; it runs until the client closes its stdin (e
 | Tool | Arguments | What it does |
 |---|---|---|
 | `bonsai_status` | - | state (`ready`, `loading`, `starting`, `stopped`, `failed`), URL, model, context, slots, vision, the Bonsai folder, `auto_start`, GPU memory and temperature, other programs on the GPU. Changes nothing |
-| `write_prompt` | `mode` (`r2v` / `f2v`), `request`; optional `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `images` (absolute paths), `thinking`, `temperature`, `max_tokens` (256-16384), `auto_start`, `save_history` | writes, cleans, checks and saves a prompt, like `bh3 write` |
-| `describe_image` | `path` (absolute); optional `role` (`person` default, `same-person`, `place`, `person-and-place`, `outfit`, `prop`, `style`, `first-frame`, `last-frame`, `keyframe`, `storyboard`), `no_cache`, `auto_start` | Bonsai looks at the picture once and writes one paragraph for its role, like `bh3 describe`; the same picture and role comes from the cache without Bonsai. Put the text into `write_prompt`'s request (`Ref 1: <description>`) instead of sending `images` with every prompt. Fails (`failure`) when Bonsai has no vision projector |
-| `fix_prompt` | `fix` or `from_lint: true`; optional `history_id` (default `last`), `thinking`, `temperature`, `max_tokens`, `auto_start`, `save_history` | follow-up fix of a saved prompt, saved as a new entry, like `bh3 fix` |
-| `lint_prompt` | `prompt`; optional `mode`, `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame` | checks any prompt without Bonsai, like `bh3 lint` |
+| `write_prompt` | `mode` (`r2v` / `f2v`), `request`; optional `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `loras` (saved LoRA names), `triggers`, `images` (absolute paths), `thinking`, `temperature`, `max_tokens` (256-16384), `auto_start`, `save_history` | writes, cleans, checks and saves a prompt, like `bh3 write` |
+| `describe_image` | `path` (absolute); optional `role` (`person` default, `same-person`, `face`, `hair`, `body`, `pose`, `place`, `person-and-place`, `outfit`, `prop`, `style`, `first-frame`, `last-frame`, `keyframe`, `storyboard`), `no_cache`, `auto_start` | Bonsai looks at the picture once and writes one paragraph for its role, like `bh3 describe`; the same picture and role comes from the cache without Bonsai. Put the text into `write_prompt`'s request (`Ref 1: <description>`) instead of sending `images` with every prompt. Fails (`failure`) when Bonsai has no vision projector |
+| `fix_prompt` | `fix` or `from_lint: true`; optional `history_id` (default `last`) or `prompt` (a prompt that is not saved, maybe cut off) with `mode`, `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `loras`, `triggers`, `thinking`, `temperature`, `max_tokens`, `auto_start`, `save_history` | follow-up fix of a saved or a pasted prompt, saved as a new entry, like `bh3 fix` |
+| `lint_prompt` | `prompt`; optional `mode`, `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `loras`, `triggers` | checks any prompt without Bonsai, like `bh3 lint` |
 | `clip_length` | `seconds` | frames, real length (`6.58` for 6 s), suggested most cuts, laptop size limit |
 | `get_guide` | `mode` | the short H3 guide of the mode and the official guide's URL |
 | `list_templates` | optional `mode` | request templates with `<...>` parts to fill |
+| `list_loras` | - | the user's saved LoRAs: name, trigger words, hint (`bh3 loras list`) |
 | `list_history` | optional `limit` (default 20, max 200), `search`, `starred` | saved prompts, newest first |
 | `get_history_entry` | `id` (or `last`) | one saved entry with a fresh check report (`lint`) |
 | `start_bonsai` | optional `wait` (default true), `force`, `timeout_s` | like `bh3 start [--wait] [--force]` |
@@ -59,6 +60,17 @@ The client starts `bh3 mcp` itself; it runs until the client closes its stdin (e
 The check facts of `write_prompt` are read from the request like `bh3 write` does; pass
 `duration_s`, `refs`, `first_frame_pinned` and `has_last_frame` when the text is ambiguous (ages
 such as "in her 20s"). A fix keeps the facts its entry was checked with.
+
+LoRAs: a LoRA only works when the prompt holds its trigger words word for word. Pass the names
+of saved LoRAs (`list_loras`) in `loras`, or the phrases in `triggers`: `write_prompt` adds a
+`LoRA ... trigger words ...` line to the request and the check reports a missing trigger as
+`lora-trigger-missing` (error), one with other case or apostrophes as `lora-trigger-altered`.
+The triggers are saved with the entry, so `fix_prompt` keeps checking them.
+
+A prompt the user pastes (from another chat, or cut off mid-sentence) goes into `fix_prompt`'s
+`prompt` instead of `history_id`, with the facts you know. `from_lint: true` then sends the
+check's problems; a cut-off prompt (`prompt-cut-off`) or a missing section makes Bonsai write
+the whole prompt again, complete.
 
 ## Results
 
@@ -82,7 +94,8 @@ such as "in her 20s"). A fix keeps the facts its entry was checked with.
 
 1. Picture files from the user: `describe_image` once per picture (with its `role`), then use
    the descriptions as the picture lines of the request.
-2. `write_prompt` with `mode` and a request in plain words (`list_templates` shows the form).
+2. `write_prompt` with `mode` and a request in plain words (`list_templates` shows the form);
+   with the user's LoRAs in `loras` when they render with LoRAs (`list_loras`).
 3. `structuredContent.lint.ok` false: `fix_prompt` with `from_lint: true`, or with `fix` in your
    own words. One round is usually enough; a badly wrong prompt is written again instead.
 4. Give the user `structuredContent.prompt`.
