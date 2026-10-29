@@ -14,14 +14,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   its square, with the role's icon; an empty one says *Add picture*. Pictures can be dropped from
   Explorer onto the References card (onto a card, else into the first empty one, else as new
   references).
-- **Fixes think first.** A fix now uses its own settings, thinking **Low** with 8,000 tokens
-  (`fix_thinking`, `fix_max_tokens`; in the Fix workspace's Your fix card, Settings > Prompt
-  writing > Fixes and `bh3 config`), and every fix message ends with "Carry this fix through
-  the whole prompt ...", so a change reaches every section: a man made into a boy also loses his
-  beard. Used by the Fix workspace, `bh3 fix` and MCP `fix_prompt` (`--thinking` still
-  overrides). The Fix workspace shows Bonsai's thinking while it works. Measured on "man into a
-  boy": off kept the man's shoulders, voice and grey hair (26 s), low changed every section (64 s),
-  high ran 5 minutes and was cut off.
+- **Fixes in two steps.** A fix no longer has to fight the request the prompt came from: by
+  default Bonsai first lists every place the fix touches, reading only the prompt (with the fix,
+  the earlier fixes and the check's problems), then writes the prompt with that list - two
+  requests in fresh contexts, no thinking needed (47 s for "man into a boy", every place changed).
+  **One step** (the follow-up in the old conversation, thinking Low, 64 s) stays as an option.
+  Settings `fix_method`, `fix_steps_thinking`, `fix_thinking`, `fix_max_tokens` (Fix workspace's
+  Your fix card, Settings > Prompt writing > Fixes, `bh3 config`); `bh3 fix --one-step /
+  --two-steps`, MCP `fix_prompt` `two_steps`; `bh3 fix --json` gives the `edits`, and the dry
+  run shows step 1 with `steps: 2`. Every fix message ends with "Carry this fix through the
+  whole prompt ...". The Fix workspace shows the list, the thinking and the step while it runs,
+  and keeps the list with the version. High thinking ran out of tokens in the tests.
 - **Fix: see what a fix changed.** **Changes** shows the selected version against the one it was
   made from (or any other): removed words struck through in red, added ones in green; every
   version in the timeline shows how many words its fix added and removed. The word diff is in

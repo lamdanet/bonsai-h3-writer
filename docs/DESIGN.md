@@ -144,6 +144,17 @@ server.
   the parent) and the selected one, cached per pair; `Version::delta` holds the word counts
   against the parent for the timeline.
 
+## Two-step fixes
+- `WriteJob::focused` (set by `WriteJob::focused(apply_params)` when `fix_method` is two steps):
+  `writer::locate_messages` = `LOCATE_SYSTEM` + one user turn (the prompt in `<<< >>>`, the fix,
+  the earlier fixes of the chain, the check's problems not already in the fix); the answer goes
+  through `WriteJob::set_edits` (`clean_edits`). Then `build_messages` gives the H3 system prompt
+  + `apply_message` (prompt + edits); no pictures, no original request, no conversation.
+  `WriteOutcome::edits` keeps the list.
+- Runners: the service's `run_job` (phases `FIND_EDITS`, `APPLY_EDITS`; `stream_request` per
+  request) and the CLI's `run_job` (`find_edits`). The Fix workspace moves the streamed list into
+  `FixJob::plan` on `APPLY_EDITS` and stores it in `Version::edits`.
+
 ## Chains of fixes
 - A fix of a fix used to send only the original request, the latest prompt and the new fix: when
   a fix came back cut off and the next fix asked for the whole prompt again, Bonsai rebuilt it

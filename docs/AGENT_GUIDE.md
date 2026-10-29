@@ -13,9 +13,10 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   `--out` file that cannot be written (exit 1; the prompt was written and saved, the problem is in
   `.warnings`: do not write it again).
 - Leave thinking at its defaults: **off** for `write` (thinking burned 1,000-3,000 tokens of the
-  1,500 without answering; off writes a valid prompt in 10-25 s), **low** for `fix` (with 8,000
-  tokens, so the fix is carried through the whole prompt - about a minute). Do not pass
-  `--thinking` unless the user asks; never `--thinking high` (it ran 5 minutes and was cut off).
+  1,500 without answering; off writes a valid prompt in 10-25 s). `fix` goes in two steps by
+  default (Bonsai lists what to change in the prompt alone, then writes it; ~50 s, thinking off)
+  and returns the list as `edits`. Do not pass `--thinking` unless the user asks; never
+  `--thinking high` (it ran out of tokens in every test).
 - Describe the pictures **in words** in the request. When the user gives a picture file, run
   `bh3 describe <file> --role person|place|outfit|style|first-frame|... --json` once (~18 s, cached
   afterwards) and put `.description` into the request as that picture's line. `--image` sends the

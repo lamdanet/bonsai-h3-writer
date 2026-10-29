@@ -137,8 +137,10 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   made from or any other you pick; **Copy** and **Use in Write** (shows
   it in Write with the request and fixes behind it; Undo there brings yours back).
 - **Right**: the version's check with **Fix from check**, the library's fixes as buttons and a
-  field for your own; **Fix vN** (Ctrl+Enter in the field) makes a new version from the one
-  selected. The fixes before it go along with the new fix, so a version written again whole
+  field for your own, **One step | Two steps** with the thinking for it (see [Why thinking is off
+  by default](#why-thinking-is-off-by-default)); **Fix vN** (Ctrl+Enter in the field) makes a new
+  version from the one selected. A two-step fix shows what it found to change while it runs and
+  keeps the list with the version (*What Bonsai changed*). The fixes before it go along with the new fix, so a version written again whole
   (after a fix came back cut off) keeps them.
 
 ### Nodes
@@ -411,19 +413,33 @@ reason its way to the format. You can still choose per job in the **Generation**
 
 Reasoning and answer share the **Max tokens** budget, so raise it when you turn thinking on.
 
-**Fixes are different: they think first** (Low, with 8,000 tokens). A fix that changes who
-someone is has to change every section that describes them - a man made into a boy also loses
-his beard - and every fix ends with "Carry this fix through the whole prompt ...". Measured with
-"Change the man into a boy of about ten" on a prompt about a bearded man in his forties:
+**Fixes are different.** A fix that changes who someone is has to change every section that
+describes them - a man made into a boy also loses his beard - but the original request ("a man
+with a thick black beard") pulls the answer back. So a fix goes one of two ways:
 
-| Thinking | Time | Result |
-|---|---|---|
-| Off | 26 s | beard gone, but broad shoulders, deep voice and grey-streaked hair kept |
-| **Low** (fix default) | 64 s | a boy everywhere: small frame, short dark hair, small footsteps |
-| High | 5 min | thought 4,000+ words, cut off at 8,000 tokens, grey-streaked hair kept |
+- **Two steps** (default): two requests, each in a fresh context, without the request the prompt
+  came from. First Bonsai reads only the prompt, the fix, the fixes before it and the problems
+  the check finds, and lists every place to change ("subject_definitions: "a man in his forties
+  with a thick black beard ..." -> "a boy of about ten ..."); then, under the H3 system prompt,
+  it writes the prompt again with that list. The list itself is the reasoning, so no thinking is
+  needed; the Fix workspace shows it with the version.
+- **One step**: one request after the conversation the prompt came from, thinking Low.
 
-The thinking is shown live in the Fix workspace. Change it in the Fix workspace's **Your fix**
-card or in Settings > Prompt writing > Fixes (`fix_thinking`, `fix_max_tokens`).
+Every fix ends with "Carry this fix through the whole prompt ...". Measured with "Change the man
+into a boy of about ten" on a prompt about a bearded man in his forties (8 GB laptop):
+
+| Way | Thinking | Time | Result |
+|---|---|---|---|
+| **Two steps** (default) | **Off** (default) | 47 s | every place changed - even "the lines around his eyes" |
+| Two steps | Low / High | ~5 min | step 1 thought until it ran out of 8,000 tokens and listed nothing |
+| Two steps | Medium | 4.7 min | every place changed |
+| One step | Off | 26 s | beard gone, but broad shoulders, deep voice and grey-streaked hair kept |
+| One step | **Low** (default) | 64 s | a boy everywhere: small frame, short dark hair, small footsteps |
+| One step | High | 5 min | thought 4,000+ words, cut off at 8,000 tokens, grey-streaked hair kept |
+
+Choose the way and its thinking in the Fix workspace's **Your fix** card or in Settings > Prompt
+writing > Fixes (`fix_method`, `fix_steps_thinking`, `fix_thinking`, `fix_max_tokens`);
+`bh3 fix --one-step` / `--two-steps` for one fix.
 Default settings for prompts: temperature 0.4, top-p 0.95, top-k 20, min-p 0.05, max tokens 1500.
 For chat: temperature 0.7 and max tokens 2048. Both can be changed in **Settings**.
 

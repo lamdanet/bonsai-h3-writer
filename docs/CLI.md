@@ -480,12 +480,25 @@ its prompt and then the fix (with the earlier fixes of its chain, and the instru
 the fix through the whole prompt), so the cached system prompt is reused. The result is saved as
 a new history entry whose `parent_id` is the fixed one.
 
-A fix **thinks first**: `fix_thinking` (default `low`) and `fix_max_tokens` (default 8000) are
-used instead of `writer.thinking` / `writer.max_tokens`, because a fix that changes who someone
-is has to change every section that describes them (a man made into a boy also loses his
-beard); without thinking Bonsai tends to change only the words the fix names. Low takes about
-a minute (off ~25 s; high ran 5 minutes and was cut off at 8,000 tokens in the test). `--thinking`
-and `--max-tokens` override it for one fix.
+A fix goes **in two steps** by default (`fix_method`): two requests, each in a fresh context
+without the request the prompt came from (which would pull the answer back: a man made into a
+boy kept the man's beard). Step 1 sends only the prompt, the fix, the fixes before it and the
+problems the check finds, and Bonsai lists every place to change; step 2 sends the prompt and
+that list under the H3 system prompt, and Bonsai writes it. stderr shows the list; `--json`
+has it as `edits`. **One step** (`--one-step`) sends the fix after the entry's request and
+prompt in one conversation. Thinking: `fix_steps_thinking` (default `off`: the list is the
+reasoning) for two steps, `fix_thinking` (default `low`) for one; `fix_max_tokens` (8000, per
+request) for both. `--thinking` and `--max-tokens` override them for one fix. Measured with
+"Change the man into a boy of about ten":
+
+| Way | Thinking | Time | Result |
+|---|---|---|---|
+| **Two steps** (default) | **Off** (default) | 47 s | every place changed - even "the lines around his eyes" |
+| Two steps | Low / High | ~5 min | step 1 thought until it ran out of 8,000 tokens and listed nothing |
+| Two steps | Medium | 4.7 min | every place changed |
+| One step | Off | 26 s | beard gone, but broad shoulders, deep voice and grey-streaked hair kept |
+| One step | **Low** (default) | 64 s | a boy everywhere: small frame, short dark hair, small footsteps |
+| One step | High | 5 min | thought 4,000+ words, cut off at 8,000 tokens, grey-streaked hair kept |
 
 | Option | Meaning |
 |---|---|
@@ -494,6 +507,7 @@ and `--max-tokens` override it for one fix.
 | `--mode r2v\|f2v` | kind of the `--file` / `--stdin` prompt [default: detected from it] |
 | `--fix TEXT` | what to change. Tested texts: `bh3 fixes` (fill their `<...>` parts) |
 | `--from-lint` | check the saved prompt again and send its errors and warnings as the fix ("Fix these problems and keep everything else the same: - ..."). Exit 1 when the check finds nothing to fix |
+| `--two-steps` / `--one-step` | how to send the fix [default: the `fix_method` setting, two steps] |
 
 The check facts are the ones the entry was checked with (saved with it; for older entries its
 form, or its request read as in `write`); `--duration`, `--refs`, `--pinned` and `--last-frame`
@@ -829,8 +843,10 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | `writer.top_p` / `writer.min_p` | 0-1 | 0.95 / 0.05 | prompt writing: sampling |
 | `writer.top_k` | 0-1000 | 20 | prompt writing: sampling |
 | `writer.seed` | number, or `none` | none | prompt writing: fixed seed |
-| `fix_thinking` | off/low/medium/high | low | fixes (`bh3 fix`, MCP `fix_prompt`, the Fix workspace): thinking |
-| `fix_max_tokens` | number | 8000 | fixes: max new tokens, reasoning included |
+| `fix_method` | one_step/two_steps | two_steps | how fixes (`bh3 fix`, MCP `fix_prompt`, the Fix workspace) are sent |
+| `fix_steps_thinking` | off/low/medium/high | off | two-step fixes: thinking of both requests |
+| `fix_thinking` | off/low/medium/high | low | one-step fixes: thinking |
+| `fix_max_tokens` | number | 8000 | fixes: max new tokens per request, reasoning included |
 | `chat.*` | as `writer.*` | thinking off, temperature 0.7, max tokens 2048 | chat defaults |
 
 Booleans also take `yes`/`no`, `on`/`off`, `1`/`0`. Keys ignore case, and `writer_params.` /
