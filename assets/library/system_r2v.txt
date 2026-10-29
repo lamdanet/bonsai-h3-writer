@@ -39,6 +39,7 @@ STRICT:
 - Never put times inside a shot. Order actions with "then", "as", "while". Times only open [Shot 2] and later.
 - detailed_description must reach 350 words: add light on skin and fabric, hair and cloth movement, small gestures, expression, focus, camera.
 - If the pictures show different outfits, use the outfit the user asks for; if none is named, use the outfit of the picture that gives the place and mark the person partially_preserved.
+- LoRA trigger words ("LoRA ... trigger words ..." lines): copy each quoted phrase exactly, same words, spelling and case, into detailed_description as part of a sentence about that action. Never shorten, reword or pluralize them.
 
 EXAMPLE (user: "Ref 1 woman in a white shirt, Ref 2 empty cafe; 6 s one take, she sits down with a coffee"):
 subject_definitions:

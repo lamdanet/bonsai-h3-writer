@@ -9,6 +9,7 @@
 //! A young man with short dark hair, blue shirt (no photo) is also in the scene.
 //! 6 s (real length 6.58 s), one take: she walks to the window table and sits down. Camera: the camera pushes in slowly. Style: film look: ...
 //! She says "Good morning."
+//! LoRA "Wind" trigger words, write each one word for word in the description: "hair blowing in the wind".
 //! ```
 //! Ref numbers are the list order (= the Load Image order in ComfyUI); roles never reorder them.
 
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::gen::{ImageAttachment, Mode};
 use crate::lengths;
 use crate::lint::LintContext;
+use crate::lora::{self, Lora};
 
 /// Most reference images an r2v prompt can use (`<Picture 1>`..`<Picture 9>`).
 pub const MAX_R2V_REFS: usize = 9;
@@ -55,6 +57,14 @@ pub enum RefRole {
     Person,
     /// Another photo of the same person (another angle / outfit).
     SamePerson,
+    /// Only the face and identity of the person in the picture.
+    Face,
+    /// Only the hairstyle.
+    Hair,
+    /// Only the body: build and proportions.
+    Body,
+    /// Only the pose: how the body is placed, not who it is.
+    Pose,
     /// A place / environment.
     Place,
     /// A person and the place they are in.
@@ -81,6 +91,10 @@ impl RefRole {
         &[
             RefRole::Person,
             RefRole::SamePerson,
+            RefRole::Face,
+            RefRole::Hair,
+            RefRole::Body,
+            RefRole::Pose,
             RefRole::Place,
             RefRole::PersonAndPlace,
             RefRole::Outfit,
@@ -97,6 +111,10 @@ impl RefRole {
         match self {
             RefRole::Person => "Person",
             RefRole::SamePerson => "Same person (other photo)",
+            RefRole::Face => "Face / identity only",
+            RefRole::Hair => "Hair only",
+            RefRole::Body => "Body / figure only",
+            RefRole::Pose => "Pose only",
             RefRole::Place => "Place / background",
             RefRole::PersonAndPlace => "Person + place",
             RefRole::Outfit => "Outfit",
@@ -113,6 +131,10 @@ impl RefRole {
         match self {
             RefRole::Person => "person",
             RefRole::SamePerson => "same-person",
+            RefRole::Face => "face",
+            RefRole::Hair => "hair",
+            RefRole::Body => "body",
+            RefRole::Pose => "pose",
             RefRole::Place => "place",
             RefRole::PersonAndPlace => "person-and-place",
             RefRole::Outfit => "outfit",
@@ -152,6 +174,8 @@ impl std::str::FromStr for RefRole {
             "background" | "place-background" | "environment" => Ok(RefRole::Place),
             "person-place" => Ok(RefRole::PersonAndPlace),
             "clothes" | "clothing" => Ok(RefRole::Outfit),
+            "identity" => Ok(RefRole::Face),
+            "figure" => Ok(RefRole::Body),
             "object" => Ok(RefRole::Prop),
             "look" | "style-only" => Ok(RefRole::Style),
             "first" | "first-frame-pin" | "frame" => Ok(RefRole::FirstFrame),
@@ -347,6 +371,10 @@ pub struct RequestSpec {
     pub notes: String,
     /// r2v: Ref 1 is pinned as the first frame in ComfyUI (First-frame pin ON).
     pub first_frame_pinned: bool,
+    /// LoRAs used with H3 (a copy of the saved ones, so History keeps their triggers): their
+    /// trigger words are asked for word for word and checked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub loras: Vec<Lora>,
 }
 
 impl Default for RequestSpec {
@@ -367,6 +395,7 @@ impl Default for RequestSpec {
             extra_people: String::new(),
             notes: String::new(),
             first_frame_pinned: false,
+            loras: Vec::new(),
         }
     }
 }
@@ -380,6 +409,7 @@ impl RequestSpec {
     /// A young man ... (no photo) ...
     /// 6 s (real length 6.58 s), one take: <action>. Camera: <...>. Style: <...>.
     /// She says "<words>".
+    /// LoRA "<name>" trigger words, write each one word for word in the description: "<trigger>".
     /// <notes>
     /// ```
     /// f2v uses `Picture 1:` / `Picture 2:` wording. With cuts: "6 s (real length 6.58 s), 2 cuts: ...".
@@ -408,6 +438,7 @@ impl RequestSpec {
         }
         lines.push(self.shot_line());
         lines.extend(self.dialogue_lines());
+        lines.extend(self.loras.iter().filter_map(lora::request_line));
         let notes = self.notes.trim();
         if !notes.is_empty() {
             lines.push(notes.to_string());
@@ -453,6 +484,14 @@ impl RequestSpec {
                 out.push(format!("{name}: \"send to Bonsai\" is on but no image file is chosen"));
             }
         }
+        for l in &self.loras {
+            if l.clean_triggers().is_empty() {
+                out.push(format!(
+                    "The LoRA \"{}\" has no trigger words: add them (the prompt must hold them word for word)",
+                    l.label()
+                ));
+            }
+        }
         if self.action.trim().is_empty() {
             out.push(
                 "The action is empty: describe what happens (one continuous action per shot works best)".to_string(),
@@ -488,6 +527,7 @@ impl RequestSpec {
             ref_count: Some(self.used_refs().len()),
             first_frame_pinned: (self.mode == Mode::R2v).then_some(self.first_frame_pinned),
             has_last_frame: (self.mode == Mode::F2v).then(|| self.has_last_frame()),
+            lora_triggers: lora::triggers_of(&self.loras),
         }
     }
 
@@ -585,6 +625,14 @@ impl RequestSpec {
                 let (role, extra) = match r.role {
                     RefRole::Person => ("person".to_string(), None),
                     RefRole::SamePerson => (self.same_person_words(index), None),
+                    RefRole::Face => {
+                        ("face".to_string(), Some(format!("Use only the face and identity from Ref {n}.")))
+                    }
+                    RefRole::Hair => ("hair".to_string(), Some(format!("Use only the hairstyle from Ref {n}."))),
+                    RefRole::Body => ("body".to_string(), Some(format!("Use only the build from Ref {n}."))),
+                    RefRole::Pose => {
+                        ("pose".to_string(), Some(format!("Copy only the pose of Ref {n}, not the person in it.")))
+                    }
                     RefRole::Place => ("place".to_string(), Some(format!("Use the place from Ref {n}."))),
                     RefRole::PersonAndPlace => {
                         ("person and place".to_string(), Some(format!("Use the place from Ref {n}.")))
@@ -814,6 +862,9 @@ pub fn fill_missing(mut ctx: LintContext, from: &LintContext) -> LintContext {
     ctx.ref_count = ctx.ref_count.or(from.ref_count);
     ctx.first_frame_pinned = ctx.first_frame_pinned.or(from.first_frame_pinned);
     ctx.has_last_frame = ctx.has_last_frame.or(from.has_last_frame);
+    if ctx.lora_triggers.is_empty() {
+        ctx.lora_triggers = from.lora_triggers.clone();
+    }
     ctx
 }
 
@@ -957,6 +1008,7 @@ fn request_length(text: &str) -> Option<f32> {
 /// frame` (r2v) and `Picture 2` / `last frame` (f2v); negated mentions (`no last frame`) do not
 /// count. A missing length or picture count stays unknown; the pin (r2v) and the last frame (f2v)
 /// count as off when not mentioned, because the request is the only place Bonsai learns about them.
+/// LoRA trigger words come from the `LoRA ... trigger ...: "..."` lines ([`lora::triggers_in_request`]).
 pub fn context_from_text(mode: Mode, request: &str) -> LintContext {
     let duration_s = request_length(request);
     let highest = picture_number_re().and_then(|re| {
@@ -980,6 +1032,7 @@ pub fn context_from_text(mode: Mode, request: &str) -> LintContext {
             ref_count: highest,
             first_frame_pinned: Some(affirmed(pinned_re(), 1)),
             has_last_frame: None,
+            lora_triggers: lora::triggers_in_request(request),
         },
         Mode::F2v => {
             let last = affirmed(last_frame_re(), 0) || highest.is_some_and(|n| n >= 2);
@@ -989,6 +1042,7 @@ pub fn context_from_text(mode: Mode, request: &str) -> LintContext {
                 ref_count: Some(if last { 2 } else { 1 }),
                 first_frame_pinned: None,
                 has_last_frame: Some(last),
+                lora_triggers: lora::triggers_in_request(request),
             }
         }
     }
@@ -1097,6 +1151,27 @@ mod tests {
         assert!(twelve.contains("\n12 s (real length 12.25 s), one take: "), "{twelve}");
         let twenty = RequestSpec { duration_s: 20, ..example() }.build_text();
         assert!(twenty.contains("\n20 s (real length 20.04 s), one take: "), "{twenty}");
+    }
+
+    #[test]
+    fn loras_ask_for_their_triggers_and_are_checked() {
+        let wind = Lora::new("Wind", vec!["hair blowing in the wind".into(), "dress fluttering".into()], "");
+        let empty = Lora::new("Empty", vec!["  ".into()], "");
+        let spec = RequestSpec { loras: vec![wind, empty], notes: "Keep it calm.".into(), ..example() };
+        let text = spec.build_text();
+        let line = "LoRA \"Wind\" trigger words, write each one word for word in the description: \
+                    \"hair blowing in the wind\"; \"dress fluttering\".";
+        assert!(text.contains(&format!("\n{line}\nKeep it calm.")), "LoRA lines come before the notes: {text}");
+        assert!(!text.contains("Empty"), "{text}");
+        assert!(has_warning(&spec, "The LoRA \"Empty\" has no trigger words"));
+        assert_eq!(spec.lint_context().lora_triggers, vec!["hair blowing in the wind", "dress fluttering"]);
+        assert_eq!(context_from_text(spec.mode, &text), spec.lint_context());
+
+        let typed = context_from_text(Mode::R2v, "6 s, one take: she walks.");
+        assert!(typed.lora_triggers.is_empty());
+        assert_eq!(fill_missing(typed, &spec.lint_context()).lora_triggers, spec.lint_context().lora_triggers);
+        let json = serde_json::to_string(&example()).unwrap();
+        assert!(!json.contains("loras"), "no LoRAs: the field is left out of saved forms");
     }
 
     fn r(role: RefRole, desc: &str) -> RefImage {

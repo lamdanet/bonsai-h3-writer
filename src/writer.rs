@@ -17,6 +17,8 @@ use crate::request::{self, RequestSpec};
 /// A follow-up fix on a previous answer ("Make the detailed_description longer ...").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FollowUp {
+    /// The request of the previous answer: the original request, then (when that answer was a fix
+    /// itself) each fix of the chain after a [`history::FIX_MARKER`].
     pub previous_request: String,
     pub previous_output: String,
     pub fix: String,
@@ -74,25 +76,28 @@ impl WriteJob {
 impl WriteJob {
     /// Follow-up job that sends `fix` after a saved answer: same mode (so the system prompt and
     /// llama-server's cache stay the same), the entry's original request and prompt as the earlier
-    /// turns, `parent_id` = the entry. The lint context is [`entry_lint_context`] (the facts of the
-    /// latest answer, so a length or mode a fix changed sticks). The pictures of the first turn are
-    /// attached again one by one (the form's, else [`HistoryEntry::image_paths`]); when some can no
-    /// longer be read, the request's `Attached pictures ...` line lists only those that are sent.
+    /// turns, `parent_id` = the entry. The entry's own fixes go along (see [`build_messages`]).
+    /// The lint context is [`entry_lint_context`] (the facts of the latest answer, so a length or
+    /// mode a fix changed sticks). The pictures of the first turn are attached again one by one
+    /// (the form's, else [`HistoryEntry::image_paths`]); when some can no longer be read, the
+    /// request's `Attached pictures ...` line lists only those that are sent.
     pub fn followup_of(entry: &HistoryEntry, fix: impl Into<String>, params: GenParams) -> Self {
         let fix = fix.into();
         let lint_ctx = entry_lint_context(entry);
-        let mut previous_request = entry.original_request().to_string();
+        let (original, fixes) = history::split_fixes(&entry.request);
+        let mut original = original.to_string();
         let images = match &entry.spec {
             Some(spec) => {
                 let (read, missing) = spec.readable_images();
                 if !missing.is_empty() {
                     let names: Vec<String> = read.iter().map(|(name, _)| name.clone()).collect();
-                    previous_request = request::with_attached_line(&previous_request, &names);
+                    original = request::with_attached_line(&original, &names);
                 }
                 read.into_iter().map(|(_, image)| image).collect()
             }
             None => entry.image_paths.iter().filter_map(|path| ImageAttachment::from_file(path).ok()).collect(),
         };
+        let previous_request = with_fixes(&original, &fixes);
         Self {
             mode: entry.mode,
             request: fix.clone(),
@@ -109,7 +114,56 @@ impl WriteJob {
             save_history: true,
         }
     }
+
+    /// Follow-up job that sends `fix` after a prompt that is not in History (pasted, maybe cut
+    /// off): the prompt is the earlier answer after a placeholder request, checked against
+    /// `lint_ctx`, whose mode picks the system prompt. No pictures, no parent.
+    pub fn fix_of_prompt(prompt: &str, fix: impl Into<String>, lint_ctx: LintContext, params: GenParams) -> Self {
+        let fix = fix.into();
+        Self {
+            mode: lint_ctx.mode,
+            request: fix.clone(),
+            params,
+            images: Vec::new(),
+            lint_ctx,
+            followup: Some(FollowUp {
+                previous_request: String::new(),
+                previous_output: prompt.trim().to_string(),
+                fix,
+                parent_id: None,
+            }),
+            spec: None,
+            save_history: true,
+        }
+    }
 }
+
+/// A follow-up fix made of the check's errors and warnings (`None` when it found neither). A
+/// prompt that is cut off or misses a section is asked for again whole, so the answer is a
+/// complete prompt and not only the missing end.
+pub fn fix_from_report(report: &LintReport) -> Option<String> {
+    let mut problems: Vec<String> = Vec::new();
+    for issue in report.issues.iter().filter(|i| i.severity != lint::Severity::Info) {
+        let line = format!("- {}", issue.message.trim());
+        if !problems.contains(&line) {
+            problems.push(line);
+        }
+    }
+    if problems.is_empty() {
+        return None;
+    }
+    let incomplete = report.issues.iter().any(|i| INCOMPLETE_CODES.contains(&i.code.as_str()));
+    let lead = if incomplete {
+        "This prompt is incomplete. Write the whole prompt again from the start, complete, fix these \
+         problems and keep everything else the same:"
+    } else {
+        "Fix these problems and keep everything else the same:"
+    };
+    Some(format!("{lead}\n{}", problems.join("\n")))
+}
+
+/// Check codes that mean part of the prompt is missing.
+const INCOMPLETE_CODES: [&str; 4] = ["prompt-cut-off", "missing-section", "empty-section", "f2v-line1-missing"];
 
 /// Result of a finished job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,41 +180,73 @@ pub struct WriteOutcome {
 /// First user turn of a follow-up that has no earlier request (keeps user/assistant alternating).
 const PLACEHOLDER_REQUEST: &str = "Write the prompt.";
 
+/// How many earlier fixes of a chain a follow-up repeats (the most recent ones).
+const EARLIER_FIXES: usize = 4;
+
 /// Messages for Bonsai: system prompt of the mode, then either the request, or (follow-up)
 /// request -> previous answer (assistant) -> fix. Images go on the request message.
 /// Keeping the system prompt byte-identical between requests lets llama-server reuse its cache.
 ///
 /// Follow-ups: the fix falls back to `job.request` when `fix` is empty, and the earlier request to
-/// `job.request` when `previous_request` is empty; a `Follow-up fix:` part (history entries of
-/// follow-ups, see [`history::FIX_MARKER`]) is cut off the earlier request.
+/// `job.request` when `previous_request` is empty. The fixes in the earlier request (a fix of a
+/// fix, see [`history::FIX_MARKER`]) are not part of the first turn: the last turn lists them
+/// before the new fix ([`fix_message`]), so a prompt Bonsai writes again from the start (after a
+/// fix was cut off) keeps them instead of going back to the original request.
 pub fn build_messages(library: &Library, job: &WriteJob) -> Vec<ChatMessage> {
     let system = ChatMessage::system(library.system_prompt(job.mode));
     match &job.followup {
         None => vec![system, ChatMessage::user(job.request.as_str()).with_images(job.images.clone())],
         Some(followup) => {
-            let (original, fix) = followup_parts(job, followup);
+            let (original, earlier, fix) = followup_parts(job, followup);
             let original = if original.trim().is_empty() { PLACEHOLDER_REQUEST } else { original };
             vec![
                 system,
                 ChatMessage::user(original).with_images(job.images.clone()),
                 ChatMessage::assistant(followup.previous_output.as_str()),
-                ChatMessage::user(fix),
+                ChatMessage::user(fix_message(&earlier, fix)),
             ]
         }
     }
 }
 
-/// (earlier request, fix) of a follow-up job, with the fallbacks described in [`build_messages`].
-fn followup_parts<'a>(job: &'a WriteJob, followup: &'a FollowUp) -> (&'a str, &'a str) {
+/// The last turn of a follow-up: the new fix after the most recent [`EARLIER_FIXES`] earlier
+/// fixes of the chain (each once, not the new one again); only the fix when there are none.
+pub fn fix_message(earlier: &[&str], fix: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for f in earlier.iter().rev().map(|f| f.trim()) {
+        if kept.len() < EARLIER_FIXES && !f.is_empty() && f != fix.trim() && !kept.contains(&f) {
+            kept.push(f);
+        }
+    }
+    if kept.is_empty() {
+        return fix.to_string();
+    }
+    let list: Vec<String> = kept.iter().rev().map(|f| format!("- {}", f.replace('\n', "\n  "))).collect();
+    format!(
+        "Earlier fixes of this prompt - the new version keeps all of them (carry out any the prompt above \
+         does not show yet, e.g. where it was cut off):\n{}\n\nNow this fix:\n{fix}",
+        list.join("\n")
+    )
+}
+
+/// `original` with `fixes` appended, each after a [`history::FIX_MARKER`].
+fn with_fixes(original: &str, fixes: &[&str]) -> String {
+    fixes.iter().fold(original.to_string(), |text, fix| format!("{text}{}{fix}", history::FIX_MARKER))
+}
+
+/// (original request, earlier fixes, fix) of a follow-up job, with the fallbacks described in
+/// [`build_messages`].
+fn followup_parts<'a>(job: &'a WriteJob, followup: &'a FollowUp) -> (&'a str, Vec<&'a str>, &'a str) {
     let fix = if followup.fix.trim().is_empty() { job.request.as_str() } else { followup.fix.as_str() };
-    let original = if !followup.previous_request.trim().is_empty() {
+    let previous = if !followup.previous_request.trim().is_empty() {
         followup.previous_request.as_str()
     } else if job.request.trim() != fix.trim() {
         job.request.as_str()
     } else {
         ""
     };
-    (history::split_fix(original).0, fix)
+    let (original, earlier) = history::split_fixes(previous);
+    (original, earlier, fix)
 }
 
 /// Strip what is not part of the prompt: ``` fences, "Here is the prompt:" style lead-ins,
@@ -257,7 +343,7 @@ pub fn entry_lint_context(entry: &HistoryEntry) -> LintContext {
 /// length the fix asks for (`Make it 10 s ...`, see [`duration_in_fix`]; not a length it only
 /// quotes from a check message) replaces the duration, and an answer that clearly is the
 /// other prompt kind (`Rewrite it as an f2v ... prompt`) is linted as that kind (the picture facts
-/// of the old kind are dropped).
+/// of the old kind are dropped; the LoRA triggers stay).
 pub fn lint_context_for(job: &WriteJob, prompt: &str) -> LintContext {
     context_with(job, prompt, lint::detect_mode)
 }
@@ -265,23 +351,24 @@ pub fn lint_context_for(job: &WriteJob, prompt: &str) -> LintContext {
 fn context_with(job: &WriteJob, prompt: &str, detect_mode: fn(&str) -> Option<Mode>) -> LintContext {
     let mut ctx = LintContext { mode: job.mode, ..job.lint_ctx.clone() };
     if let Some(followup) = &job.followup {
-        let (_, fix) = followup_parts(job, followup);
+        let (_, _, fix) = followup_parts(job, followup);
         if let Some(seconds) = duration_in_fix(fix) {
             ctx.duration_s = Some(seconds);
         }
         if let Some(mode) = detect_mode(prompt) {
             if mode != job.mode {
-                ctx = LintContext { mode, duration_s: ctx.duration_s, ..LintContext::default() };
+                let lora_triggers = std::mem::take(&mut ctx.lora_triggers);
+                ctx = LintContext { mode, duration_s: ctx.duration_s, lora_triggers, ..LintContext::default() };
             }
         }
     }
     ctx
 }
 
-/// The history entry [`finish`] saves: request (for a follow-up: earlier request +
-/// [`history::FIX_MARKER`] + fix), cleaned prompt, reasoning, settings, timings, lint result,
-/// rounded duration, parent id and form. Title: `Fix: ...` for a follow-up, else the form's title,
-/// else the request's first line.
+/// The history entry [`finish`] saves: request (for a follow-up: earlier request with its fixes,
+/// then [`history::FIX_MARKER`] + fix; an empty earlier request for a pasted prompt), cleaned
+/// prompt, reasoning, settings, timings, lint result, rounded duration, parent id and form. Title:
+/// `Fix: ...` for a follow-up, else the form's title, else the request's first line.
 pub fn build_history_entry(
     job: &WriteJob,
     result: &ChatResult,
@@ -291,12 +378,9 @@ pub fn build_history_entry(
 ) -> HistoryEntry {
     let (request, title) = match &job.followup {
         Some(followup) => {
-            let (original, fix) = followup_parts(job, followup);
-            let request = if original.trim().is_empty() {
-                fix.to_string()
-            } else {
-                format!("{original}{}{fix}", history::FIX_MARKER)
-            };
+            let (original, mut fixes, fix) = followup_parts(job, followup);
+            fixes.push(fix);
+            let request = with_fixes(original, &fixes);
             (request, Some(history::title_from(&format!("Fix: {}", fix.trim()))))
         }
         None => (job.request.clone(), job.spec.as_ref().map(|spec| history::title_from(&spec.title()))),
@@ -915,7 +999,7 @@ non_diegetic_music: N/A";
         assert_eq!(msgs[1].images, vec![img]);
         assert_eq!(msgs[2].content, "old prompt");
         assert!(msgs[2].images.is_empty());
-        assert_eq!(msgs[3].content, "Remove the music.");
+        assert!(msgs[3].content.ends_with(":\n- Make it longer.\n\nNow this fix:\nRemove the music."));
         assert!(msgs[3].images.is_empty());
 
         // An empty fix falls back to the job's request.
@@ -925,7 +1009,7 @@ non_diegetic_music: N/A";
         job.request = "Use a film look.".into();
         let msgs = build_messages(&lib, &job);
         assert_eq!(msgs[1].content, "Ref 1: a woman.");
-        assert_eq!(msgs[3].content, "Use a film look.");
+        assert!(msgs[3].content.ends_with("\n\nNow this fix:\nUse a film look."));
 
         // No earlier request at all: a placeholder keeps user/assistant alternating.
         if let Some(f) = job.followup.as_mut() {
@@ -994,6 +1078,7 @@ non_diegetic_music: N/A";
             ref_count: Some(2),
             first_frame_pinned: Some(false),
             has_last_frame: Some(false),
+            ..LintContext::default()
         };
         let codes = |text: &str| lint::lint(text, &ctx).issues.into_iter().map(|i| i.code).collect::<Vec<_>>();
         let before = codes(raw);
@@ -1021,6 +1106,7 @@ non_diegetic_music: N/A";
             ref_count: Some(2),
             first_frame_pinned: Some(false),
             has_last_frame: Some(true),
+            ..LintContext::default()
         };
         let messy = format!("Here you go:\n\n{}\n\n---\nNote: one shot.", markdownify(f2v.trim()));
         let after: Vec<String> = lint::lint(&clean_output(&messy), &ctx).issues.into_iter().map(|i| i.code).collect();
@@ -1373,14 +1459,83 @@ non_diegetic_music: N/A";
         assert_eq!(job.lint_ctx.duration_s, Some(6.0));
         assert!(job.images.is_empty() && job.spec.is_none() && job.save_history);
         let followup = job.followup.as_ref().unwrap();
-        assert_eq!(followup.previous_request, "Picture 1: a man.");
+        assert_eq!(followup.previous_request, request);
         assert_eq!(followup.previous_output, CLEAN_F2V);
         assert_eq!(followup.fix, "Remove the music.");
         assert_eq!(followup.parent_id.as_deref(), Some(entry.id.as_str()));
         let msgs = build_messages(&Library::builtin(), &job);
         assert_eq!(msgs[1].content, "Picture 1: a man.");
         assert_eq!(msgs[2].content, CLEAN_F2V);
-        assert_eq!(msgs[3].content, "Remove the music.");
+        assert_eq!(
+            msgs[3].content,
+            "Earlier fixes of this prompt - the new version keeps all of them (carry out any the prompt \
+             above does not show yet, e.g. where it was cut off):\n- Make it longer.\n\nNow this fix:\n\
+             Remove the music."
+        );
+        let saved =
+            build_history_entry(&job, &chat_result(CLEAN_F2V), CLEAN_F2V, &job.lint_ctx, &report(Mode::F2v, 9, 0));
+        assert_eq!(saved.original_request(), "Picture 1: a man.");
+        assert_eq!((saved.fix_text(), saved.earlier_fixes()), (Some("Remove the music."), vec!["Make it longer."]));
+    }
+
+    #[test]
+    fn a_fix_of_a_fix_keeps_the_earlier_fixes() {
+        // The user's case: a fix, its answer cut off, then "complete it" - the first fix goes along.
+        let dir = temp_dir("fix-chain");
+        let save = |e: &HistoryEntry| history::save_in(&dir, e);
+        let ctx = LintContext { mode: Mode::R2v, duration_s: Some(6.0), ..LintContext::default() };
+        let pasted = WriteJob::fix_of_prompt(CLEAN_R2V, "She wears a red dress.", ctx, GenParams::prompt_writer());
+        let a = finish_with(&pasted, chat_result(CLEAN_R2V), &FAKE_LINTER, save);
+        let a = history::load_in(&dir, a.history_id.as_deref().unwrap()).unwrap();
+        assert_eq!((a.original_request(), a.fix_text()), ("", Some("She wears a red dress.")));
+
+        let job = WriteJob::followup_of(&a, "This prompt is incomplete. Write it again.", GenParams::prompt_writer());
+        let msgs = build_messages(&Library::builtin(), &job);
+        assert_eq!(msgs[1].content, PLACEHOLDER_REQUEST);
+        assert!(msgs[3].content.contains("\n- She wears a red dress.\n\nNow this fix:\nThis prompt is incomplete."));
+        let b = finish_with(&job, chat_result(CLEAN_R2V), &FAKE_LINTER, save);
+        let b = history::load_in(&dir, b.history_id.as_deref().unwrap()).unwrap();
+        assert_eq!(b.earlier_fixes(), vec!["She wears a red dress."]);
+
+        // Three fixes on: the oldest still go along (up to EARLIER_FIXES), a repeated one once.
+        let c = WriteJob::followup_of(&b, "She wears a red dress.", GenParams::prompt_writer());
+        let last = &build_messages(&Library::builtin(), &c)[3].content;
+        assert!(last.contains("- This prompt is incomplete. Write it again.\n\nNow"), "{last}");
+        assert!(!last.contains("- She wears"), "the new fix is not listed as an earlier one: {last}");
+        let many = ["a", "b", "c", "d", "e"];
+        assert_eq!(fix_message(&many, "f").matches("\n- ").count(), EARLIER_FIXES);
+        assert!(fix_message(&many, "f").contains("- b\n- c\n- d\n- e\n\nNow this fix:\nf"));
+        assert_eq!(fix_message(&["x", " "], "x"), "x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pasted_cut_off_prompt_is_fixed_whole() {
+        let cut = &CLEAN_F2V[..CLEAN_F2V.find("overall_soundscape").unwrap() - 12];
+        let ctx = LintContext { mode: Mode::F2v, duration_s: Some(6.0), ..LintContext::default() };
+        let report = lint::lint(cut, &ctx);
+        let fix = fix_from_report(&report).expect("problems");
+        assert!(fix.starts_with("This prompt is incomplete. Write the whole prompt again from the start"), "{fix}");
+        assert!(fix.contains("\n- the prompt stops mid-sentence"), "{fix}");
+        assert!(fix.contains("\n- the section `overall_soundscape:` is missing: write it"), "{fix}");
+
+        let job = WriteJob::fix_of_prompt(&format!("\n{cut}\n"), fix.clone(), ctx.clone(), GenParams::prompt_writer());
+        assert_eq!((job.mode, &job.lint_ctx, job.request.as_str()), (Mode::F2v, &ctx, fix.as_str()));
+        assert!(job.images.is_empty() && job.spec.is_none() && job.save_history);
+        let followup = job.followup.as_ref().unwrap();
+        assert_eq!((followup.previous_output.as_str(), followup.parent_id.as_deref()), (cut.trim(), None));
+        let msgs = build_messages(&Library::builtin(), &job);
+        assert_eq!(msgs[0].content, Library::builtin().system_prompt(Mode::F2v));
+        assert_eq!(msgs[1].content, PLACEHOLDER_REQUEST);
+        assert_eq!(msgs[2].content, cut.trim());
+        assert_eq!(msgs[3].content, fix);
+
+        // A complete prompt with a smaller problem (a short description) keeps the short lead.
+        let fix = fix_from_report(&lint::lint(CLEAN_F2V, &ctx)).expect("a short description");
+        assert!(fix.starts_with("Fix these problems and keep everything else the same:\n- "), "{fix}");
+        let no_music = CLEAN_F2V.replace("\n\nnon_diegetic_music: N/A", "");
+        let fix = fix_from_report(&lint::lint(&no_music, &ctx)).expect("problems");
+        assert!(fix.starts_with("This prompt is incomplete"), "a missing section is incomplete too: {fix}");
     }
 
     fn report(mode: Mode, score: u8, errors: usize) -> LintReport {
@@ -1550,6 +1705,7 @@ non_diegetic_music: N/A";
             duration_s: Some(6.0),
             ref_count: Some(2),
             first_frame_pinned: Some(false),
+            lora_triggers: vec!["hair blowing in the wind".into()],
             ..LintContext::default()
         };
         // An empty `fix` falls back to the job's request.
@@ -1560,7 +1716,11 @@ non_diegetic_music: N/A";
             parent_id: None,
         });
         let ctx = context_with(&job, CLEAN_F2V, fake_detect);
-        assert_eq!(ctx, LintContext { mode: Mode::F2v, duration_s: Some(6.0), ..LintContext::default() });
+        let lora_triggers = vec!["hair blowing in the wind".to_string()];
+        assert_eq!(
+            ctx,
+            LintContext { mode: Mode::F2v, duration_s: Some(6.0), lora_triggers, ..LintContext::default() }
+        );
         let out = finish_with(&job, chat_result(CLEAN_F2V), &FAKE_LINTER, |e: &HistoryEntry| history::save_in(&dir, e));
         assert_eq!(out.lint.mode, Mode::F2v);
         let entry = history::load_in(&dir, out.history_id.as_deref().unwrap()).unwrap();

@@ -676,6 +676,7 @@ mod tests {
             ref_count: Some(2),
             first_frame_pinned: Some(false),
             has_last_frame: None,
+            ..LintContext::default()
         };
         let r2v = lint::lint(&example(Mode::R2v), &r2v_ctx);
         assert!(r2v.issues.is_empty(), "{:#?}", r2v.issues);
@@ -686,6 +687,7 @@ mod tests {
             ref_count: Some(1),
             first_frame_pinned: None,
             has_last_frame: Some(false),
+            ..LintContext::default()
         };
         let f2v = lint::lint(&example(Mode::F2v), &f2v_ctx);
         assert!(f2v.issues.is_empty(), "{:#?}", f2v.issues);

@@ -20,6 +20,7 @@ integrated_multimodal_description:
 - One continuous body action per shot. Add light on skin and fabric, hair and cloth movement, small gestures, expression and focus. 150-300 words.
 - End the field with "No subtitles, captions, text, watermarks or logos."
 - Never use <Subject N>, subject_definitions, summary, retention_analysis or detailed_description (those are r2v only).
+- LoRA trigger words ("LoRA ... trigger words ..." lines): copy each quoted phrase exactly, same words, spelling and case, into integrated_multimodal_description as part of a sentence about that action. Never shorten, reword or pluralize them.
 
 overall_soundscape: 1-4 sentences of ambience and physical sounds, no dialogue. N/A only for total silence.
 non_diegetic_music: 1-3 sentences of instruments, tempo, dynamics, no mood words; or N/A.

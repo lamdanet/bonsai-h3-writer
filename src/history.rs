@@ -115,9 +115,16 @@ impl HistoryEntry {
         split_fix(&self.request).0
     }
 
-    /// The fix of a follow-up entry, `None` for a plain request.
+    /// The (latest) fix of a follow-up entry, `None` for a plain request.
     pub fn fix_text(&self) -> Option<&str> {
         split_fix(&self.request).1
+    }
+
+    /// The fixes that came before the latest one in this follow-up chain, oldest first.
+    pub fn earlier_fixes(&self) -> Vec<&str> {
+        let mut fixes = split_fixes(&self.request).1;
+        fixes.pop();
+        fixes
     }
 
     /// `2026-10-28 10:26` from `created` (from the id when `created` cannot be parsed).
@@ -146,12 +153,19 @@ impl HistoryEntry {
     }
 }
 
-/// Split a follow-up request into (original request, fix) at [`FIX_MARKER`].
+/// Split a follow-up request into (original request, latest fix) at [`FIX_MARKER`]. The request
+/// of a fix of a fix holds every fix of the chain, each after a marker (see [`split_fixes`]).
 pub fn split_fix(request: &str) -> (&str, Option<&str>) {
-    match request.split_once(FIX_MARKER) {
-        Some((original, fix)) => (original, Some(fix)),
-        None => (request, None),
-    }
+    let (original, mut fixes) = split_fixes(request);
+    (original, fixes.pop())
+}
+
+/// Split a follow-up request into (original request, its fixes oldest first) at every
+/// [`FIX_MARKER`]. The original is empty for a fix of a pasted prompt.
+pub fn split_fixes(request: &str) -> (&str, Vec<&str>) {
+    let mut parts = request.split(FIX_MARKER);
+    let original = parts.next().unwrap_or_default();
+    (original, parts.collect())
 }
 
 /// First non-empty line of `text`, shortened to about [`TITLE_MAX_CHARS`] characters (cut at a
@@ -641,6 +655,13 @@ mod tests {
         e.request = format!("Ref 1: a woman.{FIX_MARKER}Make it longer.");
         assert_eq!(e.original_request(), "Ref 1: a woman.");
         assert_eq!(e.fix_text(), Some("Make it longer."));
+        assert!(e.earlier_fixes().is_empty());
+        // A fix of a fix keeps the chain; a fix of a pasted prompt has no request.
+        e.request = format!("Ref 1: a woman.{FIX_MARKER}Make it longer.{FIX_MARKER}Remove the music.");
+        assert_eq!(e.original_request(), "Ref 1: a woman.");
+        assert_eq!((e.fix_text(), e.earlier_fixes()), (Some("Remove the music."), vec!["Make it longer."]));
+        assert_eq!(split_fixes(&format!("{FIX_MARKER}Finish it.")), ("", vec!["Finish it."]));
+        e.request = format!("Ref 1: a woman.{FIX_MARKER}Make it longer.");
 
         assert!(e.matches(""));
         assert!(e.matches("WOMAN longer"));

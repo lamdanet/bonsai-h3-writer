@@ -31,8 +31,9 @@
 //! - no r2v words (`<Subject`, subject_definitions, summary:, retention_analysis, detailed_description).
 //! - same shot/time rules as r2v.
 //!
-//! Both: `No subtitles, captions, text, watermarks or logos.` recommended (info; an app rule, not in
-//! the official guides); a `[Shot N]` opens a shot only at a line or sentence start (others are
+//! Both: LoRA triggers of the context ([`LintContext::lora_triggers`]) must appear word for word
+//! (see [`crate::lora::find_trigger`]); `No subtitles, captions, text, watermarks or logos.`
+//! recommended (info; an app rule, not in the official guides); a `[Shot N]` opens a shot only at a line or sentence start (others are
 //! references); quoted on-screen text may hold times; dialogue must use
 //! `<d>[Language] ...</d>` with a speaker id `(S1)` before it.
 //!
@@ -54,6 +55,7 @@
 //! | `empty-section` | error | both | a section has no text |
 //! | `text-before-sections` | warning | both | lead-in text before the first section (f2v: besides line 1) |
 //! | `text-after-sections` | warning | both | notes after the last section, separated by a blank line |
+//! | `prompt-cut-off` | warning | both | the last section stops mid-sentence (a cut or half-pasted prompt) |
 //! | `missing-task-tag` | error | r2v | summary does not start with a `[task]` tag |
 //! | `bad-task-tag` | error | r2v | unknown, repeated or video/audio-only task tag |
 //! | `keyframe-without-frame` | error | r2v | keyframe tag / "is the first frame" / "begins from <Picture" with the First-frame pin off |
@@ -107,6 +109,8 @@
 //! | `fl2va-length` | error | f2v | FL2VA seconds differ from [`crate::lengths::format_real`] of the duration |
 //! | `fl2va-shot` | error | f2v | FL2VA `Picture 2 (from Shot N)` is not the last shot |
 //! | `fl2va-ending` | warning | f2v | with a last frame, the description never reaches Picture 2 |
+//! | `lora-trigger-missing` | error | both | a LoRA trigger of the context is not in the prompt word for word |
+//! | `lora-trigger-altered` | warning | both | a LoRA trigger is there only with other case or apostrophes |
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -116,6 +120,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::gen::Mode;
 use crate::lengths;
+use crate::lora::{self, TriggerMatch};
 
 /// How bad a finding is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -152,6 +157,10 @@ pub struct LintContext {
     pub first_frame_pinned: Option<bool>,
     /// f2v: a last frame image is used (FL2VA).
     pub has_last_frame: Option<bool>,
+    /// Trigger phrases of the LoRAs in use ([`crate::lora`]): each must be in the prompt word for
+    /// word. Empty = no LoRAs (nothing to check).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lora_triggers: Vec<String>,
 }
 
 /// A shot found in the description.
@@ -291,6 +300,8 @@ pub fn lint(text: &str, ctx: &LintContext) -> LintReport {
         Mode::R2v => linter.r2v(&sections),
         Mode::F2v => linter.f2v(&sections),
     };
+    linter.cut_off(&sections);
+    linter.lora_triggers();
     report.description_words = description_words;
     report.shots = shots;
     report.issues = linter.issues;
@@ -1009,7 +1020,8 @@ impl<'a> Linter<'a> {
         }
         let wanted = expected.join(" / ");
         for name in expected.iter().filter(|n| !seen.contains(*n)) {
-            self.error("missing-section", format!("missing section `{name}:` (the order is {wanted})"), None);
+            let msg = format!("the section `{name}:` is missing: write it (the order is {wanted})");
+            self.error("missing-section", msg, None);
         }
         let rank = |s: &Section| expected.iter().position(|n| *n == s.name).unwrap_or(0);
         if let Some(pair) = order.windows(2).find(|w| rank(w[1]) < rank(w[0])) {
@@ -1072,6 +1084,26 @@ impl<'a> Linter<'a> {
             }
             seen_text = true;
         }
+    }
+
+    /// The last section stops mid-sentence: the prompt was cut (pasted in part, or an answer that
+    /// hit the token limit). Not reported when notes follow the last section (`text-after-sections`).
+    fn cut_off(&mut self, sections: &[Section]) {
+        let Some(last) = sections.last() else { return };
+        if self.issues.iter().any(|i| i.code == "text-after-sections") {
+            return;
+        }
+        let body = self.body(last).trim_end();
+        if body.trim().is_empty() || is_na(body) || ends_sentence(body) {
+            return;
+        }
+        let msg = format!(
+            "the prompt stops mid-sentence at the end of `{}:` (\"...{}\"): it looks cut off - finish that \
+             sentence and complete the prompt",
+            last.name,
+            tail_snippet(body)
+        );
+        self.warn("prompt-cut-off", msg, Some(last.start + body.len().saturating_sub(1)));
     }
 
     /// `[Shot N]` markers of a description range. A marker opens a shot at the start of the range
@@ -1352,6 +1384,28 @@ impl<'a> Linter<'a> {
         }
     }
 
+    /// Every LoRA trigger word for word (LoRAs only fire on their exact words).
+    fn lora_triggers(&mut self) {
+        let ctx: &LintContext = self.ctx;
+        for trigger in &ctx.lora_triggers {
+            match lora::find_trigger(self.text, trigger) {
+                TriggerMatch::Exact(_) => {}
+                TriggerMatch::Altered { offset, found } => {
+                    let msg = format!(
+                        "the LoRA trigger \"{trigger}\" is written \"{found}\": write it exactly \"{trigger}\" (same case and apostrophes)"
+                    );
+                    self.warn("lora-trigger-altered", msg, Some(offset));
+                }
+                TriggerMatch::Missing => {
+                    let msg = format!(
+                        "the LoRA trigger \"{trigger}\" is missing: put it word for word into the description, as part of a sentence about the action"
+                    );
+                    self.error("lora-trigger-missing", msg, None);
+                }
+            }
+        }
+    }
+
     fn no_text_line(&mut self) {
         if !self.text.to_lowercase().contains("no subtitles, captions, text, watermarks or logos") {
             let msg =
@@ -1519,6 +1573,27 @@ fn is_na(text: &str) -> bool {
     t.eq_ignore_ascii_case("n/a") || t.eq_ignore_ascii_case("none")
 }
 
+/// `text` ends a sentence: `.` `!` `?` `…`, maybe inside closing quotes, brackets or `</d>`.
+fn ends_sentence(text: &str) -> bool {
+    let mut t = text.trim_end();
+    loop {
+        let trimmed = t.trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')', ']', '*', '`', '_']).trim_end();
+        let trimmed = trimmed.strip_suffix("</d>").unwrap_or(trimmed).trim_end();
+        if trimmed.len() == t.len() {
+            break;
+        }
+        t = trimmed;
+    }
+    t.ends_with(['.', '!', '?', '\u{2026}'])
+}
+
+/// Last 40 characters of `text`, trimmed.
+fn tail_snippet(text: &str) -> String {
+    let text = text.trim();
+    let skip = text.chars().count().saturating_sub(40);
+    text.chars().skip(skip).collect::<String>().trim_start().to_string()
+}
+
 /// First 60 characters of `text`, trimmed.
 fn snippet(text: &str) -> String {
     let text = text.trim();
@@ -1574,6 +1649,7 @@ mod tests {
             ref_count: Some(refs),
             first_frame_pinned: Some(pinned),
             has_last_frame: None,
+            lora_triggers: Vec::new(),
         }
     }
     fn f2v_ctx(duration: f32, refs: usize, last: bool) -> LintContext {
@@ -1583,6 +1659,7 @@ mod tests {
             ref_count: Some(refs),
             first_frame_pinned: None,
             has_last_frame: Some(last),
+            lora_triggers: Vec::new(),
         }
     }
     fn has(r: &LintReport, code: &str) -> bool {
@@ -2156,6 +2233,57 @@ mod tests {
         assert_eq!(errs(&lint(&picture2, &ctx)), vec!["picture-out-of-range"]);
         let no_shot = f2v_with(I2VA_LINE, &F2V_DESC.replace("[Shot 1] ", ""));
         assert_eq!(errs(&lint(&no_shot, &ctx)), vec!["missing-shot-1"]);
+    }
+
+    #[test]
+    fn lora_triggers_must_be_word_for_word() {
+        let triggers = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let mut ctx = f2v_ctx(6.0, 1, false);
+        let text = f2v_with(I2VA_LINE, F2V_DESC);
+        assert!(lint(&text, &ctx).ok);
+        ctx.lora_triggers = triggers(&["walks to a window table", "the camera tracks with her"]);
+        assert!(lint(&text, &ctx).ok, "both are there word for word");
+        ctx.lora_triggers = triggers(&["her hair blowing in the wind", "Walks To A Window Table"]);
+        let report = lint(&text, &ctx);
+        assert_eq!(errs(&report), vec!["lora-trigger-missing"]);
+        assert_eq!(severity_of(&report, "lora-trigger-altered"), Some(Severity::Warning));
+        let altered = report.issues.iter().find(|i| i.code == "lora-trigger-altered").unwrap();
+        assert_eq!(altered.line, Some(3));
+        assert!(altered.message.contains("\"walks to a window table\""), "{}", altered.message);
+
+        let mut r2v = r2v_ctx(6.0, 2, false);
+        r2v.lora_triggers = triggers(&["pushes in with small amplitude"]);
+        assert!(lint(&base_r2v(), &r2v).ok);
+        r2v.lora_triggers = triggers(&["sits down slowly"]);
+        assert_eq!(errs(&lint(&base_r2v(), &r2v)), vec!["lora-trigger-missing"]);
+    }
+
+    #[test]
+    fn a_prompt_cut_mid_sentence_is_reported() {
+        let ctx = r2v_ctx(6.0, 2, false);
+        let full = base_r2v();
+        let cut = &full[..full.find("The camera pushes in").unwrap() + "The camera pushes".len()];
+        let report = lint(cut, &ctx);
+        let issue = report.issues.iter().find(|i| i.code == "prompt-cut-off").expect("cut off");
+        assert_eq!(issue.severity, Severity::Warning);
+        assert!(issue.message.contains("`detailed_description:`"), "{}", issue.message);
+        assert!(issue.message.contains("(\"...w table and sits down. The camera pushes\")"), "{}", issue.message);
+        assert_eq!(issue.line, Some(14), "the [Shot 1] line, where it stops");
+        assert_eq!(errs(&report), vec!["missing-section"; 2], "soundscape and music");
+        assert!(report.issues.iter().any(|i| i.message.contains("`overall_soundscape:` is missing: write it")));
+
+        let f2v = f2v_ctx(6.0, 1, false);
+        let music = |text: &str| format!("{I2VA_LINE}\n\n{F2V_DESC}\n\noverall_soundscape: Room tone.\n\n{text}\n");
+        for ok in [
+            "non_diegetic_music: N/A",
+            "non_diegetic_music: Soft piano!",
+            "non_diegetic_music: A voice sings <d>[English] (S1) \"Hello.\"</d>",
+        ] {
+            assert!(!has(&lint(&music(ok), &f2v), "prompt-cut-off"), "{ok}");
+        }
+        assert!(has(&lint(&music("non_diegetic_music: Soft piano with a"), &f2v), "prompt-cut-off"));
+        let notes = music("non_diegetic_music: N/A\n\nWant it longer");
+        assert!(!has(&lint(&notes, &f2v), "prompt-cut-off"), "notes are text-after-sections");
     }
 
     #[test]
