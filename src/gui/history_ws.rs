@@ -282,6 +282,7 @@ fn speed(entry: &HistoryEntry) -> f64 {
 enum Action {
     Select(String),
     Open(String),
+    OpenFix(String),
     ToggleStar(String),
     CopyPrompt(String),
     CopyRequest(String),
@@ -299,6 +300,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, action: Action) {
     match action {
         Action::Select(id) => app.history.selected = Some(id),
         Action::Open(id) => open_in_write(app, &id),
+        Action::OpenFix(id) => open_in_fix(app, &id),
         Action::ToggleStar(id) => toggle_star(app, &id),
         Action::CopyPrompt(id) => {
             if let Some(entry) = app.history.entry(&id) {
@@ -346,6 +348,22 @@ fn open_in_write(app: &mut AppState, id: &str) {
     };
     app.write.load_entry(&entry);
     app.workspace = Workspace::Write;
+}
+
+/// The entry and the fixes before it (its parents that History still has) become the versions of
+/// the Fix workspace.
+fn open_in_fix(app: &mut AppState, id: &str) {
+    let mut chain: Vec<HistoryEntry> = Vec::new();
+    let mut at = Some(id.to_string());
+    while let Some(entry) = at.as_deref().and_then(|i| app.history.entry(i)) {
+        if chain.iter().any(|c| c.id == entry.id) {
+            break;
+        }
+        at = entry.parent_id.clone();
+        chain.push(entry.clone());
+    }
+    chain.reverse();
+    super::fix_ws::open_entries(app, &chain);
 }
 
 fn toggle_star(app: &mut AppState, id: &str) {
@@ -770,6 +788,7 @@ fn row_menu(ui: &mut Ui, entry: &HistoryEntry, actions: &mut Vec<Action>) {
     let id = entry.id.clone();
     let items = [
         ("Open in Write", "Enter", Action::Open(id.clone())),
+        ("Open in Fix", "", Action::OpenFix(id.clone())),
         ("Copy prompt", "Ctrl+C", Action::CopyPrompt(id.clone())),
         ("Copy request", "", Action::CopyRequest(id.clone())),
         (if entry.starred { "Unstar" } else { "Star" }, "S", Action::ToggleStar(id.clone())),
@@ -812,6 +831,12 @@ fn preview_area(app: &mut AppState, ui: &mut Ui) {
             .on_hover_text("Save the prompt as a text file (UTF-8, opens in Notepad)");
         if export.clicked() {
             actions.push(Action::Export(id.clone()));
+        }
+        let fix = ui
+            .add_enabled(has, egui::Button::new(format!("{} Open in Fix", icons::FIX)))
+            .on_hover_text("Fix it in the Fix workspace: it and the fixes before it become versions");
+        if fix.clicked() {
+            actions.push(Action::OpenFix(id.clone()));
         }
         let open = ui
             .add_enabled(has, egui::Button::new(format!("{} Open in Write", icons::WRITE)))

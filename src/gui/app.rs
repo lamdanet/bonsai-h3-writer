@@ -12,7 +12,9 @@ use eframe::egui::{self, Align, Color32, Key, Layout, RichText};
 
 use super::theme::{self, Palette};
 use super::widgets::{self, icons};
-use super::{chat, history_ws, library_ws, models_ws, nodes_ws, server_ws, settings, setup, statusbar, topbar, write};
+use super::{
+    chat, fix_ws, history_ws, library_ws, models_ws, nodes_ws, server_ws, settings, setup, statusbar, topbar, write,
+};
 
 /// Area id of the toasts (a foreground layer that does not take Esc).
 const TOASTS_ID: &str = "bh3-toasts";
@@ -23,21 +25,23 @@ pub enum Workspace {
     #[default]
     Write,
     Nodes,
+    Fix,
+    History,
     Chat,
     Library,
-    History,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 7] {
+    pub fn all() -> [Workspace; 8] {
         [
             Workspace::Write,
             Workspace::Nodes,
+            Workspace::Fix,
+            Workspace::History,
             Workspace::Chat,
             Workspace::Library,
-            Workspace::History,
             Workspace::Server,
             Workspace::Settings,
         ]
@@ -46,6 +50,7 @@ impl Workspace {
         match self {
             Workspace::Write => "Write",
             Workspace::Nodes => "Nodes",
+            Workspace::Fix => "Fix",
             Workspace::Chat => "Chat",
             Workspace::Library => "Library",
             Workspace::History => "History",
@@ -58,6 +63,7 @@ impl Workspace {
         match self {
             Workspace::Write => icons::WRITE,
             Workspace::Nodes => icons::NODES,
+            Workspace::Fix => icons::FIX,
             Workspace::Chat => icons::CHAT,
             Workspace::Library => icons::LIBRARY,
             Workspace::History => icons::HISTORY,
@@ -70,6 +76,7 @@ impl Workspace {
         match self {
             Workspace::Write => "Write an H3 prompt from pictures and a shot",
             Workspace::Nodes => "Build a prompt as a graph of pictures, people and a shot",
+            Workspace::Fix => "Fix a prompt: every fix becomes a version",
             Workspace::Chat => "Talk with Bonsai",
             Workspace::Library => "System prompts, templates, fixes and guides",
             Workspace::History => "Every prompt written, with its check",
@@ -82,6 +89,7 @@ impl Workspace {
         match name.trim().to_ascii_lowercase().as_str() {
             "write" => Some(Workspace::Write),
             "nodes" | "node" => Some(Workspace::Nodes),
+            "fix" => Some(Workspace::Fix),
             "chat" => Some(Workspace::Chat),
             "library" => Some(Workspace::Library),
             "history" => Some(Workspace::History),
@@ -146,6 +154,8 @@ pub struct AppState {
     pub write: write::WriteState,
     /// The Nodes canvas.
     pub nodes: nodes_ws::NodesState,
+    /// The versions of the prompt being fixed.
+    pub fix: fix_ws::FixState,
     pub chat: chat::ChatState,
     pub history: history_ws::HistoryState,
     pub library_ws: library_ws::LibraryState,
@@ -339,6 +349,7 @@ impl BonsaiApp {
             settings: settings::SettingsState::default(),
             write: write::WriteState::default(),
             nodes: nodes_ws::NodesState::default(),
+            fix: fix_ws::FixState::default(),
             chat: chat::ChatState::default(),
             history: history_ws::HistoryState::default(),
             library_ws: library_ws::LibraryState::default(),
@@ -392,6 +403,7 @@ impl BonsaiApp {
                 other => {
                     write::on_event(&mut self.state, &other);
                     nodes_ws::on_event(&mut self.state, &other);
+                    fix_ws::on_event(&mut self.state, &other);
                     chat::on_event(&mut self.state, &other);
                     library_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
@@ -588,6 +600,7 @@ impl eframe::App for BonsaiApp {
         match self.state.workspace {
             Workspace::Write => write::show(&mut self.state, ctx),
             Workspace::Nodes => nodes_ws::show(&mut self.state, ctx),
+            Workspace::Fix => fix_ws::show(&mut self.state, ctx),
             Workspace::Chat => chat::show(&mut self.state, ctx),
             Workspace::Library => library_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),

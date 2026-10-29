@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod chat;
+pub mod fix_ws;
 pub mod history_ws;
 pub mod library_ws;
 pub mod models_ws;

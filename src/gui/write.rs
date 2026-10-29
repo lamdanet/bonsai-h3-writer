@@ -2,12 +2,13 @@
 //!
 //! Left toolbar: Mode, Templates, Tips. Centre: the **Request** area (Builder / Text tabs and the
 //! Write button) above the **Prompt** area (reasoning, the prompt, Copy / Save .txt). Right
-//! N-panel: Bonsai, Generation, Check, Fix, Checklist, Last run.
+//! panel: Bonsai, Generation, Check, Fix, Checklist, Last run.
 //!
 //! A job streams into the Prompt area (read-only while it runs); a failed or cancelled job puts
-//! the previous prompt back. A fix is a follow-up job on the current (maybe edited) prompt. A
-//! pasted prompt, also a cut-off one, is checked as the kind it is, and Fix from check puts the
-//! check's problems into the fix field (an incomplete prompt is asked for again whole).
+//! the previous prompt back. A pasted prompt, also a cut-off one, is checked as the kind it is.
+//! Fixing happens in the Fix workspace (`fix_ws`): the Fix card and Fix from check hand the prompt
+//! on screen over with what it was written from ([`WriteState::handoff`]), and a version comes
+//! back with [`WriteState::show_fixed`].
 //! Replacing the work on screen (Open in Write, a new answer over an edited prompt) offers Undo
 //! for a few seconds. The form, the request text and the prompt survive a restart
 //! (`draft.json` in the config folder). `BH3_DEMO=1` fills the form and the prompt instead
@@ -64,8 +65,6 @@ const ACTION_BAR_H: f32 = 46.0;
 const ACTION_BUTTON_W: f32 = 190.0;
 /// Id of the prompt editor (the Check panel moves its cursor).
 const PROMPT_EDITOR: &str = "write-prompt-editor";
-/// Id of the custom fix field (Ctrl+Enter there sends the fix).
-const FIX_FIELD: &str = "write-fix-field";
 /// The prompt shown with `BH3_DEMO=1` (a tested r2v answer: 6 s, 2 refs, one take).
 const DEMO_PROMPT: &str = include_str!("../../tests/fixtures/good_r2v_romance_1.txt");
 /// The Write draft in the config folder (see [`Draft`]).
@@ -91,7 +90,7 @@ enum RequestTab {
 /// The request behind the current prompt (the earlier turn of a follow-up fix).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct SentRequest {
+pub(super) struct SentRequest {
     mode: Mode,
     text: String,
     /// The form when it was sent (its ticked pictures go along with fixes, also with own wording).
@@ -101,12 +100,33 @@ struct SentRequest {
     lint_ctx: LintContext,
     /// The fixes that made the prompt from the answer to `text`, oldest first (a later fix sends
     /// them along, so a prompt written again keeps them). `text` is empty for a pasted prompt.
-    fixes: Vec<String>,
+    pub(super) fixes: Vec<String>,
+}
+
+/// The prompt on screen, handed over to the Fix workspace (see [`WriteState::handoff`]).
+pub(super) struct Handoff {
+    pub prompt: String,
+    pub ctx: LintContext,
+    pub sent: Option<SentRequest>,
+    pub history_id: Option<String>,
 }
 
 impl SentRequest {
+    /// What a History entry's prompt was written from: its request and form, the facts it was
+    /// checked against and the fixes of its chain.
+    pub(super) fn of_entry(entry: &HistoryEntry) -> Self {
+        Self {
+            mode: entry.mode,
+            text: entry.original_request().to_string(),
+            spec: entry.spec.clone(),
+            form_text: entry.spec.is_some(),
+            lint_ctx: writer::entry_lint_context(entry),
+            fixes: bh3::history::split_fixes(&entry.request).1.into_iter().map(str::to_string).collect(),
+        }
+    }
+
     /// The request behind a pasted prompt: none, checked against `lint_ctx`.
-    fn pasted(lint_ctx: LintContext) -> Self {
+    pub(super) fn pasted(lint_ctx: LintContext) -> Self {
         Self { mode: lint_ctx.mode, lint_ctx, ..Self::default() }
     }
 }
@@ -236,8 +256,6 @@ pub struct WriteState {
     /// History id of the current prompt (parent of the next fix).
     parent_id: Option<String>,
     last_run: Option<LastRun>,
-    fix_text: String,
-    focus_fix: bool,
     /// One level of undo after the work on screen was replaced.
     undo: Option<Undo>,
     /// Ticked checklist items (`section \n item`).
@@ -291,14 +309,7 @@ impl WriteState {
         self.prompt_ctx = Some(ctx.clone());
         self.prompt_edited = false;
         self.parent_id = Some(entry.id.clone()).filter(|id| !id.is_empty());
-        self.last_sent = Some(SentRequest {
-            mode: entry.mode,
-            text: entry.original_request().to_string(),
-            spec: entry.spec.clone(),
-            form_text: entry.spec.is_some(),
-            lint_ctx: ctx,
-            fixes: bh3::history::split_fixes(&entry.request).1.into_iter().map(str::to_string).collect(),
-        });
+        self.last_sent = Some(SentRequest::of_entry(entry));
         self.last_run = Some(LastRun {
             source: RunSource::Opened(entry.short_date()),
             history_id: self.parent_id.clone(),
@@ -307,13 +318,54 @@ impl WriteState {
             elapsed_ms: None,
             max_tokens: entry.params.max_tokens,
         });
-        self.fix_text.clear();
         self.r2v_roles.clear();
         self.jump_to_line = None;
         self.undo = saved.map(|saved| {
             let title = if entry.title.trim().is_empty() { "the entry" } else { entry.title.trim() };
             Undo::new(format!("Opened \u{201c}{title}\u{201d} from History"), true, saved)
         });
+    }
+
+    /// The prompt on screen for the Fix workspace: the prompt, the facts it is checked against,
+    /// what it was written from (with the fixes behind it) and its History id. `None` without a
+    /// prompt or while a job writes one.
+    pub(super) fn handoff(&self) -> Option<Handoff> {
+        if self.job.is_some() || self.prompt.trim().is_empty() {
+            return None;
+        }
+        Some(Handoff {
+            prompt: self.prompt.clone(),
+            ctx: self.prompt_context(),
+            sent: self.last_sent.clone(),
+            history_id: self.parent_id.clone(),
+        })
+    }
+
+    /// A job is writing a prompt here.
+    pub(super) fn is_busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Show a version from the Fix workspace: its prompt, checked against `ctx`, written from
+    /// `sent` (with the fixes behind it), History id `history_id`. The prompt on screen can come
+    /// back with Undo.
+    pub(super) fn show_fixed(
+        &mut self,
+        prompt: &str,
+        ctx: LintContext,
+        sent: Option<SentRequest>,
+        history_id: Option<String>,
+    ) {
+        let saved = (self.initialized && !self.prompt.trim().is_empty()).then(|| self.snapshot());
+        self.prompt = prompt.to_string();
+        self.reasoning.clear();
+        self.prompt_ctx = Some(ctx);
+        self.prompt_edited = false;
+        self.parent_id = history_id;
+        self.last_sent = sent;
+        self.jump_to_line = None;
+        self.relint();
+        self.undo = saved.map(|saved| Undo::new("The prompt from Fix replaced yours".to_string(), false, saved));
     }
 
     /// Put Bonsai's description of `path` for `role` into the cards with that picture and role
@@ -442,13 +494,12 @@ impl WriteState {
         self.prompt_edited = false;
     }
 
-    /// Something worth keeping: a prompt (or a job writing one), own request wording, a fix being
-    /// typed or a filled-in form.
+    /// Something worth keeping: a prompt (or a job writing one), own request wording or a
+    /// filled-in form.
     fn has_work(&self) -> bool {
         self.job.is_some()
             || !self.prompt.trim().is_empty()
             || (self.edited && !self.text.trim().is_empty())
-            || !self.fix_text.trim().is_empty()
             || self.spec != default_spec(self.spec.mode, self.spec.duration_s)
     }
 
@@ -475,7 +526,6 @@ impl WriteState {
             prompt_edited,
             parent_id: self.parent_id.clone(),
             last_sent: self.last_sent.clone(),
-            fix_text: self.fix_text.clone(),
             last_run: self.last_run.clone(),
         }
     }
@@ -490,7 +540,6 @@ impl WriteState {
             self.edited = saved.edited;
             self.text_from_form = saved.text_from_form;
             self.text_ctx = saved.text_ctx;
-            self.fix_text = saved.fix_text;
             self.r2v_roles.clear();
         }
         self.prompt = saved.prompt;
@@ -615,10 +664,6 @@ impl WriteState {
         self.prompt_edited = false;
         self.parent_id = outcome.history_id.clone();
         self.last_sent = job.sent;
-        // A fix typed while this one ran stays in the field.
-        if job.job.followup.as_ref().is_some_and(|f| f.fix.trim() == self.fix_text.trim()) {
-            self.fix_text.clear();
-        }
         if let Some(saved) = replaced {
             let message = if is_fix { "Fix applied to your edited prompt" } else { "Your edited prompt was replaced" };
             self.undo = Some(Undo::new(message.to_string(), false, saved));
@@ -696,7 +741,6 @@ struct Draft {
     parent_id: Option<String>,
     /// The follow-up context of the prompt.
     last_sent: Option<SentRequest>,
-    fix_text: String,
     /// Kept for Undo only.
     #[serde(skip)]
     last_run: Option<LastRun>,
@@ -769,7 +813,8 @@ fn default_spec(mode: Mode, duration_s: u32) -> RequestSpec {
 #[derive(Default)]
 struct Actions {
     submit: bool,
-    send_fix: bool,
+    /// Hand the prompt over to the Fix workspace, with this fix to start there.
+    open_fix: Option<Option<String>>,
     cancel: bool,
     cancel_background: Option<JobId>,
     start_server: bool,
@@ -1299,21 +1344,16 @@ fn load_demo(app: &mut AppState) {
     app.last_timings = Some(timings);
 }
 
-/// Ctrl+Enter write (or send the fix from the fix field), Esc cancel (unless it closes a popup or
-/// leaves a text field, see `AppState::esc_free`), Ctrl+S save .txt, Ctrl+Shift+C copy the
-/// prompt (Ctrl+C too when nothing is being edited).
+/// Ctrl+Enter write, Esc cancel (unless it closes a popup or leaves a text field, see
+/// `AppState::esc_free`), Ctrl+S save .txt, Ctrl+Shift+C copy the prompt (Ctrl+C too when
+/// nothing is being edited).
 fn read_shortcuts(app: &AppState, ctx: &egui::Context, acts: &mut Actions) {
     let esc_cancels = app.write.job.is_some() && app.esc_free;
-    let fix_focused = ctx.memory(|m| m.has_focus(egui::Id::new(FIX_FIELD)));
     let nothing_focused = ctx.memory(|m| m.focused().is_none());
     let label_selected = egui::text_selection::LabelSelectionState::load(ctx).has_selection();
     ctx.input_mut(|i| {
         if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter)) {
-            if fix_focused {
-                acts.send_fix = true;
-            } else {
-                acts.submit = true;
-            }
+            acts.submit = true;
         }
         if esc_cancels && i.consume_key(Modifiers::NONE, Key::Escape) {
             acts.cancel = true;
@@ -1358,8 +1398,8 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
             app.toast(ToastKind::Warn, hint.text.clone());
         }
     }
-    if acts.send_fix && !view.running {
-        send_fix(app, view);
+    if let Some(fix) = acts.open_fix.take().filter(|_| !view.running) {
+        super::fix_ws::open_from_write(app, fix);
     }
     if acts.start_server {
         app.send(Command::StartServer);
@@ -1508,42 +1548,18 @@ pub fn bonsai_blocked(app: &AppState) -> Option<String> {
     (!view.can_run).then(|| view.hint.map_or_else(|| "Bonsai cannot take a job now".to_string(), |h| h.text))
 }
 
-/// Send the fix as a follow-up on the current prompt.
-fn send_fix(app: &mut AppState, view: &View) {
-    let ws = &app.write;
-    let fix = ws.fix_text.trim().to_string();
-    if ws.job.is_some() || fix.is_empty() || ws.prompt.trim().is_empty() {
-        return;
-    }
-    if !view.can_run {
-        if let Some(hint) = &view.hint {
-            app.toast(ToastKind::Warn, hint.text.clone());
-        }
-        return;
-    }
-    let mut job = fix_job(ws, fix.clone(), app.config.writer_params.clone());
-    job.save_history = app.config.save_history;
-    let sent = ws.sent_after_fix(&job, fix);
-    start_job(app, job, Some(sent));
-}
-
-impl WriteState {
-    /// What the prompt `job` fixes with `fix` is written from: the same request (none for a
-    /// pasted prompt), with `fix` added to its chain of fixes.
-    fn sent_after_fix(&self, job: &WriteJob, fix: String) -> SentRequest {
-        let mut sent = self.last_sent.clone().unwrap_or_else(|| SentRequest::pasted(job.lint_ctx.clone()));
-        sent.fixes.push(fix);
-        sent
-    }
-}
-
-/// The follow-up job for `fix` on the prompt on screen: checked against the prompt's own facts
-/// and in its mode (an earlier fix may have changed the length or the prompt kind), after the
-/// request it was written from with that request's pictures (none for a pasted prompt), and with
-/// the fixes made since (see [`writer::build_messages`]).
-fn fix_job(ws: &WriteState, fix: String, params: GenParams) -> WriteJob {
-    let ctx = ws.prompt_context();
-    let sent = ws.last_sent.as_ref();
+/// The follow-up job for `fix` on `prompt` (History id `parent_id`): checked against `ctx` and in
+/// its mode (an earlier fix may have changed the length or the prompt kind), after the request in
+/// `sent` with that request's pictures (none for a pasted prompt), and with the fixes of `sent`
+/// before it (see [`writer::build_messages`]).
+pub(super) fn followup_job(
+    sent: Option<&SentRequest>,
+    prompt: &str,
+    ctx: LintContext,
+    parent_id: Option<String>,
+    fix: String,
+    params: GenParams,
+) -> WriteJob {
     let mut job = WriteJob::from_text(ctx.mode, fix.clone(), params);
     job.lint_ctx = ctx;
     let mut previous_request = sent.map(|s| s.text.clone()).unwrap_or_default();
@@ -1564,8 +1580,7 @@ fn fix_job(ws: &WriteState, fix: String, params: GenParams) -> WriteJob {
             previous_request.push_str(earlier);
         }
     }
-    job.followup =
-        Some(FollowUp { previous_request, previous_output: ws.prompt.clone(), fix, parent_id: ws.parent_id.clone() });
+    job.followup = Some(FollowUp { previous_request, previous_output: prompt.to_string(), fix, parent_id });
     job
 }
 
@@ -3079,6 +3094,7 @@ impl RightPanel<'_> {
 
     fn check(&mut self, ui: &mut Ui) {
         let ws = &mut *self.ws;
+        let acts = &mut *self.acts;
         let running = self.view.running;
         widgets::panel(ui, "write-check", "Check", true, |ui| {
             let Some(report) = ws.lint.as_ref().filter(|_| !running) else {
@@ -3141,99 +3157,39 @@ impl RightPanel<'_> {
             }
             if let Some(fix) = writer::fix_from_report(report) {
                 ui.add_space(4.0);
-                let button = egui::Button::new(format!("{} Fix from check", icons::WRITE));
+                let button = egui::Button::new(format!("{} Fix from check", icons::FIX));
                 let resp = ui.add(button).on_hover_text(
-                    "Put the errors and warnings into the fix field; Send fix asks Bonsai to fix them (a cut-off \
-                     prompt is written again whole)",
+                    "Fix the errors and warnings in the Fix workspace: the prompt becomes v1 there and the fix \
+                     makes v2 (a cut-off prompt is written again whole)",
                 );
                 if resp.clicked() {
-                    ws.fix_text = fix;
-                    ws.focus_fix = true;
+                    acts.open_fix = Some(Some(fix));
                 }
             }
         });
     }
 
     fn fix(&mut self, ui: &mut Ui) {
-        let ws = &mut *self.ws;
-        let view = self.view;
+        let has_prompt = !self.ws.prompt.trim().is_empty();
+        let running = self.view.running;
         let acts = &mut *self.acts;
-        // Fixes for the kind of prompt on screen (a fix may have turned it into the other kind).
-        let fixes = self.library.fixes_for(ws.prompt_context().mode);
         widgets::panel(ui, "write-fix", "Fix", true, |ui| {
-            let has_prompt = !ws.prompt.trim().is_empty();
-            // Small buttons in an even two-column grid (labels cut to fit; the tooltip has it all).
-            const COLUMNS: usize = 2;
-            const GAP: f32 = 3.0;
-            let chip_w = ((ui.available_width() - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32).floor();
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
-                for row in fixes.chunks(COLUMNS) {
-                    ui.horizontal(|ui| {
-                        for fix in row {
-                            let label = RichText::new(short_fix_label(fix)).size(12.0);
-                            let resp = ui.add_sized([chip_w, 20.0], egui::Button::new(label).truncate());
-                            let resp = resp.on_hover_ui(|ui| {
-                                ui.set_max_width(320.0);
-                                ui.label(fix.as_str());
-                                ui.label(
-                                    RichText::new(
-                                        "Click to put it into the fix field, fill in the <...> parts, then Send fix.",
-                                    )
-                                    .small()
-                                    .color(Palette::TEXT_DIM),
-                                );
-                            });
-                            if resp.clicked() {
-                                ws.fix_text = fix.clone();
-                                ws.focus_fix = true;
-                            }
-                        }
-                    });
-                }
-            });
-            ui.add_space(4.0);
-            let field = ui.add(
-                TextEdit::multiline(&mut ws.fix_text)
-                    .id(egui::Id::new(FIX_FIELD))
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Your own fix, e.g. Make her laugh at the end."),
+            ui.label(
+                RichText::new(
+                    "Fixes have their own workspace: every fix becomes a version you can compare, fix further \
+                     or go back to.",
+                )
+                .color(Palette::TEXT_DIM),
             );
-            if ws.focus_fix {
-                field.request_focus();
-                ws.focus_fix = false;
-            }
-            let has_fix = !ws.fix_text.trim().is_empty();
-            let can_send = has_prompt && has_fix && !view.running && view.can_run;
-            let why = if !has_prompt {
-                "Write or paste a prompt first: a fix is a follow-up on the current prompt"
-            } else if !has_fix {
-                "Pick a fix above or type your own"
-            } else if view.running {
-                "Wait until Bonsai has finished"
-            } else {
-                view.hint.as_ref().map_or("Bonsai cannot take a job now", |h| h.text.as_str())
-            };
-            ui.horizontal(|ui| {
-                let button = egui::Button::new(format!("{} Send fix", icons::PLAY)).min_size(egui::vec2(104.0, 22.0));
-                let send = ui
-                    .add_enabled(can_send, button)
-                    .on_hover_text("Send the fix as a follow-up on the current prompt (Ctrl+Enter in the fix field)")
-                    .on_disabled_hover_text(why);
-                if send.clicked() {
-                    acts.send_fix = true;
-                }
-                if ui.add_enabled(has_fix, egui::Button::new("Clear")).on_hover_text("Empty the fix field").clicked() {
-                    ws.fix_text.clear();
-                }
-            });
-            if !has_prompt {
-                ui.label(
-                    RichText::new("A fix is a follow-up on the current prompt: write or paste one first.")
-                        .small()
-                        .color(Palette::TEXT_DIM),
-                );
+            ui.add_space(4.0);
+            let button = egui::Button::new(format!("{} Fix this prompt", icons::FIX)).min_size(egui::vec2(0.0, 26.0));
+            let why = if running { "Wait until Bonsai has finished" } else { "Write or paste a prompt first" };
+            let resp = ui
+                .add_enabled(has_prompt && !running, button)
+                .on_hover_text("Open the prompt in the Fix workspace as v1")
+                .on_disabled_hover_text(why);
+            if resp.clicked() {
+                acts.open_fix = Some(None);
             }
         });
     }
@@ -3362,7 +3318,7 @@ impl RightPanel<'_> {
 }
 
 /// One lint issue: severity icon, message, `code · line N`. Returns true when clicked.
-fn issue_row(ui: &mut Ui, index: usize, issue: &LintIssue) -> bool {
+pub(super) fn issue_row(ui: &mut Ui, index: usize, issue: &LintIssue) -> bool {
     let color = widgets::severity_color(issue.severity);
     let background = ui.painter().add(egui::Shape::Noop);
     let inner = ui.horizontal_top(|ui| {
@@ -3398,7 +3354,7 @@ fn issue_row(ui: &mut Ui, index: usize, issue: &LintIssue) -> bool {
 // ---------------------------------------------------------------------------------------------
 
 /// Icon + wrapped text in one colour.
-fn icon_line(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
+pub(super) fn icon_line(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
     ui.horizontal_top(|ui| {
         ui.label(RichText::new(icon).color(color));
         ui.vertical(|ui| ui.label(RichText::new(text).color(color)));
@@ -3413,7 +3369,7 @@ fn severity_icon(severity: Severity) -> &'static str {
     }
 }
 
-fn score_color(report: &LintReport) -> Color32 {
+pub(super) fn score_color(report: &LintReport) -> Color32 {
     if report.errors() > 0 {
         Palette::ERR
     } else if report.score >= 90 {
@@ -3518,7 +3474,7 @@ fn parse_cuts(text: &str) -> Option<f64> {
 }
 
 /// `r2v · 6 s (6.58 s) · 2 refs`.
-fn context_line(ctx: &LintContext) -> String {
+pub(super) fn context_line(ctx: &LintContext) -> String {
     let mut parts = vec![ctx.mode.as_str().to_string()];
     if let Some(d) = ctx.duration_s.filter(|d| d.is_finite() && *d > 0.0) {
         let asked = if d.fract() == 0.0 { format!("{d:.0}") } else { format!("{d:.1}") };
@@ -3543,21 +3499,6 @@ fn context_line(ctx: &LintContext) -> String {
         parts.push(plural(ctx.lora_triggers.len(), "LoRA trigger", "LoRA triggers"));
     }
     parts.join(" · ")
-}
-
-/// Chip label of a fix: its first clause (the part before `: ` / ` (` / `. `). The button cuts
-/// it to its width; the tooltip shows the whole fix.
-fn short_fix_label(fix: &str) -> String {
-    let mut head = fix.trim();
-    for separator in [": ", " (", ". "] {
-        if let Some(i) = head.find(separator) {
-            if i >= 8 {
-                head = &head[..i];
-            }
-        }
-    }
-    // `<...>` placeholders read better as one ellipsis character when the label is cut.
-    head.trim_end_matches(['.', ':', ' ']).replace("<...>", "<…>")
 }
 
 /// Mode of a checklist section (`r2v prompt (...)` / `f2v prompt (...)`), `None` for shared ones.
@@ -3654,20 +3595,6 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fix_labels_are_short() {
-        assert_eq!(
-            short_fix_label("This is a single take: use only [Shot 1] and no times inside it."),
-            "This is a single take"
-        );
-        assert_eq!(short_fix_label("Remove the music (non_diegetic_music: N/A)."), "Remove the music");
-        assert_eq!(
-            short_fix_label("Change her outfit to <...> and mark her partially_preserved."),
-            "Change her outfit to <…> and mark her partially_preserved"
-        );
-        assert_eq!(short_fix_label("Give it a film look: 35mm, soft grain."), "Give it a film look");
-    }
 
     #[test]
     fn line_ranges_count_chars() {
@@ -3891,10 +3818,25 @@ mod tests {
             lint_ctx: sent_ctx,
             fixes: vec!["Make it a 10 s f2v prompt".into()],
         });
-        ws.prompt = "subject_definitions:\n".into();
-        // An earlier fix made it a 10 s f2v prompt.
+        ws.parent_id = Some("20261028-1".into());
+        ws.prompt = "subject_definitions:
+"
+        .into();
+        // An earlier fix made it a 10 s f2v prompt: the Fix workspace gets those facts.
         ws.prompt_ctx = Some(LintContext { mode: Mode::F2v, duration_s: Some(10.0), ..LintContext::default() });
-        let job = fix_job(&ws, "Make her laugh".into(), GenParams::prompt_writer());
+        let h = ws.handoff().expect("a prompt to fix");
+        assert_eq!(
+            (h.ctx.mode, h.ctx.duration_s, h.history_id.as_deref()),
+            (Mode::F2v, Some(10.0), Some("20261028-1"))
+        );
+        let job = followup_job(
+            h.sent.as_ref(),
+            &h.prompt,
+            h.ctx,
+            h.history_id,
+            "Make her laugh".into(),
+            GenParams::prompt_writer(),
+        );
         assert_eq!(job.mode, Mode::F2v);
         assert_eq!(job.lint_ctx.duration_s, Some(10.0));
         let followup = job.followup.as_ref().expect("a follow-up");
@@ -3902,37 +3844,40 @@ mod tests {
             followup.previous_request,
             format!("{}{}Make it a 10 s f2v prompt", ws.text, bh3::history::FIX_MARKER)
         );
+        assert_eq!(followup.parent_id.as_deref(), Some("20261028-1"));
         assert!(job.spec.is_some(), "the form goes to History");
         // The earlier fix goes along with the new one.
         let last = &writer::build_messages(&bh3::library::Library::builtin(), &job)[3].content;
-        assert!(last.contains("- Make it a 10 s f2v prompt\n\nNow this fix:\nMake her laugh"), "{last}");
-        // The fixed prompt's request has the fix added to the chain, also for a pasted prompt.
-        let sent = ws.sent_after_fix(&job, "Make her laugh".into());
-        assert_eq!(
-            (sent.text.as_str(), sent.fixes.as_slice()),
-            (ws.text.as_str(), &["Make it a 10 s f2v prompt".to_string(), "Make her laugh".into()][..])
+        assert!(
+            last.contains(
+                "- Make it a 10 s f2v prompt
+
+Now this fix:
+Make her laugh"
+            ),
+            "{last}"
         );
 
         // Cleared and pasted over: no earlier request, no pictures, no parent.
-        ws.parent_id = Some("20261028-1".into());
         ws.clear_prompt();
-        ws.prompt = "subject_definitions:\n".into();
-        let job = fix_job(&ws, "Remove the music".into(), GenParams::prompt_writer());
+        ws.prompt = "subject_definitions:
+"
+        .into();
+        let h = ws.handoff().expect("a pasted prompt");
+        assert!(h.sent.is_none() && h.history_id.is_none());
+        assert_eq!(h.ctx, ws.spec.lint_context(), "checked like the Check panel checks it");
+        let job = followup_job(None, &h.prompt, h.ctx, None, "Remove the music".into(), GenParams::prompt_writer());
         let followup = job.followup.as_ref().expect("a follow-up");
-        assert!(followup.previous_request.is_empty());
-        assert!(followup.parent_id.is_none());
+        assert!(followup.previous_request.is_empty() && followup.parent_id.is_none());
         assert!(job.spec.is_none() && job.images.is_empty());
-        assert_eq!(job.lint_ctx, ws.spec.lint_context(), "checked like the Check panel checks it");
-        let sent = ws.sent_after_fix(&job, "Remove the music".into());
-        assert_eq!((sent.text.as_str(), sent.fixes.as_slice()), ("", &["Remove the music".to_string()][..]));
-        assert_eq!(sent.lint_ctx, job.lint_ctx);
         assert!(selects_all(9, 0, "123456789") && !selects_all(1, 9, "123456789"));
 
         // A pasted f2v prompt, cut off, while the form is r2v: checked and fixed as f2v, and the
         // check's fix asks for the whole prompt again.
         ws.spec.loras = vec![Lora::new("Wind", vec!["hair blowing".to_string()], "")];
-        ws.prompt = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is \
-                     fully referenced.\n\nintegrated_multimodal_description: [Shot 1] She turns toward the"
+        ws.prompt = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is                      fully referenced.
+
+integrated_multimodal_description: [Shot 1] She turns toward the"
             .into();
         ws.relint();
         let ctx = ws.prompt_context();
@@ -3943,35 +3888,69 @@ mod tests {
         assert!(!report.issues.iter().any(|i| i.code == "wrong-mode"));
         let fix = writer::fix_from_report(report).unwrap();
         assert!(fix.starts_with("This prompt is incomplete. Write the whole prompt again"), "{fix}");
-        assert_eq!(fix_job(&ws, fix, GenParams::prompt_writer()).mode, Mode::F2v);
+        let h = ws.handoff().unwrap();
+        assert_eq!(followup_job(None, &h.prompt, h.ctx, None, fix, GenParams::prompt_writer()).mode, Mode::F2v);
+
+        // A version from Fix comes back with its chain; what was on screen can come back.
+        ws.initialized = true;
+        let sent =
+            SentRequest { text: "Ref 1: x.".into(), fixes: vec!["a".into(), "b".into()], ..SentRequest::default() };
+        let ctx = LintContext { mode: Mode::R2v, duration_s: Some(6.0), ..LintContext::default() };
+        ws.show_fixed(
+            "subject_definitions:
+fixed",
+            ctx.clone(),
+            Some(sent.clone()),
+            Some("v3".into()),
+        );
+        assert_eq!(
+            (ws.prompt.as_str(), ws.parent_id.as_deref()),
+            (
+                "subject_definitions:
+fixed",
+                Some("v3")
+            )
+        );
+        assert_eq!((ws.prompt_ctx.as_ref(), ws.last_sent.as_ref()), (Some(&ctx), Some(&sent)));
+        assert!(ws.undo.as_ref().is_some_and(|u| !u.whole));
+        ws.apply_undo();
+        assert!(ws.prompt.starts_with("For the target video"));
     }
 
     #[test]
-    fn a_finished_fix_keeps_a_new_fix_and_an_edited_prompt_can_come_back() {
+    fn a_new_answer_over_an_edited_prompt_can_be_undone() {
         let mut ws = fresh();
         let ctx = ws.spec.lint_context();
-        let mut job = WriteJob::from_text(Mode::R2v, "Remove the music", GenParams::prompt_writer());
-        job.followup = Some(FollowUp {
-            previous_request: ws.text.clone(),
-            previous_output: "old".into(),
-            fix: "Remove the music".into(),
-            parent_id: None,
-        });
-        ws.fix_text = "Make it 10 s with 2 cuts".into();
+        let job = WriteJob::from_text(Mode::R2v, "Ref 1: a woman.", GenParams::prompt_writer());
         let previous = PromptSnapshot { prompt: "my edited prompt".into(), edited: true, ..PromptSnapshot::default() };
-        ws.finish(running(job.clone(), None, previous), &outcome("subject_definitions:\nnew", &ctx));
-        assert_eq!(ws.fix_text, "Make it 10 s with 2 cuts", "typed while the fix ran");
-        assert_eq!(ws.prompt, "subject_definitions:\nnew");
+        ws.finish(
+            running(job.clone(), None, previous),
+            &outcome(
+                "subject_definitions:
+new",
+                &ctx,
+            ),
+        );
+        assert_eq!(
+            ws.prompt,
+            "subject_definitions:
+new"
+        );
         assert!(ws.undo.as_ref().is_some_and(|u| !u.whole));
         ws.apply_undo();
         assert_eq!(ws.prompt, "my edited prompt");
         assert!(ws.prompt_edited);
 
-        // The sent fix is cleared; an unedited prompt is replaced without an offer.
-        ws.fix_text = "Remove the music".into();
+        // An unedited prompt is replaced without an offer.
         let previous = PromptSnapshot { prompt: "written".into(), ..PromptSnapshot::default() };
-        ws.finish(running(job, None, previous), &outcome("subject_definitions:\nnewer", &ctx));
-        assert!(ws.fix_text.is_empty());
+        ws.finish(
+            running(job, None, previous),
+            &outcome(
+                "subject_definitions:
+newer",
+                &ctx,
+            ),
+        );
         assert!(ws.undo.is_none());
     }
 
@@ -4019,7 +3998,6 @@ mod tests {
         ws.prompt = "subject_definitions:\n".into();
         ws.prompt_ctx = Some(LintContext { mode: Mode::R2v, duration_s: Some(10.0), ..LintContext::default() });
         ws.last_sent = Some(SentRequest { mode: Mode::R2v, text: "Ref 1: x.".into(), ..SentRequest::default() });
-        ws.fix_text = "Remove the music".into();
 
         let dir = std::env::temp_dir().join(format!("bh3-draft-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");

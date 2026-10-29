@@ -343,11 +343,12 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
         Workspace::Nodes => {
             &[("Right-click", "Add node"), ("Delete", "Remove selected"), ("Ctrl+Enter", "Write prompt")]
         }
+        Workspace::Fix => &[("Ctrl+Enter", "Send the fix"), ("Esc", "Cancel")],
         Workspace::Chat => &[("Enter", "Send"), ("Shift+Enter", "New line"), ("Esc", "Stop")],
         Workspace::Library => &[("Ctrl+S", "Save")],
         Workspace::History | Workspace::Server | Workspace::Settings => &[],
     };
-    for (key, what) in hints.iter().chain(&[("Ctrl+1…7", "Workspaces")]) {
+    for (key, what) in hints.iter().chain(&[("Ctrl+1…8", "Workspaces")]) {
         parts.push(Part::Key(key.to_string()));
         parts.push(Part::Text(what.to_string(), Palette::TEXT_DIM));
     }

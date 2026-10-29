@@ -1,0 +1,1131 @@
+//! Fix workspace: a prompt and its fixes as versions.
+//!
+//! v1 is the prompt as it came in: from Write (its Fix card, Fix from check), from History (the
+//! entry and the fixes before it that are still saved) or pasted. Every fix makes a new version
+//! from the selected one, so a version can be fixed further, compared with the others or taken
+//! back to Write. The fixes of a version's line go along with a new fix (see
+//! `writer::build_messages`), so a version that Bonsai writes again whole (after a fix came back
+//! cut off) keeps them.
+//!
+//! Left: the timeline of versions (score, fix, time; the running fix at the end). Centre: the
+//! selected version (the fix that made it, the prompt with its sections and tags coloured). Right:
+//! its check with Fix from check, the fixes of the library and a field for your own.
+
+use std::sync::OnceLock;
+
+use bh3::gen::GenParams;
+use bh3::history::HistoryEntry;
+use bh3::library::Library;
+use bh3::lint::{self, LintContext, LintIssue, LintReport};
+use bh3::service::{phase, Event, JobId, JobKind};
+use bh3::writer::{self, WriteJob, WriteOutcome};
+use eframe::egui::{
+    self, text::LayoutJob, Align, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers,
+    RichText, ScrollArea, Sense, Stroke, TextEdit, TextFormat, Ui,
+};
+use regex::Regex;
+
+use super::app::{AppState, ToastKind, Workspace};
+use super::theme::{self, Palette};
+use super::widgets::{self, icons};
+use super::write::{self, SentRequest};
+
+/// Id of the field for your own fix (Ctrl+Enter there sends it).
+const FIX_FIELD: &str = "fix-own-fix";
+/// Diameter of the score rings in the timeline.
+const RING: f32 = 36.0;
+
+/// One version of the prompt.
+#[derive(Clone, Debug)]
+struct Version {
+    prompt: String,
+    /// The fix that made it (`None` for v1).
+    fix: Option<String>,
+    /// Index of the version it was made from (`None` for v1).
+    parent: Option<usize>,
+    /// What it is checked against (a fix can change the length or the kind).
+    ctx: LintContext,
+    lint: LintReport,
+    history_id: Option<String>,
+    /// When it was made (`14:32`), or the date of a History entry.
+    time: String,
+    /// Bonsai stopped at its token limit: the prompt may be cut off.
+    at_limit: bool,
+}
+
+impl Version {
+    fn new(prompt: &str, ctx: LintContext, history_id: Option<String>) -> Self {
+        let prompt = prompt.trim().to_string();
+        let lint = lint::lint(&prompt, &ctx);
+        let time = chrono::Local::now().format("%H:%M").to_string();
+        Self { prompt, fix: None, parent: None, ctx, lint, history_id, time, at_limit: false }
+    }
+}
+
+/// A fix Bonsai is writing.
+struct FixJob {
+    id: JobId,
+    /// The version it fixes.
+    from: usize,
+    fix: String,
+    job: WriteJob,
+    /// The answer so far.
+    streamed: String,
+    phase: String,
+    /// `AppState::time` when it was sent.
+    started: f64,
+    cancel_requested: bool,
+}
+
+#[derive(Default)]
+pub struct FixState {
+    versions: Vec<Version>,
+    /// The version shown (index into `versions`).
+    selected: usize,
+    /// The running fix is shown instead of a version.
+    show_job: bool,
+    /// What v1 was written from, with the fixes behind it (`None`: a pasted prompt).
+    source: Option<SentRequest>,
+    fix_text: String,
+    focus_fix: bool,
+    /// The paste field of the empty workspace.
+    paste: String,
+    job: Option<FixJob>,
+    /// The sample versions of `BH3_DEMO=1` were put in.
+    demo_loaded: bool,
+}
+
+impl FixState {
+    /// Start over with `prompt` as v1.
+    fn start(&mut self, prompt: &str, ctx: LintContext, source: Option<SentRequest>, history_id: Option<String>) {
+        self.versions = vec![Version::new(prompt, ctx, history_id)];
+        self.selected = 0;
+        self.show_job = false;
+        self.source = source;
+        self.fix_text.clear();
+    }
+
+    /// The version with this prompt (the latest one first).
+    fn find(&self, prompt: &str) -> Option<usize> {
+        self.versions.iter().rposition(|v| v.prompt.trim() == prompt.trim())
+    }
+
+    /// The versions of `index`'s line, v1 first.
+    fn line_of(&self, index: usize) -> Vec<usize> {
+        let mut line = Vec::new();
+        let mut at = Some(index);
+        while let Some(i) = at.filter(|i| *i < self.versions.len() && !line.contains(i)) {
+            line.push(i);
+            at = self.versions[i].parent;
+        }
+        line.reverse();
+        line
+    }
+
+    /// The fixes behind version `index`, oldest first: those before v1, then the ones of its line.
+    fn fixes_of(&self, index: usize) -> Vec<String> {
+        let mut fixes = self.source.as_ref().map(|s| s.fixes.clone()).unwrap_or_default();
+        fixes.extend(self.line_of(index).into_iter().filter_map(|i| self.versions[i].fix.clone()));
+        fixes
+    }
+
+    /// What version `index` was written from: v1's request with the fixes behind `index`
+    /// (`None` for a pasted prompt that no fix has touched).
+    fn sent_of(&self, index: usize) -> Option<SentRequest> {
+        let fixes = self.fixes_of(index);
+        let mut sent = match &self.source {
+            Some(source) => source.clone(),
+            None if fixes.is_empty() => return None,
+            None => SentRequest::pasted(self.versions[index].ctx.clone()),
+        };
+        sent.fixes = fixes;
+        Some(sent)
+    }
+
+    /// The job that fixes version `index` with `fix`.
+    fn job_for(&self, index: usize, fix: String, params: GenParams) -> WriteJob {
+        let v = &self.versions[index];
+        let sent = self.sent_of(index);
+        write::followup_job(sent.as_ref(), &v.prompt, v.ctx.clone(), v.history_id.clone(), fix, params)
+    }
+
+    /// A finished fix: its answer becomes the newest version (selected). Returns the toasts.
+    fn finish(&mut self, job: FixJob, outcome: &WriteOutcome) -> Vec<(ToastKind, String)> {
+        self.show_job = false;
+        let result = &outcome.result;
+        let max_tokens = job.job.params.max_tokens;
+        if result.cancelled {
+            return vec![(ToastKind::Info, "Fix cancelled".to_string())];
+        }
+        if outcome.prompt.trim().is_empty() {
+            let mut text = "Bonsai answered without a prompt".to_string();
+            if result.finish_reason == "length" {
+                text.push_str(&format!(" (it used all {max_tokens} tokens: raise Max tokens in Write > Generation)"));
+            }
+            return vec![(ToastKind::Warn, text)];
+        }
+        let at_limit = result.finish_reason == "length";
+        let version = Version {
+            prompt: outcome.prompt.clone(),
+            fix: Some(job.fix.clone()),
+            parent: Some(job.from),
+            ctx: writer::lint_context_for(&job.job, &outcome.prompt),
+            lint: outcome.lint.clone(),
+            history_id: outcome.history_id.clone(),
+            time: chrono::Local::now().format("%H:%M").to_string(),
+            at_limit,
+        };
+        self.versions.push(version);
+        self.selected = self.versions.len() - 1;
+        let kind = if outcome.lint.errors() > 0 { ToastKind::Warn } else { ToastKind::Ok };
+        let mut toasts = vec![(kind, format!("v{} written - score {}", self.versions.len(), outcome.lint.score))];
+        if at_limit {
+            toasts.push((
+                ToastKind::Warn,
+                format!("Bonsai stopped at the {max_tokens} token limit: the prompt may be cut off (raise Max tokens)"),
+            ));
+        }
+        toasts
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ways in
+// ---------------------------------------------------------------------------------------------
+
+/// Write's Fix card and Fix from check: the prompt on screen becomes v1 (or, when it is one of
+/// the versions here, that version is selected), and `fix` is sent at once.
+pub fn open_from_write(app: &mut AppState, fix: Option<String>) {
+    let Some(h) = app.write.handoff() else {
+        return;
+    };
+    app.workspace = Workspace::Fix;
+    if app.fix.job.is_some() {
+        app.toast(ToastKind::Warn, "A fix is still being written: wait for it or cancel it first");
+        return;
+    }
+    match app.fix.find(&h.prompt) {
+        Some(i) => {
+            app.fix.selected = i;
+            app.fix.show_job = false;
+        }
+        None => app.fix.start(&h.prompt, h.ctx, h.sent, h.history_id),
+    }
+    if let Some(fix) = fix {
+        let from = app.fix.selected;
+        start_fix(app, from, fix);
+    }
+}
+
+/// History's Open in Fix: `chain` (oldest first: the entry and the fixes before it that History
+/// still has) becomes the versions, the last one selected.
+pub fn open_entries(app: &mut AppState, chain: &[HistoryEntry]) {
+    let Some(first) = chain.first() else {
+        return;
+    };
+    app.workspace = Workspace::Fix;
+    if app.fix.job.is_some() {
+        app.toast(ToastKind::Warn, "A fix is still being written: wait for it or cancel it first");
+        return;
+    }
+    let fs = &mut app.fix;
+    fs.start(
+        &first.output,
+        writer::entry_lint_context(first),
+        Some(SentRequest::of_entry(first)),
+        Some(first.id.clone()),
+    );
+    fs.versions[0].time = first.short_date();
+    for (i, entry) in chain.iter().enumerate().skip(1) {
+        let mut v = Version::new(&entry.output, writer::entry_lint_context(entry), Some(entry.id.clone()));
+        v.fix = entry.fix_text().map(str::to_string);
+        v.parent = Some(i - 1);
+        v.time = entry.short_date();
+        fs.versions.push(v);
+    }
+    fs.selected = fs.versions.len() - 1;
+}
+
+/// The pasted prompt becomes v1, checked as the kind it is.
+fn start_pasted(app: &mut AppState) {
+    let text = app.fix.paste.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    let mode = lint::detect_mode(&text).unwrap_or(app.config.last_mode);
+    app.fix.start(&text, LintContext { mode, ..LintContext::default() }, None, None);
+    app.fix.paste.clear();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------------------------
+
+/// Send `fix` on version `from`.
+fn start_fix(app: &mut AppState, from: usize, fix: String) {
+    let fix = fix.trim().to_string();
+    if fix.is_empty() || app.fix.job.is_some() || from >= app.fix.versions.len() {
+        return;
+    }
+    if let Some(why) = write::bonsai_blocked(app) {
+        app.toast(ToastKind::Warn, why);
+        return;
+    }
+    let mut job = app.fix.job_for(from, fix.clone(), app.config.writer_params.clone());
+    job.save_history = app.config.save_history;
+    let id = app.submit(JobKind::Write(job.clone()));
+    let started = app.time;
+    let fs = &mut app.fix;
+    if fs.fix_text.trim() == fix {
+        fs.fix_text.clear();
+    }
+    fs.job = Some(FixJob {
+        id,
+        from,
+        fix,
+        job,
+        streamed: String::new(),
+        phase: "Sending...".to_string(),
+        started,
+        cancel_requested: false,
+    });
+    fs.show_job = true;
+}
+
+fn cancel_fix(app: &mut AppState) {
+    let id = match app.fix.job.as_mut() {
+        Some(job) if !job.cancel_requested => {
+            job.cancel_requested = true;
+            job.phase = phase::CANCELLING.to_string();
+            job.id
+        }
+        _ => return,
+    };
+    app.cancel(id);
+}
+
+pub fn on_event(app: &mut AppState, ev: &Event) {
+    let Some(current) = app.fix.job.as_ref().map(|j| j.id) else {
+        return;
+    };
+    let fs = &mut app.fix;
+    let mut toasts = Vec::new();
+    match ev {
+        Event::JobPhase { id, phase } if *id == current => {
+            if let Some(job) = fs.job.as_mut().filter(|j| !j.cancel_requested) {
+                job.phase = phase.clone();
+            }
+        }
+        Event::JobDelta { id, content, .. } if *id == current => {
+            if let Some(job) = fs.job.as_mut() {
+                job.streamed.push_str(content);
+            }
+        }
+        Event::WriteDone { id, outcome } if *id == current => {
+            if let Some(job) = fs.job.take() {
+                toasts = fs.finish(job, outcome);
+            }
+            if outcome.result.timings.is_some() {
+                app.last_timings = outcome.result.timings.clone();
+            }
+        }
+        Event::JobFailed { id, error } if *id == current => {
+            fs.job = None;
+            fs.show_job = false;
+            toasts.push((ToastKind::Error, error.clone()));
+        }
+        Event::JobCancelled(id) if *id == current => {
+            fs.job = None;
+            fs.show_job = false;
+            toasts.push((ToastKind::Info, "Fix cancelled".to_string()));
+        }
+        _ => {}
+    }
+    for (kind, text) in toasts {
+        app.toast(kind, text);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------------------------
+
+/// What the user asked for this frame (applied after the panels are drawn).
+#[derive(Default)]
+struct Actions {
+    select: Option<usize>,
+    show_job: bool,
+    /// Send this fix on this version.
+    send: Option<(usize, String)>,
+    cancel: bool,
+    take_from_write: bool,
+    start_pasted: bool,
+    use_in_write: Option<usize>,
+    copy: Option<usize>,
+    start_over: bool,
+    go: Option<Workspace>,
+}
+
+pub fn show(app: &mut AppState, ctx: &egui::Context) {
+    if widgets::demo_mode() && !app.fix.demo_loaded {
+        load_demo(&mut app.fix);
+    }
+    let mut acts = Actions::default();
+    read_shortcuts(app, ctx, &mut acts);
+    if app.fix.versions.is_empty() {
+        let from_write = app.write.handoff().is_some();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(24)))
+            .show(ctx, |ui| welcome(ui, &mut app.fix, from_write, &mut acts));
+        apply(app, ctx, acts);
+        return;
+    }
+    let blocked = write::bonsai_blocked(app);
+    let now = app.time;
+    egui::SidePanel::left("fix-timeline")
+        .resizable(true)
+        .default_width(300.0)
+        .width_range(240.0..=440.0)
+        .frame(side_frame())
+        .show(ctx, |ui| timeline(ui, &app.fix, now, &mut acts));
+    egui::SidePanel::right("fix-tools")
+        .resizable(true)
+        .default_width(350.0)
+        .width_range(280.0..=520.0)
+        .frame(side_frame())
+        .show(ctx, |ui| tools(ui, &mut app.fix, &app.library, blocked.as_deref(), &mut acts));
+    let monospace = app.config.monospace_prompts;
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(Palette::REGION))
+        .show(ctx, |ui| centre(ui, &app.fix, monospace, now, &mut acts));
+    if app.fix.job.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    apply(app, ctx, acts);
+}
+
+/// `BH3_DEMO=1` (screenshots): a prompt that came back cut off after a fix, and the fix that
+/// completed it.
+fn load_demo(fs: &mut FixState) {
+    const PROMPT: &str = include_str!("../../tests/fixtures/good_r2v_romance_1.txt");
+    fs.demo_loaded = true;
+    let ctx =
+        LintContext { mode: bh3::gen::Mode::R2v, duration_s: Some(6.0), ref_count: Some(2), ..LintContext::default() };
+    fs.start(PROMPT, ctx.clone(), None, Some("demo-1".into()));
+    fs.versions[0].time = "14:02".into();
+    let cut = PROMPT.find("detailed_description").map_or(PROMPT, |i| &PROMPT[..i + 120]);
+    let mut v2 = Version::new(cut, ctx.clone(), Some("demo-2".into()));
+    v2.fix = Some("Change her outfit to a red silk dress and mark her partially_preserved.".into());
+    v2.parent = Some(0);
+    v2.time = "14:05".into();
+    v2.at_limit = true;
+    let mut v3 = Version::new(&PROMPT.replace("white linen sundress", "red silk dress"), ctx, Some("demo-3".into()));
+    v3.fix = writer::fix_from_report(&v2.lint);
+    v3.parent = Some(1);
+    v3.time = "14:06".into();
+    fs.versions.extend([v2, v3]);
+    fs.selected = 2;
+    fs.fix_text = "Make her laugh at the end.".into();
+}
+
+fn side_frame() -> egui::Frame {
+    egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::same(10))
+}
+
+/// Ctrl+Enter in the fix field sends the fix; Esc cancels a running fix (when it does not close
+/// a popup or leave a text field).
+fn read_shortcuts(app: &AppState, ctx: &egui::Context, acts: &mut Actions) {
+    let fs = &app.fix;
+    let fix_focused = ctx.memory(|m| m.has_focus(egui::Id::new(FIX_FIELD)));
+    let esc_cancels = fs.job.is_some() && app.esc_free;
+    ctx.input_mut(|i| {
+        if fix_focused && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter)) {
+            acts.send = Some((fs.selected, fs.fix_text.clone()));
+        }
+        if esc_cancels && i.consume_key(Modifiers::NONE, Key::Escape) {
+            acts.cancel = true;
+        }
+    });
+}
+
+fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
+    if acts.cancel {
+        cancel_fix(app);
+    }
+    if let Some(i) = acts.select.filter(|i| *i < app.fix.versions.len()) {
+        app.fix.selected = i;
+        app.fix.show_job = false;
+    }
+    if acts.show_job && app.fix.job.is_some() {
+        app.fix.show_job = true;
+    }
+    if acts.take_from_write {
+        open_from_write(app, None);
+    }
+    if acts.start_pasted {
+        start_pasted(app);
+    }
+    if let Some((from, fix)) = acts.send {
+        start_fix(app, from, fix);
+    }
+    if let Some(v) = acts.copy.and_then(|i| app.fix.versions.get(i)) {
+        ctx.copy_text(v.prompt.clone());
+        app.toast(ToastKind::Info, format!("v{} copied to the clipboard", acts.copy.unwrap_or(0) + 1));
+    }
+    if let Some(i) = acts.use_in_write.filter(|i| *i < app.fix.versions.len()) {
+        if app.write.is_busy() {
+            app.toast(ToastKind::Warn, "Write is writing a prompt: wait until it has finished");
+        } else {
+            let v = &app.fix.versions[i];
+            let sent = app.fix.sent_of(i);
+            app.write.show_fixed(&v.prompt, v.ctx.clone(), sent, v.history_id.clone());
+            app.workspace = Workspace::Write;
+            app.toast(ToastKind::Info, format!("v{} is in Write", i + 1));
+        }
+    }
+    if acts.start_over && app.fix.job.is_none() {
+        app.fix = FixState { paste: std::mem::take(&mut app.fix.paste), ..FixState::default() };
+    }
+    if let Some(ws) = acts.go {
+        app.workspace = ws;
+    }
+}
+
+/// The empty workspace: where a prompt to fix comes from.
+fn welcome(ui: &mut Ui, fs: &mut FixState, from_write: bool, acts: &mut Actions) {
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(620.0);
+        ui.add_space((ui.available_height() * 0.12).min(90.0));
+        let accent = theme::accent(ui.ctx());
+        ui.label(RichText::new(icons::FIX).font(theme::icon_fill(44.0)).color(accent));
+        ui.add_space(6.0);
+        ui.label(RichText::new("Fix a prompt").font(theme::semibold(22.0)).color(Palette::TEXT));
+        ui.label(
+            RichText::new(
+                "Every fix becomes a new version. Compare the versions, fix any of them further, or take one \
+                 back to Write - the fixes before it go along, so nothing gets lost.",
+            )
+            .color(Palette::TEXT_DIM),
+        );
+        ui.add_space(20.0);
+        widgets::card_frame().inner_margin(Margin::same(16)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(RichText::new("From Write").font(theme::semibold(14.0)).color(Palette::TEXT));
+                ui.label(
+                    RichText::new("The prompt in the Write workspace, with the request and pictures it came from.")
+                        .color(Palette::TEXT_DIM),
+                );
+                ui.add_space(6.0);
+                let button = egui::Button::new(format!("{} Take the prompt from Write", icons::WRITE))
+                    .min_size(egui::vec2(0.0, 28.0));
+                let resp = ui
+                    .add_enabled(from_write, button)
+                    .on_disabled_hover_text("Write has no prompt (or is still writing it)");
+                if resp.clicked() {
+                    acts.take_from_write = true;
+                }
+            });
+        });
+        ui.add_space(10.0);
+        widgets::card_frame().inner_margin(Margin::same(16)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(RichText::new("Paste a prompt").font(theme::semibold(14.0)).color(Palette::TEXT));
+                ui.label(
+                    RichText::new("Also a cut-off one: it is checked as the kind it is (r2v or f2v).")
+                        .color(Palette::TEXT_DIM),
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    TextEdit::multiline(&mut fs.paste)
+                        .id_salt("fix-paste")
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("subject_definitions: ..."),
+                );
+                ui.add_space(4.0);
+                let has = !fs.paste.trim().is_empty();
+                let button = egui::Button::new(format!("{} Start from this prompt", icons::ARROW_RIGHT))
+                    .min_size(egui::vec2(0.0, 28.0));
+                if ui.add_enabled(has, button).clicked() {
+                    acts.start_pasted = true;
+                }
+            });
+        });
+        ui.add_space(10.0);
+        let history = ui.add(
+            egui::Label::new(
+                RichText::new(format!("{} Or open a prompt from History (Open in Fix)", icons::HISTORY))
+                    .color(Palette::TEXT_FAINT),
+            )
+            .sense(Sense::click()),
+        );
+        if history.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            acts.go = Some(Workspace::History);
+        }
+    });
+}
+
+/// The versions as a timeline: a line through a dot per version, a card per version, the running
+/// fix at the end.
+fn timeline(ui: &mut Ui, fs: &FixState, now: f64, acts: &mut Actions) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Versions").font(theme::semibold(14.0)).color(Palette::TEXT));
+        ui.label(RichText::new(fs.versions.len().to_string()).color(Palette::TEXT_FAINT));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let resp = ui
+                .add_enabled(fs.job.is_none(), egui::Button::new(format!("{} Start over", icons::UNDO)).small())
+                .on_hover_text("Close these versions and start with another prompt (they stay in History)");
+            if resp.clicked() {
+                acts.start_over = true;
+            }
+        });
+    });
+    ui.add_space(6.0);
+    let accent = theme::accent(ui.ctx());
+    ScrollArea::vertical().id_salt("fix-timeline-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        let gutter = 18.0;
+        let mut dots: Vec<(egui::Pos2, Color32, bool)> = Vec::new();
+        for (i, v) in fs.versions.iter().enumerate() {
+            let selected = i == fs.selected && !fs.show_job;
+            let rect = indented(ui, gutter, |ui| version_card(ui, i, v, selected, accent, acts));
+            let color = if selected { accent } else { score_tint(&v.lint) };
+            dots.push((egui::pos2(rect.left() - gutter + 7.0, rect.top() + 24.0), color, selected));
+            ui.add_space(6.0);
+        }
+        if let Some(job) = &fs.job {
+            let rect = indented(ui, gutter, |ui| job_card(ui, fs.versions.len(), job, fs.show_job, now, accent, acts));
+            dots.push((egui::pos2(rect.left() - gutter + 7.0, rect.top() + 24.0), accent, fs.show_job));
+        }
+        let painter = ui.painter();
+        if let (Some(first), Some(last)) = (dots.first(), dots.last()) {
+            painter.vline(first.0.x, first.0.y..=last.0.y, Stroke::new(2.0_f32, Palette::OUTLINE));
+        }
+        for (pos, color, selected) in dots {
+            painter.circle_filled(pos, if selected { 6.0 } else { 4.5 }, color);
+            if selected {
+                painter.circle_stroke(pos, 9.0, Stroke::new(1.5_f32, color.gamma_multiply(0.5)));
+            }
+        }
+    });
+}
+
+/// `add` laid out `gutter` points in from the left; returns the rect it took.
+fn indented(ui: &mut Ui, gutter: f32, add: impl FnOnce(&mut Ui)) -> egui::Rect {
+    ui.horizontal(|ui| {
+        ui.add_space(gutter);
+        ui.vertical(|ui| {
+            add(ui);
+            ui.min_rect()
+        })
+        .inner
+    })
+    .inner
+}
+
+/// A version in the timeline: its score ring, `vN`, the time, the fix that made it.
+fn version_card(ui: &mut Ui, index: usize, v: &Version, selected: bool, accent: Color32, acts: &mut Actions) {
+    let id = ui.id().with(("fix-version", index));
+    let hovered = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let (fill, stroke) = if selected {
+        (accent.gamma_multiply(0.12), Stroke::new(1.5_f32, accent.gamma_multiply(0.8)))
+    } else if hovered {
+        (Palette::PANEL_HEADER, Stroke::new(1.0_f32, Palette::OUTLINE))
+    } else {
+        (Palette::PANEL_BODY, Stroke::new(1.0_f32, Palette::OUTLINE))
+    };
+    let shown = egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                widgets::score_ring(ui, v.lint.score, score_tint(&v.lint), RING);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("v{}", index + 1)).font(theme::semibold(14.0)).color(Palette::TEXT),
+                        );
+                        if let Some(parent) = v.parent.filter(|p| *p + 1 != index) {
+                            ui.label(RichText::new(format!("from v{}", parent + 1)).small().color(Palette::TEXT_FAINT));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(&v.time).small().color(Palette::TEXT_FAINT));
+                        });
+                    });
+                    let (text, color) = match &v.fix {
+                        Some(fix) => (shorten(fix, 110), Palette::TEXT_DIM),
+                        None => ("The prompt as it came in".to_string(), Palette::TEXT_FAINT),
+                    };
+                    ui.add(egui::Label::new(RichText::new(text).color(color)).wrap().selectable(false));
+                    if v.at_limit {
+                        ui.label(
+                            RichText::new(format!("{} stopped at the token limit", icons::WARN))
+                                .small()
+                                .color(Palette::WARN),
+                        );
+                    }
+                });
+            });
+        });
+    let resp = ui.interact(shown.response.rect, id.with("click"), Sense::click());
+    ui.ctx().data_mut(|d| d.insert_temp(id, resp.hovered()));
+    let tip = v.fix.as_deref().unwrap_or("v1: the prompt as it came in");
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+        acts.select = Some(index);
+    }
+}
+
+/// The running fix in the timeline: `vN`, a spinner with the phase and time, the fix, Cancel.
+fn job_card(ui: &mut Ui, n: usize, job: &FixJob, selected: bool, now: f64, accent: Color32, acts: &mut Actions) {
+    let stroke =
+        Stroke::new(if selected { 1.5_f32 } else { 1.0 }, accent.gamma_multiply(if selected { 0.8 } else { 0.45 }));
+    let shown = egui::Frame::new()
+        .fill(accent.gamma_multiply(0.08))
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(18.0).color(accent));
+                ui.label(RichText::new(format!("v{}", n + 1)).font(theme::semibold(14.0)).color(Palette::TEXT));
+                ui.label(RichText::new(format!("from v{}", job.from + 1)).small().color(Palette::TEXT_FAINT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let cancel = ui
+                        .add_enabled(!job.cancel_requested, egui::Button::new(icons::CLOSE).small())
+                        .on_hover_text("Cancel the fix (Esc)");
+                    if cancel.clicked() {
+                        acts.cancel = true;
+                    }
+                });
+            });
+            let secs = widgets::fmt_secs((now - job.started).max(0.0) as u64);
+            ui.label(RichText::new(format!("{} {secs}", job.phase)).small().color(accent));
+            ui.add(egui::Label::new(RichText::new(shorten(&job.fix, 110)).color(Palette::TEXT_DIM)).wrap());
+        });
+    let resp = ui.interact(shown.response.rect, ui.id().with("fix-job-card"), Sense::click());
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        acts.show_job = true;
+    }
+}
+
+/// The selected version (or the running fix): header with actions, the fix that made it, the
+/// prompt.
+fn centre(ui: &mut Ui, fs: &FixState, monospace: bool, now: f64, acts: &mut Actions) {
+    if let Some(job) = fs.job.as_ref().filter(|_| fs.show_job) {
+        let title = format!("v{} - fixing v{}", fs.versions.len() + 1, job.from + 1);
+        widgets::area_header(ui, &title, |ui| {
+            let secs = widgets::fmt_secs((now - job.started).max(0.0) as u64);
+            ui.label(RichText::new(format!("{} {secs}", job.phase)).color(Palette::TEXT_DIM));
+            ui.add(egui::Spinner::new().size(14.0));
+        });
+        egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
+            fix_quote(ui, &job.fix, Some(job.from));
+            ui.add_space(8.0);
+            let text = if job.streamed.trim().is_empty() { "Waiting for Bonsai's answer..." } else { &job.streamed };
+            prompt_view(ui, "fix-streamed", text, monospace);
+        });
+        return;
+    }
+    let Some(v) = fs.versions.get(fs.selected) else {
+        return;
+    };
+    let index = fs.selected;
+    widgets::area_header(ui, &format!("v{}", index + 1), |ui| {
+        let to_write = ui
+            .add(egui::Button::new(format!("{} Use in Write", icons::WRITE)))
+            .on_hover_text("Show this version in Write, with the request and fixes behind it (Undo there brings back what it replaces)");
+        if to_write.clicked() {
+            acts.use_in_write = Some(index);
+        }
+        if ui.button(format!("{} Copy", icons::COPY)).on_hover_text("Copy this version to the clipboard").clicked() {
+            acts.copy = Some(index);
+        }
+        let words = v.prompt.split_whitespace().count();
+        ui.label(RichText::new(format!("{words} words")).color(Palette::TEXT_FAINT));
+        widgets::badge(ui, &format!("score {}", v.lint.score), score_tint(&v.lint));
+        if v.history_id.is_some() {
+            ui.label(RichText::new(icons::HISTORY).color(Palette::TEXT_FAINT)).on_hover_text("Saved in History");
+        }
+    });
+    egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
+        match &v.fix {
+            Some(fix) => fix_quote(ui, fix, v.parent),
+            None => {
+                ui.label(RichText::new("v1 - the prompt as it came in").color(Palette::TEXT_FAINT));
+            }
+        }
+        ui.add_space(8.0);
+        prompt_view(ui, ("fix-prompt", index), &v.prompt, monospace);
+    });
+}
+
+/// The fix that made a version, as a quote with its version of origin.
+fn fix_quote(ui: &mut Ui, fix: &str, from: Option<usize>) {
+    let accent = theme::accent(ui.ctx());
+    let shown = egui::Frame::new()
+        .fill(Palette::PANEL_BODY)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin { left: 14, right: 12, top: 8, bottom: 8 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let head = match from {
+                Some(from) => format!("{} Fix of v{}", icons::FIX, from + 1),
+                None => format!("{} Fix", icons::FIX),
+            };
+            ui.label(RichText::new(head).font(theme::semibold(12.0)).color(accent));
+            ui.add(egui::Label::new(RichText::new(fix.trim()).color(Palette::TEXT)).wrap());
+        });
+    let r = shown.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(r.min, egui::vec2(3.0, r.height())),
+        CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 },
+        accent,
+    );
+}
+
+/// A prompt, read-only and selectable, with its section names and tags coloured.
+fn prompt_view(ui: &mut Ui, id_salt: impl std::hash::Hash, text: &str, monospace: bool) {
+    let font = if monospace { theme::mono(13.0) } else { FontId::proportional(13.5) };
+    let accent = theme::accent(ui.ctx());
+    egui::Frame::new()
+        .fill(Palette::INPUT)
+        .stroke(Stroke::new(1.0_f32, Palette::OUTLINE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ScrollArea::vertical().id_salt(("fix-prompt-scroll", &id_salt)).auto_shrink([false, false]).show(
+                ui,
+                |ui| {
+                    let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
+                        let mut job = prompt_layout(text, font.clone(), accent);
+                        job.wrap.max_width = wrap_width;
+                        ui.fonts(|f| f.layout_job(job))
+                    };
+                    let mut shown = text;
+                    ui.add(
+                        TextEdit::multiline(&mut shown)
+                            .id_salt(("fix-prompt-text", &id_salt))
+                            .frame(false)
+                            .desired_width(f32::INFINITY)
+                            .layouter(&mut layouter),
+                    );
+                },
+            );
+        });
+}
+
+/// The layout of a prompt: section names (`summary:`) in the accent colour, `<Subject 1>`,
+/// `<Picture 2>` and `[Shot 1]` tags in blue, the rest in the text colour.
+fn prompt_layout(text: &str, font: FontId, accent: Color32) -> LayoutJob {
+    static TOKENS: OnceLock<Regex> = OnceLock::new();
+    let re = TOKENS.get_or_init(|| {
+        Regex::new(
+            r"(?m)^(subject_definitions|summary|retention_analysis|detailed_description|integrated_multimodal_description|overall_soundscape|non_diegetic_music):|<(?:Subject|Picture) \d+>|\[Shot \d+\]",
+        )
+        .expect("prompt token pattern")
+    });
+    let plain = TextFormat { font_id: font.clone(), color: Palette::TEXT, ..Default::default() };
+    let mut job = LayoutJob::default();
+    let mut at = 0;
+    for m in re.find_iter(text) {
+        job.append(&text[at..m.start()], 0.0, plain.clone());
+        let color = if m.as_str().ends_with(':') { accent } else { Palette::INFO };
+        job.append(m.as_str(), 0.0, TextFormat { color, ..plain.clone() });
+        at = m.end();
+    }
+    job.append(&text[at..], 0.0, plain);
+    job
+}
+
+/// The right panel: the selected version's check, the library's fixes, your own fix.
+fn tools(ui: &mut Ui, fs: &mut FixState, library: &Library, blocked: Option<&str>, acts: &mut Actions) {
+    let index = fs.selected.min(fs.versions.len().saturating_sub(1));
+    let Some(v) = fs.versions.get(index).cloned() else {
+        return;
+    };
+    let running = fs.job.is_some();
+    ScrollArea::vertical().id_salt("fix-tools-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        widgets::panel(ui, "fix-check", &format!("Check of v{}", index + 1), true, |ui| {
+            check_card(ui, index, &v, running, acts);
+        });
+        widgets::panel(ui, "fix-fixes", "Fixes", true, |ui| {
+            ui.label(RichText::new("Click one to put it into the field below.").small().color(Palette::TEXT_FAINT));
+            fix_chips(ui, &library.fixes_for(v.ctx.mode), fs);
+        });
+        widgets::panel(ui, "fix-own", "Your fix", true, |ui| {
+            let field = ui.add(
+                TextEdit::multiline(&mut fs.fix_text)
+                    .id(egui::Id::new(FIX_FIELD))
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("e.g. Make her laugh at the end."),
+            );
+            if fs.focus_fix {
+                field.request_focus();
+                fs.focus_fix = false;
+            }
+            let has_fix = !fs.fix_text.trim().is_empty();
+            let why = if running {
+                Some("Wait until the fix that runs has finished")
+            } else if !has_fix {
+                Some("Pick a fix above or type your own")
+            } else {
+                blocked
+            };
+            ui.add_space(4.0);
+            let send = widgets::primary_button(ui, &format!("{} Fix v{}", icons::FIX, index + 1), why.is_none())
+                .on_hover_text(format!(
+                    "Makes v{} from v{} (Ctrl+Enter in the field)",
+                    fs.versions.len() + 1,
+                    index + 1
+                ))
+                .on_disabled_hover_text(why.unwrap_or_default());
+            if send.clicked() {
+                acts.send = Some((index, fs.fix_text.clone()));
+            }
+            let earlier = fs.fixes_of(index).len();
+            let note = match earlier {
+                0 => "The new version is written from this one.".to_string(),
+                1 => "The fix before this version goes along, so the new version keeps it.".to_string(),
+                n => format!("The {n} fixes before this version go along, so the new version keeps them."),
+            };
+            ui.label(RichText::new(note).small().color(Palette::TEXT_FAINT));
+            if let Some(why) = blocked.filter(|_| !running) {
+                ui.label(RichText::new(why).small().color(Palette::WARN));
+            }
+        });
+    });
+}
+
+/// Score ring, verdict, counts, what it is checked against, the issues and Fix from check.
+fn check_card(ui: &mut Ui, index: usize, v: &Version, running: bool, acts: &mut Actions) {
+    let report = &v.lint;
+    let color = score_tint(report);
+    ui.horizontal(|ui| {
+        widgets::score_ring(ui, report.score, color, 48.0).on_hover_text(report.summary());
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.add_space(2.0);
+            let verdict = if report.errors() > 0 {
+                "Fix the errors before rendering"
+            } else if report.warnings() > 0 {
+                "Usable - check the warnings"
+            } else {
+                "Ready for ComfyUI"
+            };
+            ui.label(RichText::new(verdict).font(theme::semibold(13.5)).color(color));
+            ui.label(RichText::new(write::context_line(&v.ctx)).small().color(Palette::TEXT_DIM))
+                .on_hover_text("What the prompt is checked against");
+        });
+    });
+    ui.add_space(4.0);
+    if report.issues.is_empty() {
+        write::icon_line(ui, icons::CHECK, Palette::OK, "No problems found.");
+    }
+    let mut issues: Vec<&LintIssue> = report.issues.iter().collect();
+    issues.sort_by_key(|i| (i.severity, i.line.unwrap_or(usize::MAX)));
+    for (i, issue) in issues.into_iter().enumerate() {
+        write::issue_row(ui, i, issue);
+    }
+    if let Some(fix) = writer::fix_from_report(report) {
+        ui.add_space(4.0);
+        let button = egui::Button::new(format!("{} Fix from check", icons::FIX)).min_size(egui::vec2(0.0, 26.0));
+        let resp = ui
+            .add_enabled(!running, button)
+            .on_hover_text(format!(
+                "Ask Bonsai to fix these problems: makes a new version from v{} (a cut-off prompt is written again whole)",
+                index + 1
+            ))
+            .on_disabled_hover_text("Wait until the fix that runs has finished");
+        if resp.clicked() {
+            acts.send = Some((index, fix));
+        }
+    }
+}
+
+/// The library's fixes as chips in two columns (labels cut to fit; the tooltip has it all).
+fn fix_chips(ui: &mut Ui, fixes: &[String], fs: &mut FixState) {
+    const COLUMNS: usize = 2;
+    const GAP: f32 = 4.0;
+    let chip_w = ((ui.available_width() - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32).floor();
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
+        for row in fixes.chunks(COLUMNS) {
+            ui.horizontal(|ui| {
+                for fix in row {
+                    let label = RichText::new(short_fix_label(fix)).size(12.0);
+                    let resp = ui.add_sized([chip_w, 24.0], egui::Button::new(label).truncate());
+                    let resp = resp.on_hover_ui(|ui| {
+                        ui.set_max_width(320.0);
+                        ui.label(fix.as_str());
+                        ui.label(
+                            RichText::new("Click to put it into the field, fill in the <...> parts, then Fix.")
+                                .small()
+                                .color(Palette::TEXT_DIM),
+                        );
+                    });
+                    if resp.clicked() {
+                        fs.fix_text = fix.clone();
+                        fs.focus_fix = true;
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Colour of a version's score (red with errors, green from 90, else yellow).
+fn score_tint(report: &LintReport) -> Color32 {
+    write::score_color(report)
+}
+
+/// `text` on one line, cut at about `max` characters.
+fn shorten(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let cut: String = line.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// Chip label of a fix: its first clause (the part before `: ` / ` (` / `. `). The button cuts
+/// it to its width; the tooltip shows the whole fix.
+fn short_fix_label(fix: &str) -> String {
+    let mut head = fix.trim();
+    for separator in [": ", " (", ". "] {
+        if let Some(i) = head.find(separator) {
+            if i >= 8 {
+                head = &head[..i];
+            }
+        }
+    }
+    // `<...>` placeholders read better as one ellipsis character when the label is cut.
+    head.trim_end_matches(['.', ':', ' ']).replace("<...>", "<…>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bh3::gen::Mode;
+
+    const PROMPT: &str = include_str!("../../tests/fixtures/good_r2v_romance_1.txt");
+
+    fn ctx() -> LintContext {
+        LintContext { mode: Mode::R2v, duration_s: Some(6.0), ref_count: Some(2), ..LintContext::default() }
+    }
+
+    /// A version made from `parent` by `fix`.
+    fn fixed(fs: &mut FixState, parent: usize, fix: &str) {
+        let mut v = Version::new(PROMPT, ctx(), Some(format!("h{}", fs.versions.len() + 1)));
+        v.fix = Some(fix.to_string());
+        v.parent = Some(parent);
+        fs.versions.push(v);
+    }
+
+    #[test]
+    fn fix_labels_are_short() {
+        assert_eq!(
+            short_fix_label("This is a single take: use only [Shot 1] and no times inside it."),
+            "This is a single take"
+        );
+        assert_eq!(short_fix_label("Remove the music (non_diegetic_music: N/A)."), "Remove the music");
+        assert_eq!(
+            short_fix_label("Change her outfit to <...> and mark her partially_preserved."),
+            "Change her outfit to <…> and mark her partially_preserved"
+        );
+        assert_eq!(short_fix_label("Give it a film look: 35mm, soft grain."), "Give it a film look");
+        assert_eq!(shorten("a  b\nc", 10), "a b c");
+        assert_eq!(shorten("abcdefghij klm", 10), "abcdefghij…");
+    }
+
+    #[test]
+    fn a_fix_carries_the_fixes_of_its_line() {
+        let mut fs = FixState::default();
+        let entry = HistoryEntry::new(Mode::R2v, &format!("Ref 1: a woman.{}before", bh3::history::FIX_MARKER), PROMPT);
+        let source = SentRequest::of_entry(&entry);
+        fs.start(PROMPT, ctx(), Some(source), Some("h1".into()));
+        fixed(&mut fs, 0, "red dress"); // v2
+        fixed(&mut fs, 1, "complete it"); // v3
+        fixed(&mut fs, 0, "film look"); // v4, a branch from v1
+        assert_eq!(fs.fixes_of(2), vec!["before", "red dress", "complete it"]);
+        assert_eq!(fs.fixes_of(3), vec!["before", "film look"], "a branch skips the other line");
+        assert_eq!(fs.line_of(2), vec![0, 1, 2]);
+
+        // v3 fixed again: the request and the whole line go along, the parent is v3's entry.
+        let job = fs.job_for(2, "smile".into(), GenParams::prompt_writer());
+        let f = job.followup.as_ref().unwrap();
+        let marker = bh3::history::FIX_MARKER;
+        assert_eq!(f.previous_request, format!("Ref 1: a woman.{marker}before{marker}red dress{marker}complete it"));
+        assert_eq!((f.fix.as_str(), f.parent_id.as_deref()), ("smile", Some("h3")));
+        let last = &writer::build_messages(&Library::builtin(), &job)[3].content;
+        assert!(last.contains("- red dress\n- complete it\n\nNow this fix:\nsmile"), "{last}");
+
+        // A finished fix becomes the newest version, made from v3, selected.
+        let outcome = WriteOutcome {
+            prompt: PROMPT.to_string(),
+            reasoning: String::new(),
+            lint: lint::lint(PROMPT, &ctx()),
+            result: bh3::client::ChatResult { finish_reason: "stop".into(), ..Default::default() },
+            history_id: Some("h5".into()),
+        };
+        let running = FixJob {
+            id: 7,
+            from: 2,
+            fix: "smile".into(),
+            job,
+            streamed: String::new(),
+            phase: String::new(),
+            started: 0.0,
+            cancel_requested: false,
+        };
+        let toasts = fs.finish(running, &outcome);
+        assert!(toasts[0].1.starts_with("v5 written"), "{toasts:?}");
+        assert_eq!((fs.selected, fs.versions[4].parent, fs.versions[4].fix.as_deref()), (4, Some(2), Some("smile")));
+        assert_eq!(fs.sent_of(4).unwrap().fixes, vec!["before", "red dress", "complete it", "smile"]);
+    }
+
+    #[test]
+    fn a_pasted_prompt_has_no_request_until_a_fix() {
+        let mut fs = FixState::default();
+        fs.start(PROMPT, ctx(), None, None);
+        assert!(fs.sent_of(0).is_none());
+        let job = fs.job_for(0, "red dress".into(), GenParams::prompt_writer());
+        assert!(job.followup.as_ref().unwrap().previous_request.is_empty());
+        fixed(&mut fs, 0, "red dress");
+        let sent = fs.sent_of(1).unwrap();
+        assert_eq!(sent.fixes, vec!["red dress".to_string()]);
+        assert_eq!(fs.job_for(1, "x".into(), GenParams::prompt_writer()).mode, Mode::R2v);
+        assert_eq!(fs.find(&format!("  {PROMPT}\n")), Some(1), "the latest version with that prompt");
+    }
+
+    #[test]
+    fn prompt_sections_and_tags_are_coloured() {
+        let accent = Color32::from_rgb(1, 2, 3);
+        let job = prompt_layout("summary:\n<Subject 1> in [Shot 1] waves.", FontId::monospace(13.0), accent);
+        let colours: Vec<(String, Color32)> = job
+            .sections
+            .iter()
+            .map(|s| (job.text[s.byte_range.clone()].to_string(), s.format.color))
+            .filter(|(t, _)| !t.is_empty())
+            .collect();
+        assert_eq!(
+            colours,
+            vec![
+                ("summary:".to_string(), accent),
+                ("\n".to_string(), Palette::TEXT),
+                ("<Subject 1>".to_string(), Palette::INFO),
+                (" in ".to_string(), Palette::TEXT),
+                ("[Shot 1]".to_string(), Palette::INFO),
+                (" waves.".to_string(), Palette::TEXT),
+            ]
+        );
+    }
+}
