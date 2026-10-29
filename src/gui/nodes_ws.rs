@@ -1,0 +1,1666 @@
+//! Nodes workspace: a node canvas that works like ComfyUI and builds an r2v prompt from pictures
+//! wired into people, a place, objects, a style, a Shot and a Prompt output node ([`bh3::nodes`]).
+//!
+//! Nothing runs while the graph is edited. **Run** (Ctrl+Enter, like ComfyUI's Queue) checks the
+//! graph (problems are listed, like "Prompt outputs failed validation"), has Bonsai describe the
+//! wired picture aspects that have no text yet (`JobKind::Describe` with the aspect's role; the
+//! description cache answers pictures seen before, like ComfyUI's cached nodes), then writes the
+//! prompt into the Prompt node, streaming, with its check score. The running node has a green
+//! outline, a failed one a red one; Cancel stops the run. The Prompt node's Open in Write loads
+//! the result into Write for checking and fixes.
+//!
+//! Widgets sit in the nodes (picture, names and notes, the Shot's length, cuts, action, camera
+//! and look, a saved-LoRA picker, the prompt). The right panel holds the selected node's
+//! Properties (all Shot settings, the aspect descriptions with Re-describe) and the request.
+//! Right-click the canvas: add menu; drop a wire on empty space: add a node that fits; Delete:
+//! remove the selected nodes; the mouse wheel zooms ([`wheel_zoom`]). The canvas is saved in
+//! `nodes.json` in the config folder (a broken file is kept aside).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use bh3::describe;
+use bh3::gen::Mode;
+use bh3::history::HistoryEntry;
+use bh3::lora::{Lora, LoraList};
+use bh3::nodes::{
+    self, Compiled, Graph, GraphNode, NodeKind, PictureNode, Pin, PromptNode, ShotNode, SubjectNode, Wire,
+};
+use bh3::request::{CameraPreset, RefRole, StylePreset};
+use bh3::service::{phase, Event, JobId, JobKind};
+use bh3::writer::WriteJob;
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
+};
+use egui_snarl::ui::{AnyPins, NodeLayout, PinInfo, PinPlacement, SnarlPin, SnarlStyle, SnarlViewer};
+use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId, Snarl};
+
+use super::app::{AppState, ToastKind, Workspace};
+use super::theme::{self, Palette};
+use super::util;
+use super::widgets::{self, icons};
+use super::write;
+
+/// The canvas in the config folder.
+const NODES_FILE: &str = "nodes.json";
+/// Seconds between save checks; the file is written only when the canvas changed.
+const SAVE_EVERY: f64 = 2.0;
+/// Id salt of the canvas (its selection is read with it).
+const CANVAS: &str = "bh3-nodes-canvas";
+/// Thumbnail size inside a Picture node (canvas points at zoom 1).
+const NODE_THUMB: f32 = 120.0;
+/// Outline of the node that is running (ComfyUI's green).
+const RUNNING: Color32 = Color32::from_rgb(70, 200, 90);
+
+/// The kinds the Add buttons and menus offer, in order (see [`new_node`]).
+const ADD_KINDS: [(&str, &str); 8] = [
+    ("Picture", "A photo: wire its face, hair, outfit, pose, place ... into the nodes that use them"),
+    ("Person", "Someone in the clip: takes a face, hair, body, outfit and pose"),
+    ("Place", "Where it happens: takes a picture's place"),
+    ("Object", "A thing in the clip: takes a picture's object"),
+    ("Style", "The look only: takes a picture's style"),
+    ("LoRA", "A LoRA's trigger words, asked for word for word"),
+    ("Shot", "Length, cuts, action, camera and look: the people and places go into it"),
+    ("Prompt", "The output: Run writes the prompt of the Shot wired into it and shows it here"),
+];
+
+#[derive(Default)]
+pub struct NodesState {
+    loaded: bool,
+    snarl: Snarl<NodeKind>,
+    /// Aspects being described.
+    describes: Vec<NodeDescribe>,
+    /// Failures and offered descriptions per picture node and aspect.
+    notes: HashMap<(NodeId, RefRole), Note>,
+    /// The run in progress.
+    run: Option<Run>,
+    /// Why the last run did not start or stopped, until the next run.
+    run_error: Option<RunError>,
+    /// Nodes that failed in the last run (red outline).
+    failed: HashSet<NodeId>,
+    /// "Done in 21 s, score 92" of the last run.
+    last_run: Option<String>,
+    /// Id of the Ui the canvas was shown in (its selection is stored under it).
+    canvas_id: Option<egui::Id>,
+    /// Where the canvas was drawn last frame (the mouse wheel zooms there, see [`wheel_zoom`]).
+    canvas_rect: Option<egui::Rect>,
+    /// The canvas JSON last written.
+    saved: String,
+    last_save: f64,
+    saved_loras: LoraList,
+}
+
+/// An aspect of a picture node Bonsai is describing.
+struct NodeDescribe {
+    id: JobId,
+    node: NodeId,
+    role: RefRole,
+    path: PathBuf,
+    /// The aspect's text when it was asked for (replaced when still the same).
+    replaces: String,
+    started: f64,
+    phase: String,
+    /// Part of a run (the run writes the prompt when all of these are done).
+    for_run: bool,
+}
+
+enum Note {
+    Failed(String),
+    /// Bonsai's description, not written because the user typed their own.
+    Offer(String),
+}
+
+/// A run: describe the missing aspects, then write the prompt into `output`.
+struct Run {
+    output: NodeId,
+    started: f64,
+    stage: Stage,
+    /// A describe of this run failed (the run stops when the others are done).
+    describe_failed: bool,
+    /// The Prompt node before the run (put back when writing fails or is cancelled).
+    previous: Option<PromptNode>,
+}
+
+enum Stage {
+    Describing,
+    Writing { id: JobId, phase: String },
+}
+
+struct RunError {
+    title: String,
+    problems: Vec<String>,
+}
+
+/// What the canvas and panels asked for this frame.
+enum Act {
+    Pick(NodeId),
+    /// Ask Bonsai again for one aspect (Re-describe in Properties).
+    Redescribe(NodeId, RefRole),
+    Add(usize),
+    Remove(Vec<NodeId>),
+    Run,
+    Cancel,
+    OpenInWrite(NodeId),
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loading and saving
+// ---------------------------------------------------------------------------------------------
+
+fn nodes_path() -> PathBuf {
+    bh3::config::config_dir().join(NODES_FILE)
+}
+
+/// The first canvas: a Picture wired into a Person (face, hair, body, outfit), into a Shot, into
+/// a Prompt.
+fn starter() -> Snarl<NodeKind> {
+    let mut snarl = Snarl::new();
+    let picture = snarl.insert_node(Pos2::new(40.0, 40.0), new_node(0));
+    let person = snarl.insert_node(Pos2::new(400.0, 60.0), new_node(1));
+    let shot = snarl.insert_node(Pos2::new(700.0, 60.0), new_node(6));
+    let prompt = snarl.insert_node(Pos2::new(1040.0, 60.0), new_node(7));
+    for role in [RefRole::Face, RefRole::Hair, RefRole::Body, RefRole::Outfit] {
+        let output = output_of(&new_node(0), Pin::Aspect(role));
+        let input = input_of(&new_node(1), Pin::Aspect(role));
+        if let (Some(output), Some(input)) = (output, input) {
+            snarl.connect(OutPinId { node: picture, output }, InPinId { node: person, input });
+        }
+    }
+    snarl.connect(OutPinId { node: person, output: 0 }, InPinId { node: shot, input: 0 });
+    snarl.connect(OutPinId { node: shot, output: 0 }, InPinId { node: prompt, input: 0 });
+    snarl
+}
+
+fn ensure_loaded(app: &mut AppState) {
+    if app.nodes.loaded {
+        return;
+    }
+    app.nodes.loaded = true;
+    app.nodes.last_save = app.time;
+    app.nodes.saved_loras = LoraList::load();
+    if widgets::demo_mode() {
+        app.nodes.snarl = starter();
+        return;
+    }
+    let path = nodes_path();
+    let snarl = match std::fs::read_to_string(&path) {
+        Err(_) => starter(),
+        Ok(text) => match serde_json::from_str::<Snarl<NodeKind>>(text.trim_start_matches('\u{feff}')) {
+            Ok(snarl) => {
+                app.nodes.saved = text;
+                snarl
+            }
+            Err(e) => {
+                let aside = path.with_extension("bad.json");
+                let _ = std::fs::rename(&path, &aside);
+                app.toast(
+                    ToastKind::Warn,
+                    format!("The node canvas could not be read ({e}); kept as {}", aside.display()),
+                );
+                starter()
+            }
+        },
+    };
+    app.nodes.snarl = snarl;
+}
+
+/// Write `nodes.json` when the canvas changed (`now`: also before the check interval).
+pub fn autosave(app: &mut AppState, now: bool) {
+    let ns = &mut app.nodes;
+    if !ns.loaded || widgets::demo_mode() || (!now && app.time - ns.last_save < SAVE_EVERY) {
+        return;
+    }
+    ns.last_save = app.time;
+    let Ok(json) = serde_json::to_string_pretty(&ns.snarl) else { return };
+    if json == ns.saved {
+        return;
+    }
+    let path = nodes_path();
+    let tmp = path.with_extension("json.tmp");
+    let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&tmp, &json));
+    match written.and_then(|()| std::fs::rename(&tmp, &path)) {
+        Ok(()) => ns.saved = json,
+        Err(e) => eprintln!("saving {}: {e}", path.display()),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Graph helpers
+// ---------------------------------------------------------------------------------------------
+
+fn output_of(kind: &NodeKind, pin: Pin) -> Option<usize> {
+    kind.outputs().iter().position(|p| *p == pin)
+}
+
+fn input_of(kind: &NodeKind, pin: Pin) -> Option<usize> {
+    kind.inputs().iter().position(|p| *p == pin)
+}
+
+/// The canvas as a [`Graph`] for [`nodes::compile`].
+fn graph_of(snarl: &Snarl<NodeKind>) -> Graph {
+    Graph {
+        nodes: snarl
+            .nodes_pos_ids()
+            .map(|(id, pos, kind)| GraphNode { id: id.0, pos: (pos.x, pos.y), kind: kind.clone() })
+            .collect(),
+        wires: snarl
+            .wires()
+            .map(|(from, to)| Wire { from: (from.node.0, from.output), to: (to.node.0, to.input) })
+            .collect(),
+    }
+}
+
+fn new_node(index: usize) -> NodeKind {
+    match index {
+        0 => NodeKind::Picture(PictureNode::default()),
+        1 => NodeKind::Person(SubjectNode::default()),
+        2 => NodeKind::Place(SubjectNode::default()),
+        3 => NodeKind::Prop(SubjectNode::default()),
+        4 => NodeKind::Style(SubjectNode::default()),
+        5 => NodeKind::Lora(Lora::default()),
+        6 => NodeKind::Shot(ShotNode::default()),
+        _ => NodeKind::Prompt(PromptNode::default()),
+    }
+}
+
+fn pin_color(pin: Pin) -> Color32 {
+    match pin {
+        Pin::Aspect(RefRole::Face) => Color32::from_rgb(232, 125, 13),
+        Pin::Aspect(RefRole::Hair) => Color32::from_rgb(176, 124, 74),
+        Pin::Aspect(RefRole::Body) => Color32::from_rgb(222, 120, 152),
+        Pin::Aspect(RefRole::Outfit) => Color32::from_rgb(162, 112, 222),
+        Pin::Aspect(RefRole::Pose) => Color32::from_rgb(110, 190, 90),
+        Pin::Aspect(RefRole::Place) => Color32::from_rgb(70, 172, 172),
+        Pin::Aspect(RefRole::Prop) => Color32::from_rgb(176, 176, 176),
+        Pin::Aspect(RefRole::Style) => Color32::from_rgb(230, 200, 60),
+        Pin::Aspect(RefRole::FirstFrame) => Color32::from_rgb(240, 240, 240),
+        Pin::Aspect(_) => Palette::TEXT_DIM,
+        Pin::Subject => Color32::from_rgb(84, 132, 204),
+        Pin::Lora => Color32::from_rgb(230, 85, 70),
+        Pin::Request => Color32::from_rgb(200, 150, 230),
+    }
+}
+
+fn header_text(kind: &NodeKind, refs: &BTreeMap<usize, usize>, id: NodeId) -> String {
+    match kind {
+        NodeKind::Picture(_) => match refs.get(&id.0) {
+            Some(n) => format!("Picture  ·  Ref {n}"),
+            None => "Picture".to_string(),
+        },
+        NodeKind::Lora(l) if !l.name.trim().is_empty() => format!("LoRA  ·  {}", l.name.trim()),
+        other => match other.subject().map(|s| s.name.trim()).filter(|n| !n.is_empty()) {
+            Some(name) => format!("{}  ·  {name}", other.title()),
+            None => other.title().to_string(),
+        },
+    }
+}
+
+fn snarl_style() -> SnarlStyle {
+    SnarlStyle {
+        node_frame: Some(node_frame(Palette::OUTLINE, 1.0)),
+        header_frame: Some(
+            egui::Frame::new()
+                .fill(Palette::PANEL_HEADER)
+                .corner_radius(CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 })
+                .inner_margin(Margin::symmetric(8, 4)),
+        ),
+        bg_frame: Some(egui::Frame::new().fill(Palette::REGION)),
+        pin_size: Some(10.0),
+        wire_width: Some(2.0),
+        pin_placement: Some(PinPlacement::Edge),
+        collapsible: Some(true),
+        ..SnarlStyle::new()
+    }
+}
+
+fn node_frame(outline: Color32, width: f32) -> egui::Frame {
+    egui::Frame::new()
+        .fill(Palette::PANEL_BODY)
+        .stroke(Stroke::new(width, outline))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(6))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The canvas
+// ---------------------------------------------------------------------------------------------
+
+struct Viewer<'a> {
+    describes: &'a [NodeDescribe],
+    notes: &'a HashMap<(NodeId, RefRole), Note>,
+    refs: &'a BTreeMap<usize, usize>,
+    /// Nodes running now (green outline) and nodes that failed (red).
+    running: &'a HashSet<NodeId>,
+    failed: &'a HashSet<NodeId>,
+    /// The Prompt node being written, with its phase.
+    writing: Option<(NodeId, String)>,
+    saved_loras: &'a LoraList,
+    now: f64,
+    acts: Vec<Act>,
+}
+
+impl Viewer<'_> {
+    /// Mark, colour and tooltip of a picture's aspect output.
+    fn aspect_status(
+        &self,
+        node: NodeId,
+        p: &PictureNode,
+        role: RefRole,
+        wired: bool,
+    ) -> Option<(&'static str, Color32, String)> {
+        if let Some(d) = self.describes.iter().find(|d| d.node == node && d.role == role) {
+            let secs = (self.now - d.started).max(0.0) as u64;
+            return Some(("…", RUNNING, format!("Bonsai is describing it... {}", widgets::fmt_secs(secs))));
+        }
+        match self.notes.get(&(node, role)) {
+            Some(Note::Failed(error)) => return Some((icons::WARN, Palette::ERR, error.clone())),
+            Some(Note::Offer(_)) => {
+                return Some((icons::INFO, Palette::INFO, "Bonsai's description is offered in Properties".to_string()))
+            }
+            None => {}
+        }
+        let text = p.text(role);
+        if !text.is_empty() {
+            Some((icons::CHECK, Palette::OK, text.to_string()))
+        } else if wired {
+            Some(("○", Palette::TEXT_FAINT, "Described when you press Run".to_string()))
+        } else {
+            None
+        }
+    }
+
+    /// Wire `from` into `to` when the pins fit (an input that takes one wire drops its old one).
+    /// Nothing runs: descriptions come with Run.
+    fn wire(&mut self, from: OutPinId, to: InPinId, snarl: &mut Snarl<NodeKind>) {
+        let (Some(out), Some(inp)) =
+            (snarl[from.node].outputs().get(from.output).copied(), snarl[to.node].inputs().get(to.input).copied())
+        else {
+            return;
+        };
+        if from.node == to.node || !nodes::can_connect(out, inp) {
+            return;
+        }
+        if !inp.takes_many() {
+            snarl.drop_inputs(to);
+        }
+        snarl.connect(from, to);
+    }
+}
+
+impl SnarlViewer<NodeKind> for Viewer<'_> {
+    fn title(&mut self, node: &NodeKind) -> String {
+        node.title().to_string()
+    }
+
+    /// Green outline while the node runs, red when it failed in the last run.
+    fn node_frame(
+        &mut self,
+        default: egui::Frame,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        _snarl: &Snarl<NodeKind>,
+    ) -> egui::Frame {
+        if self.running.contains(&node) {
+            node_frame(RUNNING, 2.5)
+        } else if self.failed.contains(&node) {
+            node_frame(Palette::ERR, 2.5)
+        } else {
+            default
+        }
+    }
+
+    /// A picture's thumbnail sits beside its outputs; the other nodes stack inputs, widgets and
+    /// outputs.
+    fn node_layout(
+        &mut self,
+        default: NodeLayout,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<NodeKind>,
+    ) -> NodeLayout {
+        match snarl[node] {
+            NodeKind::Picture(_) => default,
+            _ => NodeLayout::Sandwich,
+        }
+    }
+
+    fn show_header(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        _scale: f32,
+        snarl: &mut Snarl<NodeKind>,
+    ) {
+        ui.label(RichText::new(header_text(&snarl[node], self.refs, node)).strong().color(Palette::TEXT));
+    }
+
+    fn inputs(&mut self, node: &NodeKind) -> usize {
+        node.inputs().len()
+    }
+
+    fn outputs(&mut self, node: &NodeKind) -> usize {
+        node.outputs().len()
+    }
+
+    fn show_input(
+        &mut self,
+        pin: &InPin,
+        ui: &mut Ui,
+        _scale: f32,
+        snarl: &mut Snarl<NodeKind>,
+    ) -> impl SnarlPin + 'static {
+        let p = snarl[pin.id.node].inputs()[pin.id.input];
+        let label = match p {
+            Pin::Subject => "Subjects",
+            Pin::Lora => "LoRAs",
+            other => other.label(),
+        };
+        let color = if pin.remotes.is_empty() { Palette::TEXT_DIM } else { Palette::TEXT };
+        ui.label(RichText::new(label).color(color));
+        PinInfo::circle().with_fill(pin_color(p)).with_wire_color(pin_color(p))
+    }
+
+    fn show_output(
+        &mut self,
+        pin: &OutPin,
+        ui: &mut Ui,
+        _scale: f32,
+        snarl: &mut Snarl<NodeKind>,
+    ) -> impl SnarlPin + 'static {
+        let kind = &snarl[pin.id.node];
+        let p = kind.outputs()[pin.id.output];
+        let color = if pin.remotes.is_empty() { Palette::TEXT_DIM } else { Palette::TEXT };
+        let status = match (kind, p) {
+            (NodeKind::Picture(picture), Pin::Aspect(role)) => {
+                self.aspect_status(pin.id.node, picture, role, !pin.remotes.is_empty())
+            }
+            _ => None,
+        };
+        ui.horizontal(|ui| {
+            if let Some((mark, mark_color, tip)) = &status {
+                ui.label(RichText::new(*mark).color(*mark_color)).on_hover_ui(|ui| {
+                    ui.set_max_width(320.0);
+                    ui.label(tip.as_str());
+                });
+            }
+            ui.label(RichText::new(p.label()).color(color));
+        });
+        PinInfo::circle().with_fill(pin_color(p)).with_wire_color(pin_color(p))
+    }
+
+    fn has_body(&mut self, _node: &NodeKind) -> bool {
+        true
+    }
+
+    fn show_body(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        scale: f32,
+        snarl: &mut Snarl<NodeKind>,
+    ) {
+        let writing = self.writing.as_ref().filter(|(id, _)| *id == node).map(|(_, phase)| phase.clone());
+        match &mut snarl[node] {
+            NodeKind::Picture(p) => {
+                ui.vertical(|ui| {
+                    if thumbnail(ui, p.path.as_deref(), NODE_THUMB * scale).clicked() {
+                        self.acts.push(Act::Pick(node));
+                    }
+                    ui.label(RichText::new(short(&p.file_name(), 22)).small().color(Palette::TEXT_DIM));
+                });
+            }
+            NodeKind::Lora(l) => lora_widgets(ui, node, l, self.saved_loras, scale),
+            NodeKind::Shot(s) => shot_widgets(ui, node, s, scale),
+            NodeKind::Prompt(p) => {
+                if let Some(act) = prompt_widgets(ui, node, p, writing.as_deref(), scale) {
+                    self.acts.push(act);
+                }
+            }
+            NodeKind::Person(s) | NodeKind::Place(s) | NodeKind::Prop(s) | NodeKind::Style(s) => {
+                ui.vertical(|ui| {
+                    ui.set_min_width(170.0 * scale);
+                    ui.add(
+                        TextEdit::singleline(&mut s.name)
+                            .desired_width(170.0 * scale)
+                            .hint_text("name (optional)")
+                            .background_color(Palette::INPUT),
+                    );
+                    ui.add(
+                        TextEdit::multiline(&mut s.notes)
+                            .desired_width(170.0 * scale)
+                            .desired_rows(2)
+                            .hint_text("notes (optional)")
+                            .background_color(Palette::INPUT),
+                    );
+                });
+            }
+        }
+    }
+
+    fn has_node_menu(&mut self, _node: &NodeKind) -> bool {
+        true
+    }
+
+    fn show_node_menu(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        _scale: f32,
+        snarl: &mut Snarl<NodeKind>,
+    ) {
+        match &snarl[node] {
+            NodeKind::Picture(_) => {
+                if ui.button("Choose picture...").clicked() {
+                    self.acts.push(Act::Pick(node));
+                    ui.close_menu();
+                }
+                ui.separator();
+            }
+            NodeKind::Prompt(p) if !p.prompt.trim().is_empty() => {
+                if ui.button("Open in Write").clicked() {
+                    self.acts.push(Act::OpenInWrite(node));
+                    ui.close_menu();
+                }
+                ui.separator();
+            }
+            _ => {}
+        }
+        if ui.button(format!("{} Remove", icons::TRASH)).clicked() {
+            self.acts.push(Act::Remove(vec![node]));
+            ui.close_menu();
+        }
+    }
+
+    fn has_graph_menu(&mut self, _pos: Pos2, _snarl: &mut Snarl<NodeKind>) -> bool {
+        true
+    }
+
+    fn show_graph_menu(&mut self, pos: Pos2, ui: &mut Ui, _scale: f32, snarl: &mut Snarl<NodeKind>) {
+        ui.label(RichText::new("Add node").small().color(Palette::TEXT_DIM));
+        for (index, (name, tip)) in ADD_KINDS.iter().enumerate() {
+            if ui.button(*name).on_hover_text(*tip).clicked() {
+                snarl.insert_node(pos, new_node(index));
+                ui.close_menu();
+            }
+        }
+    }
+
+    fn has_dropped_wire_menu(&mut self, _src_pins: AnyPins, _snarl: &mut Snarl<NodeKind>) -> bool {
+        true
+    }
+
+    /// A wire dropped on empty space: the node kinds it fits, added and wired.
+    fn show_dropped_wire_menu(
+        &mut self,
+        pos: Pos2,
+        ui: &mut Ui,
+        _scale: f32,
+        src_pins: AnyPins,
+        snarl: &mut Snarl<NodeKind>,
+    ) {
+        ui.label(RichText::new("Add and connect").small().color(Palette::TEXT_DIM));
+        let mut offered = 0;
+        for (index, (name, _)) in ADD_KINDS.iter().enumerate() {
+            let kind = new_node(index);
+            match src_pins {
+                AnyPins::Out(outs) => {
+                    let Some(&from) = outs.first() else { return };
+                    let pin = snarl[from.node].outputs()[from.output];
+                    let Some(input) = input_of(&kind, pin) else { continue };
+                    offered += 1;
+                    if ui.button(*name).clicked() {
+                        let node = snarl.insert_node(pos, kind);
+                        for from in outs {
+                            self.wire(*from, InPinId { node, input }, snarl);
+                        }
+                        ui.close_menu();
+                    }
+                }
+                AnyPins::In(ins) => {
+                    let Some(&to) = ins.first() else { return };
+                    let pin = snarl[to.node].inputs()[to.input];
+                    let Some(output) = output_of(&kind, pin) else { continue };
+                    offered += 1;
+                    if ui.button(*name).clicked() {
+                        let node = snarl.insert_node(pos, kind);
+                        for to in ins {
+                            self.wire(OutPinId { node, output }, *to, snarl);
+                        }
+                        ui.close_menu();
+                    }
+                }
+            }
+        }
+        if offered == 0 {
+            ui.label("No node fits this pin");
+        }
+    }
+
+    fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NodeKind>) {
+        self.wire(from.id, to.id, snarl);
+    }
+}
+
+/// The Shot's widgets: length, cuts, action, camera, look (the rest is in Properties).
+fn shot_widgets(ui: &mut Ui, node: NodeId, s: &mut ShotNode, scale: f32) {
+    let spec = &mut s.spec;
+    let width = 230.0 * scale;
+    ui.vertical(|ui| {
+        ui.set_min_width(width);
+        ui.horizontal(|ui| {
+            ui.label("Length");
+            ui.add(egui::DragValue::new(&mut spec.duration_s).range(1..=20).suffix(" s"));
+            ui.label("Cuts");
+            ui.add(egui::DragValue::new(&mut spec.cuts).range(0..=8));
+        });
+        ui.add(
+            TextEdit::multiline(&mut spec.action)
+                .desired_width(width)
+                .desired_rows(3)
+                .hint_text("action: what happens")
+                .background_color(Palette::INPUT),
+        );
+        egui::ComboBox::from_id_salt(("node-camera", node.0))
+            .width(width)
+            .selected_text(format!("Camera: {}", spec.camera.label()))
+            .show_ui(ui, |ui| {
+                for preset in CameraPreset::all() {
+                    ui.selectable_value(&mut spec.camera, *preset, preset.label());
+                }
+            });
+        egui::ComboBox::from_id_salt(("node-style", node.0))
+            .width(width)
+            .selected_text(format!("Look: {}", spec.style.label()))
+            .show_ui(ui, |ui| {
+                for preset in StylePreset::all() {
+                    ui.selectable_value(&mut spec.style, *preset, preset.label());
+                }
+            });
+    });
+}
+
+/// The LoRA node's widgets: a saved LoRA to use, and how many triggers it has.
+fn lora_widgets(ui: &mut Ui, node: NodeId, l: &mut Lora, saved: &LoraList, scale: f32) {
+    ui.vertical(|ui| {
+        ui.set_min_width(170.0 * scale);
+        let selected = if l.name.trim().is_empty() { "choose a saved LoRA".to_string() } else { l.label().to_string() };
+        egui::ComboBox::from_id_salt(("node-lora", node.0)).width(170.0 * scale).selected_text(selected).show_ui(
+            ui,
+            |ui| {
+                if saved.loras.is_empty() {
+                    ui.label("No saved LoRAs yet (Write > LoRAs, or type one in Properties)");
+                }
+                for s in &saved.loras {
+                    if ui.selectable_label(l.is_named(&s.name), s.label()).clicked() {
+                        *l = s.clone();
+                    }
+                }
+            },
+        );
+        let (text, color) = match l.clean_triggers().len() {
+            0 => ("no trigger words".to_string(), Palette::WARN),
+            1 => ("1 trigger".to_string(), Palette::TEXT_DIM),
+            n => (format!("{n} triggers"), Palette::TEXT_DIM),
+        };
+        ui.label(RichText::new(text).small().color(color));
+    });
+}
+
+/// The Prompt node: the run's status, the prompt with its score, Copy and Open in Write.
+fn prompt_widgets(ui: &mut Ui, node: NodeId, p: &PromptNode, writing: Option<&str>, scale: f32) -> Option<Act> {
+    let width = 320.0 * scale;
+    let mut act = None;
+    ui.vertical(|ui| {
+        ui.set_min_width(width);
+        ui.horizontal(|ui| match (writing, p.score) {
+            (Some(phase), _) => {
+                ui.label(RichText::new(phase).color(RUNNING));
+            }
+            (None, Some(score)) => {
+                let color = if p.errors > 0 {
+                    Palette::ERR
+                } else if p.warnings > 0 {
+                    Palette::WARN
+                } else {
+                    Palette::OK
+                };
+                widgets::badge(ui, &format!("score {score}"), color);
+                ui.label(
+                    RichText::new(format!("{} errors, {} warnings", p.errors, p.warnings))
+                        .small()
+                        .color(Palette::TEXT_DIM),
+                );
+            }
+            (None, None) => {
+                ui.label(RichText::new("Press Run to write the prompt").color(Palette::TEXT_DIM));
+            }
+        });
+        ScrollArea::vertical()
+            .id_salt(("node-prompt", node.0))
+            .max_height(200.0 * scale)
+            .max_width(width)
+            .stick_to_bottom(writing.is_some())
+            .show(ui, |ui| {
+                ui.set_width(width);
+                let text = if p.prompt.is_empty() { "-" } else { p.prompt.as_str() };
+                ui.label(RichText::new(text).small().monospace());
+            });
+        ui.horizontal(|ui| {
+            let ready = writing.is_none() && !p.prompt.trim().is_empty();
+            if ui.add_enabled(ready, egui::Button::new(format!("{} Copy", icons::COPY))).clicked() {
+                ui.ctx().copy_text(p.prompt.clone());
+            }
+            let open = ui
+                .add_enabled(ready, egui::Button::new(format!("{} Open in Write", icons::WRITE)))
+                .on_hover_text("Check and fix it in Write");
+            if open.clicked() {
+                act = Some(Act::OpenInWrite(node));
+            }
+        });
+    });
+    act
+}
+
+/// A clickable picture square: the thumbnail, or "Pick picture...".
+fn thumbnail(ui: &mut Ui, path: Option<&Path>, side: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), Sense::click());
+    let radius = CornerRadius::same(4);
+    ui.painter().rect_filled(rect, radius, Palette::INPUT);
+    match path {
+        Some(path) if path.is_file() => {
+            let inner = rect.size() - egui::vec2(4.0, 4.0);
+            let image = egui::Image::new(util::file_uri(path)).fit_to_exact_size(inner).corner_radius(radius);
+            let size = image.load_and_calc_size(ui, inner).unwrap_or(inner);
+            image.paint_at(ui, egui::Rect::from_center_size(rect.center(), size));
+        }
+        Some(_) => {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                icons::WARN,
+                FontId::proportional(20.0),
+                Palette::WARN,
+            );
+        }
+        None => {
+            let color = if resp.hovered() { Palette::TEXT } else { Palette::TEXT_DIM };
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Pick picture...",
+                FontId::proportional(12.0),
+                color,
+            );
+        }
+    }
+    let stroke = if resp.hovered() { Palette::BLUE_HOVER } else { Palette::OUTLINE };
+    ui.painter().rect_stroke(rect, radius, Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
+    let tip = match path {
+        Some(path) if path.is_file() => format!("{}\nClick to choose another picture", path.display()),
+        Some(path) => format!("File not found:\n{}\nClick to choose it again", path.display()),
+        None => "Click to choose a picture".to_string(),
+    };
+    resp.on_hover_text(tip)
+}
+
+fn short(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Workspace
+// ---------------------------------------------------------------------------------------------
+
+pub fn show(app: &mut AppState, ctx: &egui::Context) {
+    ensure_loaded(app);
+    let graph = graph_of(&app.nodes.snarl);
+    let compiled = nodes::compile(&graph);
+    let wired = graph.wired_aspects();
+    let selected: Vec<NodeId> = match app.nodes.canvas_id {
+        Some(id) => Snarl::<NodeKind>::get_selected_nodes_at(CANVAS, id, ctx),
+        None => Vec::new(),
+    };
+    let mut acts: Vec<Act> = Vec::new();
+
+    egui::SidePanel::left("nodes-left")
+        .resizable(false)
+        .exact_width(132.0)
+        .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::symmetric(6, 6)))
+        .show(ctx, |ui| left_panel(ui, &mut acts));
+
+    egui::SidePanel::right("nodes-right")
+        .resizable(true)
+        .default_width(370.0)
+        .width_range(300.0..=560.0)
+        .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::symmetric(6, 6)))
+        .show(ctx, |ui| {
+            ScrollArea::vertical().id_salt("nodes-right-scroll").auto_shrink([false, false]).show(ui, |ui| {
+                run_problems(ui, &app.nodes);
+                properties(ui, app, &selected, &wired, &mut acts);
+                ui.add_space(6.0);
+                request_panel(ui, &compiled);
+            });
+        });
+
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::REGION)).show(ctx, |ui| {
+        run_bar(ui, &app.nodes, app.time, &mut acts);
+        let ns = &mut app.nodes;
+        let running = running_nodes(ns);
+        let writing = match &ns.run {
+            Some(Run { output, stage: Stage::Writing { phase, .. }, started, .. }) => {
+                let secs = (app.time - started).max(0.0) as u64;
+                Some((*output, format!("{phase} {}", widgets::fmt_secs(secs))))
+            }
+            _ => None,
+        };
+        let mut viewer = Viewer {
+            describes: &ns.describes,
+            notes: &ns.notes,
+            refs: &compiled.refs,
+            running: &running,
+            failed: &ns.failed,
+            writing,
+            saved_loras: &ns.saved_loras,
+            now: app.time,
+            acts: Vec::new(),
+        };
+        ns.canvas_rect = Some(ui.max_rect());
+        ns.snarl.show(&mut viewer, &snarl_style(), CANVAS, ui);
+        ns.canvas_id = Some(ui.id());
+        acts.append(&mut viewer.acts);
+    });
+
+    let typing = ctx.memory(|m| m.focused().is_some());
+    if !typing && !selected.is_empty() && ctx.input(|i| i.key_pressed(Key::Delete)) {
+        acts.push(Act::Remove(selected.clone()));
+    }
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter)) {
+        acts.push(Act::Run);
+    }
+    apply(app, ctx, acts, &selected);
+}
+
+/// Picture nodes being described and the Prompt node being written.
+fn running_nodes(ns: &NodesState) -> HashSet<NodeId> {
+    let mut out: HashSet<NodeId> = ns.describes.iter().map(|d| d.node).collect();
+    if let Some(Run { output, stage: Stage::Writing { .. }, .. }) = &ns.run {
+        out.insert(*output);
+    }
+    out
+}
+
+/// Over the canvas the plain mouse wheel zooms, like ComfyUI. egui-snarl zooms only on egui's
+/// zoom gesture (Ctrl+wheel or a pinch), so wheel events there get Ctrl added before egui reads
+/// them (`App::raw_input_hook`). Not while a menu or popup is open, nor on other workspaces.
+pub fn wheel_zoom(app: &AppState, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if app.workspace != Workspace::Nodes || ctx.memory(|m| m.any_popup_open()) {
+        return;
+    }
+    let Some(rect) = app.nodes.canvas_rect else { return };
+    let moved = raw.events.iter().rev().find_map(|e| match e {
+        egui::Event::PointerMoved(pos) => Some(*pos),
+        _ => None,
+    });
+    if !moved.or_else(|| ctx.pointer_latest_pos()).is_some_and(|pos| rect.contains(pos)) {
+        return;
+    }
+    zoom_wheel_events(&mut raw.events);
+}
+
+/// Mark the mouse wheel events as Ctrl+wheel (egui's zoom).
+fn zoom_wheel_events(events: &mut [egui::Event]) {
+    for event in events {
+        if let egui::Event::MouseWheel { modifiers, .. } = event {
+            modifiers.ctrl = true;
+            modifiers.command = true;
+        }
+    }
+}
+
+fn left_panel(ui: &mut Ui, acts: &mut Vec<Act>) {
+    widgets::section_label(ui, "Add node");
+    for (index, (name, tip)) in ADD_KINDS.iter().enumerate() {
+        let button =
+            egui::Button::new(format!("{} {name}", icons::ADD)).min_size(egui::vec2(ui.available_width(), 24.0));
+        if ui.add(button).on_hover_text(*tip).clicked() {
+            acts.push(Act::Add(index));
+        }
+    }
+    ui.add_space(10.0);
+    widgets::section_label(ui, "How it works");
+    for tip in [
+        "Pick a photo in a Picture node.",
+        "Drag from an output (Face, Outfit, Pose ...) to the node that uses it.",
+        "Wire people and places into the Shot and the Shot into a Prompt node.",
+        "Run (Ctrl+Enter): Bonsai describes what the wires need, then writes the prompt.",
+        "Right-click the canvas to add a node; drop a wire on empty space to add a matching one.",
+        "Mouse wheel zooms; drag the empty canvas to move around.",
+    ] {
+        ui.label(RichText::new(format!("• {tip}")).small().color(Palette::TEXT_DIM));
+    }
+}
+
+/// The strip above the canvas: Run / Cancel and what the run is doing.
+fn run_bar(ui: &mut Ui, ns: &NodesState, now: f64, acts: &mut Vec<Act>) {
+    widgets::area_header(ui, "Nodes", |ui| {
+        if ns.run.is_some() {
+            if ui.button(format!("{} Cancel", icons::STOP)).on_hover_text("Stop the run").clicked() {
+                acts.push(Act::Cancel);
+            }
+        } else {
+            let run = egui::Button::new(RichText::new(format!("{} Run", icons::PLAY)).strong().color(Color32::WHITE))
+                .fill(theme::accent(ui.ctx()))
+                .min_size(egui::vec2(96.0, 22.0));
+            let tip = "Describe what the wires need, then write the prompt (Ctrl+Enter)";
+            if ui.add(run).on_hover_text(tip).clicked() {
+                acts.push(Act::Run);
+            }
+        }
+        let status = match &ns.run {
+            Some(run) => {
+                let secs = widgets::fmt_secs((now - run.started).max(0.0) as u64);
+                let doing = match &run.stage {
+                    Stage::Describing => {
+                        let n = ns.describes.iter().filter(|d| d.for_run).count();
+                        format!("Describing {n} picture aspect(s)...")
+                    }
+                    Stage::Writing { phase, .. } => phase.clone(),
+                };
+                Some((format!("{doing} {secs}"), RUNNING))
+            }
+            None => ns.last_run.clone().map(|text| (text, Palette::TEXT_DIM)),
+        };
+        if let Some((text, color)) = status {
+            ui.label(RichText::new(text).color(color));
+        }
+    });
+}
+
+/// Why the last run did not start or stopped.
+fn run_problems(ui: &mut Ui, ns: &NodesState) {
+    let Some(error) = &ns.run_error else { return };
+    egui::Frame::new()
+        .fill(Color32::from_rgb(64, 36, 34))
+        .stroke(Stroke::new(1.0_f32, Palette::ERR))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(&error.title).strong().color(Palette::ERR));
+            for problem in &error.problems {
+                ui.label(RichText::new(format!("• {problem}")).small().color(Palette::TEXT));
+            }
+        });
+    ui.add_space(6.0);
+}
+
+/// The settings of the selected node.
+fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(usize, RefRole)], acts: &mut Vec<Act>) {
+    let [node] = selected else {
+        let text = if selected.is_empty() {
+            "Click a node to see its properties. Right-click the canvas to add one."
+        } else {
+            "Several nodes are selected: click one to see its properties (Delete removes them all)."
+        };
+        ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+        return;
+    };
+    let node = *node;
+    let now = app.time;
+    let ns = &mut app.nodes;
+    let Some(kind) = ns.snarl.get_node_mut(node) else { return };
+    let title = format!("Properties  ·  {}", kind.title());
+    widgets::panel(ui, "nodes-properties", &title, true, |ui| match kind {
+        NodeKind::Picture(p) => {
+            let wired: Vec<RefRole> = wired.iter().filter(|(id, _)| *id == node.0).map(|(_, r)| *r).collect();
+            picture_properties(ui, node, p, &wired, &ns.describes, &mut ns.notes, now, acts);
+        }
+        NodeKind::Lora(l) => lora_properties(ui, l, &ns.saved_loras),
+        NodeKind::Shot(s) => {
+            ui.label(
+                RichText::new("Everything except the pictures: they come from the wires.")
+                    .small()
+                    .color(Palette::TEXT_DIM),
+            );
+            write::shot_panel(ui, &mut s.spec);
+            write::look_panel(ui, &mut s.spec);
+            write::dialogue_panel(ui, &mut s.spec);
+        }
+        NodeKind::Prompt(p) => {
+            if p.prompt.trim().is_empty() {
+                ui.label(RichText::new("No prompt yet: press Run.").color(Palette::TEXT_DIM));
+            } else {
+                let mut text = p.prompt.clone();
+                widgets::code_view(ui, "nodes-prompt-text", &mut text, 14, false);
+                ui.horizontal(|ui| {
+                    widgets::copy_button(ui, &p.prompt, "Copy prompt");
+                    if ui.button(format!("{} Open in Write", icons::WRITE)).clicked() {
+                        acts.push(Act::OpenInWrite(node));
+                    }
+                });
+                if let Some(id) = &p.history_id {
+                    ui.label(RichText::new(format!("Saved to History: {id}")).small().color(Palette::TEXT_DIM));
+                }
+            }
+        }
+        NodeKind::Person(s) | NodeKind::Place(s) | NodeKind::Prop(s) | NodeKind::Style(s) => {
+            widgets::prop_row(ui, "Name", |ui| {
+                ui.add(TextEdit::singleline(&mut s.name).desired_width(f32::INFINITY).hint_text("optional"))
+            });
+            ui.label(RichText::new("Notes").small().color(Palette::TEXT_DIM));
+            ui.add(
+                TextEdit::multiline(&mut s.notes)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("More about it, sent as written"),
+            );
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn picture_properties(
+    ui: &mut Ui,
+    node: NodeId,
+    p: &mut PictureNode,
+    wired: &[RefRole],
+    describes: &[NodeDescribe],
+    notes: &mut HashMap<(NodeId, RefRole), Note>,
+    now: f64,
+    acts: &mut Vec<Act>,
+) {
+    let side = ui.available_width().min(220.0);
+    if thumbnail(ui, p.path.as_deref(), side).clicked() {
+        acts.push(Act::Pick(node));
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Choose picture...").clicked() {
+            acts.push(Act::Pick(node));
+        }
+        if let Some(path) = p.path.as_ref().filter(|p| p.is_file()) {
+            if ui.button("Show in Explorer").clicked() {
+                if let Err(e) = util::reveal_in_explorer(path) {
+                    eprintln!("reveal {}: {e:#}", path.display());
+                }
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let shown: Vec<RefRole> = nodes::PICTURE_OUTPUTS
+        .iter()
+        .filter_map(|pin| match pin {
+            Pin::Aspect(role) => Some(*role),
+            _ => None,
+        })
+        .filter(|role| wired.contains(role) || !p.text(*role).is_empty())
+        .collect();
+    if shown.is_empty() {
+        ui.label(
+            RichText::new(
+                "Wire an output (Face, Outfit, Pose ...) into a Person, Place, Object or Style node: Run then has \
+                 Bonsai describe that aspect.",
+            )
+            .small()
+            .color(Palette::TEXT_DIM),
+        );
+    }
+    for role in shown {
+        let pin = Pin::Aspect(role);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(pin.label()).strong().color(pin_color(pin)));
+            if !wired.contains(&role) {
+                ui.label(RichText::new("not wired").small().color(Palette::TEXT_FAINT));
+            }
+            if let Some(d) = describes.iter().find(|d| d.node == node && d.role == role) {
+                let secs = (now - d.started).max(0.0) as u64;
+                let phase = if d.phase.is_empty() { "Describing..." } else { d.phase.as_str() };
+                ui.label(RichText::new(format!("{phase} {}", widgets::fmt_secs(secs))).small().color(RUNNING));
+            } else if !p.text(role).is_empty() {
+                let again = ui
+                    .add_enabled(p.path.is_some(), egui::Button::new("Re-describe").small())
+                    .on_hover_text("Ask Bonsai to look at this aspect of the picture again");
+                if again.clicked() {
+                    acts.push(Act::Redescribe(node, role));
+                }
+            }
+            let source = match p.aspect(role) {
+                Some(a) if a.is_auto() => Some("by Bonsai"),
+                Some(a) if !a.text.trim().is_empty() => Some("yours"),
+                _ => wired.contains(&role).then_some("described on Run"),
+            };
+            if let Some(source) = source {
+                ui.label(RichText::new(source).small().color(Palette::TEXT_FAINT));
+            }
+        });
+        match notes.get(&(node, role)) {
+            Some(Note::Failed(error)) => {
+                ui.label(RichText::new(error).small().color(Palette::ERR));
+            }
+            Some(Note::Offer(text)) => {
+                let text = text.clone();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Bonsai's description is ready:").small().color(Palette::INFO));
+                    if ui.small_button("Use it").on_hover_text(text.as_str()).clicked() {
+                        let aspect = p.aspect_mut(role);
+                        aspect.text = text.clone();
+                        aspect.auto_text = Some(text.clone());
+                        notes.remove(&(node, role));
+                    } else if ui.small_button("Dismiss").clicked() {
+                        notes.remove(&(node, role));
+                    }
+                });
+            }
+            None => {}
+        }
+        let aspect = p.aspect_mut(role);
+        ui.add(
+            TextEdit::multiline(&mut aspect.text)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("Bonsai describes it on Run, or type it yourself"),
+        );
+    }
+}
+
+fn lora_properties(ui: &mut Ui, l: &mut Lora, saved: &LoraList) {
+    if !saved.loras.is_empty() {
+        egui::ComboBox::from_id_salt("nodes-lora-saved")
+            .selected_text("Use a saved LoRA...")
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for s in &saved.loras {
+                    if ui.selectable_label(false, s.label()).clicked() {
+                        *l = s.clone();
+                    }
+                }
+            });
+    }
+    widgets::prop_row(ui, "Name", |ui| ui.add(TextEdit::singleline(&mut l.name).desired_width(f32::INFINITY)));
+    ui.label(RichText::new("Trigger words (exactly as the LoRA expects them)").small().color(Palette::TEXT_DIM));
+    let mut remove = None;
+    for (i, trigger) in l.triggers.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(TextEdit::singleline(trigger).desired_width(ui.available_width() - 28.0));
+            if widgets::icon_button(ui, icons::REMOVE, "Remove this trigger").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        l.triggers.remove(i);
+    }
+    if ui.button(format!("{} Trigger", icons::ADD)).clicked() {
+        l.triggers.push(String::new());
+    }
+    ui.label(RichText::new("Hint for Bonsai (optional)").small().color(Palette::TEXT_DIM));
+    ui.add(TextEdit::singleline(&mut l.hint).desired_width(f32::INFINITY).hint_text("e.g. tie it to her steps"));
+}
+
+/// What the canvas sends: problems, warnings and the request text.
+fn request_panel(ui: &mut Ui, compiled: &Compiled) {
+    widgets::panel(ui, "nodes-request", "Request", true, |ui| {
+        for problem in &compiled.problems {
+            ui.label(RichText::new(format!("{} {problem}", icons::CROSS)).small().color(Palette::ERR));
+        }
+        for warning in &compiled.warnings {
+            ui.label(RichText::new(format!("{} {warning}", icons::WARN)).small().color(Palette::WARN));
+        }
+        if !compiled.text.is_empty() {
+            let facts = format!(
+                "r2v · {} picture(s){}",
+                compiled.pictures.len(),
+                if compiled.lint_ctx.first_frame_pinned == Some(true) {
+                    " · Ref 1 pinned as the first frame"
+                } else {
+                    ""
+                }
+            );
+            ui.label(RichText::new(facts).small().color(Palette::TEXT_DIM));
+            let mut text = compiled.text.clone();
+            widgets::code_view(ui, "nodes-request-text", &mut text, 8, false);
+            widgets::copy_button(ui, &compiled.text, "Copy request");
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------------------------
+
+fn apply(app: &mut AppState, ctx: &egui::Context, acts: Vec<Act>, selected: &[NodeId]) {
+    for act in acts {
+        match act {
+            Act::Pick(node) => pick_picture(app, ctx, node),
+            Act::Redescribe(node, role) => start_describe(app, node, role, true, false),
+            Act::Add(index) => add_node(app, index, selected),
+            Act::Remove(ids) => {
+                for id in ids {
+                    if app.nodes.snarl.get_node(id).is_some() {
+                        app.nodes.snarl.remove_node(id);
+                    }
+                }
+            }
+            Act::Run => start_run(app),
+            Act::Cancel => cancel_run(app),
+            Act::OpenInWrite(node) => open_in_write(app, node),
+        }
+    }
+    cancel_stale(app);
+}
+
+/// A new node to the right of the selected one, else to the right of all nodes.
+fn add_node(app: &mut AppState, index: usize, selected: &[NodeId]) {
+    let snarl = &mut app.nodes.snarl;
+    let anchor = selected.first().and_then(|id| snarl.get_node_info(*id)).map(|n| n.pos);
+    let pos = match anchor {
+        Some(pos) => pos + egui::vec2(340.0, 0.0),
+        None => {
+            let right =
+                snarl.nodes_pos().map(|(pos, _)| pos.x).fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))));
+            let top = snarl.nodes_pos().map(|(pos, _)| pos.y).fold(f32::INFINITY, f32::min);
+            Pos2::new(right.map_or(40.0, |x| x + 340.0), if top.is_finite() { top } else { 40.0 })
+        }
+    };
+    snarl.insert_node(pos, new_node(index));
+}
+
+/// Choose the picture of a node (its old descriptions go; Run describes the new one).
+fn pick_picture(app: &mut AppState, ctx: &egui::Context, node: NodeId) {
+    let Some(path) = util::pick_images("Picture for the node").into_iter().next() else { return };
+    let ns = &mut app.nodes;
+    let Some(NodeKind::Picture(p)) = ns.snarl.get_node_mut(node) else { return };
+    if let Some(old) = &p.path {
+        ctx.forget_image(&util::file_uri(old));
+    }
+    p.set_path(path);
+    ns.notes.retain(|(n, _), _| *n != node);
+    ns.failed.remove(&node);
+}
+
+/// Load the result of a Prompt node into Write (its History entry when it was saved).
+fn open_in_write(app: &mut AppState, node: NodeId) {
+    let Some(NodeKind::Prompt(p)) = app.nodes.snarl.get_node(node) else { return };
+    if p.prompt.trim().is_empty() {
+        return;
+    }
+    let entry = p.history_id.as_deref().and_then(|id| bh3::history::load(id).ok()).unwrap_or_else(|| {
+        let mut entry = HistoryEntry::new(Mode::R2v, &p.request, &p.prompt);
+        entry.id = String::new();
+        entry.lint_context = p.lint_ctx.clone();
+        entry.spec = p.spec.clone();
+        entry
+    });
+    app.write.load_entry(&entry);
+    app.workspace = Workspace::Write;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running
+// ---------------------------------------------------------------------------------------------
+
+/// Run: check the graph, describe the aspects it uses that have no text yet, then write.
+fn start_run(app: &mut AppState) {
+    if app.nodes.run.is_some() {
+        return;
+    }
+    let graph = graph_of(&app.nodes.snarl);
+    let compiled = nodes::compile(&graph);
+    let ns = &mut app.nodes;
+    ns.failed.clear();
+    ns.run_error = None;
+    ns.last_run = None;
+    if !compiled.problems.is_empty() {
+        ns.run_error =
+            Some(RunError { title: "The graph cannot run yet".to_string(), problems: compiled.problems.clone() });
+        return;
+    }
+    if let Some(why) = write::bonsai_blocked(app) {
+        app.toast(ToastKind::Warn, why);
+        return;
+    }
+    let Some(output) = compiled.output.map(NodeId) else { return };
+    let needed: Vec<(NodeId, RefRole)> = graph
+        .used_aspects(&compiled)
+        .into_iter()
+        .map(|(id, role)| (NodeId(id), role))
+        .filter(|(id, role)| match app.nodes.snarl.get_node(*id) {
+            Some(NodeKind::Picture(p)) => p.text(*role).is_empty(),
+            _ => false,
+        })
+        .collect();
+    app.nodes.run =
+        Some(Run { output, started: app.time, stage: Stage::Describing, describe_failed: false, previous: None });
+    for (node, role) in needed {
+        start_describe(app, node, role, false, true);
+    }
+    advance(app);
+}
+
+/// Go on when the run's describes are done: stop when one failed, else write the prompt.
+fn advance(app: &mut AppState) {
+    let ns = &mut app.nodes;
+    let Some(run) = ns.run.as_ref() else { return };
+    if !matches!(run.stage, Stage::Describing) || ns.describes.iter().any(|d| d.for_run) {
+        return;
+    }
+    if run.describe_failed {
+        ns.run = None;
+        ns.run_error = Some(RunError {
+            title: "Describing a picture failed".to_string(),
+            problems: vec![
+                "See the red node: fix it, or type the description in Properties, then Run again".to_string()
+            ],
+        });
+        return;
+    }
+    let output = run.output;
+    let compiled = nodes::compile(&graph_of(&ns.snarl));
+    if !compiled.problems.is_empty() {
+        ns.run = None;
+        ns.run_error = Some(RunError { title: "The graph cannot run yet".to_string(), problems: compiled.problems });
+        return;
+    }
+    // The form, as Write sends it: History keeps it, and Open in Write opens it in the Builder.
+    let mut job = match WriteJob::from_spec(&compiled.spec, app.config.writer_params.clone()) {
+        Ok(job) => job,
+        Err(e) => {
+            ns.run = None;
+            ns.run_error =
+                Some(RunError { title: "The request could not be made".to_string(), problems: vec![format!("{e:#}")] });
+            return;
+        }
+    };
+    job.save_history = app.config.save_history;
+    let id = app.submit(JobKind::Write(job));
+    let ns = &mut app.nodes;
+    let fresh = PromptNode {
+        request: compiled.text,
+        spec: Some(compiled.spec),
+        lint_ctx: Some(compiled.lint_ctx),
+        ..PromptNode::default()
+    };
+    let previous = match ns.snarl.get_node_mut(output) {
+        Some(NodeKind::Prompt(p)) => Some(std::mem::replace(p, fresh)),
+        _ => None,
+    };
+    if let Some(run) = ns.run.as_mut() {
+        run.previous = previous;
+        run.stage = Stage::Writing { id, phase: "Sending...".to_string() };
+    }
+}
+
+/// Stop the run: its describes and its write job.
+fn cancel_run(app: &mut AppState) {
+    let ids: Vec<JobId> = app.nodes.describes.iter().filter(|d| d.for_run).map(|d| d.id).collect();
+    app.nodes.describes.retain(|d| !d.for_run);
+    for id in ids {
+        app.cancel(id);
+    }
+    if let Some(run) = app.nodes.run.take() {
+        if let Stage::Writing { id, .. } = run.stage {
+            app.cancel(id);
+        }
+        restore_output(&mut app.nodes, run.output, run.previous);
+        app.nodes.last_run = Some("Cancelled".to_string());
+    }
+}
+
+/// Put the Prompt node back as it was before the run (a failed or cancelled write).
+fn restore_output(ns: &mut NodesState, output: NodeId, previous: Option<PromptNode>) {
+    if let (Some(previous), Some(NodeKind::Prompt(p))) = (previous, ns.snarl.get_node_mut(output)) {
+        *p = previous;
+    }
+}
+
+/// Ask Bonsai to describe one aspect of a picture node (`fresh`: skip the saved description;
+/// without it, an aspect that already has text is left alone). `for_run`: part of the run.
+fn start_describe(app: &mut AppState, node: NodeId, role: RefRole, fresh: bool, for_run: bool) {
+    let ns = &mut app.nodes;
+    let Some(NodeKind::Picture(p)) = ns.snarl.get_node(node) else { return };
+    let Some(path) = p.path.clone() else { return };
+    if ns.describes.iter().any(|d| d.node == node && d.role == role) || (!fresh && !p.text(role).is_empty()) {
+        return;
+    }
+    let replaces = p.text(role).to_string();
+    let failure = if !path.is_file() {
+        Some(format!("The picture is not found: {}", path.display()))
+    } else if app.status.props.as_ref().is_some_and(|props| !props.vision) {
+        Some(capitalize(describe::NO_VISION))
+    } else {
+        None
+    };
+    if let Some(error) = failure {
+        ns.notes.insert((node, role), Note::Failed(error));
+        ns.failed.insert(node);
+        if let Some(run) = ns.run.as_mut().filter(|_| for_run) {
+            run.describe_failed = true;
+        }
+        return;
+    }
+    ns.notes.remove(&(node, role));
+    ns.failed.remove(&node);
+    let id = app.submit(JobKind::Describe { image: path.clone(), role, use_cache: !fresh });
+    app.nodes.describes.push(NodeDescribe {
+        id,
+        node,
+        role,
+        path,
+        replaces,
+        started: app.time,
+        phase: String::new(),
+        for_run,
+    });
+}
+
+/// Cancel describes whose node is gone or has another picture now, and a run whose Prompt node
+/// is gone; then let the run go on.
+fn cancel_stale(app: &mut AppState) {
+    let ns = &app.nodes;
+    let stale: Vec<JobId> = ns
+        .describes
+        .iter()
+        .filter(|d| match ns.snarl.get_node(d.node) {
+            Some(NodeKind::Picture(p)) => p.path.as_deref() != Some(d.path.as_path()),
+            _ => true,
+        })
+        .map(|d| d.id)
+        .collect();
+    for id in stale {
+        app.nodes.describes.retain(|d| d.id != id);
+        app.cancel(id);
+    }
+    let ns = &mut app.nodes;
+    let alive: HashSet<NodeId> = ns.snarl.node_ids().map(|(id, _)| id).collect();
+    ns.notes.retain(|(node, _), _| alive.contains(node));
+    ns.failed.retain(|node| alive.contains(node));
+    if ns.run.as_ref().is_some_and(|run| !alive.contains(&run.output)) {
+        cancel_run(app);
+    } else {
+        advance(app);
+    }
+}
+
+/// Events of this workspace's describe and write jobs.
+pub fn on_event(app: &mut AppState, ev: &Event) {
+    let id = match ev {
+        Event::JobPhase { id, .. }
+        | Event::JobDelta { id, .. }
+        | Event::DescribeDone { id, .. }
+        | Event::WriteDone { id, .. }
+        | Event::JobFailed { id, .. } => *id,
+        Event::JobCancelled(id) => *id,
+        _ => return,
+    };
+    let writing = matches!(&app.nodes.run, Some(Run { stage: Stage::Writing { id: w, .. }, .. }) if *w == id);
+    if writing {
+        write_event(app, ev);
+    } else if app.nodes.describes.iter().any(|d| d.id == id) {
+        describe_event(app, id, ev);
+        advance(app);
+    }
+}
+
+fn describe_event(app: &mut AppState, id: JobId, ev: &Event) {
+    let ns = &mut app.nodes;
+    let Some(pos) = ns.describes.iter().position(|d| d.id == id) else { return };
+    match ev {
+        Event::JobPhase { phase, .. } => {
+            if phase.as_str() != phase::CANCELLING {
+                ns.describes[pos].phase = phase.clone();
+            }
+        }
+        Event::DescribeDone { outcome, .. } => {
+            let job = ns.describes.remove(pos);
+            if let Some(NodeKind::Picture(p)) = ns.snarl.get_node_mut(job.node) {
+                if p.path.as_deref() == Some(job.path.as_path())
+                    && !p.aspect_mut(job.role).apply(&outcome.description, &job.replaces)
+                {
+                    ns.notes.insert((job.node, job.role), Note::Offer(outcome.description.clone()));
+                }
+            }
+            if outcome.timings.is_some() {
+                app.last_timings = outcome.timings.clone();
+            }
+        }
+        Event::JobFailed { error, .. } => {
+            let job = ns.describes.remove(pos);
+            ns.notes.insert((job.node, job.role), Note::Failed(error.clone()));
+            ns.failed.insert(job.node);
+            if let Some(run) = ns.run.as_mut().filter(|_| job.for_run) {
+                run.describe_failed = true;
+            }
+        }
+        Event::JobCancelled(_) => {
+            ns.describes.remove(pos);
+        }
+        _ => {}
+    }
+}
+
+/// Events of the run's write job: phases, the streamed prompt, the result.
+fn write_event(app: &mut AppState, ev: &Event) {
+    let ns = &mut app.nodes;
+    let Some(run) = ns.run.as_mut() else { return };
+    let output = run.output;
+    match ev {
+        Event::JobPhase { phase, .. } => {
+            if let Stage::Writing { phase: current, .. } = &mut run.stage {
+                *current = phase.clone();
+            }
+        }
+        Event::JobDelta { content, .. } => {
+            if let Some(NodeKind::Prompt(p)) = ns.snarl.get_node_mut(output) {
+                p.prompt.push_str(content);
+            }
+        }
+        Event::WriteDone { outcome, .. } => {
+            let started = run.started;
+            ns.run = None;
+            if let Some(NodeKind::Prompt(p)) = ns.snarl.get_node_mut(output) {
+                p.prompt = outcome.prompt.clone();
+                p.score = Some(outcome.lint.score);
+                p.errors = outcome.lint.errors();
+                p.warnings = outcome.lint.warnings();
+                p.history_id = outcome.history_id.clone();
+            }
+            let secs = widgets::fmt_secs((app.time - started).max(0.0) as u64);
+            ns.last_run = Some(format!("Done in {secs}, score {}", outcome.lint.score));
+            if outcome.result.timings.is_some() {
+                app.last_timings = outcome.result.timings.clone();
+            }
+        }
+        Event::JobFailed { error, .. } => {
+            if let Some(run) = ns.run.take() {
+                restore_output(ns, run.output, run.previous);
+            }
+            ns.failed.insert(output);
+            ns.run_error =
+                Some(RunError { title: "Writing the prompt failed".to_string(), problems: vec![error.clone()] });
+        }
+        Event::JobCancelled(_) => {
+            if let Some(run) = ns.run.take() {
+                restore_output(ns, run.output, run.previous);
+            }
+            ns.last_run = Some("Cancelled".to_string());
+        }
+        _ => {}
+    }
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_starter_canvas_makes_a_request() {
+        let snarl = starter();
+        let graph = graph_of(&snarl);
+        assert_eq!(graph.nodes.len(), 4);
+        assert_eq!(
+            graph.wires.len(),
+            6,
+            "face, hair, body, outfit, the person into the shot, the shot into the prompt"
+        );
+        let compiled = nodes::compile(&graph);
+        assert_eq!(compiled.problems, vec!["The picture node of Ref 1 has no picture: pick one".to_string()]);
+        assert_eq!(compiled.output, Some(3));
+        let json = serde_json::to_string(&snarl).unwrap();
+        let back: Snarl<NodeKind> = serde_json::from_str(&json).unwrap();
+        let sorted = |mut g: Graph| {
+            g.wires.sort_by_key(|w| (w.from, w.to));
+            g
+        };
+        assert_eq!(sorted(graph_of(&back)), sorted(graph));
+    }
+
+    #[test]
+    fn every_pin_kind_has_a_node_on_the_other_side() {
+        for (index, (name, _)) in ADD_KINDS.iter().enumerate() {
+            let kind = new_node(index);
+            assert_eq!(kind.title(), *name, "ADD_KINDS order");
+            for pin in kind.outputs() {
+                assert!((0..ADD_KINDS.len()).any(|i| input_of(&new_node(i), *pin).is_some()), "{pin:?} of {name}");
+            }
+            for pin in kind.inputs() {
+                assert!((0..ADD_KINDS.len()).any(|i| output_of(&new_node(i), *pin).is_some()), "{pin:?} of {name}");
+            }
+        }
+        assert_eq!(header_text(&new_node(1), &BTreeMap::new(), NodeId(0)), "Person");
+        assert_eq!(header_text(&new_node(0), &BTreeMap::from([(4, 2)]), NodeId(4)), "Picture  ·  Ref 2");
+        assert_eq!(short("abcdefgh", 5), "abcd…");
+    }
+
+    #[test]
+    fn the_wheel_becomes_zoom() {
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut events = vec![wheel, egui::Event::PointerMoved(Pos2::ZERO)];
+        zoom_wheel_events(&mut events);
+        assert!(matches!(&events[0], egui::Event::MouseWheel { modifiers, .. } if modifiers.ctrl && modifiers.command));
+        assert_eq!(events[1], egui::Event::PointerMoved(Pos2::ZERO));
+    }
+}

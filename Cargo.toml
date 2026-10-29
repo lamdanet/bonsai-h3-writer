@@ -38,6 +38,7 @@ regex = "1"
 arboard = "3"
 sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+egui-snarl = { version = "=0.7.1", features = ["serde"] }
 
 [build-dependencies]
 winresource = "0.1"

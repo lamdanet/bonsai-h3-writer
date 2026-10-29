@@ -5,7 +5,9 @@
 //! N-panel: Bonsai, Generation, Check, Fix, Checklist, Last run.
 //!
 //! A job streams into the Prompt area (read-only while it runs); a failed or cancelled job puts
-//! the previous prompt back. A fix is a follow-up job on the current (maybe edited) prompt.
+//! the previous prompt back. A fix is a follow-up job on the current (maybe edited) prompt. A
+//! pasted prompt, also a cut-off one, is checked as the kind it is, and Fix from check puts the
+//! check's problems into the fix field (an incomplete prompt is asked for again whole).
 //! Replacing the work on screen (Open in Write, a new answer over an edited prompt) offers Undo
 //! for a few seconds. The form, the request text and the prompt survive a restart
 //! (`draft.json` in the config folder). `BH3_DEMO=1` fills the form and the prompt instead
@@ -15,6 +17,10 @@
 //! (`JobKind::Describe`, setting `auto_describe`) into its empty description, so the prompt is
 //! written from text. Text the user typed is never overwritten: such a card offers "Describe with
 //! Bonsai" instead, and a description that arrives after the user typed is offered, not written.
+//!
+//! LoRAs: the LoRAs panel adds LoRAs to the request (`RequestSpec::loras`), from the saved ones
+//! (`loras.json`, shared with `bh3 --lora` and MCP) or new; their trigger words are asked for word
+//! for word and checked (`lora-trigger-missing`). Save keeps a card's LoRA for later.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,6 +33,7 @@ use bh3::history::HistoryEntry;
 use bh3::lengths;
 use bh3::library::{Library, Template};
 use bh3::lint::{self, LintContext, LintIssue, LintReport, Severity};
+use bh3::lora::{self, Lora, LoraList};
 use bh3::request::{
     self, CameraPreset, DialogueLine, RefImage, RefRole, RequestSpec, StylePreset, IMAGE_SECONDS, IMAGE_TOKENS,
 };
@@ -92,6 +99,16 @@ struct SentRequest {
     /// `text` was built from `spec` (then the form is saved to History with the fixes).
     form_text: bool,
     lint_ctx: LintContext,
+    /// The fixes that made the prompt from the answer to `text`, oldest first (a later fix sends
+    /// them along, so a prompt written again keeps them). `text` is empty for a pasted prompt.
+    fixes: Vec<String>,
+}
+
+impl SentRequest {
+    /// The request behind a pasted prompt: none, checked against `lint_ctx`.
+    fn pasted(lint_ctx: LintContext) -> Self {
+        Self { mode: lint_ctx.mode, lint_ctx, ..Self::default() }
+    }
 }
 
 /// What the Prompt area showed before a job started (put back when it fails or is cancelled).
@@ -109,8 +126,8 @@ struct PromptSnapshot {
 struct RunningJob {
     id: JobId,
     job: WriteJob,
-    /// The request the prompt is written from (becomes `last_sent` when it succeeds); `None` for a
-    /// fix of a pasted prompt.
+    /// The request the prompt is written from, with the fixes of a fix (becomes `last_sent` when it
+    /// succeeds).
     sent: Option<SentRequest>,
     phase: String,
     /// `AppState::time` when it was submitted.
@@ -239,6 +256,12 @@ pub struct WriteState {
     describes: Vec<DescribeJob>,
     /// Failures and offers of finished describes, per picture and role.
     describe_notes: HashMap<(PathBuf, RefRole), DescribeNote>,
+    /// The saved LoRAs (`loras.json`), offered in the LoRAs panel.
+    saved_loras: LoraList,
+    /// Why `loras.json` could not be read (then nothing is saved over it).
+    loras_error: Option<String>,
+    /// A saved LoRA whose Delete was clicked once (the second click deletes it).
+    lora_delete: Option<String>,
 }
 
 impl WriteState {
@@ -274,6 +297,7 @@ impl WriteState {
             spec: entry.spec.clone(),
             form_text: entry.spec.is_some(),
             lint_ctx: ctx,
+            fixes: bh3::history::split_fixes(&entry.request).1.into_iter().map(str::to_string).collect(),
         });
         self.last_run = Some(LastRun {
             source: RunSource::Opened(entry.short_date()),
@@ -377,8 +401,19 @@ impl WriteState {
     }
 
     /// What the prompt is checked against: its job's facts, else the request's (a pasted prompt).
+    /// A pasted prompt of the other kind is checked and fixed as that kind, without the form's
+    /// picture facts (they are for the form's kind) but with its LoRA triggers.
     fn prompt_context(&self) -> LintContext {
-        self.prompt_ctx.clone().unwrap_or_else(|| self.request_lint_context())
+        if let Some(ctx) = &self.prompt_ctx {
+            return ctx.clone();
+        }
+        let ctx = self.request_lint_context();
+        match lint::detect_mode(&self.prompt) {
+            Some(mode) if mode != ctx.mode => {
+                LintContext { mode, lora_triggers: ctx.lora_triggers, ..LintContext::default() }
+            }
+            _ => ctx,
+        }
     }
 
     /// Check the prompt again (after an edit).
@@ -754,6 +789,10 @@ struct Actions {
     refs: Vec<RefEvent>,
     /// The Tips panel's "Describe pictures automatically" changed.
     auto_describe_changed: bool,
+    /// Save the form's LoRA at this index to the saved LoRAs.
+    save_lora: Option<usize>,
+    /// Delete the saved LoRA with this name.
+    delete_lora: Option<String>,
 }
 
 /// A reference card event that needs the service (handled in `apply_actions`).
@@ -1151,6 +1190,15 @@ pub fn init(app: &mut AppState) {
     ws.spec = default_spec(app.config.last_mode, app.config.default_duration);
     ws.text = ws.spec.build_text();
     ws.text_from_form = true;
+    match LoraList::load_from(&lora::list_path()) {
+        Ok(list) => ws.saved_loras = list,
+        Err(e) => {
+            let err = format!("{e:#}");
+            ws.loras_error = Some(err.clone());
+            app.toast(ToastKind::Error, format!("Saved LoRAs could not be read ({err}): fix or delete loras.json"));
+        }
+    }
+    let ws = &mut app.write;
     if widgets::demo_mode() {
         load_demo(app);
         return;
@@ -1291,6 +1339,12 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
         cancel_job(app);
     }
     apply_ref_events(app, std::mem::take(&mut acts.refs));
+    if let Some(index) = acts.save_lora {
+        save_lora(app, index);
+    }
+    if let Some(name) = acts.delete_lora.take() {
+        delete_lora(app, &name);
+    }
     if acts.auto_describe_changed {
         app.write.config_dirty = true;
     }
@@ -1413,6 +1467,7 @@ fn submit(app: &mut AppState) {
                         spec: Some(ws.spec.clone()),
                         form_text: false,
                         lint_ctx: job.lint_ctx.clone(),
+                        fixes: Vec::new(),
                     };
                     (job, sent)
                 })
@@ -1427,6 +1482,7 @@ fn submit(app: &mut AppState) {
                     spec: Some(ws.spec.clone()),
                     form_text: true,
                     lint_ctx: job.lint_ctx.clone(),
+                    fixes: Vec::new(),
                 };
                 (job, sent)
             })
@@ -1445,6 +1501,13 @@ fn submit(app: &mut AppState) {
     }
 }
 
+/// Why Bonsai cannot take a job now (`None`: it can, maybe after an auto-start). Used by the
+/// Nodes workspace before a run.
+pub fn bonsai_blocked(app: &AppState) -> Option<String> {
+    let view = view_of(app);
+    (!view.can_run).then(|| view.hint.map_or_else(|| "Bonsai cannot take a job now".to_string(), |h| h.text))
+}
+
 /// Send the fix as a follow-up on the current prompt.
 fn send_fix(app: &mut AppState, view: &View) {
     let ws = &app.write;
@@ -1458,15 +1521,26 @@ fn send_fix(app: &mut AppState, view: &View) {
         }
         return;
     }
-    let mut job = fix_job(ws, fix, app.config.writer_params.clone());
+    let mut job = fix_job(ws, fix.clone(), app.config.writer_params.clone());
     job.save_history = app.config.save_history;
-    let sent = ws.last_sent.clone();
-    start_job(app, job, sent);
+    let sent = ws.sent_after_fix(&job, fix);
+    start_job(app, job, Some(sent));
+}
+
+impl WriteState {
+    /// What the prompt `job` fixes with `fix` is written from: the same request (none for a
+    /// pasted prompt), with `fix` added to its chain of fixes.
+    fn sent_after_fix(&self, job: &WriteJob, fix: String) -> SentRequest {
+        let mut sent = self.last_sent.clone().unwrap_or_else(|| SentRequest::pasted(job.lint_ctx.clone()));
+        sent.fixes.push(fix);
+        sent
+    }
 }
 
 /// The follow-up job for `fix` on the prompt on screen: checked against the prompt's own facts
 /// and in its mode (an earlier fix may have changed the length or the prompt kind), after the
-/// request it was written from with that request's pictures (none for a pasted prompt).
+/// request it was written from with that request's pictures (none for a pasted prompt), and with
+/// the fixes made since (see [`writer::build_messages`]).
 fn fix_job(ws: &WriteState, fix: String, params: GenParams) -> WriteJob {
     let ctx = ws.prompt_context();
     let sent = ws.last_sent.as_ref();
@@ -1485,6 +1559,10 @@ fn fix_job(ws: &WriteState, fix: String, params: GenParams) -> WriteJob {
             job.images = read.into_iter().map(|(_, image)| image).collect();
         }
         job.spec = sent.spec.clone().filter(|_| sent.form_text);
+        for earlier in &sent.fixes {
+            previous_request.push_str(bh3::history::FIX_MARKER);
+            previous_request.push_str(earlier);
+        }
     }
     job.followup =
         Some(FollowUp { previous_request, previous_output: ws.prompt.clone(), fix, parent_id: ws.parent_id.clone() });
@@ -1600,6 +1678,7 @@ fn left_panel(ui: &mut Ui, ws: &mut WriteState, library: &Library, config: &mut 
                 "One continuous action per shot works best.",
                 image_tip.as_str(),
                 "Ref order = the Load Image order in ComfyUI.",
+                "LoRAs: their trigger words are asked for word for word and checked.",
                 "Thinking off is the tested default: valid prompts in ~10-25 s.",
             ] {
                 bullet(ui, tip);
@@ -1710,13 +1789,17 @@ fn request_summary(spec: &RequestSpec) -> String {
         Mode::F2v if spec.has_last_frame() => "first + last frame".to_string(),
         Mode::F2v => "first frame".to_string(),
     };
-    format!(
+    let mut summary = format!(
         "{} · {pictures} · {} s ({} s) · {}",
         spec.mode,
         spec.duration_s,
         lengths::format_real(spec.duration_s as f32),
         cuts_label(spec.cuts)
-    )
+    );
+    if !spec.loras.is_empty() {
+        summary.push_str(&format!(" · {}", plural(spec.loras.len(), "LoRA", "LoRAs")));
+    }
+    summary
 }
 
 /// The Write button (or Cancel + phase while a job runs) under the request.
@@ -1809,6 +1892,7 @@ fn builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f64, acts
         shot_panel(ui, &mut ws.spec);
         look_panel(ui, &mut ws.spec);
         dialogue_panel(ui, &mut ws.spec);
+        lora_panel(ui, &mut ws.spec, &ws.saved_loras, &mut ws.lora_delete, acts);
         widgets::panel(ui, "write-notes", "Notes", true, |ui| {
             ui.add(
                 TextEdit::multiline(&mut ws.spec.notes)
@@ -2261,7 +2345,7 @@ fn thumb_slot(ui: &mut Ui, r: &mut RefImage, name: &str) -> Option<Vec<PathBuf>>
     more
 }
 
-fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec) {
+pub(super) fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec) {
     widgets::panel(ui, "write-shot", "Shot", true, |ui| {
         widgets::prop_row(ui, "Duration", |ui| {
             let resp = egui::ComboBox::from_id_salt("write-duration")
@@ -2305,7 +2389,7 @@ fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec) {
     });
 }
 
-fn look_panel(ui: &mut Ui, spec: &mut RequestSpec) {
+pub(super) fn look_panel(ui: &mut Ui, spec: &mut RequestSpec) {
     widgets::panel(ui, "write-look", "Look", true, |ui| {
         widgets::prop_row(ui, "Style", |ui| {
             egui::ComboBox::from_id_salt("write-style").width(170.0).selected_text(spec.style.label()).show_ui(
@@ -2384,7 +2468,7 @@ fn look_panel(ui: &mut Ui, spec: &mut RequestSpec) {
     });
 }
 
-fn dialogue_panel(ui: &mut Ui, spec: &mut RequestSpec) {
+pub(super) fn dialogue_panel(ui: &mut Ui, spec: &mut RequestSpec) {
     let title = match spec.dialogue.len() {
         0 => "Dialogue".to_string(),
         n => format!("Dialogue  ·  {n}"),
@@ -2426,6 +2510,211 @@ fn dialogue_panel(ui: &mut Ui, spec: &mut RequestSpec) {
             );
         });
     });
+}
+
+/// What a LoRA card asked for.
+enum LoraAction {
+    Save,
+    Remove,
+}
+
+fn lora_panel(
+    ui: &mut Ui,
+    spec: &mut RequestSpec,
+    saved: &LoraList,
+    pending_delete: &mut Option<String>,
+    acts: &mut Actions,
+) {
+    let title = match spec.loras.len() {
+        0 => "LoRAs".to_string(),
+        n => format!("LoRAs  ·  {n}"),
+    };
+    widgets::panel(ui, "write-loras", &title, true, |ui| {
+        let mut remove = None;
+        for (i, l) in spec.loras.iter_mut().enumerate() {
+            let saved_one = saved.find(&l.name).filter(|_| !l.name.trim().is_empty());
+            match lora_card(ui, i, l, saved_one) {
+                Some(LoraAction::Save) => acts.save_lora = Some(i),
+                Some(LoraAction::Remove) => remove = Some(i),
+                None => {}
+            }
+            ui.add_space(4.0);
+        }
+        if let Some(i) = remove {
+            spec.loras.remove(i);
+        }
+        ui.horizontal(|ui| {
+            let add = ui.button(format!("{} New LoRA", icons::ADD)).on_hover_text("Add a LoRA and its trigger words");
+            if add.clicked() {
+                spec.loras.push(Lora::new("", vec![String::new()], ""));
+            }
+            ui.label(
+                RichText::new("Trigger words go into the prompt word for word and are checked")
+                    .small()
+                    .color(Palette::TEXT_DIM),
+            );
+        });
+        if saved.loras.is_empty() {
+            return;
+        }
+        widgets::section_label(ui, "Saved LoRAs");
+        for s in &saved.loras {
+            ui.horizontal(|ui| {
+                let used = spec.loras.iter().any(|l| l.is_named(&s.name));
+                let label = if used { "In use" } else { "Use" };
+                let resp = ui.add_enabled(!used, egui::Button::new(label)).on_hover_text("Add it to this request");
+                if resp.clicked() {
+                    spec.loras.push(s.clone());
+                }
+                ui.label(RichText::new(s.label()).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if pending_delete.as_deref().is_some_and(|name| s.is_named(name)) {
+                        if ui.button(RichText::new("Delete").color(Palette::ERR)).clicked() {
+                            acts.delete_lora = Some(s.name.clone());
+                            *pending_delete = None;
+                        }
+                        if ui.button("Keep").clicked() {
+                            *pending_delete = None;
+                        }
+                    } else if widgets::icon_button(ui, icons::TRASH, "Delete this saved LoRA").clicked() {
+                        *pending_delete = Some(s.name.clone());
+                    }
+                    let triggers = trigger_list(s);
+                    ui.add(egui::Label::new(RichText::new(&triggers).color(Palette::TEXT_DIM)).truncate())
+                        .on_hover_text(triggers);
+                });
+            });
+        }
+    });
+}
+
+/// One LoRA of the request: name, state badge, Save / Remove, its triggers and its hint.
+fn lora_card(ui: &mut Ui, index: usize, l: &mut Lora, saved: Option<&Lora>) -> Option<LoraAction> {
+    let mut action = None;
+    egui::Frame::new()
+        .fill(CARD_FILL)
+        .stroke(Stroke::new(1.0_f32, CARD_LINE))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut l.name)
+                        .id_salt(("write-lora-name", index))
+                        .desired_width(160.0)
+                        .hint_text("LoRA name"),
+                );
+                let (text, color, tip) = lora_state(l, saved);
+                widgets::badge(ui, text, color).on_hover_text(tip);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let remove = "Remove it from this request (a saved LoRA stays saved)";
+                    if widgets::icon_button(ui, icons::TRASH, remove).clicked() {
+                        action = Some(LoraAction::Remove);
+                    }
+                    let save = "Save it to your LoRAs (also used by bh3 --lora and MCP)";
+                    if widgets::icon_button(ui, icons::SAVE, save).clicked() {
+                        action = Some(LoraAction::Save);
+                    }
+                });
+            });
+            let mut remove_trigger = None;
+            for (t, trigger) in l.triggers.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 30.0).max(80.0);
+                    ui.add(
+                        TextEdit::singleline(trigger)
+                            .id_salt(("write-lora-trigger", index, t))
+                            .desired_width(width)
+                            .hint_text("trigger words, exactly as the LoRA expects them"),
+                    );
+                    if widgets::icon_button(ui, icons::REMOVE, "Remove this trigger").clicked() {
+                        remove_trigger = Some(t);
+                    }
+                });
+            }
+            if let Some(t) = remove_trigger {
+                l.triggers.remove(t);
+            }
+            ui.horizontal(|ui| {
+                if ui.button(format!("{} Trigger", icons::ADD)).on_hover_text("Add a trigger phrase").clicked() {
+                    l.triggers.push(String::new());
+                }
+                ui.add(
+                    TextEdit::singleline(&mut l.hint)
+                        .id_salt(("write-lora-hint", index))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("how to use it, for Bonsai (optional), e.g. tie the movement to her steps"),
+                );
+            });
+        });
+    action
+}
+
+/// Badge of a LoRA card: saved as it is, changed since it was saved, or only in this request.
+fn lora_state(l: &Lora, saved: Option<&Lora>) -> (&'static str, Color32, &'static str) {
+    match saved {
+        Some(s) if s.clean_triggers() == l.clean_triggers() && s.hint.trim() == l.hint.trim() => {
+            ("saved", Palette::OK, "Saved in your LoRAs")
+        }
+        Some(_) => ("changed", Palette::WARN, "Differs from the saved LoRA: Save updates it"),
+        None => ("this request", Palette::TEXT_DIM, "Only in this request: Save keeps it for later"),
+    }
+}
+
+/// `"a"; "b"` (or a note when there are none).
+fn trigger_list(l: &Lora) -> String {
+    let triggers: Vec<String> = l.clean_triggers().iter().map(|t| format!("\"{t}\"")).collect();
+    if triggers.is_empty() {
+        "no trigger words".to_string()
+    } else {
+        triggers.join("; ")
+    }
+}
+
+/// Save the form's LoRA `index` to `loras.json` (replacing the saved one with its name). Its name
+/// and triggers are tidied in the form too, so the card shows "saved".
+fn save_lora(app: &mut AppState, index: usize) {
+    let ws = &mut app.write;
+    let Some(l) = ws.spec.loras.get_mut(index) else { return };
+    let name = l.name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let result = if name.is_empty() {
+        Err((ToastKind::Warn, "Give the LoRA a name before saving it".to_string()))
+    } else if l.clean_triggers().is_empty() {
+        Err((ToastKind::Warn, format!("Add the trigger words of \"{name}\" before saving it")))
+    } else if let Some(err) = &ws.loras_error {
+        Err((ToastKind::Error, format!("Saved LoRAs could not be read ({err}): fix or delete loras.json first")))
+    } else {
+        *l = Lora { name: name.clone(), triggers: l.clean_triggers(), hint: l.hint.trim().to_string() };
+        let mut list = ws.saved_loras.clone();
+        let replaced = list.upsert(l.clone());
+        match list.save() {
+            Ok(()) => {
+                ws.saved_loras = list;
+                let what = if replaced { "Updated" } else { "Saved" };
+                Ok(format!("{what} the LoRA \"{name}\""))
+            }
+            Err(e) => Err((ToastKind::Error, format!("Could not save the LoRA: {e:#}"))),
+        }
+    };
+    match result {
+        Ok(text) => app.toast(ToastKind::Info, text),
+        Err((kind, text)) => app.toast(kind, text),
+    }
+}
+
+/// Delete the saved LoRA `name` (requests that use it keep their copy).
+fn delete_lora(app: &mut AppState, name: &str) {
+    let ws = &mut app.write;
+    let mut list = ws.saved_loras.clone();
+    let Some(removed) = list.remove(name) else { return };
+    match list.save() {
+        Ok(()) => {
+            ws.saved_loras = list;
+            app.toast(ToastKind::Info, format!("Deleted the saved LoRA \"{}\"", removed.label()));
+        }
+        Err(e) => app.toast(ToastKind::Error, format!("Could not delete the LoRA: {e:#}")),
+    }
 }
 
 // --- Text tab --------------------------------------------------------------------------------
@@ -2568,7 +2857,7 @@ fn prompt_editor(ui: &mut Ui, ws: &mut WriteState, monospace: bool, running: boo
             let hint = if running {
                 "Waiting for Bonsai..."
             } else {
-                "The prompt appears here. You can also paste an H3 prompt to check it."
+                "The prompt appears here. You can also paste an H3 prompt, even a cut-off one, to check and fix it."
             };
             let output = TextEdit::multiline(&mut ws.prompt)
                 .id(id)
@@ -2790,7 +3079,7 @@ impl RightPanel<'_> {
                 let text = if running {
                     "The prompt is checked when Bonsai has finished."
                 } else {
-                    "No prompt yet. Write one, or paste a prompt into the Prompt area to check it."
+                    "No prompt yet. Write one, or paste a prompt into the Prompt area to check and fix it."
                 };
                 ui.label(RichText::new(text).color(Palette::TEXT_DIM));
                 return;
@@ -2841,6 +3130,18 @@ impl RightPanel<'_> {
             }
             if jump.is_some() {
                 ws.jump_to_line = jump;
+            }
+            if let Some(fix) = writer::fix_from_report(report) {
+                ui.add_space(4.0);
+                let button = egui::Button::new(format!("{} Fix from check", icons::WRITE));
+                let resp = ui.add(button).on_hover_text(
+                    "Put the errors and warnings into the fix field; Send fix asks Bonsai to fix them (a cut-off \
+                     prompt is written again whole)",
+                );
+                if resp.clicked() {
+                    ws.fix_text = fix;
+                    ws.focus_fix = true;
+                }
             }
         });
     }
@@ -2898,7 +3199,7 @@ impl RightPanel<'_> {
             let has_fix = !ws.fix_text.trim().is_empty();
             let can_send = has_prompt && has_fix && !view.running && view.can_run;
             let why = if !has_prompt {
-                "Write a prompt first: a fix is a follow-up on the current prompt"
+                "Write or paste a prompt first: a fix is a follow-up on the current prompt"
             } else if !has_fix {
                 "Pick a fix above or type your own"
             } else if view.running {
@@ -2921,7 +3222,7 @@ impl RightPanel<'_> {
             });
             if !has_prompt {
                 ui.label(
-                    RichText::new("A fix is a follow-up on the current prompt: write one first.")
+                    RichText::new("A fix is a follow-up on the current prompt: write or paste one first.")
                         .small()
                         .color(Palette::TEXT_DIM),
                 );
@@ -3169,6 +3470,10 @@ fn role_hint(mode: Mode, index: usize, role: RefRole) -> &'static str {
     match role {
         RefRole::Person => "The person: age, hair, face, figure, clothes",
         RefRole::SamePerson => "Which view of the same person: full body / side view, outfit",
+        RefRole::Face => "The face to keep: age, eyes, lips, skin, makeup, expression",
+        RefRole::Hair => "The hairstyle: colour, length, style",
+        RefRole::Body => "The build: body type, proportions",
+        RefRole::Pose => "The pose: body position, arms, legs, head, gaze",
         RefRole::Place => "The place: empty, its key features, light, time of day",
         RefRole::PersonAndPlace => "Who (look, clothes) and the place they are in",
         RefRole::Outfit => "The outfit or clothing item to put on someone",
@@ -3225,6 +3530,9 @@ fn context_line(ctx: &LintContext) -> String {
             Some(false) => parts.push("first frame only".to_string()),
             None => {}
         },
+    }
+    if !ctx.lora_triggers.is_empty() {
+        parts.push(plural(ctx.lora_triggers.len(), "LoRA trigger", "LoRA triggers"));
     }
     parts.join(" · ")
 }
@@ -3495,6 +3803,26 @@ mod tests {
         assert!(picture_tip(false).contains("1,100 tokens"));
     }
 
+    #[test]
+    fn lora_cards_show_whether_they_are_saved() {
+        let saved = Lora::new("Wind", vec!["hair blowing in the wind".into()], "subtle");
+        let same = Lora { triggers: vec![" hair  blowing in the wind ".into(), String::new()], ..saved.clone() };
+        assert_eq!(lora_state(&same, Some(&saved)).0, "saved");
+        let changed = Lora { hint: "strong".into(), ..saved.clone() };
+        assert_eq!(lora_state(&changed, Some(&saved)).0, "changed");
+        assert_eq!(lora_state(&saved, None).0, "this request");
+        assert_eq!(trigger_list(&saved), "\"hair blowing in the wind\"");
+        assert_eq!(trigger_list(&Lora::default()), "no trigger words");
+
+        let mut ws = fresh();
+        ws.spec.loras = vec![saved];
+        assert!(request_summary(&ws.spec).ends_with(" · 1 LoRA"), "{}", request_summary(&ws.spec));
+        ws.sync_text();
+        assert!(ws.text.contains("LoRA \"Wind\" trigger words"), "{}", ws.text);
+        assert_eq!(ws.request_lint_context().lora_triggers, vec!["hair blowing in the wind"]);
+        assert!(context_line(&ws.request_lint_context()).ends_with(" · 1 LoRA trigger"));
+    }
+
     fn outcome(prompt: &str, ctx: &LintContext) -> WriteOutcome {
         WriteOutcome {
             prompt: prompt.to_string(),
@@ -3553,6 +3881,7 @@ mod tests {
             spec: Some(ws.spec.clone()),
             form_text: true,
             lint_ctx: sent_ctx,
+            fixes: vec!["Make it a 10 s f2v prompt".into()],
         });
         ws.prompt = "subject_definitions:\n".into();
         // An earlier fix made it a 10 s f2v prompt.
@@ -3561,8 +3890,20 @@ mod tests {
         assert_eq!(job.mode, Mode::F2v);
         assert_eq!(job.lint_ctx.duration_s, Some(10.0));
         let followup = job.followup.as_ref().expect("a follow-up");
-        assert_eq!(followup.previous_request, ws.text);
+        assert_eq!(
+            followup.previous_request,
+            format!("{}{}Make it a 10 s f2v prompt", ws.text, bh3::history::FIX_MARKER)
+        );
         assert!(job.spec.is_some(), "the form goes to History");
+        // The earlier fix goes along with the new one.
+        let last = &writer::build_messages(&bh3::library::Library::builtin(), &job)[3].content;
+        assert!(last.contains("- Make it a 10 s f2v prompt\n\nNow this fix:\nMake her laugh"), "{last}");
+        // The fixed prompt's request has the fix added to the chain, also for a pasted prompt.
+        let sent = ws.sent_after_fix(&job, "Make her laugh".into());
+        assert_eq!(
+            (sent.text.as_str(), sent.fixes.as_slice()),
+            (ws.text.as_str(), &["Make it a 10 s f2v prompt".to_string(), "Make her laugh".into()][..])
+        );
 
         // Cleared and pasted over: no earlier request, no pictures, no parent.
         ws.parent_id = Some("20261028-1".into());
@@ -3574,7 +3915,27 @@ mod tests {
         assert!(followup.parent_id.is_none());
         assert!(job.spec.is_none() && job.images.is_empty());
         assert_eq!(job.lint_ctx, ws.spec.lint_context(), "checked like the Check panel checks it");
+        let sent = ws.sent_after_fix(&job, "Remove the music".into());
+        assert_eq!((sent.text.as_str(), sent.fixes.as_slice()), ("", &["Remove the music".to_string()][..]));
+        assert_eq!(sent.lint_ctx, job.lint_ctx);
         assert!(selects_all(9, 0, "123456789") && !selects_all(1, 9, "123456789"));
+
+        // A pasted f2v prompt, cut off, while the form is r2v: checked and fixed as f2v, and the
+        // check's fix asks for the whole prompt again.
+        ws.spec.loras = vec![Lora::new("Wind", vec!["hair blowing".to_string()], "")];
+        ws.prompt = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is \
+                     fully referenced.\n\nintegrated_multimodal_description: [Shot 1] She turns toward the"
+            .into();
+        ws.relint();
+        let ctx = ws.prompt_context();
+        assert_eq!((ctx.mode, ctx.duration_s), (Mode::F2v, None));
+        assert_eq!(ctx.lora_triggers, vec!["hair blowing".to_string()]);
+        let report = ws.lint.as_ref().unwrap();
+        assert!(report.issues.iter().any(|i| i.code == "prompt-cut-off"), "{:?}", report.issues);
+        assert!(!report.issues.iter().any(|i| i.code == "wrong-mode"));
+        let fix = writer::fix_from_report(report).unwrap();
+        assert!(fix.starts_with("This prompt is incomplete. Write the whole prompt again"), "{fix}");
+        assert_eq!(fix_job(&ws, fix, GenParams::prompt_writer()).mode, Mode::F2v);
     }
 
     #[test]

@@ -340,11 +340,14 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
     let mut parts = vec![Part::Text("Ready".to_string(), Palette::TEXT_DIM)];
     let hints: &[(&str, &str)] = match app.workspace {
         Workspace::Write => &[("Ctrl+Enter", "Write prompt"), ("Esc", "Cancel"), ("Ctrl+C", "Copy prompt")],
+        Workspace::Nodes => {
+            &[("Right-click", "Add node"), ("Delete", "Remove selected"), ("Ctrl+Enter", "Write prompt")]
+        }
         Workspace::Chat => &[("Enter", "Send"), ("Shift+Enter", "New line"), ("Esc", "Stop")],
         Workspace::Library => &[("Ctrl+S", "Save")],
         Workspace::History | Workspace::Server | Workspace::Settings => &[],
     };
-    for (key, what) in hints.iter().chain(&[("Ctrl+1…6", "Workspaces")]) {
+    for (key, what) in hints.iter().chain(&[("Ctrl+1…7", "Workspaces")]) {
         parts.push(Part::Key(key.to_string()));
         parts.push(Part::Text(what.to_string(), Palette::TEXT_DIM));
     }

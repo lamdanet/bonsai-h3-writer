@@ -7,6 +7,7 @@ use super::theme::{self, Palette};
 /// Icon glyphs available in egui's bundled fonts.
 pub mod icons {
     pub const WRITE: &str = "✏";
+    pub const NODES: &str = "🔗";
     pub const CHAT: &str = "💬";
     pub const LIBRARY: &str = "📚";
     pub const HISTORY: &str = "🕘";

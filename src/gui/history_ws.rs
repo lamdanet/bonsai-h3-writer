@@ -979,8 +979,15 @@ fn request_block(ui: &mut Ui, entry: &HistoryEntry, height: f32) {
     let request = entry.original_request();
     block_header(ui, "Request", request, |ui| {
         if let Some(fix) = entry.fix_text() {
-            widgets::badge(ui, &format!("Fix: {}", ellipsize(fix.trim(), 48)), Palette::INFO)
-                .on_hover_text(format!("Follow-up fix sent after the earlier answer:\n{}", fix.trim()));
+            let mut hover = format!("Follow-up fix sent after the earlier answer:\n{}", fix.trim());
+            let earlier = entry.earlier_fixes();
+            if !earlier.is_empty() {
+                hover.push_str("\n\nEarlier fixes (sent along with it):");
+                for f in earlier {
+                    hover.push_str(&format!("\n- {}", f.trim()));
+                }
+            }
+            widgets::badge(ui, &format!("Fix: {}", ellipsize(fix.trim(), 48)), Palette::INFO).on_hover_text(hover);
         }
     });
     readonly_text(ui, ("history-request", entry.id.as_str()), request, height - 26.0, true);

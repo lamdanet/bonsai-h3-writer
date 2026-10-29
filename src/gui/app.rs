@@ -12,7 +12,7 @@ use eframe::egui::{self, Align, Color32, Key, Layout, RichText};
 
 use super::theme::{self, Palette};
 use super::widgets::{self, icons};
-use super::{chat, history_ws, library_ws, models_ws, server_ws, settings, setup, statusbar, topbar, write};
+use super::{chat, history_ws, library_ws, models_ws, nodes_ws, server_ws, settings, setup, statusbar, topbar, write};
 
 /// Area id of the toasts (a foreground layer that does not take Esc).
 const TOASTS_ID: &str = "bh3-toasts";
@@ -22,6 +22,7 @@ const TOASTS_ID: &str = "bh3-toasts";
 pub enum Workspace {
     #[default]
     Write,
+    Nodes,
     Chat,
     Library,
     History,
@@ -30,9 +31,10 @@ pub enum Workspace {
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 6] {
+    pub fn all() -> [Workspace; 7] {
         [
             Workspace::Write,
+            Workspace::Nodes,
             Workspace::Chat,
             Workspace::Library,
             Workspace::History,
@@ -43,6 +45,7 @@ impl Workspace {
     pub fn label(&self) -> &'static str {
         match self {
             Workspace::Write => "Write",
+            Workspace::Nodes => "Nodes",
             Workspace::Chat => "Chat",
             Workspace::Library => "Library",
             Workspace::History => "History",
@@ -54,6 +57,7 @@ impl Workspace {
         use super::widgets::icons;
         match self {
             Workspace::Write => icons::WRITE,
+            Workspace::Nodes => icons::NODES,
             Workspace::Chat => icons::CHAT,
             Workspace::Library => icons::LIBRARY,
             Workspace::History => icons::HISTORY,
@@ -65,6 +69,7 @@ impl Workspace {
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "write" => Some(Workspace::Write),
+            "nodes" | "node" => Some(Workspace::Nodes),
             "chat" => Some(Workspace::Chat),
             "library" => Some(Workspace::Library),
             "history" => Some(Workspace::History),
@@ -118,6 +123,8 @@ pub struct AppState {
     pub setup: setup::SetupState,
     pub settings: settings::SettingsState,
     pub write: write::WriteState,
+    /// The Nodes canvas.
+    pub nodes: nodes_ws::NodesState,
     pub chat: chat::ChatState,
     pub history: history_ws::HistoryState,
     pub library_ws: library_ws::LibraryState,
@@ -310,6 +317,7 @@ impl BonsaiApp {
             setup: setup::SetupState::default(),
             settings: settings::SettingsState::default(),
             write: write::WriteState::default(),
+            nodes: nodes_ws::NodesState::default(),
             chat: chat::ChatState::default(),
             history: history_ws::HistoryState::default(),
             library_ws: library_ws::LibraryState::default(),
@@ -362,6 +370,7 @@ impl BonsaiApp {
                 Event::ShutdownComplete => {}
                 other => {
                     write::on_event(&mut self.state, &other);
+                    nodes_ws::on_event(&mut self.state, &other);
                     chat::on_event(&mut self.state, &other);
                     library_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
@@ -525,6 +534,10 @@ fn close_dialog(ctx: &egui::Context, losses: &[&str], keys: bool) -> Option<bool
 }
 
 impl eframe::App for BonsaiApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        nodes_ws::wheel_zoom(&self.state, ctx, raw_input);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame += 1;
         self.state.time = ctx.input(|i| i.time);
@@ -547,6 +560,7 @@ impl eframe::App for BonsaiApp {
         statusbar::show(&mut self.state, ctx);
         match self.state.workspace {
             Workspace::Write => write::show(&mut self.state, ctx),
+            Workspace::Nodes => nodes_ws::show(&mut self.state, ctx),
             Workspace::Chat => chat::show(&mut self.state, ctx),
             Workspace::Library => library_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
@@ -561,6 +575,7 @@ impl eframe::App for BonsaiApp {
         self.show_toasts(ctx);
         self.handle_screenshot(ctx);
         write::autosave(&mut self.state, false);
+        nodes_ws::autosave(&mut self.state, false);
         self.focus_last_frame = ctx.memory(|m| m.focused().is_some());
         // Status (server state, GPU, idle timer) changes without input: refresh twice a second.
         ctx.request_repaint_after(Duration::from_millis(500));
@@ -568,6 +583,7 @@ impl eframe::App for BonsaiApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         write::autosave(&mut self.state, true);
+        nodes_ws::autosave(&mut self.state, true);
         chat::flush_pending(&mut self.state);
         self.state.service.send(Command::Shutdown);
         // Give the service time to stop a server we started (stop-on-exit).
