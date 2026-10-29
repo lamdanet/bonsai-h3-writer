@@ -17,6 +17,7 @@
 //!
 //! `bh3 mcp` offers the same functions as MCP tools on stdin/stdout (`mcp.rs`, `docs/MCP.md`).
 
+mod loras;
 mod mcp;
 mod models;
 
@@ -42,6 +43,7 @@ use crate::history::{self, HistoryEntry};
 use crate::lengths;
 use crate::library::{normalize_text, Library, LibraryItem, Template};
 use crate::lint::{self, LintContext, LintIssue, LintReport, Severity};
+use crate::lora::{self, Lora};
 use crate::request::{self, RefRole, RequestSpec};
 use crate::server::{self, BonsaiInstall, ServerManager, ServerState, StartOptions, WaitCancelled};
 use crate::writer::{self, WriteJob, WriteOutcome};
@@ -117,14 +119,18 @@ Examples:
 Bonsai looks at the picture once (~18 s) and writes one paragraph of what it shows for that role. The same picture
 and role comes from the cache next time (descriptions folder in the config folder): no Bonsai needed. Use the text as
 the Ref's description, or let `bh3 write --spec-file form.json --describe` fill in the form's empty descriptions.
-Roles: person, same-person, place, person-and-place, outfit, prop, style, first-frame, last-frame, keyframe, storyboard";
+Roles: person, same-person, face, hair, body, pose, place, person-and-place, outfit, prop, style, first-frame,
+last-frame, keyframe, storyboard";
 
 const FIX_EXAMPLES: &str = "\
 Examples:
   bh3 fix --last --fix \"Make the detailed_description longer (about 350 words).\"
   bh3 fix --id 20261028-102644-123 --fix \"Remove the music (non_diegetic_music: N/A).\" --json
   bh3 fix --last --from-lint --json
-Tested fix texts: bh3 fixes. The fix is saved as a new history entry (its parent_id is the fixed one).";
+  bh3 fix --file cut.txt --from-lint --duration 6          # a pasted prompt, maybe cut off
+  Get-Clipboard | bh3 fix --stdin --mode f2v --fix \"Finish the last shot.\"
+Tested fix texts: bh3 fixes. The fix is saved as a new history entry (its parent_id is the fixed one;
+none for --file / --stdin).";
 
 const LINT_EXAMPLES: &str = "\
 Examples:
@@ -187,7 +193,7 @@ enum Cmd {
     /// Describe a picture once with Bonsai's vision input (the text for a reference's description)
     #[command(after_help = DESCRIBE_EXAMPLES)]
     Describe(DescribeArgs),
-    /// Send a follow-up fix for a saved prompt
+    /// Send a follow-up fix for a saved prompt, or for any prompt (also a cut-off one) from a file
     #[command(after_help = FIX_EXAMPLES)]
     Fix(FixArgs),
     /// Check a prompt against the official H3 format (exit 1 when it has errors)
@@ -205,6 +211,9 @@ enum Cmd {
     SystemPrompt(ModeArgs),
     /// Print the short H3 prompt guide of a mode
     Guide(ModeArgs),
+    /// Saved LoRAs and their trigger words (use them with --lora NAME on write / fix / lint)
+    #[command(subcommand)]
+    Loras(loras::LorasCmd),
     /// Saved prompts: list, show, delete, export
     #[command(subcommand)]
     History(HistoryCmd),
@@ -300,8 +309,9 @@ struct DescribeArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("entry").required(true).args(["id", "last"])))]
+#[command(group(ArgGroup::new("entry").required(true).args(["id", "last", "file", "stdin"])))]
 #[command(group(ArgGroup::new("change").required(true).args(["fix", "from_lint"])))]
+#[command(group(ArgGroup::new("pasted").args(["file", "stdin"])))]
 struct FixArgs {
     /// History id of the prompt to fix (see `bh3 history list`)
     #[arg(long, value_name = "ID")]
@@ -309,6 +319,18 @@ struct FixArgs {
     /// Fix the newest saved prompt
     #[arg(long)]
     last: bool,
+    /// Fix the prompt in this file instead of a saved one (pasted from anywhere, maybe cut off)
+    #[arg(long, value_name = "FILE")]
+    file: Option<PathBuf>,
+    /// Fix the prompt read from stdin instead of a saved one
+    #[arg(long)]
+    stdin: bool,
+    /// Prompt kind of --file / --stdin [default: detected from the text]
+    #[arg(long, value_enum, requires = "pasted")]
+    mode: Option<ModeArg>,
+    /// The prompt to fix, given in code (MCP `fix_prompt`'s `prompt`)
+    #[arg(skip)]
+    text: Option<String>,
     /// What to change, e.g. "Make the detailed_description longer (about 350 words)."
     #[arg(long, value_name = "TEXT")]
     fix: Option<String>,
@@ -379,6 +401,13 @@ struct ContextArgs {
     #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true",
           value_parser = clap::builder::BoolishValueParser::new())]
     last_frame: Option<bool>,
+    /// A saved LoRA (`bh3 loras list`), repeatable: its trigger words must be in the prompt word for
+    /// word (write / fix: they are also asked for)
+    #[arg(long = "lora", value_name = "NAME")]
+    loras: Vec<String>,
+    /// A LoRA trigger phrase the prompt must hold word for word, repeatable (write / fix: also asked for)
+    #[arg(long = "trigger", value_name = "TEXT")]
+    triggers: Vec<String>,
 }
 
 /// Generation settings (defaults from the config).
@@ -616,6 +645,15 @@ impl From<ModeArg> for Mode {
         match mode {
             ModeArg::R2v => Mode::R2v,
             ModeArg::F2v => Mode::F2v,
+        }
+    }
+}
+
+impl From<Mode> for ModeArg {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::R2v => ModeArg::R2v,
+            Mode::F2v => ModeArg::F2v,
         }
     }
 }
@@ -1285,6 +1323,7 @@ fn dispatch(ctx: &Ctx, command: Cmd) -> CliResult {
         Cmd::Tokens(args) => cmd_tokens(ctx, &args),
         Cmd::Config(cmd) => cmd_config(ctx, &cmd),
         Cmd::Install(cmd) => cmd_install(ctx, &cmd),
+        Cmd::Loras(cmd) => loras::cmd_loras(ctx, &cmd),
         Cmd::Models(cmd) => models::cmd_models(ctx, &cmd),
         Cmd::Runtime(cmd) => models::cmd_runtime(ctx, &cmd),
         Cmd::Gpu => cmd_gpu(ctx),
@@ -1711,11 +1750,17 @@ fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
     }
     let cfg = ctx.config();
     let params = args.gen.apply(cfg.writer_params.clone());
+    let loras = args.context.loras()?;
     let mut session = None;
     let mut job = if let Some(path) = &args.spec_file {
         let mut spec = read_spec(path)?;
         if let Some(mode) = args.mode {
             spec.mode = mode.into();
+        }
+        for l in loras {
+            if l.name.trim().is_empty() || !spec.loras.iter().any(|s| s.is_named(&l.name)) {
+                spec.loras.push(l);
+            }
         }
         if args.describe {
             describe_refs(ctx, &mut spec, &args.run, args.prompt.dry_run, &mut session)?;
@@ -1731,7 +1776,7 @@ fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
             (None, Some(path)) => read_text_file(path)?,
             (None, None) => read_stdin_text("the request")?,
         };
-        text_job(mode, &text, params)?
+        text_job(mode, &lora::with_request_lines(&text, &loras), params)?
     };
     job.lint_ctx = args.context.apply(job.lint_ctx.clone())?;
     job.save_history = cfg.save_history && !args.prompt.no_history;
@@ -1965,10 +2010,20 @@ fn cmd_fix(ctx: &Ctx, args: &FixArgs) -> CliResult {
 /// The follow-up job of `fix` (and MCP `fix_prompt`): the entry's check facts
 /// ([`writer::entry_lint_context`]) with the options on top, and the fix text or the check's
 /// problems. Also returns what to warn about (pictures of the entry that cannot be read).
+/// A prompt from `--file` / `--stdin` / `text` is fixed by [`pasted_fix_job`] instead.
 fn fix_job(ctx: &Ctx, args: &FixArgs) -> Result<(WriteJob, Vec<String>), CliError> {
     let typed = args.fix.as_deref().map(str::trim);
     if typed == Some("") {
         return Err(CliError::usage("--fix is empty: say what to change (see `bh3 fixes`), or use --from-lint"));
+    }
+    let pasted = match (&args.text, &args.file) {
+        (Some(text), _) => Some(normalize_text(text)),
+        (None, Some(path)) => Some(read_text_file(path)?),
+        (None, None) if args.stdin => Some(read_stdin_text("the prompt to fix")?),
+        (None, None) => None,
+    };
+    if let Some(prompt) = pasted {
+        return Ok((pasted_fix_job(ctx, args, typed, &prompt)?, Vec::new()));
     }
     let entry = find_entry(args.id.as_deref().unwrap_or("last"))?;
     let cfg = ctx.config();
@@ -1983,19 +2038,7 @@ fn fix_job(ctx: &Ctx, args: &FixArgs) -> Result<(WriteJob, Vec<String>), CliErro
         );
     }
     job.lint_ctx = args.context.apply(job.lint_ctx.clone())?;
-    let fix = match typed {
-        Some(text) => text.to_string(),
-        None => {
-            let report = lint::lint(&entry.output, &job.lint_ctx);
-            fix_from_report(&report).ok_or_else(|| {
-                CliError::fail(format!(
-                    "nothing to fix: the check finds no errors or warnings in {} ({})",
-                    entry.id,
-                    score_words(&report)
-                ))
-            })?
-        }
-    };
+    let fix = fix_text(typed, &args.context, &entry.output, &job.lint_ctx, &entry.id)?;
     job.request = fix.clone();
     if let Some(followup) = job.followup.as_mut() {
         followup.fix = fix;
@@ -2014,19 +2057,47 @@ fn fix_job(ctx: &Ctx, args: &FixArgs) -> Result<(WriteJob, Vec<String>), CliErro
     Ok((job, warnings))
 }
 
-/// A follow-up fix made of the check's errors and warnings (`None` when it found neither).
-fn fix_from_report(report: &LintReport) -> Option<String> {
-    let mut problems: Vec<String> = Vec::new();
-    for issue in report.issues.iter().filter(|i| i.severity != Severity::Info) {
-        let line = format!("- {}", issue.message.trim());
-        if !problems.contains(&line) {
-            problems.push(line);
-        }
+/// The fix job for a prompt that is not in History (`--file`, `--stdin`, MCP `prompt`): its kind
+/// from `--mode` or the text, the check facts from the options only, no pictures and no parent.
+fn pasted_fix_job(ctx: &Ctx, args: &FixArgs, typed: Option<&str>, prompt: &str) -> Result<WriteJob, CliError> {
+    if prompt.trim().is_empty() {
+        return Err(CliError::usage("the prompt to fix is empty"));
     }
-    if problems.is_empty() {
-        return None;
+    let mode = match args.mode {
+        Some(mode) => mode.into(),
+        None => lint::detect_mode(prompt).ok_or_else(|| {
+            CliError::usage("cannot tell whether the prompt to fix is r2v or f2v: name it with --mode")
+        })?,
+    };
+    let cfg = ctx.config();
+    let params = args.gen.apply(cfg.writer_params.clone());
+    let lint_ctx = args.context.apply(LintContext { mode, ..LintContext::default() })?;
+    let fix = fix_text(typed, &args.context, prompt, &lint_ctx, "the prompt")?;
+    let mut job = WriteJob::fix_of_prompt(prompt, fix, lint_ctx, params);
+    job.save_history = cfg.save_history && !args.prompt.no_history;
+    Ok(job)
+}
+
+/// The fix to send: the typed one with a `LoRA ...` line per LoRA named for it, else the check's
+/// problems of `prompt` (`--from-lint`, which also names missing LoRA triggers). `what` names the
+/// prompt when there is nothing to fix.
+fn fix_text(
+    typed: Option<&str>,
+    context: &ContextArgs,
+    prompt: &str,
+    lint_ctx: &LintContext,
+    what: &str,
+) -> Result<String, CliError> {
+    if let Some(text) = typed {
+        return Ok(lora::with_request_lines(text, &context.loras()?));
     }
-    Some(format!("Fix these problems and keep everything else the same:\n{}", problems.join("\n")))
+    let report = lint::lint(prompt, lint_ctx);
+    writer::fix_from_report(&report).ok_or_else(|| {
+        CliError::fail(format!(
+            "nothing to fix: the check finds no errors or warnings in {what} ({})",
+            score_words(&report)
+        ))
+    })
 }
 
 /// Run a write job end to end and print the result (`warnings`: problems found before the run).
@@ -2366,6 +2437,9 @@ fn context_words(ctx: &LintContext) -> String {
         (Mode::F2v, _, Some(false)) => words.push("first frame only".to_string()),
         _ => {}
     }
+    if !ctx.lora_triggers.is_empty() {
+        words.push(plural(ctx.lora_triggers.len(), "LoRA trigger"));
+    }
     words.join(", ")
 }
 
@@ -2392,9 +2466,23 @@ fn severity_name(severity: Severity) -> &'static str {
 // ---------------------------------------------------------------------------------------------
 
 impl ContextArgs {
+    /// The saved LoRAs of `--lora`, then the `--trigger` phrases as one LoRA without a name.
+    fn loras(&self) -> Result<Vec<Lora>, CliError> {
+        let mut out = loras::resolve(&self.loras)?;
+        if !self.triggers.is_empty() {
+            let extra = Lora::new("", self.triggers.clone(), "");
+            if extra.clean_triggers().len() < self.triggers.len() {
+                return Err(CliError::usage("--trigger is empty: give the words that trigger the LoRA"));
+            }
+            out.push(extra);
+        }
+        Ok(out)
+    }
+
     /// The options on top of `ctx`. In f2v, `--refs 2` implies a last frame and `--last-frame`
-    /// two pictures (unless both are given).
+    /// two pictures (unless both are given). The triggers of `--lora` / `--trigger` are added.
     fn apply(&self, mut ctx: LintContext) -> Result<LintContext, CliError> {
+        lora::merge_triggers(&mut ctx.lora_triggers, lora::triggers_of(&self.loras()?));
         if let Some(seconds) = self.duration {
             ctx.duration_s = Some(seconds);
         }
@@ -2898,6 +2986,9 @@ fn entry_text(e: &HistoryEntry) -> String {
         lines.push(text.trim_end().to_string());
     };
     section("request", e.original_request());
+    for (i, fix) in e.earlier_fixes().into_iter().enumerate() {
+        section(&format!("earlier fix {}", i + 1), fix);
+    }
     if let Some(fix) = e.fix_text() {
         section("fix", fix);
     }
@@ -3897,7 +3988,7 @@ mod tests {
         let raw = include_str!("../../tests/fixtures/bad_r2v_markdown_fake_shots.txt");
         let ctx = LintContext { mode: Mode::R2v, duration_s: Some(15.0), ref_count: Some(2), ..LintContext::default() };
         let report = lint::lint(raw, &ctx);
-        let fix = fix_from_report(&report).unwrap();
+        let fix = writer::fix_from_report(&report).unwrap();
         assert!(fix.starts_with("Fix these problems and keep everything else the same:\n- "), "{fix}");
         let listed = fix.lines().filter(|l| l.starts_with("- ")).count();
         assert_eq!(listed, report.errors() + report.warnings());
@@ -3913,7 +4004,7 @@ mod tests {
         };
         let report = lint::lint(good, &ctx);
         assert_eq!(report.errors() + report.warnings(), 0, "{:?}", report.issues);
-        assert_eq!(fix_from_report(&report), None);
+        assert_eq!(writer::fix_from_report(&report), None);
     }
 
     #[test]

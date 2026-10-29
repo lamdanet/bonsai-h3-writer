@@ -44,7 +44,8 @@ const INSTRUCTIONS: &str = "Bonsai H3 Writer writes MiniMax H3 video prompts wit
 returns the prompt plus a check report against the official H3 format. For a picture the user gives, call \
 describe_image once (Bonsai looks at it, about 18 s, cached afterwards) and put its text into the request as the \
 picture's description instead of sending the picture with every prompt. Fix problems with fix_prompt (from_lint: true, \
-or your own words in fix) instead of editing the prompt yourself, and give the user the final prompt unchanged: it is \
+or your own words in fix) instead of editing the prompt yourself; a prompt the user pastes, also a cut-off one, goes \
+into fix_prompt's prompt. Give the user the final prompt unchanged: it is \
 pasted into MiniMax H3 as is. Leave thinking \"off\", the tested default. Bonsai keeps running after a call; \
 stop_bonsai frees the 8 GB GPU for ComfyUI, and it also stops a Bonsai the user started.";
 
@@ -341,7 +342,7 @@ fn value_of<T: Serialize + ?Sized>(data: &T) -> Value {
 
 /// The CLI's hints in a message, said with tool names (`bh3 start --wait` -> start_bonsai).
 fn tool_text(message: &str) -> String {
-    const WORDS: [(&str, &str); 12] = [
+    const WORDS: [(&str, &str); 13] = [
         (
             "`bh3 start --force --wait` and run this command again",
             "the start_bonsai tool (force: true) and call this tool again",
@@ -355,6 +356,7 @@ fn tool_text(message: &str) -> String {
         ("use --thinking off or raise --max-tokens", "use thinking \"off\" or raise max_tokens"),
         ("raise --max-tokens", "raise max_tokens"),
         ("--refs ", "refs "),
+        ("name it with --mode", "name it with mode"),
         ("(--no-auto-start)", "(auto_start false)"),
         ("cancelled (Ctrl+C)", "cancelled"),
     ];
@@ -555,7 +557,13 @@ fn context_args(args: &ToolArgs<'_>) -> Result<ContextArgs, CliError> {
         refs: args.integer("refs", 1, request::MAX_R2V_REFS as u64)?.map(|n| n as usize),
         pinned: args.flag("first_frame_pinned")?,
         last_frame: args.flag("has_last_frame")?,
+        loras: owned(args.texts("loras")?),
+        triggers: owned(args.texts("triggers")?),
     })
+}
+
+fn owned(texts: Vec<&str>) -> Vec<String> {
+    texts.into_iter().map(str::to_string).collect()
 }
 
 /// History ids are file names such as `20261028-121637-817`, or `last`: only letters, digits, `-`
@@ -633,6 +641,23 @@ fn tools() -> Vec<Tool> {
     let last_frame =
         |default: &str| boolean(&format!("f2v: a last frame (Picture 2) is used, FL2VA [default: {default}]"));
     let unknown = "unknown, its checks are skipped";
+    let loras = |what: &str| {
+        json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "description": format!(
+                "Names of saved LoRAs (list_loras): their trigger words must be in the prompt word for word{what}"
+            )
+        })
+    };
+    let triggers = |what: &str| {
+        json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "description": format!("LoRA trigger phrases the prompt must hold word for word{what}")
+        })
+    };
+    let asked = " (they are also asked for in the request)";
     vec![
         Tool {
             name: "bonsai_status",
@@ -658,8 +683,10 @@ fn tools() -> Vec<Tool> {
                           words (\"Ref 1: ...\" for r2v, \"Picture 1: ...\" for f2v), the length (\"6 s\"), the cuts, \
                           the action, camera, style and dialogue in quotes. The check reads the length and picture \
                           facts from the request; pass duration_s / refs / first_frame_pinned / has_last_frame when \
-                          the text is ambiguous (e.g. ages such as \"in her 20s\"). Returns the prompt (give it to \
-                          the user unchanged) and the check report; fix problems with fix_prompt.",
+                          the text is ambiguous (e.g. ages such as \"in her 20s\"). LoRAs: pass the names of saved \
+                          ones in loras (list_loras) or their trigger phrases in triggers; the prompt must hold them \
+                          word for word. Returns the prompt (give it to the user unchanged) and the check report; fix \
+                          problems with fix_prompt.",
             properties: json!({
                 "mode": mode("Prompt kind: r2v (reference pictures Ref 1..9) or f2v (first frame, optional last frame)"),
                 "request": string(
@@ -670,6 +697,8 @@ fn tools() -> Vec<Tool> {
                 "refs": refs("read from the request"),
                 "first_frame_pinned": pinned("read from the request (\"Ref 1 is the first frame\"), else false"),
                 "has_last_frame": last_frame("read from the request (\"Picture 2\", \"last frame\"), else false"),
+                "loras": loras(asked),
+                "triggers": triggers(asked),
                 "images": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -703,7 +732,8 @@ fn tools() -> Vec<Tool> {
                 "path": string("The picture file (absolute path; png, jpg, webp, gif or bmp)"),
                 "role": choice(
                     &[
-                        "person", "same-person", "place", "person-and-place", "outfit", "prop", "style",
+                        "person", "same-person", "face", "hair", "body", "pose", "place", "person-and-place", "outfit",
+                        "prop", "style",
                         "first-frame", "last-frame", "keyframe", "storyboard",
                     ],
                     "What the picture gives the video; decides what is described [default: person]"
@@ -719,16 +749,27 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "fix_prompt",
-            title: "Fix a saved H3 prompt",
+            title: "Fix an H3 prompt",
             description: "Send a follow-up fix for a saved prompt (default: the newest) and get the new prompt with \
                           its check report; it is saved as a new history entry whose parent_id is the fixed one. Pass \
                           fix (what to change, e.g. \"Make the detailed_description longer (about 350 words).\") or \
-                          from_lint: true (Bonsai fixes the errors and warnings the check finds). One round is \
-                          usually enough; write a badly wrong prompt again instead. Starts Bonsai when needed.",
+                          from_lint: true (Bonsai fixes the errors and warnings the check finds). A prompt that is \
+                          not saved (the user pasted it, maybe cut off mid-sentence) goes in prompt instead of \
+                          history_id, with the facts you know (duration_s, refs, ...); from_lint then also asks for \
+                          the missing end and sections. One round is usually enough; write a badly wrong prompt \
+                          again instead. Starts Bonsai when needed.",
             properties: json!({
                 "fix": string("What to change, in plain words (tested texts: see the CLI's `bh3 fixes`)"),
                 "history_id": string("The entry to fix, from list_history or write_prompt's history_id [default: last]"),
+                "prompt": string("A prompt to fix instead of a saved entry (pasted, maybe incomplete)"),
+                "mode": mode("Kind of prompt [default: detected from it]"),
                 "from_lint": boolean("Send the check's errors and warnings as the fix (instead of fix)"),
+                "duration_s": duration("the entry's; with prompt: unknown, its checks are skipped"),
+                "refs": refs("the entry's; with prompt: unknown"),
+                "first_frame_pinned": pinned("the entry's; with prompt: unknown"),
+                "has_last_frame": last_frame("the entry's; with prompt: unknown"),
+                "loras": loras(" (with fix: also asked for in it; the prompt's own LoRAs stay checked)"),
+                "triggers": triggers(" (with fix: also asked for in it)"),
                 "thinking": thinking(),
                 "temperature": temperature("0.4"),
                 "max_tokens": max_tokens("1500"),
@@ -755,6 +796,8 @@ fn tools() -> Vec<Tool> {
                 "refs": refs(unknown),
                 "first_frame_pinned": pinned(unknown),
                 "has_last_frame": last_frame(unknown),
+                "loras": loras(""),
+                "triggers": triggers(""),
             }),
             required: &["prompt"],
             read_only: true,
@@ -797,6 +840,17 @@ fn tools() -> Vec<Tool> {
             destructive: false,
             idempotent: true,
             run: tool_templates,
+        },
+        Tool {
+            name: "list_loras",
+            title: "Saved LoRAs",
+            description: "The user's saved LoRAs: name, trigger words and a hint on how to use them. Pass names in                           write_prompt's loras so the prompt holds their trigger words word for word (the user                           saves them in the app or with `bh3 loras add`).",
+            properties: json!({}),
+            required: &[],
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            run: tool_loras,
         },
         Tool {
             name: "list_history",
@@ -986,6 +1040,7 @@ fn tool_write(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError
     let save_history = args.flag("save_history")?;
     ctx.auto_start = args.flag("auto_start")?;
     let cfg = ctx.config();
+    let request = lora::with_request_lines(&request, &context.loras()?);
     let mut job = text_job(mode, &request, gen.apply(cfg.writer_params.clone()))?;
     job.lint_ctx = context.apply(job.lint_ctx.clone())?;
     job.save_history = save_history.unwrap_or(cfg.save_history);
@@ -1026,14 +1081,30 @@ fn tool_fix(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> 
     if fix.as_deref().is_some_and(|f| f.trim().is_empty()) {
         return Err(CliError::usage("fix_prompt: 'fix' is empty: say what to change"));
     }
-    let id = args.text("history_id")?.map_or("last", str::trim);
+    let text = args.text("prompt")?.map(str::to_string);
+    let history_id = args.text("history_id")?;
+    if text.is_some() && history_id.is_some() {
+        return Err(CliError::usage("fix_prompt: pass either history_id (a saved prompt) or prompt, not both"));
+    }
+    if text.as_deref().is_some_and(|t| t.trim().is_empty()) {
+        return Err(CliError::usage("fix_prompt: 'prompt' is empty"));
+    }
+    let mode = mode_arg(args, "mode")?;
+    if mode.is_some() && text.is_none() {
+        return Err(CliError::usage("fix_prompt: mode is for a prompt given in prompt (a saved one keeps its kind)"));
+    }
+    let id = history_id.map_or("last", str::trim);
     check_history_id(id)?;
     let fix_args = FixArgs {
         id: Some(id.to_string()),
         last: false,
+        file: None,
+        stdin: false,
+        mode: mode.map(Into::into),
+        text,
         fix,
         from_lint,
-        context: ContextArgs::default(),
+        context: context_args(args)?,
         gen: gen_args(args)?,
         prompt: PromptArgs::default(),
         run: RunArgs::default(),
@@ -1179,6 +1250,28 @@ fn tool_templates(_ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, Cli
         .collect();
     let text = if blocks.is_empty() { "No templates.".to_string() } else { blocks.join("\n\n") };
     Ok(ToolOutput::ok(text, json!({ "templates": value_of(&shown) })))
+}
+
+fn tool_loras(_ctx: &mut Ctx, _args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
+    let list = loras::load_saved()?;
+    let lines: Vec<String> = list
+        .loras
+        .iter()
+        .map(|l| {
+            let triggers: Vec<String> = l.clean_triggers().iter().map(|t| format!("\"{t}\"")).collect();
+            let hint = if l.hint.trim().is_empty() { String::new() } else { format!(" - {}", l.hint.trim()) };
+            format!("{}: {}{hint}", l.label(), triggers.join("; "))
+        })
+        .collect();
+    let text = if lines.is_empty() {
+        "No saved LoRAs (the user saves them in the app's Write form or with `bh3 loras add`).".to_string()
+    } else {
+        lines.join(
+            "
+",
+        )
+    };
+    Ok(ToolOutput::ok(text, json!({ "loras": value_of(&list.loras) })))
 }
 
 fn tool_history(_ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
@@ -1361,7 +1454,7 @@ mod tests {
         assert_eq!(ids, [&json!(1), &json!("b")]);
         assert_eq!(reply(&server, r#"[{"jsonrpc":"2.0","method":"notifications/initialized"}]"#), None);
         let list = reply(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":"x"}}"#);
-        assert_eq!(list.unwrap()["result"]["tools"].as_array().map(Vec::len), Some(13));
+        assert_eq!(list.unwrap()["result"]["tools"].as_array().map(Vec::len), Some(14));
     }
 
     #[test]
@@ -1370,7 +1463,8 @@ mod tests {
         let mut names: Vec<&str> = tools.iter().map(|t| t.name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 13, "{names:?}");
+        assert_eq!(names.len(), 14, "{names:?}");
+        assert!(names.contains(&"list_loras"), "{names:?}");
         assert!(names.contains(&"describe_image"), "{names:?}");
         for tool in &tools {
             let definition = tool.definition();
@@ -1481,6 +1575,19 @@ mod tests {
         assert_eq!(outside["result"]["isError"], true);
         let both = call("fix_prompt", json!({ "fix": "Make it longer.", "from_lint": true }));
         assert_eq!(both["result"]["isError"], true);
+        // A pasted prompt instead of a saved one: not both, and mode only with it.
+        for (args, says) in [
+            (json!({ "prompt": "x", "history_id": "last", "from_lint": true }), "not both"),
+            (json!({ "prompt": " ", "from_lint": true }), "'prompt' is empty"),
+            (json!({ "mode": "f2v", "from_lint": true }), "mode is for a prompt"),
+            (json!({ "prompt": "a woman walks", "from_lint": true }), "r2v or f2v: name it with mode"),
+        ] {
+            let result = &call("fix_prompt", args)["result"];
+            assert_eq!(result["isError"], true, "{says}");
+            assert_eq!(result["structuredContent"]["kind"], "usage", "{says}");
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(says), "{says}: {text}");
+        }
     }
 
     #[test]

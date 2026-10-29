@@ -663,6 +663,56 @@ fn fix_from_lint_needs_something_to_fix() {
 }
 
 #[test]
+fn fix_a_pasted_prompt_that_is_cut_off() {
+    let dir = ConfigDir::new("pasted-fix");
+    let good = std::fs::read_to_string(fixtures().join("good_f2v_e7.txt")).unwrap();
+    let cut = &good[..good.find("as he walks past").unwrap()];
+    let file = dir.path().join("cut.txt");
+    std::fs::write(&file, cut).unwrap();
+    let file = file.to_str().unwrap();
+
+    let lint = dir.run(&["lint", "--file", file, "--json"]);
+    lint.expect(1);
+    let codes: Vec<String> =
+        lint.json()["issues"].as_array().unwrap().iter().map(|i| i["code"].as_str().unwrap().to_string()).collect();
+    assert!(codes.contains(&"prompt-cut-off".to_string()), "{codes:?}");
+
+    // --from-lint asks for the whole prompt again, with the facts given; no history parent.
+    let args = ["--url", DEAD_URL, "fix", "--file", file, "--from-lint", "--duration", "3", "--dry-run", "--json"];
+    let dry = dir.run(&args);
+    dry.expect(0);
+    let dry = dry.json();
+    assert_eq!(dry["mode"], "f2v", "detected");
+    assert_eq!(dry["parent_id"], Value::Null);
+    assert_eq!(dry["messages"], 4, "system, placeholder request, the pasted prompt, fix");
+    assert_eq!(dry["lint_context"]["duration_s"], 3.0);
+    let fix = dry["request"].as_str().unwrap();
+    assert!(fix.starts_with("This prompt is incomplete. Write the whole prompt again from the start"), "{fix}");
+    assert!(
+        fix.contains("- the prompt stops mid-sentence at the end of `integrated_multimodal_description:`"),
+        "{fix}"
+    );
+    assert!(fix.contains("- the section `overall_soundscape:` is missing: write it"), "{fix}");
+
+    // From stdin with an own fix; Bonsai is needed for the real run.
+    let piped = ["--url", DEAD_URL, "fix", "--stdin", "--fix", "Finish the last sentence.", "--dry-run", "--json"];
+    let dry = dir.run_with_stdin(&piped, cut);
+    dry.expect(0);
+    assert_eq!(dry.json()["request"], "Finish the last sentence.");
+    dir.run_with_stdin(&["--url", DEAD_URL, "fix", "--stdin", "--from-lint", "--no-auto-start"], cut).expect(3);
+
+    // A text of no known kind needs --mode; --mode is only for a pasted prompt.
+    let unknown =
+        dir.run_with_stdin(&["--url", DEAD_URL, "fix", "--stdin", "--from-lint", "--dry-run"], "a woman walks");
+    unknown.expect(2);
+    assert!(unknown.stderr.contains("--mode"), "{}", unknown.stderr);
+    let r2v = ["--url", DEAD_URL, "fix", "--stdin", "--mode", "r2v", "--fix", "Write it.", "--dry-run", "--json"];
+    assert_eq!(dir.run_with_stdin(&r2v, "a woman walks").json()["mode"], "r2v");
+    dir.run(&["--url", DEAD_URL, "fix", "--last", "--mode", "f2v", "--fix", "x"]).expect(2);
+    dir.run(&["--url", DEAD_URL, "fix", "--last", "--file", file, "--fix", "x"]).expect(2);
+}
+
+#[test]
 fn fix_uses_the_check_facts_saved_with_the_entry() {
     let dir = ConfigDir::new("saved-facts");
     let good = std::fs::read_to_string(fixtures().join("good_f2v_e7.txt")).unwrap();
@@ -744,6 +794,71 @@ fn write_dry_run_shows_the_request_and_the_check_facts() {
     let run = dir.run(&["write", "--spec-file", spec.to_str().unwrap(), "--dry-run"]);
     run.expect(1);
     assert!(run.stderr.contains("nope.png"), "{}", run.stderr);
+}
+
+#[test]
+fn loras_are_saved_asked_for_and_checked() {
+    let dir = ConfigDir::new("loras");
+    let list = dir.run(&["loras", "list"]);
+    list.expect(0);
+    assert!(list.stdout.contains("No saved LoRAs yet"), "{}", list.stdout);
+    let add = dir.run(&[
+        "loras",
+        "add",
+        "Wind",
+        "--trigger",
+        "hair blowing in the wind",
+        "--trigger",
+        " dress  fluttering. ",
+        "--hint",
+        "tie it to the gusts",
+    ]);
+    add.expect(0);
+    let saved = dir.run(&["loras", "list", "--json"]).json();
+    assert_eq!(saved["loras"][0]["name"], "Wind");
+    assert_eq!(saved["loras"][0]["triggers"], json!(["hair blowing in the wind", "dress fluttering"]));
+    assert!(dir.path().join("loras.json").is_file());
+    dir.run(&["loras", "add", "x", "--trigger", " "]).expect(2);
+    dir.run(&["loras", "show", "Snow"]).expect(2);
+
+    // write: the LoRA's line is added to the request and its triggers are checked.
+    let request = "Ref 1: a woman on a cliff (person). 6 s, one take: she walks to the edge.";
+    let args = ["--url", DEAD_URL, "write", "--mode", "r2v", "--request", request, "--lora", "wind"];
+    let dry = dir.run(&[&args[..], &["--trigger", "slow motion", "--dry-run", "--json"]].concat());
+    dry.expect(0);
+    let dry = dry.json();
+    let text = dry["request"].as_str().unwrap();
+    assert!(
+        text.contains(
+            "\nLoRA \"Wind\" trigger words, write each one word for word in the description: \
+             \"hair blowing in the wind\"; \"dress fluttering\". tie it to the gusts."
+        ),
+        "{text}"
+    );
+    assert!(text.ends_with("in the description: \"slow motion\"."), "{text}");
+    assert_eq!(
+        dry["lint_context"]["lora_triggers"],
+        json!(["hair blowing in the wind", "dress fluttering", "slow motion"])
+    );
+    let unknown = dir.run(&["--url", DEAD_URL, "write", "--mode", "r2v", "--request", request, "--lora", "Snow"]);
+    unknown.expect(2);
+    assert!(unknown.stderr.contains("no saved LoRA 'Snow'"), "{}", unknown.stderr);
+
+    // lint: a missing trigger is an error, a changed case a warning.
+    let good = fixtures().join("good_r2v_romance_1.txt");
+    let good = good.to_str().unwrap();
+    let clean = dir.run(&["lint", "--file", good, "--json"]).json();
+    let missing = dir.run(&["lint", "--file", good, "--lora", "Wind", "--json"]);
+    missing.expect(1);
+    let missing = missing.json();
+    assert_eq!(missing["errors"].as_u64(), clean["errors"].as_u64().map(|n| n + 2), "{missing}");
+    assert!(error_codes(&missing).iter().any(|c| c == "lora-trigger-missing"), "{missing}");
+    let text = dir.run(&["lint", "--file", good, "--trigger", "hair blowing in the wind"]);
+    text.expect(1);
+    assert!(text.stdout.contains("LoRA trigger \"hair blowing in the wind\" is missing"), "{}", text.stdout);
+
+    dir.run(&["loras", "remove", "WIND"]).expect(0);
+    dir.run(&["loras", "remove", "Wind"]).expect(2);
 }
 
 #[test]
