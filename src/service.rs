@@ -115,6 +115,10 @@ pub enum Command {
     RunTask { id: JobId, task: RuntimeTask },
     /// Cancel a running task (answered with `TaskCancelled`; a download keeps its `.part`).
     CancelTask(JobId),
+    /// Find the shots of a reference video with ffmpeg on its own thread ([`crate::video::scan`];
+    /// `starts` given: only their stills), answered with `VideoScanned` or `VideoScanFailed`.
+    /// Needs no Bonsai.
+    ScanVideo { id: JobId, video: std::path::PathBuf, starts: Option<Vec<f32>>, threshold: f32 },
     /// Cancel everything, stop the server if the settings say so, then end the service.
     Shutdown,
 }
@@ -186,6 +190,10 @@ pub enum Event {
     TaskFailed { id: JobId, error: String },
     /// A task was cancelled.
     TaskCancelled(JobId),
+    /// A video scan finished: the shots and their stills.
+    VideoScanned { id: JobId, scan: Box<crate::video::VideoScan> },
+    /// A video scan failed (no ffmpeg, not a video ...); `error` is ready to show.
+    VideoScanFailed { id: JobId, error: String },
     /// Sent once after `Shutdown` finished (server stopped if it had to be); the thread then ends.
     ShutdownComplete,
 }
@@ -828,6 +836,7 @@ impl Service {
                 self.dirty = true;
             }
             Command::RunTask { id, task } => self.run_task(id, task),
+            Command::ScanVideo { id, video, starts, threshold } => self.scan_video(id, video, starts, threshold),
             Command::CancelTask(id) => {
                 if let Some(task) = self.tasks.iter().find(|t| t.id == id) {
                     task.cancel.store(true, Ordering::SeqCst);
@@ -1223,6 +1232,23 @@ impl Service {
             Err(e) => self.out.send(Event::TaskFailed { id, error: format!("Could not start the task thread: {e}") }),
         }
         self.dirty = true;
+    }
+
+    /// Run [`crate::video::scan`] on its own thread (ffmpeg from the settings, `BH3_FFMPEG` or the PATH).
+    fn scan_video(&mut self, id: JobId, video: std::path::PathBuf, starts: Option<Vec<f32>>, threshold: f32) {
+        let ffmpeg = self.config.ffmpeg_path.clone();
+        let out = self.out.clone();
+        let work = move || {
+            let found = crate::video::require_ffmpeg(ffmpeg.as_deref())
+                .and_then(|ffmpeg| crate::video::scan(&ffmpeg, &video, starts.as_deref(), threshold, None));
+            out.send(match found {
+                Ok(scan) => Event::VideoScanned { id, scan: Box::new(scan) },
+                Err(e) => Event::VideoScanFailed { id, error: format!("{e:#}") },
+            });
+        };
+        if let Err(e) = thread::Builder::new().name(format!("bh3-video-{id}")).spawn(work) {
+            self.out.send(Event::VideoScanFailed { id, error: format!("Could not start the video thread: {e}") });
+        }
     }
 
     /// The running task that writes the files of the chosen install (Bonsai must not start then).

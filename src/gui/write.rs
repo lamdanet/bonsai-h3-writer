@@ -40,6 +40,7 @@ use bh3::request::{
 };
 use bh3::server::ServerState;
 use bh3::service::{phase, Command, Event, JobId, JobKind, StatusSnapshot};
+use bh3::video::{self as vid, RefVideo, VideoRole};
 use bh3::writer::{self, FollowUp, WriteJob, WriteOutcome};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect,
@@ -50,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use super::app::{AppState, ToastKind, Workspace};
 use super::theme::{self, Palette};
 use super::util;
+use super::video_panel::{self, start_ms, VideoEvent, VideoTarget, VideoView};
 use super::widgets::{self, icons};
 
 /// Thumbnail size of a reference picture.
@@ -196,6 +198,28 @@ impl DescribeJob {
     }
 }
 
+/// The reference video's ffmpeg scan.
+#[derive(Clone, Debug)]
+struct VideoScanJob {
+    id: JobId,
+    /// Describe the shots without text when it is done.
+    describe_after: bool,
+    /// A new video: the clip length follows it.
+    new_video: bool,
+    started: f64,
+}
+
+/// Bonsai describing a shot (or the person) of the reference video.
+#[derive(Clone, Debug)]
+struct VideoDescribeJob {
+    id: JobId,
+    target: VideoTarget,
+    /// The text when it was asked for (replaced unless the user changes it meanwhile).
+    replaces: String,
+    started: f64,
+    cancel_requested: bool,
+}
+
 /// What a reference card shows after a describe ended without writing its text.
 #[derive(Clone, Debug, PartialEq)]
 enum DescribeNote {
@@ -280,6 +304,18 @@ pub struct WriteState {
     loras_error: Option<String>,
     /// A saved LoRA whose Delete was clicked once (the second click deletes it).
     lora_delete: Option<String>,
+    /// The reference video's running scan.
+    video_scan: Option<VideoScanJob>,
+    /// Stills of the reference video's shots by start (ms), and the person frame (last scan).
+    video_stills: Vec<(u64, PathBuf)>,
+    video_person_frame: Option<PathBuf>,
+    /// The stills of a video from a draft or History were asked for once.
+    video_stills_asked: bool,
+    /// Shots (or the person) Bonsai is describing.
+    video_describes: Vec<VideoDescribeJob>,
+    /// The last scan or describe error of the video, and whether it was a missing ffmpeg.
+    video_error: Option<String>,
+    video_no_ffmpeg: bool,
 }
 
 impl WriteState {
@@ -838,6 +874,8 @@ struct Actions {
     save_lora: Option<usize>,
     /// Delete the saved LoRA with this name.
     delete_lora: Option<String>,
+    /// What the Reference video card asked for.
+    video: Vec<VideoEvent>,
 }
 
 /// A reference card event that needs the service (handled in `apply_actions`).
@@ -914,6 +952,9 @@ fn view_of(app: &AppState) -> View {
     let ws = &app.write;
     let empty = ws.edited && ws.text.trim().is_empty();
     let describing = if ws.edited { None } else { ws.describing_ref() };
+    let video_busy = !ws.edited
+        && ws.spec.mode == Mode::R2v
+        && (ws.video_scan.is_some() || ws.video_describes.iter().any(|d| !d.cancel_requested));
     let (can_write, hint) = if empty {
         (
             false,
@@ -932,6 +973,12 @@ fn view_of(app: &AppState) -> View {
                 open: None,
             }),
         )
+    } else if video_busy {
+        let text = match ws.video_scan {
+            Some(_) => "ffmpeg is finding the video's shots: the prompt is written from them",
+            None => "Bonsai is describing the video's shots: the prompt is written from that text",
+        };
+        (false, Some(Hint { text: text.to_string(), color: Palette::TEXT_DIM, open: None }))
     } else {
         (can_run, hint)
     };
@@ -947,6 +994,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         read_shortcuts(app, ctx, &mut acts);
     }
     app.write.sync_text();
+    ask_video_stills(app);
     // The Undo offer counts from when it is first seen.
     let now = app.time;
     if let Some(undo) = app.write.undo.as_mut() {
@@ -988,7 +1036,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
 }
 
 pub fn on_event(app: &mut AppState, ev: &bh3::service::Event) {
-    if describe_event(app, ev) {
+    if describe_event(app, ev) || video_event(app, ev) {
         update_activity(app);
         return;
     }
@@ -1219,6 +1267,239 @@ fn apply_ref_events(app: &mut AppState, events: Vec<RefEvent>) {
     }
 }
 
+// --- Reference video ---------------------------------------------------------------------------
+
+/// Handle what the Reference video card asked for.
+fn apply_video_events(app: &mut AppState, events: Vec<VideoEvent>) {
+    let auto = app.config.auto_describe;
+    for event in events {
+        match event {
+            VideoEvent::Picked(path) => {
+                cancel_video_describes(app);
+                let ws = &mut app.write;
+                ws.spec.video.get_or_insert_with(RefVideo::default).set_path(path);
+                ws.video_stills.clear();
+                ws.video_person_frame = None;
+                ws.video_error = None;
+                start_video_scan(app, None, auto, true);
+            }
+            VideoEvent::Remove => {
+                cancel_video_describes(app);
+                let ws = &mut app.write;
+                ws.spec.video = None;
+                ws.video_scan = None;
+                ws.video_stills.clear();
+                ws.video_person_frame = None;
+                ws.video_error = None;
+            }
+            VideoEvent::FindShots => start_video_scan(app, None, auto, false),
+            VideoEvent::DescribeAll => describe_video(app, false),
+            VideoEvent::Describe { target, fresh } => describe_video_target(app, target, fresh),
+            VideoEvent::CancelDescribes => cancel_video_describes(app),
+            VideoEvent::RoleChanged(_) => {
+                // Bonsai's own shot texts were written for the old role: describe them again.
+                let Some(v) = app.write.spec.video.as_ref() else { continue };
+                let redo: Vec<VideoTarget> =
+                    v.shots.iter().filter(|s| s.is_auto()).map(|s| VideoTarget::Shot(start_ms(s.start_s))).collect();
+                if auto {
+                    for target in redo {
+                        describe_video_target(app, target, false);
+                    }
+                }
+            }
+            VideoEvent::ChooseFfmpeg => {
+                let start = app.config.ffmpeg_path.clone();
+                if let Some(path) = util::pick_file("Choose ffmpeg.exe", "ffmpeg", &["exe"], start.as_deref()) {
+                    app.config.ffmpeg_path = Some(path);
+                    app.save_config();
+                    app.write.video_error = None;
+                    app.write.video_no_ffmpeg = false;
+                    let scanned = app.write.spec.video.as_ref().is_some_and(|v| !v.shots.is_empty());
+                    start_video_scan(app, None, auto && !scanned, !scanned);
+                }
+            }
+            VideoEvent::DismissError => {
+                app.write.video_error = None;
+                app.write.video_no_ffmpeg = false;
+            }
+        }
+    }
+}
+
+/// Ask the service to find the video's shots (`starts`: only make the stills of these).
+fn start_video_scan(app: &mut AppState, starts: Option<Vec<f32>>, describe_after: bool, new_video: bool) {
+    if widgets::demo_mode() {
+        return;
+    }
+    let Some(video) = app.write.spec.video.as_ref().and_then(|v| v.path.clone()) else { return };
+    let id = app.new_job_id();
+    app.send(Command::ScanVideo { id, video, starts, threshold: vid::DEFAULT_THRESHOLD });
+    app.write.video_scan = Some(VideoScanJob { id, describe_after, new_video, started: app.time });
+    app.write.video_error = None;
+}
+
+/// A video from a draft or History has shots but no stills yet: make them once (no Bonsai).
+fn ask_video_stills(app: &mut AppState) {
+    let ws = &app.write;
+    let needs = ws.spec.mode == Mode::R2v
+        && !ws.video_stills_asked
+        && ws.video_scan.is_none()
+        && ws.video_stills.is_empty()
+        && ws.spec.video.as_ref().is_some_and(|v| v.path.as_ref().is_some_and(|p| p.is_file()) && !v.shots.is_empty());
+    if needs {
+        app.write.video_stills_asked = true;
+        let starts = app.write.spec.video.as_ref().map(RefVideo::starts);
+        start_video_scan(app, starts, false, false);
+    }
+}
+
+/// Describe the shots without text (and the person of a recreation); stills that are missing
+/// (a shot time changed, or a video from a draft) are made first.
+fn describe_video(app: &mut AppState, fresh: bool) {
+    let ws = &app.write;
+    let Some(v) = ws.spec.video.as_ref() else { return };
+    let still = |start: f32| ws.video_stills.iter().any(|(ms, _)| *ms == start_ms(start));
+    let recreate = v.role == VideoRole::Recreate;
+    let missing = v.shots.iter().any(|s| !still(s.start_s)) || (recreate && ws.video_person_frame.is_none());
+    if missing {
+        let starts = v.starts();
+        start_video_scan(app, Some(starts), true, false);
+        return;
+    }
+    let mut targets: Vec<VideoTarget> = v
+        .shots
+        .iter()
+        .filter(|s| fresh || s.description.trim().is_empty())
+        .map(|s| VideoTarget::Shot(start_ms(s.start_s)))
+        .collect();
+    if recreate && (fresh || v.person.trim().is_empty()) {
+        targets.push(VideoTarget::Person);
+    }
+    for target in targets {
+        describe_video_target(app, target, fresh);
+    }
+}
+
+/// Ask Bonsai to describe one shot's still (for the video's role) or the person frame.
+fn describe_video_target(app: &mut AppState, target: VideoTarget, fresh: bool) {
+    if widgets::demo_mode() {
+        return;
+    }
+    let ws = &mut app.write;
+    let Some(v) = ws.spec.video.as_ref() else { return };
+    if ws.video_describes.iter().any(|d| d.target == target && !d.cancel_requested) {
+        return;
+    }
+    let (still, role, replaces) = match target {
+        VideoTarget::Shot(ms) => {
+            let Some(shot) = v.shots.iter().find(|s| start_ms(s.start_s) == ms) else { return };
+            let still = ws.video_stills.iter().find(|(s, _)| *s == ms).map(|(_, p)| p.clone());
+            (still, v.role.describe_role(), shot.description.clone())
+        }
+        VideoTarget::Person => (ws.video_person_frame.clone(), RefRole::Person, v.person.clone()),
+    };
+    let Some(still) = still else {
+        // The shot's time changed since the stills were made: make them, then describe.
+        let starts = v.starts();
+        start_video_scan(app, Some(starts), true, false);
+        return;
+    };
+    if app.status.props.as_ref().is_some_and(|p| !p.vision) {
+        ws.video_error = Some(capitalize(describe::NO_VISION));
+        return;
+    }
+    let id = app.submit(JobKind::Describe { image: still, role, use_cache: !fresh });
+    let job = VideoDescribeJob { id, target, replaces, started: app.time, cancel_requested: false };
+    app.write.video_describes.push(job);
+}
+
+fn cancel_video_describes(app: &mut AppState) {
+    let ids: Vec<JobId> = app.write.video_describes.iter().filter(|d| !d.cancel_requested).map(|d| d.id).collect();
+    for job in app.write.video_describes.iter_mut() {
+        job.cancel_requested = true;
+    }
+    for id in ids {
+        app.cancel(id);
+    }
+}
+
+/// Events of the video's scan and describe jobs (true when `ev` was one).
+fn video_event(app: &mut AppState, ev: &Event) -> bool {
+    let ws = &mut app.write;
+    match ev {
+        Event::VideoScanned { id, scan } if ws.video_scan.as_ref().is_some_and(|s| s.id == *id) => {
+            let Some(job) = ws.video_scan.take() else { return true };
+            let Some(v) = ws.spec.video.as_mut().filter(|v| v.path.as_deref() == Some(scan.video.as_path())) else {
+                return true;
+            };
+            v.length_s = Some(scan.info.length_s);
+            v.set_starts(&scan.starts);
+            ws.video_stills = scan.starts.iter().map(|s| start_ms(*s)).zip(scan.strips.iter().cloned()).collect();
+            ws.video_person_frame = scan.person_frame.clone();
+            if job.new_video {
+                ws.spec.duration_s = vid::suggested_duration(scan.info.length_s);
+            }
+            if job.describe_after {
+                describe_video(app, false);
+            }
+            true
+        }
+        Event::VideoScanFailed { id, error } if ws.video_scan.as_ref().is_some_and(|s| s.id == *id) => {
+            ws.video_scan = None;
+            ws.video_no_ffmpeg = error.contains("ffmpeg was not found");
+            ws.video_error = Some(error.clone());
+            true
+        }
+        Event::JobPhase { id, .. }
+        | Event::JobFailed { id, .. }
+        | Event::DescribeDone { id, .. }
+        | Event::JobCancelled(id)
+            if ws.video_describes.iter().any(|d| d.id == *id) =>
+        {
+            let Some(pos) = ws.video_describes.iter().position(|d| d.id == *id) else { return true };
+            match ev {
+                Event::JobPhase { .. } => return true,
+                Event::DescribeDone { outcome, .. } => {
+                    let job = ws.video_describes.remove(pos);
+                    if let (false, Some(v)) = (job.cancel_requested, ws.spec.video.as_mut()) {
+                        match job.target {
+                            VideoTarget::Shot(ms) => {
+                                if let Some(shot) = v.shots.iter_mut().find(|s| start_ms(s.start_s) == ms) {
+                                    shot.apply(&outcome.description, &job.replaces);
+                                }
+                            }
+                            VideoTarget::Person => {
+                                v.apply_person(&outcome.description, &job.replaces);
+                            }
+                        }
+                    }
+                    if outcome.timings.is_some() {
+                        app.last_timings = outcome.timings.clone();
+                    }
+                }
+                Event::JobFailed { error, .. } => {
+                    let job = ws.video_describes.remove(pos);
+                    let name = match job.target {
+                        VideoTarget::Person => "the person".to_string(),
+                        VideoTarget::Shot(ms) => ws
+                            .spec
+                            .video
+                            .as_ref()
+                            .and_then(|v| v.shots.iter().position(|s| start_ms(s.start_s) == ms))
+                            .map_or_else(|| "a shot".to_string(), |i| format!("shot {}", i + 1)),
+                    };
+                    ws.video_error = Some(format!("Describing {name} failed: {error}"));
+                }
+                _ => {
+                    ws.video_describes.remove(pos);
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 fn take_background(background: &mut Vec<RunningJob>, id: JobId) -> Option<RunningJob> {
     let i = background.iter().position(|j| j.id == id)?;
     Some(background.remove(i))
@@ -1379,6 +1660,7 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
         cancel_job(app);
     }
     apply_ref_events(app, std::mem::take(&mut acts.refs));
+    apply_video_events(app, std::mem::take(&mut acts.video));
     if let Some(index) = acts.save_lora {
         save_lora(app, index);
     }
@@ -1464,6 +1746,10 @@ pub fn update_activity(app: &mut AppState) {
         }),
         None => None,
     };
+    let text = text.or_else(|| {
+        let busy = ws.video_describes.iter().filter(|d| !d.cancel_requested).count();
+        (ours && busy > 0).then(|| format!("Video 1: describing {} shot(s)...", busy))
+    });
     match text {
         Some(text) => {
             app.activity = Some(text.clone());
@@ -1804,12 +2090,15 @@ fn request_summary(spec: &RequestSpec) -> String {
         Mode::F2v if spec.has_last_frame() => "first + last frame".to_string(),
         Mode::F2v => "first frame".to_string(),
     };
+    let cuts = match spec.used_video().map(|v| v.shots.len()).filter(|n| *n > 0) {
+        Some(shots) => format!("{} (Video 1)", cuts_label(shots as u32 - 1)),
+        None => cuts_label(spec.cuts),
+    };
     let mut summary = format!(
-        "{} · {pictures} · {} s ({} s) · {}",
+        "{} · {pictures} · {} s ({} s) · {cuts}",
         spec.mode,
         spec.duration_s,
         lengths::format_real(spec.duration_s as f32),
-        cuts_label(spec.cuts)
     );
     if !spec.loras.is_empty() {
         summary.push_str(&format!(" · {}", plural(spec.loras.len(), "LoRA", "LoRAs")));
@@ -1904,6 +2193,20 @@ fn builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f64, acts
         }
         let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
         acts.refs.extend(references_panel(ui, &mut ws.spec, &dv));
+        if ws.spec.mode == Mode::R2v {
+            let describing: Vec<(VideoTarget, f64)> =
+                ws.video_describes.iter().filter(|d| !d.cancel_requested).map(|d| (d.target, d.started)).collect();
+            let view = VideoView {
+                now,
+                scanning: ws.video_scan.as_ref().map(|s| s.started),
+                error: ws.video_error.as_deref(),
+                no_ffmpeg: ws.video_no_ffmpeg,
+                stills: &ws.video_stills,
+                describing: &describing,
+            };
+            let spec = &mut ws.spec;
+            acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view));
+        }
         shot_panel(ui, &mut ws.spec);
         look_panel(ui, &mut ws.spec);
         dialogue_panel(ui, &mut ws.spec);
@@ -2486,13 +2789,21 @@ pub(super) fn role_icon(role: RefRole) -> &'static str {
 }
 
 pub(super) fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec) {
+    let video_shots = spec.used_video().map(|v| v.shots.len()).filter(|n| *n > 0);
+    let video_action = spec.used_video().is_some_and(|v| v.role.gives_action()) && video_shots.is_some();
+    let mut durations = lengths::DURATIONS.to_vec();
+    if let Some(fits) = spec.used_video().and_then(|v| v.length_s).map(vid::suggested_duration) {
+        durations.push(fits);
+        durations.sort_unstable();
+        durations.dedup();
+    }
     widgets::panel(ui, "write-shot", "Shot", true, |ui| {
         widgets::prop_row(ui, "Duration", |ui| {
             let resp = egui::ComboBox::from_id_salt("write-duration")
                 .width(150.0)
                 .selected_text(duration_label(spec.duration_s))
                 .show_ui(ui, |ui| {
-                    for d in lengths::DURATIONS {
+                    for d in durations {
                         ui.selectable_value(&mut spec.duration_s, d, duration_label(d));
                     }
                 })
@@ -2505,6 +2816,11 @@ pub(super) fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec) {
             ui.label(RichText::new(format!("{frames} frames at 24 fps")).color(Palette::TEXT_DIM));
         });
         widgets::prop_row(ui, "Cuts", |ui| {
+            if let Some(shots) = video_shots {
+                ui.label(format!("{} as in Video 1", cuts_label(shots as u32 - 1)))
+                    .on_hover_text("The reference video's shots decide the cuts (Reference video panel)");
+                return;
+            }
             let suggested = lengths::suggested_max_cuts(spec.duration_s as f32);
             ui.add(
                 egui::DragValue::new(&mut spec.cuts)
@@ -2523,7 +2839,11 @@ pub(super) fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec) {
                     .id_salt("write-action")
                     .desired_rows(3)
                     .desired_width(f32::INFINITY)
-                    .hint_text("What happens: one continuous action per shot works best"),
+                    .hint_text(if video_action {
+                        "Optional: Video 1's shots give the action - add what else happens"
+                    } else {
+                        "What happens: one continuous action per shot works best"
+                    }),
             );
         });
     });

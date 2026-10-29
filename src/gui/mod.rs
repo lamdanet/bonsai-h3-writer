@@ -16,6 +16,7 @@ pub mod statusbar;
 pub mod theme;
 pub mod topbar;
 pub mod util;
+pub mod video_panel;
 pub mod widgets;
 pub mod write;
 
