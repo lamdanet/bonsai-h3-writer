@@ -844,7 +844,9 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "list_loras",
             title: "Saved LoRAs",
-            description: "The user's saved LoRAs: name, trigger words and a hint on how to use them. Pass names in                           write_prompt's loras so the prompt holds their trigger words word for word (the user                           saves them in the app or with `bh3 loras add`).",
+            description: "The user's saved LoRAs: name, trigger words and a hint on how to use them. Pass names in \
+                          write_prompt's loras so the prompt holds their trigger words word for word (the user \
+                          saves them in the app or with `bh3 loras add`).",
             properties: json!({}),
             required: &[],
             read_only: true,

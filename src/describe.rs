@@ -55,16 +55,22 @@ pub fn instruction(role: RefRole) -> &'static str {
              background."
         }
         RefRole::Face => {
-            "Describe only the face: apparent age range, face shape, eyes and brows, nose, lips, skin tone, makeup,              expression, and earrings or glasses. Leave out the hair below the hairline, the body, the clothing and              the background."
+            "Describe only the face: apparent age range, face shape, eyes and brows, nose, lips, skin tone, makeup, \
+             expression, and earrings or glasses. Leave out the hair below the hairline, the body, the clothing and \
+             the background."
         }
         RefRole::Hair => {
-            "Describe only the hair: colour, length, texture, style and parting, and any hair accessories. Leave out              the face, the clothing and the background."
+            "Describe only the hair: colour, length, texture, style and parting, and any hair accessories. Leave out \
+             the face, the clothing and the background."
         }
         RefRole::Body => {
-            "Describe only the build: overall body type, proportions, height impression and skin tone. Leave out the              face, the clothing details and the background."
+            "Describe only the build: overall body type, proportions, height impression and skin tone. Leave out the \
+             face, the clothing details and the background."
         }
         RefRole::Pose => {
-            "Describe only the pose: the body position (standing, sitting, kneeling, lying), where the arms, hands,              legs and feet are, the head angle and gaze, and how the body is turned to the camera. Do not describe              the person's looks, the clothing or the background."
+            "Describe only the pose: the body position (standing, sitting, kneeling, lying), where the arms, hands, \
+             legs and feet are, the head angle and gaze, and how the body is turned to the camera. Do not describe \
+             the person's looks, the clothing or the background."
         }
         RefRole::Place => {
             "Describe the place only: the kind of setting, the light and time of day, the key objects and \

@@ -477,7 +477,8 @@ impl RequestSpec {
             let name = self.ref_name(i);
             if r.description.trim().is_empty() && !r.send_image {
                 out.push(format!(
-                    "{name} has no description: describe the picture in words or let Bonsai describe it once                      (\"Describe with Bonsai\", `bh3 describe`), or turn on \"send to Bonsai\""
+                    "{name} has no description: describe the picture in words or let Bonsai describe it once \
+                     (\"Describe with Bonsai\", `bh3 describe`), or turn on \"send to Bonsai\""
                 ));
             }
             if r.send_image && r.image_path.is_none() {
