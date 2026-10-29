@@ -176,20 +176,26 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   `LibraryState::has_unsaved()` is answered with `ViewportCommand::CancelClose` and a dialog that asks
   before the work is lost; only a confirmed close reaches `on_exit` (which sends `Shutdown`).
 
-## UI: Blender conventions
-- Colours/sizes from `gui/theme.rs` (`Palette`), building blocks from `gui/widgets.rs`
-  (`area_header`, `panel`, `prop_row`, `enum_buttons`, `primary_button`, `icon_button`, `status_dot`,
-  `badge`, `section_label`, `copy_button`, `code_view`, `thin_separator`, `fmt_mb`, `fmt_secs`, `icons`).
-- Window = top bar (menus + workspace tabs + Bonsai power switch) / workspace / status bar.
-- A workspace = **left toolbar region** (`SidePanel::left`, fill `Palette::SIDE`), **main editor area(s)**
-  (`CentralPanel`, fill `Palette::REGION`, each area starts with an `area_header` strip), **right
-  N-panel** (`SidePanel::right`, fill `Palette::SIDE`) holding collapsible `panel`s of `prop_row`s.
-  Areas are separated by thin `Palette::GAP` lines (panel frames with 1-2 px gap fill).
-- Dense, small text (13.5 pt), labels dim and right-aligned in property rows, blue for active widgets,
-  orange accent only for the active workspace tab and the main action.
+## UI conventions
+- Colours/sizes from `gui/theme.rs` (`Palette`; fonts: bundled Inter 4.1 Regular/SemiBold without
+  its private-use characters, `theme::semibold` for titles, Phosphor icons via `egui-phosphor`
+  0.9 - regular in every text font, filled as `theme::icon_fill`), building blocks from
+  `gui/widgets.rs` (`area_header`, `panel` (a collapsible card), `card_frame`, `prop_row`,
+  `enum_buttons` (segmented control), `primary_button`, `score_ring`, `icon_button`, `status_dot`,
+  `badge`, `section_label`, `copy_button`, `code_view`, `thin_separator`, `fmt_mb`, `fmt_secs`,
+  `icons`).
+- Window = sidebar (`gui/topbar.rs`: the app menu behind the logo, one icon + name per workspace,
+  Settings at the bottom) | top bar (workspace icon, name and `Workspace::subtitle`; Bonsai
+  power switch) / workspace / status bar.
+- A workspace = **left tool region** (`SidePanel::left`, fill `Palette::SIDE`), **main editor
+  area(s)** (`CentralPanel`, fill `Palette::REGION`, each area starts with an `area_header`),
+  **right panel** (`SidePanel::right`, fill `Palette::SIDE`) holding `panel` cards of `prop_row`s.
+- 13 pt text, dim labels right-aligned in property rows, blue for selected widgets, the accent
+  (violet by default; `AppConfig::ui_style` moves a config of the old look off its default
+  orange once) for the active workspace, focused fields and the main action.
 - Every action reachable by mouse; important ones also by shortcut (Ctrl+Enter write/send,
   Esc cancel, Ctrl+S save, Ctrl+C copy prompt when not editing). Global ones live in `gui/topbar.rs`:
-  Ctrl+1..6 workspaces, Ctrl+PageDown/PageUp next/previous workspace, Ctrl+Plus/Minus/0 zoom (egui's
+  Ctrl+1..7 workspaces, Ctrl+PageDown/PageUp next/previous workspace, Ctrl+Plus/Minus/0 zoom (egui's
   own keyboard zoom is turned off; the app's zoom is saved as `ui_scale`, 0.75-2.0).
 - Screenshot check: `BH3_SCREENSHOT=out.png BH3_WORKSPACE=write cargo run` saves a PNG after ~45
   frames and exits (`BH3_SETUP=1` shows the setup dialog, `BH3_SETUP=0` hides it).

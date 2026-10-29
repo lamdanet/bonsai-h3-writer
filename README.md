@@ -1,6 +1,6 @@
 # Bonsai H3 Writer
 
-Write **MiniMax H3** video prompts with your local **Bonsai 27B**, in a Blender-style desktop app
+Write **MiniMax H3** video prompts with your local **Bonsai 27B**, in a modern dark desktop app
 or from the command line.
 
 Bonsai H3 Writer runs Bonsai's `llama-server` itself - from model files on your PC, from a download,
@@ -60,14 +60,15 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
   score, a list of issues and one-click fixes.
 - **Manages Bonsai for you.** It starts Bonsai when a prompt or chat message needs it, stops it
   again after 10 idle minutes and when the app closes (if the app started it), refuses to start
-  while ComfyUI holds the VRAM, and has a **Free GPU for ComfyUI** button. A power switch in the
-  top bar turns Bonsai on or off at any time. It only stops the Bonsai on its own address
+  while ComfyUI holds the VRAM, and has a **Free GPU for ComfyUI** button. A power switch at the
+  top right turns Bonsai on or off at any time. It only stops the Bonsai on its own address
   (port 8080), never another program's `llama-server`.
 - **Replaces Bonsai's web UI**: chat with image attachments, thinking levels, sampling settings, a
   context usage bar, the live server log and a GPU monitor, all without a browser.
-- **Looks and works like Blender**: a top bar with menus, workspace tabs and the Bonsai switch; a
-  toolbar on the left, editors in the middle and an N-panel of properties on the right; a dense
-  dark theme; keyboard shortcuts for the main actions.
+- **A modern dark interface**: an icon sidebar with the workspaces (the menu behind the logo), a
+  top bar with the workspace's title and the Bonsai switch, tool panels on the left and right of
+  the editors as rounded cards, the Inter font with Phosphor icons, an accent colour of your
+  choice and keyboard shortcuts for the main actions.
 - **Has a command line tool, `bh3`**, for scripts and LLM agents such as Claude Code: no
   interactive prompts, JSON output and documented exit codes. `bh3 mcp` also serves it as an MCP
   server, so Claude Code can use it as tools.
@@ -349,7 +350,7 @@ bh3 write --mode r2v --request "..."                                            
 6. **Copy** (Ctrl+C) and paste the prompt into H3 in ComfyUI. The **Checklist** panel lists the
    ComfyUI settings to check before you render (duration, size, reference order).
 7. Done? Bonsai stops by itself after 10 idle minutes. To free the GPU right away, use the power
-   switch in the top bar or **Free GPU for ComfyUI** in the Bonsai workspace.
+   switch at the top right or **Free GPU for ComfyUI** in the Bonsai workspace.
 
 Tips:
 

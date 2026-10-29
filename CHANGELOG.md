@@ -84,6 +84,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Changed
 
+- **A new look.** The Blender-style interface is replaced by a modern dark one: an icon sidebar
+  with the workspaces (the File, Bonsai, View and Help menus are behind the logo at its top), a top
+  bar with the workspace's title and the Bonsai switch, rounded cards for the tool panels, a
+  segmented control for choices, a score ring in the check, the bundled Inter font (its licence is
+  in the zip as `licenses/Inter-OFL.txt`) and Phosphor icons in place of emoji. The default accent
+  is violet; settings still on the old default orange switch to it once, a colour you picked
+  stays. New accent presets: Violet, Blue, Teal, Orange, Pink.
 - `bh3 status` / `install show` report the app's runtime (`"source": "runtime"`) and name what is
   missing (no server build, model file not found, Visual C++ runtime).
 - New config fields (`runtime.*`, `gpu_layers`, `image_max_tokens`, `kv_cache_4bit`,
