@@ -128,10 +128,13 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   the check's problems at once), History (**Open in Fix**: the entry and the fixes before it
   that History still has become the versions) or pasted on the empty page, also cut off.
 - **Timeline** on the left: v1, v2, v3 ... with their score rings, the fix that made each one,
-  the time and "from v1" when a version was fixed from an older one; the running fix at the end
+  how many words it added and removed, the time and "from v1" when a version was fixed from an
+  older one; the running fix at the end
   with its step, time and Cancel. Click a version to see it.
 - **Centre**: the fix that made the version, then the prompt with its sections and the
-  `<Subject N>` / `<Picture N>` / `[Shot N]` tags coloured; **Copy** and **Use in Write** (shows
+  `<Subject N>` / `<Picture N>` / `[Shot N]` tags coloured, or - with **Changes** - what the fix
+  changed: removed words struck through in red, added ones in green, against the version it was
+  made from or any other you pick; **Copy** and **Use in Write** (shows
   it in Write with the request and fixes behind it; Undo there brings yours back).
 - **Right**: the version's check with **Fix from check**, the library's fixes as buttons and a
   field for your own; **Fix vN** (Ctrl+Enter in the field) makes a new version from the one

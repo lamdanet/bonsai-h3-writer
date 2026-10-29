@@ -159,7 +159,9 @@ pub fn enum_buttons<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            // Left to right also inside a right-to-left row (a header's right side), one row high.
+            let row = egui::vec2(ui.available_width(), 22.0);
+            ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let n = options.len().max(1) as f32;
                 let w = ((ui.available_width() - 2.0 * (n - 1.0)) / n).max(30.0);

@@ -14,6 +14,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   its square, with the role's icon; an empty one says *Add picture*. Pictures can be dropped from
   Explorer onto the References card (onto a card, else into the first empty one, else as new
   references).
+- **Fix: see what a fix changed.** **Changes** shows the selected version against the one it was
+  made from (or any other): removed words struck through in red, added ones in green; every
+  version in the timeline shows how many words its fix added and removed. The word diff is in
+  the library (`bh3::diff`).
 - **Nodes in the new look**: node headers in their kind's colour with an icon, a grid behind
   the canvas, pictures cropped to fill their square, and **Fit** (or `.`) to show the whole graph -
   done by itself when the workspace opens.

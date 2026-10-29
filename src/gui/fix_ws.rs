@@ -11,6 +11,7 @@
 //! selected version (the fix that made it, the prompt with its sections and tags coloured). Right:
 //! its check with Fix from check, the fixes of the library and a field for your own.
 
+use bh3::diff::{self, Change, Part};
 use bh3::gen::GenParams;
 use bh3::history::HistoryEntry;
 use bh3::library::Library;
@@ -18,8 +19,8 @@ use bh3::lint::{self, LintContext, LintIssue, LintReport};
 use bh3::service::{phase, Event, JobId, JobKind};
 use bh3::writer::{self, WriteJob, WriteOutcome};
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText, ScrollArea,
-    Sense, Stroke, TextEdit, Ui,
+    self, text::LayoutJob, Align, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers,
+    RichText, ScrollArea, Sense, Stroke, TextEdit, TextFormat, Ui,
 };
 
 use super::app::{AppState, ToastKind, Workspace};
@@ -48,6 +49,8 @@ struct Version {
     time: String,
     /// Bonsai stopped at its token limit: the prompt may be cut off.
     at_limit: bool,
+    /// Words removed and added against the version it was made from.
+    delta: Option<(usize, usize)>,
 }
 
 impl Version {
@@ -55,7 +58,15 @@ impl Version {
         let prompt = prompt.trim().to_string();
         let lint = lint::lint(&prompt, &ctx);
         let time = chrono::Local::now().format("%H:%M").to_string();
-        Self { prompt, fix: None, parent: None, ctx, lint, history_id, time, at_limit: false }
+        Self { prompt, fix: None, parent: None, ctx, lint, history_id, time, at_limit: false, delta: None }
+    }
+
+    /// This version made from `parent` (the version at that index, `of`) by `fix`.
+    fn made_from(mut self, parent: usize, of: &Version, fix: Option<String>) -> Self {
+        self.parent = Some(parent);
+        self.fix = fix;
+        self.delta = Some(diff::word_counts(&diff::word_diff(&of.prompt, &self.prompt)));
+        self
     }
 }
 
@@ -90,6 +101,12 @@ pub struct FixState {
     job: Option<FixJob>,
     /// The sample versions of `BH3_DEMO=1` were put in.
     demo_loaded: bool,
+    /// The centre shows the changes against another version instead of the prompt.
+    show_changes: bool,
+    /// The version the changes are against (`None`: the one it was made from).
+    compare_with: Option<usize>,
+    /// The last diff: (older, newer) and its parts.
+    diff: Option<((usize, usize), Vec<Part>)>,
 }
 
 impl FixState {
@@ -98,6 +115,8 @@ impl FixState {
         self.versions = vec![Version::new(prompt, ctx, history_id)];
         self.selected = 0;
         self.show_job = false;
+        self.compare_with = None;
+        self.diff = None;
         self.source = source;
         self.fix_text.clear();
     }
@@ -105,6 +124,24 @@ impl FixState {
     /// The version with this prompt (the latest one first).
     fn find(&self, prompt: &str) -> Option<usize> {
         self.versions.iter().rposition(|v| v.prompt.trim() == prompt.trim())
+    }
+
+    /// The version the selected one is compared with: the chosen one, else the one it was made
+    /// from (`None` for v1 without a choice).
+    fn compared(&self) -> Option<usize> {
+        self.compare_with
+            .filter(|c| *c != self.selected && *c < self.versions.len())
+            .or_else(|| self.versions.get(self.selected).and_then(|v| v.parent))
+    }
+
+    /// The changes from the compared version to the selected one (worked out once per pair).
+    fn changes(&mut self) -> Option<&[Part]> {
+        let pair = (self.compared()?, self.selected);
+        if self.diff.as_ref().is_none_or(|(p, _)| *p != pair) {
+            let parts = diff::word_diff(&self.versions[pair.0].prompt, &self.versions[pair.1].prompt);
+            self.diff = Some((pair, parts));
+        }
+        self.diff.as_ref().map(|(_, parts)| parts.as_slice())
     }
 
     /// The versions of `index`'s line, v1 first.
@@ -162,16 +199,11 @@ impl FixState {
             return vec![(ToastKind::Warn, text)];
         }
         let at_limit = result.finish_reason == "length";
-        let version = Version {
-            prompt: outcome.prompt.clone(),
-            fix: Some(job.fix.clone()),
-            parent: Some(job.from),
-            ctx: writer::lint_context_for(&job.job, &outcome.prompt),
-            lint: outcome.lint.clone(),
-            history_id: outcome.history_id.clone(),
-            time: chrono::Local::now().format("%H:%M").to_string(),
-            at_limit,
-        };
+        let mut version = Version::new(&outcome.prompt, writer::lint_context_for(&job.job, &outcome.prompt), None);
+        version.lint = outcome.lint.clone();
+        version.history_id = outcome.history_id.clone();
+        version.at_limit = at_limit;
+        let version = version.made_from(job.from, &self.versions[job.from], Some(job.fix.clone()));
         self.versions.push(version);
         self.selected = self.versions.len() - 1;
         let kind = if outcome.lint.errors() > 0 { ToastKind::Warn } else { ToastKind::Ok };
@@ -235,9 +267,8 @@ pub fn open_entries(app: &mut AppState, chain: &[HistoryEntry]) {
     fs.versions[0].time = first.short_date();
     for (i, entry) in chain.iter().enumerate().skip(1) {
         let mut v = Version::new(&entry.output, writer::entry_lint_context(entry), Some(entry.id.clone()));
-        v.fix = entry.fix_text().map(str::to_string);
-        v.parent = Some(i - 1);
         v.time = entry.short_date();
+        let v = v.made_from(i - 1, &fs.versions[i - 1], entry.fix_text().map(str::to_string));
         fs.versions.push(v);
     }
     fs.selected = fs.versions.len() - 1;
@@ -394,7 +425,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let monospace = app.config.monospace_prompts;
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION))
-        .show(ctx, |ui| centre(ui, &app.fix, monospace, now, &mut acts));
+        .show(ctx, |ui| centre(ui, &mut app.fix, monospace, now, &mut acts));
     if app.fix.job.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -411,18 +442,18 @@ fn load_demo(fs: &mut FixState) {
     fs.start(PROMPT, ctx.clone(), None, Some("demo-1".into()));
     fs.versions[0].time = "14:02".into();
     let cut = PROMPT.find("detailed_description").map_or(PROMPT, |i| &PROMPT[..i + 120]);
-    let mut v2 = Version::new(cut, ctx.clone(), Some("demo-2".into()));
-    v2.fix = Some("Change her outfit to a red silk dress and mark her partially_preserved.".into());
-    v2.parent = Some(0);
+    let fix = "Change her outfit to a red silk dress and mark her partially_preserved.";
+    let mut v2 = Version::new(cut, ctx.clone(), Some("demo-2".into())).made_from(0, &fs.versions[0], Some(fix.into()));
     v2.time = "14:05".into();
     v2.at_limit = true;
-    let mut v3 = Version::new(&PROMPT.replace("white linen sundress", "red silk dress"), ctx, Some("demo-3".into()));
-    v3.fix = writer::fix_from_report(&v2.lint);
-    v3.parent = Some(1);
+    let fixed = PROMPT.replace("white linen sundress", "red silk dress");
+    let mut v3 = Version::new(&fixed, ctx, Some("demo-3".into())).made_from(1, &v2, writer::fix_from_report(&v2.lint));
     v3.time = "14:06".into();
     fs.versions.extend([v2, v3]);
     fs.selected = 2;
     fs.fix_text = "Make her laugh at the end.".into();
+    fs.show_changes = std::env::var("BH3_FIX_CHANGES").is_ok_and(|v| v == "1");
+    fs.compare_with = fs.show_changes.then_some(0);
 }
 
 fn side_frame() -> egui::Frame {
@@ -660,6 +691,16 @@ fn version_card(ui: &mut Ui, index: usize, v: &Version, selected: bool, accent: 
                         None => ("The prompt as it came in".to_string(), Palette::TEXT_FAINT),
                     };
                     ui.add(egui::Label::new(RichText::new(text).color(color)).wrap().selectable(false));
+                    if let Some((removed, added)) = v.delta {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(RichText::new(format!("+{added}")).small().color(Palette::OK));
+                            ui.label(RichText::new(format!("−{removed}")).small().color(Palette::ERR));
+                            ui.label(RichText::new("words").small().color(Palette::TEXT_FAINT));
+                        })
+                        .response
+                        .on_hover_text("Words added and removed by this fix");
+                    }
                     if v.at_limit {
                         ui.label(
                             RichText::new(format!("{} stopped at the token limit", icons::WARN))
@@ -714,7 +755,7 @@ fn job_card(ui: &mut Ui, n: usize, job: &FixJob, selected: bool, now: f64, accen
 
 /// The selected version (or the running fix): header with actions, the fix that made it, the
 /// prompt.
-fn centre(ui: &mut Ui, fs: &FixState, monospace: bool, now: f64, acts: &mut Actions) {
+fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, acts: &mut Actions) {
     if let Some(job) = fs.job.as_ref().filter(|_| fs.show_job) {
         let title = format!("v{} - fixing v{}", fs.versions.len() + 1, job.from + 1);
         widgets::area_header(ui, &title, |ui| {
@@ -730,10 +771,12 @@ fn centre(ui: &mut Ui, fs: &FixState, monospace: bool, now: f64, acts: &mut Acti
         });
         return;
     }
-    let Some(v) = fs.versions.get(fs.selected) else {
+    let Some(v) = fs.versions.get(fs.selected).cloned() else {
         return;
     };
     let index = fs.selected;
+    let count = fs.versions.len();
+    let mut show_changes = fs.show_changes;
     widgets::area_header(ui, &format!("v{}", index + 1), |ui| {
         let to_write = ui
             .add(egui::Button::new(format!("{} Use in Write", icons::WRITE)))
@@ -750,7 +793,15 @@ fn centre(ui: &mut Ui, fs: &FixState, monospace: bool, now: f64, acts: &mut Acti
         if v.history_id.is_some() {
             ui.label(RichText::new(icons::HISTORY).color(Palette::TEXT_FAINT)).on_hover_text("Saved in History");
         }
+        if count > 1 {
+            ui.add_space(8.0);
+            ui.scope(|ui| {
+                ui.set_width(170.0);
+                widgets::enum_buttons(ui, &mut show_changes, &[(false, "Prompt"), (true, "Changes")]);
+            });
+        }
     });
+    fs.show_changes = show_changes && count > 1;
     egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
         match &v.fix {
             Some(fix) => fix_quote(ui, fix, v.parent),
@@ -759,8 +810,80 @@ fn centre(ui: &mut Ui, fs: &FixState, monospace: bool, now: f64, acts: &mut Acti
             }
         }
         ui.add_space(8.0);
-        prompt_view(ui, ("fix-prompt", index), &v.prompt, monospace);
+        if fs.show_changes {
+            changes_view(ui, fs, monospace);
+        } else {
+            prompt_view(ui, ("fix-prompt", index), &v.prompt, monospace);
+        }
     });
+}
+
+/// The changes from the compared version to the selected one: removed words struck through in
+/// red, added ones in green, with the version to compare with on top.
+fn changes_view(ui: &mut Ui, fs: &mut FixState, monospace: bool) {
+    let selected = fs.selected;
+    let compared = fs.compared();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("Changes in v{} against", selected + 1)).color(Palette::TEXT_DIM));
+        let text = compared.map_or("choose a version".to_string(), |c| format!("v{}", c + 1));
+        egui::ComboBox::from_id_salt("fix-compare").selected_text(text).width(90.0).show_ui(ui, |ui| {
+            for i in (0..fs.versions.len()).filter(|i| *i != selected) {
+                let made_from = fs.versions[selected].parent == Some(i);
+                let label = if made_from { format!("v{} (made from)", i + 1) } else { format!("v{}", i + 1) };
+                if ui.selectable_label(compared == Some(i), label).clicked() {
+                    fs.compare_with = Some(i);
+                }
+            }
+        });
+        if let Some((removed, added)) = fs.changes().map(diff::word_counts) {
+            ui.label(RichText::new(format!("+{added}")).color(Palette::OK));
+            ui.label(RichText::new(format!("−{removed} words")).color(Palette::ERR));
+        }
+    });
+    ui.add_space(6.0);
+    let font = if monospace { theme::mono(13.0) } else { FontId::proportional(13.5) };
+    let Some(parts) = fs.changes() else {
+        ui.label(
+            RichText::new("v1 was not made from another version: choose one to compare with.")
+                .color(Palette::TEXT_FAINT),
+        );
+        return;
+    };
+    let job = changes_layout(parts, font);
+    egui::Frame::new()
+        .fill(Palette::INPUT)
+        .stroke(Stroke::new(1.0_f32, Palette::OUTLINE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ScrollArea::vertical().id_salt("fix-changes-scroll").auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(job).wrap());
+            });
+        });
+}
+
+/// The layout of a diff: unchanged text plain, removed text red and struck through, added text
+/// green, both on a faint background.
+fn changes_layout(parts: &[Part], font: FontId) -> LayoutJob {
+    let plain = TextFormat { font_id: font, color: Palette::TEXT_DIM, ..Default::default() };
+    let mut job = LayoutJob::default();
+    for part in parts {
+        let format = match part.change {
+            Change::Same => plain.clone(),
+            Change::Removed => TextFormat {
+                color: Palette::ERR,
+                background: Palette::ERR.gamma_multiply(0.14),
+                strikethrough: Stroke::new(1.0_f32, Palette::ERR),
+                ..plain.clone()
+            },
+            Change::Added => {
+                TextFormat { color: Palette::OK, background: Palette::OK.gamma_multiply(0.14), ..plain.clone() }
+            }
+        };
+        job.append(&part.text, 0.0, format);
+    }
+    job
 }
 
 /// The fix that made a version, as a quote with its version of origin.
@@ -998,9 +1121,8 @@ mod tests {
 
     /// A version made from `parent` by `fix`.
     fn fixed(fs: &mut FixState, parent: usize, fix: &str) {
-        let mut v = Version::new(PROMPT, ctx(), Some(format!("h{}", fs.versions.len() + 1)));
-        v.fix = Some(fix.to_string());
-        v.parent = Some(parent);
+        let v = Version::new(PROMPT, ctx(), Some(format!("h{}", fs.versions.len() + 1)));
+        let v = v.made_from(parent, &fs.versions[parent], Some(fix.to_string()));
         fs.versions.push(v);
     }
 
@@ -1064,6 +1186,32 @@ mod tests {
         assert!(toasts[0].1.starts_with("v5 written"), "{toasts:?}");
         assert_eq!((fs.selected, fs.versions[4].parent, fs.versions[4].fix.as_deref()), (4, Some(2), Some("smile")));
         assert_eq!(fs.sent_of(4).unwrap().fixes, vec!["before", "red dress", "complete it", "smile"]);
+    }
+
+    #[test]
+    fn changes_are_against_the_parent_or_the_chosen_version() {
+        let mut fs = FixState::default();
+        fs.start("summary: she wears a white dress.", ctx(), None, None);
+        let red = Version::new("summary: she wears a red dress and smiles.", ctx(), None);
+        fs.versions.push(red.made_from(0, &fs.versions[0], Some("red dress".into())));
+        let film = Version::new("summary: she wears a red dress, film look.", ctx(), None);
+        fs.versions.push(film.made_from(1, &fs.versions[1], Some("film look".into())));
+        assert_eq!(fs.versions[1].delta, Some((2, 4)), "white dress. -> red dress and smiles.");
+
+        // v1 has nothing to compare with until one is chosen.
+        assert!(fs.changes().is_none());
+        fs.selected = 2;
+        assert_eq!(fs.compared(), Some(1));
+        let (removed, added) = diff::word_counts(fs.changes().unwrap());
+        assert_eq!((removed, added), (3, 3), "dress and smiles. -> dress, film look.");
+        fs.compare_with = Some(0);
+        assert_eq!(fs.compared(), Some(0));
+        assert_eq!(fs.diff.as_ref().map(|(pair, _)| *pair), Some((1, 2)), "worked out again only when asked");
+        assert!(fs.changes().is_some());
+        assert_eq!(fs.diff.as_ref().map(|(pair, _)| *pair), Some((0, 2)));
+        // Comparing with itself falls back to the parent.
+        fs.compare_with = Some(2);
+        assert_eq!(fs.compared(), Some(1));
     }
 
     #[test]

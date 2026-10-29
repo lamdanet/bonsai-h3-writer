@@ -138,8 +138,11 @@ server.
 - Ways in: `open_from_write` (`WriteState::handoff`; a prompt that is already a version selects
   it; Fix from check sends at once), `open_entries` (History's chain via `parent_id`), paste.
   Way out: Use in Write = `WriteState::show_fixed` (Undo-able). Write no longer sends fixes itself.
-- The prompt view is a read-only `TextEdit` with a layouter (`prompt_layout`) that colours the
-  section names and tags.
+- The prompt view is a read-only `TextEdit` with a layouter (`widgets::prompt_layout`) that
+  colours the section names and tags. **Changes**: `diff::word_diff` (words and whitespace,
+  common start/end cut, LCS of the rest) between `FixState::compared()` (the chosen version, else
+  the parent) and the selected one, cached per pair; `Version::delta` holds the word counts
+  against the parent for the timeline.
 
 ## Chains of fixes
 - A fix of a fix used to send only the original request, the latest prompt and the new fix: when
