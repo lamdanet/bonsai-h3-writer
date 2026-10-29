@@ -17,7 +17,7 @@ use super::{chat, history_ws, library_ws, models_ws, nodes_ws, server_ws, settin
 /// Area id of the toasts (a foreground layer that does not take Esc).
 const TOASTS_ID: &str = "bh3-toasts";
 
-/// Blender-style workspaces (tabs in the top bar).
+/// The workspaces (icons in the sidebar).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Workspace {
     #[default]
@@ -65,6 +65,18 @@ impl Workspace {
             Workspace::Settings => icons::SETTINGS,
         }
     }
+    /// What the workspace is for (shown next to its name in the top bar).
+    pub fn subtitle(&self) -> &'static str {
+        match self {
+            Workspace::Write => "Write an H3 prompt from pictures and a shot",
+            Workspace::Nodes => "Build a prompt as a graph of pictures, people and a shot",
+            Workspace::Chat => "Talk with Bonsai",
+            Workspace::Library => "System prompts, templates, fixes and guides",
+            Workspace::History => "Every prompt written, with its check",
+            Workspace::Server => "The Bonsai server, its models and the GPU",
+            Workspace::Settings => "Look, prompt writing and the Bonsai server",
+        }
+    }
     /// From a name like `write`, `chat`, `bonsai` / `server`.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
@@ -89,6 +101,15 @@ pub enum ToastKind {
 }
 
 impl ToastKind {
+    pub fn icon(&self) -> &'static str {
+        match self {
+            ToastKind::Info => icons::INFO,
+            ToastKind::Ok => egui_phosphor::regular::CHECK_CIRCLE,
+            ToastKind::Warn => icons::WARN,
+            ToastKind::Error => egui_phosphor::regular::WARNING_CIRCLE,
+        }
+    }
+
     pub fn color(&self) -> Color32 {
         match self {
             ToastKind::Info => Palette::INFO,
@@ -395,15 +416,21 @@ impl BonsaiApp {
                 let mut close = None;
                 for (i, t) in self.state.toasts.iter().enumerate() {
                     egui::Frame::new()
-                        .fill(Palette::HEADER)
-                        .stroke(egui::Stroke::new(1.0_f32, t.kind.color()))
-                        .corner_radius(egui::CornerRadius::same(5))
-                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .fill(Palette::DIALOG)
+                        .stroke(egui::Stroke::new(1.0_f32, t.kind.color().gamma_multiply(0.45)))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .shadow(egui::Shadow {
+                            offset: [0, 6],
+                            blur: 18,
+                            spread: 0,
+                            color: Color32::from_black_alpha(120),
+                        })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("●").color(t.kind.color()));
+                                ui.label(RichText::new(t.kind.icon()).size(15.0).color(t.kind.color()));
                                 ui.label(&t.text);
-                                if ui.small_button("✖").clicked() {
+                                if ui.small_button(icons::CLOSE).clicked() {
                                     close = Some(i);
                                 }
                             });

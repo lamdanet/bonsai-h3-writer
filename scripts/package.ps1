@@ -8,7 +8,8 @@
 
       1. cargo build --release --locked
       2. dist\BonsaiH3Writer-<version>-windows-x64.zip with bonsai-h3-writer.exe, bh3.exe,
-         README.md, LICENSE, CHANGELOG.md, docs\CLI.md, docs\AGENT_GUIDE.md and docs\MCP.md
+         README.md, LICENSE, CHANGELOG.md, docs\CLI.md, docs\AGENT_GUIDE.md, docs\MCP.md and the
+         licence of the bundled Inter font (licenses\Inter-OFL.txt)
          (the script stops with an error when one of them is missing)
       3. dist\BonsaiH3Writer-<version>-windows-x64.zip.sha256 in sha256sum format
          ("<lowercase hex>  <zip file name>")
@@ -175,6 +176,7 @@ $contents = @(
     [pscustomobject]@{ Entry = 'docs/CLI.md'; Source = (Join-Path $root 'docs\CLI.md') }
     [pscustomobject]@{ Entry = 'docs/AGENT_GUIDE.md'; Source = (Join-Path $root 'docs\AGENT_GUIDE.md') }
     [pscustomobject]@{ Entry = 'docs/MCP.md'; Source = (Join-Path $root 'docs\MCP.md') }
+    [pscustomobject]@{ Entry = 'licenses/Inter-OFL.txt'; Source = (Join-Path $root 'assetsonts\Inter-OFL.txt') }
 )
 
 $missing = @($contents | Where-Object { -not (Test-Path -LiteralPath $_.Source -PathType Leaf) })

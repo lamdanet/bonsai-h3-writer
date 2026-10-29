@@ -1830,7 +1830,7 @@ fn action_bar(ui: &mut Ui, ws: &WriteState, view: &View, acts: &mut Actions) {
                 if ui.small_button("Undo").on_hover_text(tip).clicked() {
                     acts.undo = true;
                 }
-                if ui.small_button("✖").on_hover_text("Hide").clicked() {
+                if ui.small_button(icons::CLOSE).on_hover_text("Hide").clicked() {
                     acts.dismiss_undo = true;
                 }
                 ui.add(egui::Label::new(RichText::new(&undo.message).color(Palette::INFO)).truncate());
@@ -1841,7 +1841,7 @@ fn action_bar(ui: &mut Ui, ws: &WriteState, view: &View, acts: &mut Actions) {
                 if show.clicked() {
                     acts.show_earlier = true;
                 }
-                if ui.small_button("✖").on_hover_text("Dismiss it").clicked() {
+                if ui.small_button(icons::CLOSE).on_hover_text("Dismiss it").clicked() {
                     acts.dismiss_earlier = true;
                 }
                 let text = format!("An earlier prompt finished (score {})", earlier.outcome.lint.score);
@@ -2192,7 +2192,7 @@ fn describe_row(ui: &mut Ui, index: usize, r: &RefImage, dv: &DescribeView<'_>) 
                 if ui.small_button("Retry").on_hover_text("Ask Bonsai to describe the picture again").clicked() {
                     event = Some(RefEvent::Describe { index, fresh: false });
                 }
-                if ui.small_button("✖").on_hover_text("Hide the error").clicked() {
+                if ui.small_button(icons::CLOSE).on_hover_text("Hide the error").clicked() {
                     event = Some(RefEvent::DismissNote(index));
                 }
                 let text = format!("{} {error}", icons::WARN);
@@ -2202,7 +2202,7 @@ fn describe_row(ui: &mut Ui, index: usize, r: &RefImage, dv: &DescribeView<'_>) 
                 if ui.small_button("Use it").on_hover_text("Replace your text with Bonsai's description").clicked() {
                     event = Some(RefEvent::UseOffer(index));
                 }
-                if ui.small_button("✖").on_hover_text("Keep your text").clicked() {
+                if ui.small_button(icons::CLOSE).on_hover_text("Keep your text").clicked() {
                     event = Some(RefEvent::DismissNote(index));
                 }
                 let label = format!("{} Bonsai's description is ready - your text was kept", icons::INFO);
@@ -2297,7 +2297,13 @@ fn thumb_slot(ui: &mut Ui, r: &mut RefImage, name: &str) -> Option<Vec<PathBuf>>
         let x = ui.interact(x_rect, ui.id().with(("write-thumb-remove", name)), Sense::click());
         let fill = if x.hovered() { Palette::ERR } else { Color32::from_black_alpha(170) };
         ui.painter().rect_filled(x_rect, CornerRadius::same(3), fill);
-        ui.painter().text(x_rect.center(), Align2::CENTER_CENTER, "✖", FontId::proportional(10.0), Color32::WHITE);
+        ui.painter().text(
+            x_rect.center(),
+            Align2::CENTER_CENTER,
+            icons::CLOSE,
+            FontId::proportional(10.0),
+            Color32::WHITE,
+        );
         if x.on_hover_text("Remove the picture").clicked() {
             remove = true;
             pick = false;
@@ -3086,8 +3092,10 @@ impl RightPanel<'_> {
             };
             let color = score_color(report);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(report.score.to_string()).size(30.0).strong().color(color));
+                widgets::score_ring(ui, report.score, color, 48.0).on_hover_text(report.summary());
+                ui.add_space(4.0);
                 ui.vertical(|ui| {
+                    ui.add_space(2.0);
                     let verdict = if report.errors() > 0 {
                         "Fix the errors before rendering"
                     } else if report.warnings() > 0 {
@@ -3095,7 +3103,7 @@ impl RightPanel<'_> {
                     } else {
                         "Ready for ComfyUI"
                     };
-                    ui.label(RichText::new(verdict).color(color));
+                    ui.label(RichText::new(verdict).font(theme::semibold(13.5)).color(color));
                     ui.horizontal(|ui| {
                         let errors = report.errors();
                         let warnings = report.warnings();
@@ -3399,7 +3407,7 @@ fn icon_line(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
 
 fn severity_icon(severity: Severity) -> &'static str {
     match severity {
-        Severity::Error => "✖",
+        Severity::Error => icons::CLOSE,
         Severity::Warning => icons::WARN,
         Severity::Info => icons::INFO,
     }

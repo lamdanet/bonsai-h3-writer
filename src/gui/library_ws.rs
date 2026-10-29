@@ -529,9 +529,9 @@ fn item_icon(item: LibraryItem) -> &'static str {
     match item {
         LibraryItem::SystemR2v | LibraryItem::SystemF2v => icons::CHAT,
         LibraryItem::Templates => icons::NOTE,
-        LibraryItem::Fixes => "🔧",
+        LibraryItem::Fixes => icons::WRENCH,
         LibraryItem::Checklist => icons::CHECK,
-        LibraryItem::GuideR2v | LibraryItem::GuideF2v => "📖",
+        LibraryItem::GuideR2v | LibraryItem::GuideF2v => icons::BOOK,
     }
 }
 

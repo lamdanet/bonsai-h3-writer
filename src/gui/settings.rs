@@ -77,7 +77,7 @@ impl Category {
 
     fn icon(self) -> &'static str {
         match self {
-            Category::Interface => "🎨",
+            Category::Interface => icons::PALETTE,
             Category::Server => icons::SERVER,
             Category::Writing => icons::WRITE,
             Category::Chat => icons::CHAT,
@@ -657,8 +657,11 @@ fn runtime_panel(ui: &mut Ui, app: &mut AppState) {
                 let text = value.as_ref().map_or(empty.to_string(), |p| p.display().to_string());
                 let browse = format!("{} Browse...", icons::FOLDER);
                 let browse_w = button_width(ui, &browse, 92.0);
-                let clear_w =
-                    if value.is_some() { button_width(ui, "✖", 26.0) + ui.spacing().item_spacing.x } else { 0.0 };
+                let clear_w = if value.is_some() {
+                    button_width(ui, icons::CLOSE, 26.0) + ui.spacing().item_spacing.x
+                } else {
+                    0.0
+                };
                 let width = ui.available_width() - browse_w - clear_w - ui.spacing().item_spacing.x;
                 path_field(ui, &text, width);
                 if ui.add(egui::Button::new(browse).min_size(egui::vec2(browse_w, 22.0))).clicked() {
@@ -666,9 +669,9 @@ fn runtime_panel(ui: &mut Ui, app: &mut AppState) {
                         picked = Some((which, Some(path)));
                     }
                 }
-                let clear_size = egui::vec2(button_width(ui, "✖", 26.0), 22.0);
+                let clear_size = egui::vec2(button_width(ui, icons::CLOSE, 26.0), 22.0);
                 let clear = value.is_some()
-                    && ui.add(egui::Button::new("✖").min_size(clear_size)).on_hover_text("Clear").clicked();
+                    && ui.add(egui::Button::new(icons::CLOSE).min_size(clear_size)).on_hover_text("Clear").clicked();
                 if clear {
                     picked = Some((which, None));
                 }
@@ -766,7 +769,9 @@ fn install_status(ui: &mut Ui, app: &AppState) {
         }
         Some(install) => {
             for problem in install.problems() {
-                ui.add(egui::Label::new(RichText::new(format!("✖ {problem}")).color(Palette::ERR)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new(format!("{} {problem}", icons::CLOSE)).color(Palette::ERR)).wrap(),
+                );
             }
         }
     });
@@ -823,7 +828,7 @@ fn env_editor(ui: &mut Ui, vars: &mut Vec<EnvVar>) {
         // remove button (an icon button: at least 24 wide) fixed.
         let spacing = ui.spacing().item_spacing.x;
         let eq_w = ui.painter().layout_no_wrap("=".into(), FontId::proportional(13.5), Palette::TEXT_DIM).size().x;
-        let remove_w = button_width(ui, "✖", 24.0);
+        let remove_w = button_width(ui, icons::CLOSE, 24.0);
         let field_w = ((ui.available_width() - eq_w - remove_w - 3.0 * spacing) / 2.0).floor().max(60.0);
         for (index, var) in vars.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -842,7 +847,7 @@ fn env_editor(ui: &mut Ui, vars: &mut Vec<EnvVar>) {
                     .vertical_align(Align::Center)
                     .desired_width(f32::INFINITY);
                 ui.add_sized([field_w, 22.0], value);
-                if widgets::icon_button(ui, "✖", "Remove this variable").clicked() {
+                if widgets::icon_button(ui, icons::CLOSE, "Remove this variable").clicked() {
                     remove = Some(index);
                 }
             });

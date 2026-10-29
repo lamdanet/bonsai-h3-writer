@@ -1,5 +1,6 @@
-//! Desktop UI (eframe/egui), laid out like Blender: top bar with workspace tabs, editor areas
-//! with header strips, side regions with collapsible panels, and a status bar.
+//! Desktop UI (eframe/egui): an icon sidebar with the workspaces, a top bar with the workspace's
+//! title and the Bonsai switch, editor areas with headers, side regions with collapsible cards,
+//! and a status bar.
 
 pub mod app;
 pub mod chat;

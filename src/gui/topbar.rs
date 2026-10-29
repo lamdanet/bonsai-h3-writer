@@ -1,5 +1,6 @@
-//! Top bar (Blender's top bar): app icon and menus on the left, the workspace tabs after them and
-//! the Bonsai power switch on the right. It also handles the global shortcuts (workspaces, zoom)
+//! The window chrome: the sidebar on the left (the app menu behind the logo, one icon per
+//! workspace, Settings at the bottom) and the top bar (the workspace's title on the left, the
+//! Bonsai power switch on the right). It also handles the global shortcuts (workspaces, zoom)
 //! and shows the About dialog.
 
 use std::path::Path;
@@ -18,8 +19,12 @@ use super::theme::{self, Palette};
 use super::util;
 use super::widgets::{self, icons};
 
-/// Height of the bar.
-const BAR_HEIGHT: f32 = 30.0;
+/// Height of the top bar.
+const BAR_HEIGHT: f32 = 44.0;
+/// Width of the sidebar.
+const SIDEBAR_WIDTH: f32 = 72.0;
+/// Size of a sidebar entry.
+const NAV_ITEM: egui::Vec2 = egui::vec2(60.0, 50.0);
 /// UI scale limits (the Settings slider uses the same) and the step of View > Zoom.
 pub const SCALE_MIN: f32 = 0.75;
 pub const SCALE_MAX: f32 = 2.0;
@@ -67,12 +72,38 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     handle_shortcuts(app, ctx);
 
     let mut action = None;
+    egui::SidePanel::left("bh3-sidebar")
+        .exact_width(SIDEBAR_WIDTH)
+        .resizable(false)
+        .frame(egui::Frame::new().fill(Palette::BAR).inner_margin(Margin::symmetric(6, 10)))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.vertical_centered(|ui| {
+                if let Some(a) = app_menu(ui, app) {
+                    action = Some(a);
+                }
+            });
+            ui.add_space(10.0);
+            let full = ui.available_rect_before_wrap();
+            // Settings sits at the bottom, the other workspaces from the top.
+            let mut bottom = ui.new_child(
+                UiBuilder::new().id_salt("bh3-sidebar-bottom").max_rect(full).layout(Layout::bottom_up(Align::Center)),
+            );
+            nav_item(&mut bottom, app, Workspace::Settings);
+            let mut top = ui.new_child(
+                UiBuilder::new().id_salt("bh3-sidebar-top").max_rect(full).layout(Layout::top_down(Align::Center)),
+            );
+            top.spacing_mut().item_spacing.y = 4.0;
+            for ws in Workspace::all().into_iter().filter(|w| *w != Workspace::Settings) {
+                nav_item(&mut top, app, ws);
+            }
+        });
     egui::TopBottomPanel::top("bh3-topbar")
         .exact_height(BAR_HEIGHT)
-        .frame(egui::Frame::new().fill(Palette::BAR).inner_margin(Margin::symmetric(6, 0)))
+        .frame(egui::Frame::new().fill(Palette::BAR).inner_margin(Margin::symmetric(16, 0)))
         .show(ctx, |ui| {
             let full = ui.max_rect();
-            // Right side first, so the tabs know how much room is left.
+            // Right side first, so the title knows how much room is left.
             let mut right = ui.new_child(
                 UiBuilder::new()
                     .id_salt("bh3-topbar-right")
@@ -81,7 +112,6 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             );
             power_area(&mut right, app);
             let right_edge = (right.min_rect().left() - 12.0).max(full.left());
-
             let left_rect = Rect::from_min_max(full.min, egui::pos2(right_edge, full.bottom()));
             let mut left = ui.new_child(
                 UiBuilder::new()
@@ -90,24 +120,21 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
                     .layout(Layout::left_to_right(Align::Center)),
             );
             left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-            left.spacing_mut().item_spacing.x = 2.0;
-            let icon = left
-                .add(widgets::app_icon(18.0).sense(Sense::click()))
-                .on_hover_text(format!("About {}", bh3::APP_NAME));
-            if icon.clicked() {
-                action = Some(Action::About);
-            }
-            left.add_space(4.0);
-            if let Some(a) = menus(&mut left, app) {
-                action = Some(a);
-            }
-            left.add_space(14.0);
-            workspace_tabs(&mut left, app);
+            workspace_title(&mut left, app.workspace);
         });
     if let Some(a) = action {
         apply(app, ctx, a);
     }
     show_about(ctx);
+}
+
+/// The workspace's icon in the accent colour, its name and what it is for.
+fn workspace_title(ui: &mut Ui, ws: Workspace) {
+    let accent = theme::accent(ui.ctx());
+    ui.spacing_mut().item_spacing.x = 10.0;
+    ui.label(RichText::new(ws.icon()).font(theme::icon_fill(18.0)).color(accent));
+    ui.label(RichText::new(ws.label()).font(theme::semibold(16.0)).color(Palette::TEXT));
+    ui.add(egui::Label::new(RichText::new(ws.subtitle()).color(Palette::TEXT_FAINT)).truncate());
 }
 
 // --- shortcuts -------------------------------------------------------------------------------
@@ -179,49 +206,51 @@ fn overlay_open(ctx: &egui::Context) -> bool {
 
 // --- menus -----------------------------------------------------------------------------------
 
-/// Flat menu titles like Blender's: no frame until hovered or open.
-fn menu_title_style(ui: &mut Ui) {
-    let style = ui.style_mut();
-    style.spacing.button_padding = egui::vec2(8.0, 3.0);
-    let w = &mut style.visuals.widgets;
-    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
-    w.inactive.bg_stroke = Stroke::NONE;
-    w.inactive.fg_stroke = Stroke::new(1.0_f32, Palette::TEXT);
-    w.hovered.weak_bg_fill = Palette::BAR_HOVER;
-    w.hovered.bg_stroke = Stroke::NONE;
-    w.active.weak_bg_fill = Color32::from_gray(62);
-    w.active.bg_stroke = Stroke::NONE;
-    w.open.weak_bg_fill = Color32::from_gray(62);
-    w.open.bg_stroke = Stroke::NONE;
-}
-
 /// Common setup of a menu's content.
 fn menu_body(ui: &mut Ui) {
     ui.set_min_width(250.0);
     ui.spacing_mut().item_spacing.y = 1.0;
 }
 
-fn menus(ui: &mut Ui, app: &AppState) -> Option<Action> {
+/// The app menu behind the logo at the top of the sidebar: File, Bonsai, View and Help as
+/// submenus, then About.
+fn app_menu(ui: &mut Ui, app: &AppState) -> Option<Action> {
     let mut action = None;
     ui.scope(|ui| {
-        menu_title_style(ui);
-        ui.menu_button("File", |ui| {
+        let w = &mut ui.style_mut().visuals.widgets;
+        w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        w.inactive.bg_stroke = Stroke::NONE;
+        w.hovered.weak_bg_fill = Palette::BAR_HOVER;
+        w.hovered.bg_stroke = Stroke::NONE;
+        w.active.weak_bg_fill = Palette::BAR_HOVER;
+        w.open.weak_bg_fill = Palette::BAR_HOVER;
+        w.open.bg_stroke = Stroke::NONE;
+        let logo = egui::Button::image(widgets::app_icon(30.0))
+            .corner_radius(CornerRadius::same(10))
+            .min_size(egui::vec2(44.0, 44.0));
+        let menu = egui::menu::menu_custom_button(ui, logo, |ui| {
             menu_body(ui);
-            file_menu(ui, &mut action);
+            ui.menu_button("File", |ui| {
+                menu_body(ui);
+                file_menu(ui, &mut action);
+            });
+            ui.menu_button("Bonsai", |ui| {
+                menu_body(ui);
+                bonsai_menu(ui, app, &mut action);
+            });
+            ui.menu_button("View", |ui| {
+                menu_body(ui);
+                view_menu(ui, app, &mut action);
+            });
+            ui.menu_button("Help", |ui| {
+                menu_body(ui);
+                help_menu(ui, &mut action);
+            });
+            widgets::menu_separator(ui);
+            item(ui, &mut action, Action::About, icons::INFO, &format!("About {}...", bh3::APP_NAME), "");
         });
-        ui.menu_button("Bonsai", |ui| {
-            menu_body(ui);
-            bonsai_menu(ui, app, &mut action);
-        });
-        ui.menu_button("View", |ui| {
-            menu_body(ui);
-            view_menu(ui, app, &mut action);
-        });
-        ui.menu_button("Help", |ui| {
-            menu_body(ui);
-            help_menu(ui, &mut action);
-        });
-        // egui stores the open menu of a bar under the id of the Ui the menu buttons are in.
+        menu.response.on_hover_text("Menu: File, Bonsai, View, Help");
+        // egui stores the open menu of a bar under the id of the Ui the menu button is in.
         let open = egui::menu::BarState::load(ui.ctx(), ui.id()).is_some();
         ui.ctx().data_mut(|d| d.insert_temp(Id::new(MENU_OPEN_KEY), open));
     });
@@ -257,7 +286,7 @@ fn file_menu(ui: &mut Ui, action: &mut Option<Action>) {
     item(ui, action, Action::OpenHistoryFolder, icons::HISTORY, "Open history folder", "")
         .on_hover_text("One .json file per written prompt");
     widgets::menu_separator(ui);
-    item(ui, action, Action::Quit, "🚪", "Quit", "Alt+F4")
+    item(ui, action, Action::Quit, icons::QUIT, "Quit", "Alt+F4")
         .on_hover_text("Close the app (stops Bonsai if the app started it and \"Stop on exit\" is on)");
 }
 
@@ -287,7 +316,7 @@ fn bonsai_menu(ui: &mut Ui, app: &AppState, action: &mut Option<Action>) {
     };
     let free_tip =
         format!("Stop Bonsai so ComfyUI gets the whole GPU: Bonsai 27B holds about 7.7 GB of the 8 GB. {again}");
-    item_if(ui, action, Action::FreeGpu, "⏏", "Free GPU for ComfyUI", running, &free_tip);
+    item_if(ui, action, Action::FreeGpu, icons::EJECT, "Free GPU for ComfyUI", running, &free_tip);
     widgets::menu_separator(ui);
     item(ui, action, Action::ChangeFolder, icons::FOLDER, "Change Bonsai folder...", "")
         .on_hover_text("Pick the Bonsai-demo folder (the one with start_bonsai.bat)");
@@ -308,7 +337,7 @@ fn bonsai_menu(ui: &mut Ui, app: &AppState, action: &mut Option<Action>) {
     } else {
         "Bonsai is not running".to_string()
     };
-    item_if(ui, action, Action::OpenWebUi, "🌐", "Open Bonsai web UI", ready, &web_tip);
+    item_if(ui, action, Action::OpenWebUi, icons::GLOBE, "Open Bonsai web UI", ready, &web_tip);
 }
 
 fn view_menu(ui: &mut Ui, app: &AppState, action: &mut Option<Action>) {
@@ -339,8 +368,10 @@ fn view_menu(ui: &mut Ui, app: &AppState, action: &mut Option<Action>) {
 }
 
 fn help_menu(ui: &mut Ui, action: &mut Option<Action>) {
-    item(ui, action, Action::GuideRef, "🌐", "H3 guide - r2v reference mode", "").on_hover_text(bh3::GUIDE_REF_URL);
-    item(ui, action, Action::GuideBase, "🌐", "H3 guide - f2v first frame", "").on_hover_text(bh3::GUIDE_BASE_URL);
+    item(ui, action, Action::GuideRef, icons::GLOBE, "H3 guide - r2v reference mode", "")
+        .on_hover_text(bh3::GUIDE_REF_URL);
+    item(ui, action, Action::GuideBase, icons::GLOBE, "H3 guide - f2v first frame", "")
+        .on_hover_text(bh3::GUIDE_BASE_URL);
     widgets::menu_separator(ui);
     item(ui, action, Action::About, icons::INFO, &format!("About {}...", bh3::APP_NAME), "");
 }
@@ -390,59 +421,55 @@ pub fn set_scale(app: &mut AppState, scale: f32) {
     }
 }
 
-// --- workspace tabs --------------------------------------------------------------------------
+// --- sidebar ---------------------------------------------------------------------------------
 
-fn workspace_tabs(ui: &mut Ui, app: &mut AppState) {
-    const PAD: f32 = 10.0;
-    const ICON_GAP: f32 = 6.0;
+/// One workspace in the sidebar: its icon over its name. The active one has an accent-tinted
+/// background, a filled icon in the accent colour and a bar on the left edge.
+fn nav_item(ui: &mut Ui, app: &mut AppState, ws: Workspace) {
     let ctx = ui.ctx().clone();
     let accent = theme::accent(&ctx);
-    let font = FontId::proportional(13.5);
-    let icon_font = FontId::proportional(13.0);
-    let tabs: Vec<_> = Workspace::all()
-        .into_iter()
-        .map(|ws| {
-            let icon = ui.painter().layout_no_wrap(ws.icon().to_string(), icon_font.clone(), Color32::PLACEHOLDER);
-            let label = ui.painter().layout_no_wrap(ws.label().to_string(), font.clone(), Color32::PLACEHOLDER);
-            (ws, icon, label)
-        })
-        .collect();
-    let spacing = ui.spacing().item_spacing.x;
-    let full_width: f32 = tabs.iter().map(|(_, i, l)| PAD * 2.0 + i.size().x + ICON_GAP + l.size().x + spacing).sum();
-    // Not enough room: inactive tabs show only their icon (the tooltip names them).
-    let compact = full_width > ui.available_width();
-
-    for (index, (ws, icon, label)) in tabs.into_iter().enumerate() {
-        let active = ws == app.workspace;
-        let with_label = active || !compact;
-        let width = PAD * 2.0 + icon.size().x + if with_label { ICON_GAP + label.size().x } else { 0.0 };
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(width, BAR_HEIGHT), Sense::click());
-        if ui.is_rect_visible(rect) {
-            let tab = Rect::from_min_max(egui::pos2(rect.left(), rect.top() + 4.0), rect.max);
-            let top_round = CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
-            let painter = ui.painter();
-            if active {
-                painter.rect_filled(tab, top_round, Palette::HEADER);
-                let line = Rect::from_min_max(egui::pos2(tab.left(), tab.bottom() - 2.0), tab.max);
-                painter.rect_filled(line, CornerRadius::ZERO, accent);
-            } else if response.hovered() {
-                painter.rect_filled(tab, top_round, Palette::BAR_HOVER);
-            }
-            let color = if active || response.hovered() { Palette::TEXT } else { Palette::TEXT_DIM };
-            let icon_color = if active { accent } else { color };
-            let center_y = tab.center().y - 1.0;
-            let x = rect.left() + PAD;
-            let icon_w = icon.size().x;
-            painter.galley_with_override_text_color(egui::pos2(x, center_y - icon.size().y / 2.0), icon, icon_color);
-            if with_label {
-                let pos = egui::pos2(x + icon_w + ICON_GAP, center_y - label.size().y / 2.0);
-                painter.galley_with_override_text_color(pos, label, color);
-            }
+    let (rect, response) = ui.allocate_exact_size(NAV_ITEM, Sense::click());
+    let active = ws == app.workspace;
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let hot = ctx.animate_bool_with_time(Id::new(("bh3-nav-hover", ws.label())), response.hovered(), 0.12);
+        if active {
+            painter.rect_filled(rect, CornerRadius::same(10), accent.gamma_multiply(0.16));
+            let bar = Rect::from_center_size(
+                egui::pos2(rect.left() - 4.5, rect.center().y),
+                egui::vec2(3.0, NAV_ITEM.y - 22.0),
+            );
+            painter.rect_filled(bar, CornerRadius::same(2), accent);
+        } else if hot > 0.0 {
+            painter.rect_filled(rect, CornerRadius::same(10), Palette::BAR_HOVER.gamma_multiply(hot));
         }
-        let tip = format!("{} workspace ({})", ws.label(), workspace_shortcut_text(&ctx, index));
-        if response.on_hover_text(tip).clicked() {
-            app.workspace = ws;
-        }
+        let (icon_font, icon_color) = if active {
+            (theme::icon_fill(21.0), accent)
+        } else {
+            let color = if response.hovered() { Palette::TEXT } else { Palette::TEXT_DIM };
+            (FontId::proportional(21.0), color)
+        };
+        painter.text(
+            rect.center() - egui::vec2(0.0, 8.0),
+            egui::Align2::CENTER_CENTER,
+            ws.icon(),
+            icon_font,
+            icon_color,
+        );
+        let label_color = if active { Palette::TEXT } else { Palette::TEXT_FAINT };
+        let label_font = if active { theme::semibold(10.5) } else { FontId::proportional(10.5) };
+        painter.text(
+            rect.center() + egui::vec2(0.0, 13.0),
+            egui::Align2::CENTER_CENTER,
+            ws.label(),
+            label_font,
+            label_color,
+        );
+    }
+    let index = Workspace::all().iter().position(|w| *w == ws).unwrap_or(0);
+    let tip = format!("{} ({})", ws.label(), workspace_shortcut_text(&ctx, index));
+    if response.on_hover_text(tip).clicked() {
+        app.workspace = ws;
     }
 }
 
@@ -510,21 +537,20 @@ fn power_switch(ui: &mut Ui, app: &mut AppState) {
         ServerState::Stopped => ("Bonsai: Off", Palette::TEXT_DIM, false, false),
     };
     let ctx = ui.ctx().clone();
-    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.5), label_color);
-    let pad = 7.0;
-    let size = egui::vec2(pad + galley.size().x + 9.0 + SWITCH_W + pad, 24.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), label_color);
+    let pad = 12.0;
+    let size = egui::vec2(pad + galley.size().x + 10.0 + SWITCH_W + 6.0, 30.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        if response.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(4), Palette::BAR_HOVER);
-        }
+        let fill = if response.hovered() { Palette::WIDGET } else { Palette::PANEL_BODY };
+        painter.rect(rect, CornerRadius::same(15), fill, Stroke::new(1.0_f32, Palette::OUTLINE), StrokeKind::Inside);
         let text_pos = egui::pos2(rect.left() + pad, rect.center().y - galley.size().y / 2.0);
         painter.galley(text_pos, galley, label_color);
 
         let pill = Rect::from_min_size(
-            egui::pos2(rect.right() - pad - SWITCH_W, rect.center().y - SWITCH_H / 2.0),
+            egui::pos2(rect.right() - 6.0 - SWITCH_W, rect.center().y - SWITCH_H / 2.0),
             egui::vec2(SWITCH_W, SWITCH_H),
         );
         let fill = match &state {
@@ -662,8 +688,8 @@ fn show_about(ctx: &egui::Context) {
             .color(Palette::TEXT_DIM),
         );
         ui.add_space(10.0);
-        ui.hyperlink_to("🌐 H3 guide - r2v reference mode", bh3::GUIDE_REF_URL);
-        ui.hyperlink_to("🌐 H3 guide - f2v first frame", bh3::GUIDE_BASE_URL);
+        ui.hyperlink_to(format!("{} H3 guide - r2v reference mode", icons::GLOBE), bh3::GUIDE_REF_URL);
+        ui.hyperlink_to(format!("{} H3 guide - f2v first frame", icons::GLOBE), bh3::GUIDE_BASE_URL);
         ui.add_space(14.0);
         let mut close = false;
         ui.horizontal(|ui| {

@@ -1,39 +1,54 @@
-//! Blender-like building blocks shared by every workspace.
+//! Building blocks shared by every workspace: cards, headers, property rows, segmented buttons,
+//! badges and the icon set.
 
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, Response, RichText, Sense, Stroke, Ui};
 
 use super::theme::{self, Palette};
 
-/// Icon glyphs available in egui's bundled fonts.
+/// Icon glyphs (Phosphor, see [`theme::install_fonts`]).
 pub mod icons {
-    pub const WRITE: &str = "✏";
-    pub const NODES: &str = "🔗";
-    pub const CHAT: &str = "💬";
-    pub const LIBRARY: &str = "📚";
-    pub const HISTORY: &str = "🕘";
-    pub const SERVER: &str = "🖥";
-    pub const SETTINGS: &str = "⚙";
-    pub const PLAY: &str = "▶";
-    pub const STOP: &str = "⏹";
-    pub const RESTART: &str = "🔄";
-    pub const FOLDER: &str = "📁";
-    pub const COPY: &str = "📋";
-    pub const SAVE: &str = "💾";
-    pub const TRASH: &str = "🗑";
-    pub const ADD: &str = "➕";
-    pub const REMOVE: &str = "➖";
-    pub const CHECK: &str = "✔";
-    pub const CROSS: &str = "❌";
-    pub const WARN: &str = "⚠";
-    pub const INFO: &str = "ℹ";
-    pub const STAR: &str = "★";
-    pub const POWER: &str = "🔌";
-    pub const IMAGE: &str = "🖼";
-    pub const THINK: &str = "💡";
-    pub const SEARCH: &str = "🔍";
-    pub const NOTE: &str = "📝";
-    pub const UP: &str = "⏶";
-    pub const DOWN: &str = "⏷";
+    use egui_phosphor::regular as ph;
+
+    pub const WRITE: &str = ph::PENCIL_SIMPLE_LINE;
+    pub const NODES: &str = ph::GRAPH;
+    pub const FIX: &str = ph::BANDAIDS;
+    pub const CHAT: &str = ph::CHAT_CIRCLE_DOTS;
+    pub const LIBRARY: &str = ph::BOOKS;
+    pub const HISTORY: &str = ph::CLOCK_COUNTER_CLOCKWISE;
+    pub const SERVER: &str = ph::CPU;
+    pub const SETTINGS: &str = ph::GEAR_SIX;
+    pub const PLAY: &str = ph::PLAY;
+    pub const STOP: &str = ph::STOP;
+    pub const PAUSE: &str = ph::PAUSE;
+    pub const RESTART: &str = ph::ARROWS_CLOCKWISE;
+    pub const FOLDER: &str = ph::FOLDER_SIMPLE;
+    pub const COPY: &str = ph::COPY;
+    pub const SAVE: &str = ph::FLOPPY_DISK;
+    pub const TRASH: &str = ph::TRASH;
+    pub const ADD: &str = ph::PLUS;
+    pub const REMOVE: &str = ph::MINUS;
+    pub const CHECK: &str = ph::CHECK;
+    pub const CROSS: &str = ph::X_CIRCLE;
+    pub const CLOSE: &str = ph::X;
+    pub const WARN: &str = ph::WARNING;
+    pub const INFO: &str = ph::INFO;
+    pub const STAR: &str = ph::STAR;
+    pub const POWER: &str = ph::POWER;
+    pub const IMAGE: &str = ph::IMAGE;
+    pub const THINK: &str = ph::LIGHTBULB;
+    pub const SEARCH: &str = ph::MAGNIFYING_GLASS;
+    pub const NOTE: &str = ph::NOTE_PENCIL;
+    pub const UP: &str = ph::CARET_UP;
+    pub const DOWN: &str = ph::CARET_DOWN;
+    pub const RIGHT: &str = ph::CARET_RIGHT;
+    pub const GLOBE: &str = ph::GLOBE;
+    pub const DOWNLOAD: &str = ph::DOWNLOAD_SIMPLE;
+    pub const PALETTE: &str = ph::PALETTE;
+    pub const QUIT: &str = ph::SIGN_OUT;
+    pub const EJECT: &str = ph::EJECT;
+    pub const WRENCH: &str = ph::WRENCH;
+    pub const BOOK: &str = ph::BOOK_OPEN_TEXT;
+    pub const CIRCLE: &str = ph::CIRCLE;
 }
 
 /// Colour for a lint severity / toast kind name.
@@ -45,59 +60,72 @@ pub fn severity_color(sev: bh3::lint::Severity) -> Color32 {
     }
 }
 
-/// Blender editor header strip: title on the left, `add_right` laid out right-to-left.
+/// Editor header: the title in the title font on the left, `add_right` laid out right-to-left,
+/// a thin border below.
 pub fn area_header(ui: &mut Ui, title: &str, add_right: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(Palette::HEADER).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+    let shown = egui::Frame::new().fill(Palette::HEADER).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(title).strong().color(Palette::TEXT));
+            ui.set_min_height(24.0);
+            ui.label(RichText::new(title).font(theme::semibold(14.0)).color(Palette::TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), add_right);
         });
     });
+    let r = shown.response.rect;
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, Palette::OUTLINE));
 }
 
-/// Collapsible Blender panel (darker header bar with a disclosure triangle, lighter body).
-/// The open state is remembered per `id_salt`. Returns whether it is open.
+/// Frame of a card: the card fill, a soft border, rounded corners.
+pub fn card_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Palette::PANEL_BODY)
+        .stroke(Stroke::new(1.0_f32, Palette::OUTLINE))
+        .corner_radius(CornerRadius::same(10))
+}
+
+/// Collapsible card: a title row with a chevron (click to fold), the content below. The open
+/// state is remembered per `id_salt`. Returns whether it is open.
 pub fn panel(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, add: impl FnOnce(&mut Ui)) -> bool {
     let id = ui.make_persistent_id(("bh3-panel", id_salt));
     let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(id, default_open));
-    let header_h = 24.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), header_h), Sense::click());
-    let radius = if open { CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 } } else { CornerRadius::same(5) };
-    let fill = if resp.hovered() { Color32::from_gray(66) } else { Palette::PANEL_HEADER };
-    ui.painter().rect_filled(rect, radius, fill);
-    let arrow = if open { "⏷" } else { "⏵" };
-    ui.painter().text(
-        rect.left_center() + egui::vec2(8.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        format!("{arrow}  {title}"),
-        egui::FontId::proportional(13.5),
-        Palette::TEXT,
-    );
-    // Blender's drag grip on the right of panel headers: two columns of dots.
-    for col in 0..2 {
-        for row in 0..3 {
-            let dot = egui::pos2(rect.right() - 16.0 + col as f32 * 4.0, rect.center().y - 4.0 + row as f32 * 4.0);
-            ui.painter().circle_filled(dot, 1.0, Palette::TEXT_FAINT);
+    card_frame().inner_margin(Margin::same(0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let header_h = 32.0;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), header_h), Sense::click());
+        if resp.hovered() {
+            let radius = if open { CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 } } else { CornerRadius::same(10) };
+            ui.painter().rect_filled(rect.shrink(1.0), radius, Palette::PANEL_HEADER);
         }
-    }
-    if resp.clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_persisted(id, open));
-    }
-    if open {
-        // Header and body form one box (no item spacing between them).
-        ui.add_space(-ui.spacing().item_spacing.y);
-        egui::Frame::new()
-            .fill(Palette::PANEL_BODY)
-            .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 })
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(ui, |ui| {
+        ui.painter().text(
+            rect.left_center() + egui::vec2(12.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            title,
+            theme::semibold(13.0),
+            Palette::TEXT,
+        );
+        let chevron = if open { icons::DOWN } else { icons::RIGHT };
+        let chevron_color = if resp.hovered() { Palette::TEXT } else { Palette::TEXT_FAINT };
+        ui.painter().text(
+            rect.right_center() - egui::vec2(12.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            chevron,
+            egui::FontId::proportional(13.0),
+            chevron_color,
+        );
+        if resp.clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_persisted(id, open));
+        }
+        if open {
+            egui::Frame::new().inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 12 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 5.0;
                 add(ui);
             });
-    }
-    ui.add_space(6.0);
+        }
+    });
+    ui.add_space(8.0);
     open
 }
 
@@ -113,43 +141,84 @@ pub fn prop_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> 
     .inner
 }
 
-/// Blender "expanded enum": joined buttons, the current value highlighted blue. Returns true on change.
+/// Segmented control: the options side by side on a dark track, the current one raised in blue.
+/// Returns true on change.
 pub fn enum_buttons<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        let n = options.len().max(1) as f32;
-        let w = ((ui.available_width() - (n - 1.0)) / n).max(30.0);
-        for (opt, label) in options {
-            let selected = *value == *opt;
-            let button =
-                egui::Button::new(RichText::new(*label).color(if selected { Color32::WHITE } else { Palette::TEXT }))
-                    .fill(if selected { Palette::BLUE } else { Palette::WIDGET })
-                    .min_size(egui::vec2(w, 22.0));
-            if ui.add(button).clicked() && !selected {
-                *value = *opt;
-                changed = true;
-            }
-        }
-    });
+    egui::Frame::new()
+        .fill(Palette::INPUT)
+        .stroke(Stroke::new(1.0_f32, Palette::OUTLINE))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let n = options.len().max(1) as f32;
+                let w = ((ui.available_width() - 2.0 * (n - 1.0)) / n).max(30.0);
+                for (opt, label) in options {
+                    let selected = *value == *opt;
+                    let text = RichText::new(*label).color(if selected { Color32::WHITE } else { Palette::TEXT_DIM });
+                    let button = egui::Button::new(text)
+                        .fill(if selected { Palette::BLUE } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(egui::vec2(w, 22.0));
+                    if ui.add(button).clicked() && !selected {
+                        *value = *opt;
+                        changed = true;
+                    }
+                }
+            });
+        });
     changed
 }
 
-/// Big accent-coloured main action button (like Blender's Render button).
+/// Big accent-coloured main action button.
 pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     let accent = theme::accent(ui.ctx());
     let fill = if enabled { accent } else { Palette::WIDGET };
+    let color = if enabled { Color32::WHITE } else { Palette::TEXT_FAINT };
     ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(text).strong().color(Color32::WHITE).size(14.5))
+        egui::Button::new(RichText::new(text).font(theme::semibold(14.0)).color(color))
             .fill(fill)
-            .min_size(egui::vec2(ui.available_width(), 30.0)),
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(9))
+            .min_size(egui::vec2(ui.available_width(), 34.0)),
     )
 }
 
-/// Small flat icon button with a tooltip.
+/// A score from 0 to 100 as a ring: the arc in `color`, the number in the middle. `diameter` in
+/// points.
+pub fn score_ring(ui: &mut Ui, score: u8, color: Color32, diameter: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(diameter, diameter), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let width = (diameter * 0.09).max(2.5);
+        let radius = diameter / 2.0 - width / 2.0 - 0.5;
+        let center = rect.center();
+        painter.circle_stroke(center, radius, Stroke::new(width, Palette::WIDGET));
+        let fraction = f32::from(score.min(100)) / 100.0;
+        if fraction > 0.0 {
+            let steps = (64.0 * fraction).ceil().max(2.0) as usize;
+            let start = -std::f32::consts::FRAC_PI_2;
+            let points: Vec<egui::Pos2> = (0..=steps)
+                .map(|i| {
+                    let a = start + std::f32::consts::TAU * fraction * i as f32 / steps as f32;
+                    center + radius * egui::vec2(a.cos(), a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, Stroke::new(width, color)));
+        }
+        painter.text(center, egui::Align2::CENTER_CENTER, score.to_string(), theme::semibold(diameter * 0.36), color);
+    }
+    response
+}
+
+/// Small icon button with a tooltip.
 pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
-    ui.add(egui::Button::new(icon).frame(true).min_size(egui::vec2(24.0, 22.0))).on_hover_text(tooltip)
+    ui.add(egui::Button::new(RichText::new(icon).size(14.0)).frame(true).min_size(egui::vec2(26.0, 24.0)))
+        .on_hover_text(tooltip)
 }
 
 /// Coloured dot followed by text.
@@ -166,18 +235,18 @@ pub fn status_dot(ui: &mut Ui, color: Color32, text: &str) -> Response {
 /// clickable badges).
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let shown = egui::Frame::new()
-        .fill(color.gamma_multiply(0.25))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.7)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(6, 1))
+        .fill(color.gamma_multiply(0.16))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| ui.add(egui::Label::new(RichText::new(text).small().color(color)).selectable(false)));
     shown.response.interact(Sense::click())
 }
 
 /// Small dim upper-case section label.
 pub fn section_label(ui: &mut Ui, text: &str) {
-    ui.add_space(2.0);
-    ui.label(RichText::new(text.to_uppercase()).small().color(Palette::TEXT_DIM));
+    ui.add_space(4.0);
+    ui.label(RichText::new(text.to_uppercase()).font(theme::semibold(10.5)).color(Palette::TEXT_FAINT));
 }
 
 /// "Copy" button that puts `text` on the clipboard. Returns true when clicked.
@@ -251,22 +320,22 @@ pub fn demo_mode() -> bool {
 pub fn dialog_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(Palette::DIALOG)
-        .stroke(Stroke::new(1.0_f32, Color32::from_gray(16)))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::same(16))
-        .shadow(egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(120) })
+        .stroke(Stroke::new(1.0_f32, Palette::OUTLINE))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(20))
+        .shadow(egui::Shadow { offset: [0, 12], blur: 36, spread: 0, color: Color32::from_black_alpha(150) })
 }
 
-/// Blender menu entry: icon column, label, shortcut right-aligned in dim text, blue highlight on
+/// Menu entry: icon column, label, shortcut right-aligned in dim text, a soft highlight on
 /// hover. Disabled entries are greyed out but still show their tooltip. Closes the menu on click.
 pub fn menu_item(ui: &mut Ui, icon: &str, label: &str, shortcut: &str, enabled: bool) -> Response {
-    const ICON_COL: f32 = 26.0;
-    const HEIGHT: f32 = 22.0;
+    const ICON_COL: f32 = 28.0;
+    const HEIGHT: f32 = 26.0;
     let text_color = if enabled { Palette::TEXT } else { Palette::TEXT_FAINT };
     let label_galley =
-        ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.5), Color32::PLACEHOLDER);
+        ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.0), Color32::PLACEHOLDER);
     let shortcut_galley = (!shortcut.is_empty()).then(|| {
-        ui.painter().layout_no_wrap(shortcut.to_owned(), egui::FontId::proportional(12.5), Color32::PLACEHOLDER)
+        ui.painter().layout_no_wrap(shortcut.to_owned(), egui::FontId::proportional(12.0), Color32::PLACEHOLDER)
     });
     let needed = ICON_COL + label_galley.size().x + shortcut_galley.as_ref().map_or(0.0, |g| 32.0 + g.size().x) + 10.0;
     let width = ui.available_width().max(needed);
@@ -276,7 +345,7 @@ pub fn menu_item(ui: &mut Ui, icon: &str, label: &str, shortcut: &str, enabled: 
         let hot = enabled && response.hovered();
         let painter = ui.painter();
         if hot {
-            painter.rect_filled(rect, CornerRadius::same(3), Palette::BLUE);
+            painter.rect_filled(rect, CornerRadius::same(6), Palette::WIDGET_HOVER);
         }
         let fg = if hot { Color32::WHITE } else { text_color };
         if !icon.is_empty() {
@@ -291,7 +360,7 @@ pub fn menu_item(ui: &mut Ui, icon: &str, label: &str, shortcut: &str, enabled: 
                 egui::pos2(rect.left() + ICON_COL / 2.0, rect.center().y),
                 egui::Align2::CENTER_CENTER,
                 icon,
-                egui::FontId::proportional(13.0),
+                egui::FontId::proportional(15.0),
                 icon_color,
             );
         }
@@ -312,11 +381,7 @@ pub fn menu_item(ui: &mut Ui, icon: &str, label: &str, shortcut: &str, enabled: 
 /// Thin line between groups of menu entries.
 pub fn menu_separator(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 7.0), Sense::hover());
-    ui.painter().hline(
-        rect.left() + 4.0..=rect.right() - 4.0,
-        rect.center().y,
-        Stroke::new(1.0_f32, Color32::from_gray(62)),
-    );
+    ui.painter().hline(rect.left() + 4.0..=rect.right() - 4.0, rect.center().y, Stroke::new(1.0_f32, Palette::OUTLINE));
 }
 
 /// Colour for a usage fraction (VRAM, context): green, yellow from 80 %, red from 97 %.
@@ -388,25 +453,30 @@ mod tests {
             icons::SEARCH,
             icons::LIBRARY,
             icons::TRASH,
-            "⬇",
-            "⏬",
-            "⏸",
-            "🚪",
-            "⏏",
-            "🌐",
-            "🎨",
-            "✖",
+            icons::DOWNLOAD,
+            icons::PAUSE,
+            icons::QUIT,
+            icons::EJECT,
+            icons::GLOBE,
+            icons::PALETTE,
+            icons::CLOSE,
+            icons::DOWN,
+            icons::RIGHT,
             "…",
             "›",
             "°",
             "·",
             "•",
-            "⏷",
-            "⏵",
+            "●",
+            "→",
+            "≈",
+            "≤",
         ];
-        let font = eframe::egui::FontId::proportional(13.5);
+        let font = eframe::egui::FontId::proportional(13.0);
         let missing: Vec<&str> = used.into_iter().filter(|g| !ctx.fonts(|f| f.has_glyphs(&font, g))).collect();
         assert!(missing.is_empty(), "glyphs missing from the fonts: {missing:?}");
+        // The icons are Phosphor's private-use code points, which the text font leaves free.
+        assert!(icons::WRITE.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)));
     }
 
     #[test]

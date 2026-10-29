@@ -363,7 +363,7 @@ impl Viewer<'_> {
         if !text.is_empty() {
             Some((icons::CHECK, Palette::OK, text.to_string()))
         } else if wired {
-            Some(("○", Palette::TEXT_FAINT, "Described when you press Run".to_string()))
+            Some((icons::CIRCLE, Palette::TEXT_FAINT, "Described when you press Run".to_string()))
         } else {
             None
         }

@@ -336,10 +336,10 @@ pub fn task_row(ui: &mut Ui, view: &TaskView) -> Option<TaskAction> {
     let mut action = None;
     ui.horizontal(|ui| {
         let (icon, color) = match &view.state {
-            TaskState::Running => ("⏬", Palette::INFO),
+            TaskState::Running => (icons::DOWNLOAD, Palette::INFO),
             TaskState::Done(_) => (icons::CHECK, Palette::OK),
             TaskState::Failed(_) => (icons::CROSS, Palette::ERR),
-            TaskState::Cancelled => ("⏸", Palette::WARN),
+            TaskState::Cancelled => (icons::PAUSE, Palette::WARN),
         };
         ui.label(RichText::new(icon).color(color));
         ui.add(egui::Label::new(RichText::new(view.task.title()).strong()).truncate());
@@ -351,12 +351,12 @@ pub fn task_row(ui: &mut Ui, view: &TaskView) -> Option<TaskAction> {
                 }
             }
             TaskState::Done(_) => {
-                if ui.small_button("✖").on_hover_text("Remove from the list").clicked() {
+                if ui.small_button(icons::CLOSE).on_hover_text("Remove from the list").clicked() {
                     action = Some(TaskAction::Dismiss);
                 }
             }
             TaskState::Failed(_) | TaskState::Cancelled => {
-                if ui.small_button("✖").on_hover_text("Remove from the list").clicked() {
+                if ui.small_button(icons::CLOSE).on_hover_text("Remove from the list").clicked() {
                     action = Some(TaskAction::Dismiss);
                 }
                 let label = if matches!(view.task, RuntimeTask::Import { .. }) { "Try again" } else { "Resume" };
@@ -736,7 +736,7 @@ fn server_section(app: &mut AppState, ui: &mut Ui, scan: &Scan, actions: &mut Ve
                 backend.label(),
                 if matches!(backend, Backend::Cuda124 | Backend::Cuda133) { " + the CUDA runtime" } else { "" }
             );
-            let button = ui.add_enabled(!running, egui::Button::new(format!("⏬ {label}")));
+            let button = ui.add_enabled(!running, egui::Button::new(format!("{} {label}", icons::DOWNLOAD)));
             if button.on_hover_text(tip).on_disabled_hover_text("Downloading...").clicked() {
                 actions.push(Action::Start(RuntimeTask::DownloadServer(backend), Then::UseServer));
             }
@@ -876,7 +876,7 @@ fn catalog_table(app: &mut AppState, ui: &mut Ui, scan: &Scan, actions: &mut Vec
                     ui.label(RichText::new("downloading...").color(Palette::INFO));
                 }
                 None => {
-                    if ui.button("⏬ Download").on_hover_text("Download only").clicked() {
+                    if ui.button(format!("{} Download", icons::DOWNLOAD)).on_hover_text("Download only").clicked() {
                         actions.push(Action::Start(task.clone(), Then::Keep));
                     }
                     if ui.button("Download and use").on_hover_text("Bonsai uses it once it is here").clicked() {
@@ -919,7 +919,10 @@ fn custom_form(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                 "Download into the models folder (sizes and checksums from the repo's file list)".to_string()
             }
         };
-        let r = ui.add_enabled(ok, egui::Button::new("⏬ Download")).on_hover_text(&tip).on_disabled_hover_text(&tip);
+        let r = ui
+            .add_enabled(ok, egui::Button::new(format!("{} Download", icons::DOWNLOAD)))
+            .on_hover_text(&tip)
+            .on_disabled_hover_text(&tip);
         if r.clicked() {
             if let Some(Ok(source)) = &parsed {
                 actions.push(Action::Start(RuntimeTask::DownloadModel(source.clone()), Then::Keep));

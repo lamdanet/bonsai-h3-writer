@@ -84,7 +84,7 @@ impl Mark {
         match self {
             Mark::Ok => icons::CHECK,
             Mark::Warn => icons::WARN,
-            Mark::Bad => "✖",
+            Mark::Bad => icons::CLOSE,
         }
     }
     fn color(self) -> Color32 {
@@ -453,7 +453,7 @@ fn intro(ui: &mut Ui, idle_minutes: u32) {
 fn way_picker(ui: &mut Ui, way: &mut Way) {
     let ways = [
         (Way::Files, icons::FOLDER, "Model files on this PC", "Your .gguf - used where it is, nothing is copied"),
-        (Way::Download, "⬇", "Download Bonsai", "Recommended: the 27B model + server, about 6.7 GB"),
+        (Way::Download, icons::DOWNLOAD, "Download Bonsai", "Recommended: the 27B model + server, about 6.7 GB"),
         (Way::Folder, icons::SERVER, "Bonsai-demo folder", "Start it as before, or import its files"),
     ];
     ui.columns(3, |cols| {
@@ -635,7 +635,7 @@ fn files_page(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
     let mm_color = if st.files.mmproj.is_some() { Palette::TEXT } else { Palette::TEXT_DIM };
     let browse = format!("{} Browse...", icons::FOLDER);
     let buttons: Vec<(&str, &str)> = if st.files.mmproj.is_some() {
-        vec![(browse.as_str(), "Pick a *mmproj*.gguf"), ("✖", "No projector: image input off")]
+        vec![(browse.as_str(), "Pick a *mmproj*.gguf"), (icons::CLOSE, "No projector: image input off")]
     } else {
         vec![(browse.as_str(), "Pick a *mmproj*.gguf")]
     };
@@ -754,7 +754,8 @@ fn server_block(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
                 let extra =
                     if matches!(backend, Backend::Cuda124 | Backend::Cuda133) { " incl. CUDA runtime" } else { "" };
                 let label = format!(
-                    "⬇ Download server build ({}, {}{extra})",
+                    "{} Download server build ({}, {}{extra})",
+                    icons::DOWNLOAD,
                     backend.label(),
                     runtime::fmt_bytes(backend.download_bytes())
                 );
@@ -985,7 +986,7 @@ fn folder_page(ui: &mut Ui, st: &mut SetupState, app: &mut AppState, outcome: &m
         let r = ui
             .add_enabled(
                 selected.is_some() && !running,
-                egui::Button::new(format!("⬇ Import into the app ({})", runtime::fmt_bytes(bytes))),
+                egui::Button::new(format!("{} Import into the app ({})", icons::DOWNLOAD, runtime::fmt_bytes(bytes))),
             )
             .on_hover_text("Copy llama-server, the model and its projector into the app's folder, then use them")
             .on_disabled_hover_text(if running { "An import is running" } else { "Select a usable folder first" });

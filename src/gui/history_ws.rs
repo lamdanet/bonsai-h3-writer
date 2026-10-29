@@ -681,7 +681,7 @@ fn table(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                     let dim = if is_selected { Palette::TEXT } else { Palette::TEXT_DIM };
                     row.col(|ui| {
                         let (glyph, color) =
-                            if entry.starred { (icons::STAR, STAR) } else { ("☆", Palette::TEXT_FAINT) };
+                            if entry.starred { (icons::STAR, STAR) } else { (icons::STAR, Palette::TEXT_FAINT) };
                         let star = ui
                             .add(Label::new(RichText::new(glyph).color(color)).sense(Sense::click()))
                             .on_hover_text(if entry.starred { "Unstar (S)" } else { "Star (S)" });
@@ -698,7 +698,8 @@ fn table(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                     });
                     row.col(|ui| {
                         if entry.parent_id.is_some() {
-                            ui.label(RichText::new("↪").color(dim)).on_hover_text("Follow-up fix of an earlier prompt");
+                            ui.label(RichText::new(icons::FIX).color(dim))
+                                .on_hover_text("Follow-up fix of an earlier prompt");
                         }
                         ui.add(Label::new(RichText::new(&entry.title).color(Palette::TEXT)).truncate());
                     });

@@ -2208,7 +2208,13 @@ fn attachment_strip(ui: &mut Ui, paths: &[PathBuf]) -> Option<usize> {
             let x = ui.interact(x_rect, ui.id().with(("chat-attachment-remove", index)), Sense::click());
             let x_fill = if x.hovered() { DANGER } else { Color32::from_black_alpha(170) };
             ui.painter().circle_filled(x_rect.center(), 7.5, x_fill);
-            ui.painter().text(x_rect.center(), Align2::CENTER_CENTER, "✖", FontId::proportional(9.0), Color32::WHITE);
+            ui.painter().text(
+                x_rect.center(),
+                Align2::CENTER_CENTER,
+                icons::CLOSE,
+                FontId::proportional(9.0),
+                Color32::WHITE,
+            );
             if x.on_hover_text("Remove this picture").clicked() {
                 remove = Some(index);
             }

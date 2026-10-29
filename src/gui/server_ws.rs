@@ -1109,7 +1109,10 @@ fn status_card(app: &AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     });
     equal_buttons(ui, 2, |ui, w| {
         let web = ui
-            .add_enabled(ready, egui::Button::new("🌐 Open web UI").min_size(egui::vec2(w, 24.0)))
+            .add_enabled(
+                ready,
+                egui::Button::new(format!("{} Open web UI", icons::GLOBE)).min_size(egui::vec2(w, 24.0)),
+            )
             .on_hover_text(format!("Open llama-server's own chat page in the browser ({})", app.config.base_url()))
             .on_disabled_hover_text("Bonsai is not running");
         if web.clicked() {
@@ -1401,7 +1404,7 @@ fn log_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             st.jump_to_end = st.autoscroll;
         }
         ui.separator();
-        if !st.log_filter.is_empty() && widgets::icon_button(ui, "✖", "Clear the filter").clicked() {
+        if !st.log_filter.is_empty() && widgets::icon_button(ui, icons::CLOSE, "Clear the filter").clicked() {
             st.log_filter.clear();
         }
         let filter_edit = ui.add(
