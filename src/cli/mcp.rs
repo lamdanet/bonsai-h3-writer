@@ -764,6 +764,11 @@ fn tools() -> Vec<Tool> {
                 "prompt": string("A prompt to fix instead of a saved entry (pasted, maybe incomplete)"),
                 "mode": mode("Kind of prompt [default: detected from it]"),
                 "from_lint": boolean("Send the check's errors and warnings as the fix (instead of fix)"),
+                "two_steps": boolean(
+                    "true: two requests in fresh contexts - Bonsai first lists every place the fix touches, then \
+                     writes the prompt with that list; false: one request after the conversation the prompt came \
+                     from [default: the user's fix_method setting, two steps]"
+                ),
                 "duration_s": duration("the entry's; with prompt: unknown, its checks are skipped"),
                 "refs": refs("the entry's; with prompt: unknown"),
                 "first_frame_pinned": pinned("the entry's; with prompt: unknown"),
@@ -1097,6 +1102,7 @@ fn tool_fix(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> 
     }
     let id = history_id.map_or("last", str::trim);
     check_history_id(id)?;
+    let two_steps = args.flag("two_steps")?;
     let fix_args = FixArgs {
         id: Some(id.to_string()),
         last: false,
@@ -1106,6 +1112,8 @@ fn tool_fix(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> 
         text,
         fix,
         from_lint,
+        one_step: two_steps == Some(false),
+        two_steps: two_steps == Some(true),
         context: context_args(args)?,
         gen: gen_args(args)?,
         prompt: PromptArgs::default(),

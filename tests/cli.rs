@@ -655,7 +655,11 @@ fn fix_from_lint_needs_something_to_fix() {
     dry.expect(0);
     let dry = dry.json();
     assert_eq!(dry["parent_id"], "20261028-100000-000");
-    assert_eq!(dry["messages"], 4, "system, request, previous answer, fix");
+    assert_eq!((dry["steps"].as_u64(), dry["messages"].as_u64()), (Some(2), Some(2)), "step 1: editor, prompt + fix");
+    let args =
+        ["--url", DEAD_URL, "fix", "--id", "20261028-100000-000", "--from-lint", "--one-step", "--dry-run", "--json"];
+    let one = dir.run(&args).json();
+    assert_eq!(one["messages"], 4, "one step: system, request, previous answer, fix");
     let fix = dry["request"].as_str().unwrap();
     assert!(fix.starts_with("Fix these problems and keep everything else the same:\n- "), "{fix}");
     assert!(fix.contains("Around 00:05.000"), "{fix}");
@@ -684,7 +688,12 @@ fn fix_a_pasted_prompt_that_is_cut_off() {
     let dry = dry.json();
     assert_eq!(dry["mode"], "f2v", "detected");
     assert_eq!(dry["parent_id"], Value::Null);
-    assert_eq!(dry["messages"], 4, "system, placeholder request, the pasted prompt, fix");
+    // Two steps by default: the dry run shows the first (the editor's instructions, then the
+    // prompt with the fix); --one-step sends the fix after a placeholder request and the prompt.
+    assert_eq!((dry["steps"].as_u64(), dry["messages"].as_u64()), (Some(2), Some(2)));
+    let one = dir.run(&[&args[..], &["--one-step"]].concat());
+    one.expect(0);
+    assert_eq!((one.json()["steps"].as_u64(), one.json()["messages"].as_u64()), (Some(1), Some(4)));
     assert_eq!(dry["lint_context"]["duration_s"], 3.0);
     let fix = dry["request"].as_str().unwrap();
     assert!(fix.starts_with("This prompt is incomplete. Write the whole prompt again from the start"), "{fix}");

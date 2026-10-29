@@ -35,7 +35,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::client::{BonsaiClient, ChatResult, ServerProps, StreamEvent};
-use crate::config::{self, AppConfig};
+use crate::config::{self, AppConfig, FixMethod};
 use crate::describe::{self, Described, DescriptionCache};
 use crate::gen::{ChatMessage, GenParams, ImageAttachment, Mode, ThinkingMode};
 use crate::gpu::{self, GpuInfo, GpuProcess};
@@ -337,6 +337,14 @@ struct FixArgs {
     /// Ask Bonsai to fix what the prompt check finds (its errors and warnings) instead of --fix TEXT
     #[arg(long)]
     from_lint: bool,
+    /// Fix in one request, after the conversation the prompt came from
+    /// [default: the fix_method setting, two_steps]
+    #[arg(long, conflicts_with = "two_steps")]
+    one_step: bool,
+    /// Fix in two requests in fresh contexts: Bonsai first lists every place the fix touches in the
+    /// prompt alone, then writes it with that list [default: the fix_method setting]
+    #[arg(long)]
+    two_steps: bool,
     #[command(flatten)]
     context: ContextArgs,
     #[command(flatten)]
@@ -1740,6 +1748,9 @@ struct WriteJson<'a> {
     out_file: Option<&'a Path>,
     copied: bool,
     warnings: &'a [String],
+    /// What a focused fix found to change before it wrote the prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edits: Option<&'a str>,
 }
 
 fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
@@ -2028,9 +2039,10 @@ fn fix_job(ctx: &Ctx, args: &FixArgs) -> Result<(WriteJob, Vec<String>), CliErro
     }
     let entry = find_entry(args.id.as_deref().unwrap_or("last"))?;
     let cfg = ctx.config();
-    // Fixes think first (`fix_thinking`, low by default) so a change reaches the whole prompt.
-    let params = args.gen.apply(cfg.fix_params());
-    let mut job = WriteJob::followup_of(&entry, typed.unwrap_or_default(), params);
+    // Two steps by default (`fix_method`); one step thinks low (`fix_thinking`) so a change
+    // reaches the whole prompt.
+    let (method, params) = fix_settings(args, cfg);
+    let mut job = WriteJob::followup_of(&entry, typed.unwrap_or_default(), params.clone());
     if entry.lint_context.is_none() && entry.spec.is_none() {
         // A text entry saved before the check facts were stored with it: read the missing facts
         // from its request, as `write` did.
@@ -2046,6 +2058,9 @@ fn fix_job(ctx: &Ctx, args: &FixArgs) -> Result<(WriteJob, Vec<String>), CliErro
         followup.fix = fix;
     }
     job.save_history = cfg.save_history && !args.prompt.no_history;
+    if method == FixMethod::TwoSteps {
+        return Ok((job.focused(params), Vec::new()));
+    }
     let mut warnings = Vec::new();
     // `followup_of` leaves all pictures out when one cannot be read: say so instead of silently
     // sending the fix without them.
@@ -2072,12 +2087,26 @@ fn pasted_fix_job(ctx: &Ctx, args: &FixArgs, typed: Option<&str>, prompt: &str) 
         })?,
     };
     let cfg = ctx.config();
-    let params = args.gen.apply(cfg.fix_params());
+    let (method, params) = fix_settings(args, cfg);
     let lint_ctx = args.context.apply(LintContext { mode, ..LintContext::default() })?;
     let fix = fix_text(typed, &args.context, prompt, &lint_ctx, "the prompt")?;
-    let mut job = WriteJob::fix_of_prompt(prompt, fix, lint_ctx, params);
+    let mut job = WriteJob::fix_of_prompt(prompt, fix, lint_ctx, params.clone());
     job.save_history = cfg.save_history && !args.prompt.no_history;
-    Ok(job)
+    Ok(if method == FixMethod::TwoSteps { job.focused(params) } else { job })
+}
+
+/// How the fix is sent (`--one-step` / `--two-steps`, else the `fix_method` setting) and its
+/// generation settings (that method's thinking, then the generation options). Both requests of a
+/// two-step fix use the same settings.
+fn fix_settings(args: &FixArgs, cfg: &AppConfig) -> (FixMethod, GenParams) {
+    let method = if args.two_steps {
+        FixMethod::TwoSteps
+    } else if args.one_step {
+        FixMethod::OneStep
+    } else {
+        cfg.fix_method
+    };
+    (method, args.gen.apply(cfg.fix_params_for(method)))
 }
 
 /// The fix to send: the typed one with a `LoRA ...` line per LoRA named for it, else the check's
@@ -2113,7 +2142,9 @@ fn run_prompt_job(
     session: Option<Session>,
 ) -> CliResult {
     if prompt.dry_run {
-        return print_dry_run(ctx, job, &writer::build_messages(&Library::load(), job));
+        // A focused fix: the first request (the second needs its answer).
+        let messages = writer::locate_messages(job).unwrap_or_else(|| writer::build_messages(&Library::load(), job));
+        return print_dry_run(ctx, job, &messages);
     }
     let done = run_job(ctx, job, run, warnings, session)?;
     let outcome = &done.outcome;
@@ -2132,6 +2163,7 @@ fn run_prompt_job(
             out_file: done.delivery.out_file.as_deref(),
             copied: done.delivery.copied,
             warnings: &done.warnings,
+            edits: outcome.edits.as_deref(),
         })?;
     } else {
         print_line(&outcome.prompt);
@@ -2140,6 +2172,28 @@ fn run_prompt_job(
     done.session.keep_running_note(ctx, run.stop_after);
     let failed = done.delivery.error.is_some() || (prompt.strict && !outcome.lint.ok);
     Ok(if failed { EXIT_FAIL } else { EXIT_OK })
+}
+
+/// The first request of a focused fix: Bonsai lists what to change (shown on stderr), and the job
+/// keeps the list for the second request. Nothing to do for other jobs.
+fn find_edits(ctx: &Ctx, session: &mut Session, job: &mut WriteJob, stream: bool) -> Result<(), CliError> {
+    let Some(messages) = writer::locate_messages(job) else {
+        return Ok(());
+    };
+    ctx.note(format!("Step 1 of 2: finding what to change (thinking {})...", job.params.thinking));
+    let found = ctx.generate(session, &messages, &job.params, stream)?;
+    if !job.set_edits(&found.content) {
+        let mut message = "Bonsai did not list what to change".to_string();
+        if found.finish_reason == "length" {
+            message.push_str(&format!(" (it used all {} tokens thinking: raise --max-tokens)", job.params.max_tokens));
+        }
+        return Err(CliError::generation(message));
+    }
+    if let Some(edits) = job.focused.as_ref().and_then(|f| f.edits.as_deref()) {
+        ctx.note(format!("What to change:\n{edits}"));
+    }
+    ctx.note(format!("Step 2 of 2: writing the fixed prompt (thinking {})...", job.prompt_params().thinking));
+    Ok(())
 }
 
 /// What a finished write / fix job produced.
@@ -2167,13 +2221,13 @@ fn run_job(
     mut warnings: Vec<String>,
     session: Option<Session>,
 ) -> Result<JobRun, CliError> {
-    let messages = writer::build_messages(&Library::load(), job);
+    let mut job = job.clone();
     let mut session = match session {
         Some(session) => session,
         None => ctx.ensure_ready(run)?,
     };
-    ctx.note(job_line(job));
-    if job.params.thinking != ThinkingMode::Off {
+    ctx.note(job_line(&job));
+    if job.params.thinking != ThinkingMode::Off && job.focused.is_none() {
         ctx.note(format!(
             "note: thinking {}: {} Off is tested best for prompts.",
             job.params.thinking,
@@ -2188,13 +2242,16 @@ fn run_job(
             job.images.len() * request::IMAGE_SECONDS
         ));
     }
-    let generated = ctx.generate(&mut session, &messages, &job.params, run.stream);
+    let generated = find_edits(ctx, &mut session, &mut job, run.stream).and_then(|()| {
+        let messages = writer::build_messages(&Library::load(), &job);
+        ctx.generate(&mut session, &messages, job.prompt_params(), run.stream)
+    });
     let finished = generated.and_then(|result| {
         // Checked before `finish` so an empty answer is not saved to the history.
         if writer::clean_output(&result.content).trim().is_empty() {
-            Err(CliError::generation(empty_answer_message(&result.finish_reason, &job.params)))
+            Err(CliError::generation(empty_answer_message(&result.finish_reason, job.prompt_params())))
         } else {
-            Ok(writer::finish(job, result))
+            Ok(writer::finish(&job, result))
         }
     });
     // A failed stop is printed by `end_session` already and added to the warnings.
@@ -2205,13 +2262,13 @@ fn run_job(
     if outcome.result.finish_reason == "length" {
         late.push(format!(
             "Bonsai stopped at the token limit ({} tokens): the prompt may be cut off - raise --max-tokens",
-            job.params.max_tokens
+            job.prompt_params().max_tokens
         ));
     }
     if job.save_history && outcome.history_id.is_none() {
         late.push(format!("the prompt could not be saved to the history ({})", history::history_dir().display()));
     }
-    let lint_context = writer::lint_context_for(job, &outcome.prompt);
+    let lint_context = writer::lint_context_for(&job, &outcome.prompt);
     let delivery = deliver(&outcome.prompt, run);
     warnings.extend(late.iter().cloned());
     warnings.extend(delivery.problems().cloned());
@@ -2230,8 +2287,11 @@ struct DryRunJson<'a> {
     params: &'a GenParams,
     /// Pictures for the vision input.
     images: usize,
-    /// Chat messages: system prompt and request (a fix adds the previous answer and the fix).
+    /// Chat messages: system prompt and request (a fix adds the previous answer and the fix; a
+    /// two-step fix shows its first request: the editor's instructions and the prompt with the fix).
     messages: usize,
+    /// Requests: 2 for a two-step fix, else 1.
+    steps: u8,
     save_history: bool,
 }
 
@@ -2247,6 +2307,7 @@ fn print_dry_run(ctx: &Ctx, job: &WriteJob, messages: &[ChatMessage]) -> CliResu
             params: &job.params,
             images: job.images.len(),
             messages: messages.len(),
+            steps: if job.focused.is_some() { 2 } else { 1 },
             save_history: job.save_history,
         })?;
     } else {
@@ -3087,7 +3148,7 @@ fn cmd_tokens(ctx: &Ctx, args: &TokensArgs) -> CliResult {
 // ---------------------------------------------------------------------------------------------
 
 /// Settings `config get` / `config set` know, in display order.
-const CONFIG_KEYS: [&str; 38] = [
+const CONFIG_KEYS: [&str; 40] = [
     "bonsai_dir",
     "runtime.model",
     "runtime.mmproj",
@@ -3117,7 +3178,9 @@ const CONFIG_KEYS: [&str; 38] = [
     "writer.top_k",
     "writer.min_p",
     "writer.seed",
+    "fix_method",
     "fix_thinking",
+    "fix_steps_thinking",
     "fix_max_tokens",
     "chat.thinking",
     "chat.temperature",
@@ -3139,6 +3202,8 @@ enum ConfigValue {
     Real(f32),
     Seed(Option<i64>),
     Thinking(ThinkingMode),
+    /// `one_step` / `two_steps`.
+    Method(FixMethod),
     /// A number or `auto` (unset).
     Auto(Option<u32>),
     /// Free text (may be empty or contain spaces).
@@ -3159,6 +3224,7 @@ impl ConfigValue {
             ConfigValue::Real(x) => fmt_num(*x),
             ConfigValue::Seed(s) => s.map_or_else(|| "none".to_string(), |s| s.to_string()),
             ConfigValue::Thinking(t) => t.to_string(),
+            ConfigValue::Method(m) => json!(m).as_str().unwrap_or_default().to_string(),
             ConfigValue::Auto(n) => n.map_or_else(|| "auto".to_string(), |n| n.to_string()),
             ConfigValue::Args(s) => s.clone(),
             ConfigValue::Secret(s) => s.as_ref().map_or_else(|| "none".to_string(), |_| "***".to_string()),
@@ -3175,6 +3241,7 @@ impl ConfigValue {
             ConfigValue::Real(x) => json!(round3(*x)),
             ConfigValue::Seed(s) => json!(s),
             ConfigValue::Thinking(t) => json!(t),
+            ConfigValue::Method(m) => json!(m),
             ConfigValue::Auto(n) => json!(n),
             ConfigValue::Args(s) => json!(s),
             ConfigValue::Secret(s) => json!(s.as_ref().map(|_| "***")),
@@ -3247,7 +3314,9 @@ fn config_get(cfg: &AppConfig, key: &str) -> Result<(String, ConfigValue), CliEr
         "default_duration" => ConfigValue::Count(cfg.default_duration),
         "save_history" => ConfigValue::Bool(cfg.save_history),
         "auto_describe" => ConfigValue::Bool(cfg.auto_describe),
+        "fix_method" => ConfigValue::Method(cfg.fix_method),
         "fix_thinking" => ConfigValue::Thinking(cfg.fix_thinking),
+        "fix_steps_thinking" => ConfigValue::Thinking(cfg.fix_steps_thinking),
         "fix_max_tokens" => ConfigValue::Count(cfg.fix_max_tokens),
         _ => return Err(unknown_key(&key)),
     };
@@ -3293,6 +3362,13 @@ fn config_set(cfg: &mut AppConfig, key: &str, value: &str) -> Result<String, Cli
         ConfigValue::Thinking(_) => ConfigValue::Thinking(
             ThinkingMode::from_str(raw).map_err(|_| bad("a thinking level (off, low, medium, high)"))?,
         ),
+        ConfigValue::Method(_) => {
+            ConfigValue::Method(match raw.to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+                "one_step" | "one" | "1" => FixMethod::OneStep,
+                "two_steps" | "two" | "2" => FixMethod::TwoSteps,
+                _ => return Err(bad("one_step or two_steps")),
+            })
+        }
         ConfigValue::Auto(_) => match raw.to_ascii_lowercase().as_str() {
             "" | "auto" | "none" | "default" => ConfigValue::Auto(None),
             _ => ConfigValue::Auto(Some(parse_number(raw, 0u32, 1_000_000).map_err(range_error)?)),
@@ -3349,7 +3425,9 @@ fn config_set(cfg: &mut AppConfig, key: &str, value: &str) -> Result<String, Cli
         ("default_duration", ConfigValue::Count(n)) => cfg.default_duration = n,
         ("save_history", ConfigValue::Bool(b)) => cfg.save_history = b,
         ("auto_describe", ConfigValue::Bool(b)) => cfg.auto_describe = b,
+        ("fix_method", ConfigValue::Method(m)) => cfg.fix_method = m,
         ("fix_thinking", ConfigValue::Thinking(t)) => cfg.fix_thinking = t,
+        ("fix_steps_thinking", ConfigValue::Thinking(t)) => cfg.fix_steps_thinking = t,
         ("fix_max_tokens", ConfigValue::Count(n)) => cfg.fix_max_tokens = n,
         _ => return Err(unknown_key(&key)),
     }
@@ -3952,6 +4030,14 @@ mod tests {
         assert_eq!((cfg.fix_params().thinking, cfg.fix_params().max_tokens), (ThinkingMode::Off, 12000));
         assert_eq!(cfg.fix_params().temperature, 0.3, "the rest is the writer's");
         assert!(config_set(&mut cfg, "fix_max_tokens", "0").is_err());
+        assert_eq!(cfg.fix_method, FixMethod::TwoSteps);
+        config_set(&mut cfg, "fix_method", "one-step").unwrap();
+        assert_eq!((cfg.fix_method, cfg.fix_params().thinking), (FixMethod::OneStep, ThinkingMode::Off));
+        config_set(&mut cfg, "fix_method", "two").unwrap();
+        config_set(&mut cfg, "fix_steps_thinking", "medium").unwrap();
+        assert_eq!((cfg.fix_method, cfg.fix_params().thinking), (FixMethod::TwoSteps, ThinkingMode::Medium));
+        assert_eq!(config_get(&cfg, "fix_method").unwrap().1.json(), json!("two_steps"));
+        assert!(config_set(&mut cfg, "fix_method", "three").is_err());
         config_set(&mut cfg, "bonsai_dir", r"D:\Bonsai-demo").unwrap();
         assert!(cfg.bonsai_dir.is_some());
         config_set(&mut cfg, "bonsai_dir", "none").unwrap();
