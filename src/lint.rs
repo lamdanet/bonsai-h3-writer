@@ -5,8 +5,8 @@
 //!   `**subject_definitions**`): subject_definitions, summary, retention_analysis,
 //!   detailed_description, overall_soundscape, non_diegetic_music.
 //! - summary starts with a task tag: `[reference generation]`, `[keyframe completion]` or both
-//!   joined with ` + ` (no other tags for image-only use; `video editing`, `audio reuse`... are
-//!   errors here because this app has no video/audio references).
+//!   joined with ` + ` (`video editing`, `video continuation`, `audio reuse`... are errors here:
+//!   this app's reference video only guides shots, camera and movement, and it has no audio).
 //! - `[keyframe completion]`, `<Picture N> is the first frame`, `the shot begins from <Picture N>`
 //!   only when a picture is a real frame (context `first_frame_pinned` / last frame).
 //! - `<Picture N>` numbers must not exceed the reference count (max 9).
@@ -18,6 +18,11 @@
 //!   increase and stay inside the real clip length; no `At MM:SS` / `Around 00:05` inside a shot;
 //!   350-500 words is the guide's target (warning below 200, info below 350).
 //! - each `<Subject N>` used later must be defined in subject_definitions.
+//! - a reference video (context `video`, [`crate::video`]): only `<Video 1>`, cited; its line
+//!   `<Video 1> (cut and pacing structure): weak_reference - ...` is a retention line; one
+//!   `[Shot N]` per shot of the video at its cut time (within [`crate::video::CUT_TOLERANCE_S`]);
+//!   a motion or camera reference never defines a person from `<Video 1>`, a motion reference says
+//!   that its person is someone else, a recreation defines its person from `<Video 1>`.
 //! - overall_soundscape 1-4 sentences, non_diegetic_music 1-3 sentences or `N/A`.
 //!
 //! f2v rules - see `assets/library/guide_f2v.md`:
@@ -57,7 +62,7 @@
 //! | `text-after-sections` | warning | both | notes after the last section, separated by a blank line |
 //! | `prompt-cut-off` | warning | both | the last section stops mid-sentence (a cut or half-pasted prompt) |
 //! | `missing-task-tag` | error | r2v | summary does not start with a `[task]` tag |
-//! | `bad-task-tag` | error | r2v | unknown, repeated or video/audio-only task tag |
+//! | `bad-task-tag` | error | r2v | unknown or repeated tag, or a video editing / continuation / audio tag |
 //! | `keyframe-without-frame` | error | r2v | keyframe tag / "is the first frame" / "begins from <Picture" with the First-frame pin off |
 //! | `pinned-frame-not-used` | warning | r2v | Ref 1 is pinned but the tag / first-frame line / "begins from" is missing |
 //! | `first-frame-picture` | error | r2v | the first frame is a picture other than `<Picture 1>` |
@@ -111,6 +116,13 @@
 //! | `fl2va-ending` | warning | f2v | with a last frame, the description never reaches Picture 2 |
 //! | `lora-trigger-missing` | error | both | a LoRA trigger of the context is not in the prompt word for word |
 //! | `lora-trigger-altered` | warning | both | a LoRA trigger is there only with other case or apostrophes |
+//! | `video-out-of-range` | error | r2v | a reference video is loaded and `<Video N>` is not `<Video 1>` |
+//! | `unused-video` | warning | r2v | a reference video is loaded but `<Video 1>` is never cited |
+//! | `video-shot-count` | warning | r2v | the description has a different number of shots than the video |
+//! | `video-cut-time` | warning | r2v | a shot's time is more than 0.25 s from the video's cut |
+//! | `video-person-as-subject` | warning | r2v | motion / camera reference: a person is defined from `<Video 1>` |
+//! | `video-person-not-excluded` | warning | r2v | motion reference: nothing says the person in `<Video 1>` is someone else |
+//! | `video-subject-missing` | warning | r2v | recreation: no `<Subject N>` comes from `<Video 1>` |
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -121,6 +133,7 @@ use serde::{Deserialize, Serialize};
 use crate::gen::Mode;
 use crate::lengths;
 use crate::lora::{self, TriggerMatch};
+use crate::video::{VideoFacts, VideoRole, CUT_TOLERANCE_S};
 
 /// How bad a finding is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -161,6 +174,10 @@ pub struct LintContext {
     /// word. Empty = no LoRAs (nothing to check).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lora_triggers: Vec<String>,
+    /// r2v: the reference video (`<Video 1>`): its role and shot starts ([`crate::video`]).
+    /// `None`: no video, or unknown (the video checks are skipped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoFacts>,
 }
 
 /// A shot found in the description.
@@ -365,6 +382,9 @@ struct Patterns {
     subject_def: Regex,
     picture: Regex,
     picture_line: Regex,
+    video: Regex,
+    video_line: Regex,
+    not_shown: Regex,
     first_frame_line: Regex,
     begins_from: Regex,
     other_frame: Regex,
@@ -397,6 +417,11 @@ impl Patterns {
             subject_def: Regex::new(r"(?m)^[ \t]*(?:[-*][ \t]*)?<Subject\s*(\d+)>|<Subject\s*(\d+)>\s+(?:is|are)\b")?,
             picture: Regex::new(r"\bPicture\s*(\d+)")?,
             picture_line: Regex::new(r"(?m)^[ \t]*(?:[-*][ \t]*)?<Picture\s*(\d+)>")?,
+            video: Regex::new(r"<Video\s*(\d+)>")?,
+            video_line: Regex::new(r"(?m)^[ \t]*(?:[-*][ \t]*)?<Video\s*(\d+)>")?,
+            not_shown: Regex::new(
+                r"(?i)\b(?:different|another|other|separate)\s+(?:person|woman|man|girl|boy|individual|dancer|model|people)\b|\bsomeone\s+else\b|\b(?:does|do)\s+not\s+appear\b|\bnever\s+appears?\b|\bnot\s+(?:the\s+same|shown|visible)\b|\bonly\s+(?:a\s+)?(?:reference|guide)\s+for\b",
+            )?,
             first_frame_line: Regex::new(r"(?i)<Picture\s*(\d+)>\s+is\s+the\s+first\s+frame")?,
             begins_from: Regex::new(
                 r"(?i)\b(?:begins?|starts?|opens?)\s+(?:exactly\s+)?(?:from|on|with)\s+<Picture\s*(\d+)>",
@@ -406,7 +431,7 @@ impl Patterns {
             )?,
             task_tag: Regex::new(r"^\[([^\]\n]*)\]")?,
             retention: Regex::new(
-                r"^[ \t]*(?:[-*][ \t]*)?<(Subject|Picture)\s*(\d+)>[ \t]*(\([^)\n]*\))?[ \t]*:?[ \t]*(.*)$",
+                r"^[ \t]*(?:[-*][ \t]*)?<(Subject|Picture|Video)\s*(\d+)>[ \t]*(\([^)\n]*\))?[ \t]*:?[ \t]*(.*)$",
             )?,
             marker: Regex::new(r"^([A-Za-z][A-Za-z_ ]*?)[ \t]*(?:[-–—:;,.(]|$)")?,
             speaker: Regex::new(r"\(S\d+\)")?,
@@ -563,9 +588,10 @@ impl<'a> Linter<'a> {
         let retention = find_section(sections, "retention_analysis");
         let desc = find_section(sections, "detailed_description");
 
-        // Subjects and picture lines.
+        // Subjects, picture and video lines.
         let mut defined = BTreeSet::new();
         let mut picture_lines = BTreeMap::new();
+        let mut video_lines = BTreeMap::new();
         if let Some(d) = defs {
             let body = self.body(d);
             for c in re.subject_def.captures_iter(body) {
@@ -576,7 +602,10 @@ impl<'a> Linter<'a> {
             for (offset, n) in numbered_matches(&re.picture_line, body) {
                 picture_lines.entry(n).or_insert(d.start + offset);
             }
-            if !body.trim().is_empty() && defined.is_empty() && picture_lines.is_empty() {
+            for (offset, n) in numbered_matches(&re.video_line, body) {
+                video_lines.entry(n).or_insert(d.start + offset);
+            }
+            if !body.trim().is_empty() && defined.is_empty() && picture_lines.is_empty() && video_lines.is_empty() {
                 let msg = "subject_definitions defines no <Subject N>: write \"<Subject 1> is the woman in <Picture 1>, ...\"";
                 self.error("no-subjects", msg, Some(d.header));
             }
@@ -605,7 +634,7 @@ impl<'a> Linter<'a> {
         self.frame_rules(keyframe_tag, tag_offset);
         self.pictures();
         if let Some(r) = retention {
-            self.retention(r, &defined, &picture_lines);
+            self.retention(r, &defined, &picture_lines, &video_lines);
         }
 
         let (words, shots) = match desc {
@@ -644,6 +673,7 @@ impl<'a> Linter<'a> {
             }
         }
         self.single_take(shots.len(), &[summary, desc]);
+        self.video(defs, &shots);
         self.sound_and_music(sections);
         self.trailing_text(sections);
         self.dialogue();
@@ -670,8 +700,15 @@ impl<'a> Linter<'a> {
                         self.error("bad-task-tag", msg, Some(offset));
                     }
                 }
-                _ if tag.contains("video") || tag.contains("audio") => {
-                    let msg = format!("[{tag}] needs a reference video or audio; this app only uses pictures: use [reference generation]");
+                _ if tag.contains("video") => {
+                    let msg = format!(
+                        "[{tag}] is for editing or continuing a source video; a reference video that gives shots, \
+                         cuts, camera or movement is [reference generation]"
+                    );
+                    self.error("bad-task-tag", msg, Some(offset));
+                }
+                _ if tag.contains("audio") => {
+                    let msg = format!("[{tag}] needs a reference audio; this app has none: use [reference generation]");
                     self.error("bad-task-tag", msg, Some(offset));
                 }
                 _ => {
@@ -775,11 +812,18 @@ impl<'a> Linter<'a> {
         }
     }
 
-    fn retention(&mut self, s: &Section, defined: &BTreeSet<u32>, picture_lines: &BTreeMap<u32, usize>) {
+    fn retention(
+        &mut self,
+        s: &Section,
+        defined: &BTreeSet<u32>,
+        picture_lines: &BTreeMap<u32, usize>,
+        video_lines: &BTreeMap<u32, usize>,
+    ) {
         let re = self.re;
         let body = self.body(s);
         let mut subjects = BTreeSet::new();
         let mut pictures = BTreeSet::new();
+        let mut videos = BTreeSet::new();
         let mut speaker_reported = false;
         let mut offset = s.start;
         for raw in body.split_inclusive('\n') {
@@ -801,15 +845,28 @@ impl<'a> Linter<'a> {
                 continue;
             };
             let n = c.get(2).and_then(|m| m.as_str().parse::<u32>().ok()).unwrap_or(0);
-            let label = if c.get(1).map_or("", |m| m.as_str()) == "Picture" {
-                pictures.insert(n);
-                format!("<Picture {n}>")
-            } else {
-                subjects.insert(n);
-                format!("<Subject {n}>")
+            let kind = c.get(1).map_or("", |m| m.as_str());
+            let label = match kind {
+                "Picture" => {
+                    pictures.insert(n);
+                    format!("<Picture {n}>")
+                }
+                "Video" => {
+                    videos.insert(n);
+                    format!("<Video {n}>")
+                }
+                _ => {
+                    subjects.insert(n);
+                    format!("<Subject {n}>")
+                }
             };
             if c.get(3).is_none() {
-                let msg = format!("{label} needs its shots in brackets: \"{label} (appears in [Shot 1]): ...\"");
+                let msg = match kind {
+                    "Video" => format!(
+                        "{label} needs what it gives in brackets: \"{label} (cut and pacing structure): weak_reference - ...\""
+                    ),
+                    _ => format!("{label} needs its shots in brackets: \"{label} (appears in [Shot 1]): ...\""),
+                };
                 self.warn("retention-format", msg, Some(here));
             }
             let rest = c.get(4).map_or("", |m| m.as_str());
@@ -832,6 +889,97 @@ impl<'a> Linter<'a> {
         for n in picture_lines.keys().filter(|n| !pictures.contains(n)) {
             let msg = format!("<Picture {n}> has its own line in subject_definitions but no retention_analysis line");
             self.warn("missing-retention", msg, Some(s.header));
+        }
+        for n in video_lines.keys().filter(|n| !videos.contains(n)) {
+            let msg = format!(
+                "<Video {n}> has its own line in subject_definitions but no retention_analysis line: \
+                 \"<Video {n}> (cut and pacing structure): weak_reference - ...\""
+            );
+            self.warn("missing-retention", msg, Some(s.header));
+        }
+    }
+
+    /// The reference video of the context: `<Video 1>` only and cited, one shot per shot of the
+    /// video at its cut time, and the person rules of its role.
+    fn video(&mut self, defs: Option<&Section>, shots: &[ShotInfo]) {
+        let Some(facts) = self.ctx.video.as_ref() else { return };
+        let (text, re) = (self.text, self.re);
+        let cited = numbered_matches(&re.video, text);
+        let mut reported = BTreeSet::new();
+        for &(offset, n) in &cited {
+            if n != 1 && reported.insert(n) {
+                let msg = format!("<Video {n}> is cited, but only one reference video (<Video 1>) is loaded");
+                self.error("video-out-of-range", msg, Some(offset));
+            }
+        }
+        if !cited.iter().any(|&(_, n)| n == 1) {
+            let msg = "the reference video is loaded but the prompt never cites <Video 1>: name it in \
+                       subject_definitions or the summary, and give it a retention_analysis line";
+            self.warn("unused-video", msg, defs.map(|d| d.header));
+        }
+
+        let starts = &facts.shot_starts;
+        if !starts.is_empty() && !shots.is_empty() {
+            if shots.len() != starts.len() {
+                let msg = format!(
+                    "<Video 1> has {} shot(s) in this clip but detailed_description has {}: write one [Shot N] \
+                     for each shot of the video, at its cut time",
+                    starts.len(),
+                    shots.len()
+                );
+                self.warn("video-shot-count", msg, None);
+            }
+            for shot in shots.iter().filter(|s| s.number > 1) {
+                let (Some(t), Some(&cut)) = (shot.time_s, starts.get(shot.number as usize - 1)) else { continue };
+                if (t - cut).abs() > CUT_TOLERANCE_S {
+                    let (at, want) = (lengths::shot_timestamp(t), lengths::shot_timestamp(cut));
+                    let n = shot.number;
+                    let msg = format!(
+                        "[Shot {n}] opens at {at} but <Video 1> cuts at {want}: write \"[Shot {n}] At {want},\""
+                    );
+                    self.warn("video-cut-time", msg, None);
+                }
+            }
+        }
+
+        // Person lines of subject_definitions that cite the video, and whether a picture comes first.
+        let mut from_video: Vec<(usize, bool)> = Vec::new();
+        if let Some(d) = defs {
+            let mut offset = d.start;
+            for line in self.body(d).split_inclusive('\n') {
+                let here = offset;
+                offset += line.len();
+                let trimmed = line.trim_start_matches([' ', '\t', '-', '*']);
+                if !trimmed.starts_with("<Subject") {
+                    continue;
+                }
+                let Some(v) = re.video.find(line) else { continue };
+                let before = &line[..v.start()];
+                let picture_first = re.picture.is_match(before);
+                from_video.push((here, !picture_first && names_a_person(before)));
+            }
+        }
+        match facts.role {
+            VideoRole::Motion | VideoRole::Camera => {
+                if let Some(&(offset, _)) = from_video.iter().find(|(_, person)| *person) {
+                    let msg = "a person is defined from <Video 1>, but the person in the video is someone else \
+                               (motion / camera reference): take her look from the pictures (\"<Subject 1> is the \
+                               woman in <Picture 1>, ...\") and keep <Video 1> for the shots, camera and movement";
+                    self.warn("video-person-as-subject", msg, Some(offset));
+                }
+                if facts.role == VideoRole::Motion && !re.not_shown.is_match(text) {
+                    let msg = "say that the person in <Video 1> is a different person who does not appear (her \
+                               face, hair, body, clothes and place are not used), or H3 may copy her look";
+                    self.warn("video-person-not-excluded", msg, defs.map(|d| d.header));
+                }
+            }
+            VideoRole::Recreate => {
+                if from_video.is_empty() {
+                    let msg = "the person to recreate comes from <Video 1>: define her as \"<Subject 1> is the woman \
+                               in <Video 1>, ...\"";
+                    self.warn("video-subject-missing", msg, defs.map(|d| d.header));
+                }
+            }
         }
     }
 
@@ -1428,6 +1576,16 @@ struct ShotMarker {
     opens: bool,
 }
 
+/// A person noun in a subject definition (`the young woman`, `a man`, `the dancer`).
+fn names_a_person(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        matches!(
+            w.to_ascii_lowercase().as_str(),
+            "woman" | "man" | "girl" | "boy" | "person" | "lady" | "guy" | "dancer" | "model" | "people" | "couple"
+        )
+    })
+}
+
 /// The text before a `[Shot N]` marker lets it open a shot: nothing, a line break or a sentence
 /// end (`.`, `!`, `?`, also before closing quotes or brackets, or `</d>`), markdown markers aside.
 fn opens_shot(before: &str) -> bool {
@@ -1650,6 +1808,7 @@ mod tests {
             first_frame_pinned: Some(pinned),
             has_last_frame: None,
             lora_triggers: Vec::new(),
+            video: None,
         }
     }
     fn f2v_ctx(duration: f32, refs: usize, last: bool) -> LintContext {
@@ -1660,6 +1819,7 @@ mod tests {
             first_frame_pinned: None,
             has_last_frame: Some(last),
             lora_triggers: Vec::new(),
+            video: None,
         }
     }
     fn has(r: &LintReport, code: &str) -> bool {
@@ -1701,6 +1861,11 @@ mod tests {
                     "refs" => ctx.ref_count = Some(value.parse().expect("refs")),
                     "pinned" => ctx.first_frame_pinned = Some(value == "true"),
                     "last_frame" => ctx.has_last_frame = Some(value == "true"),
+                    "video" => {
+                        let (role, starts) = value.split_once(':').expect("video=role:starts");
+                        let shot_starts = starts.split(',').map(|t| t.parse().expect("start")).collect();
+                        ctx.video = Some(VideoFacts { role: role.parse().expect("video role"), shot_starts });
+                    }
                     "expect" => {
                         let list = value.trim_start_matches("errors:");
                         expect = Some(
@@ -1903,6 +2068,103 @@ mod tests {
             severity_of(&lint(&r2v_with(DEFS, SUMMARY, RETENTION, &unused), &ctx), "unused-subject"),
             Some(Severity::Info)
         );
+    }
+
+    fn video_ctx(role: VideoRole, starts: &[f32]) -> LintContext {
+        LintContext { video: Some(VideoFacts { role, shot_starts: starts.to_vec() }), ..r2v_ctx(6.0, 1, false) }
+    }
+    const MOTION_DEFS: &str =
+        "subject_definitions:\n<Subject 1> is the woman in <Picture 1>, a young woman with long black hair.";
+    const MOTION_SUMMARY: &str = "summary:\n[reference generation] The target video follows <Video 1> shot for shot with <Subject 1>; the woman in <Video 1> is a different person and does not appear.";
+    const MOTION_RETENTION: &str = "retention_analysis:\n<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - her face and hair are retained.\n<Video 1> (shots, cuts, camera moves and movement): weak_reference - only the shots, cuts and movement are kept.";
+    fn motion_shots(cut: &str) -> String {
+        format!(
+            "[Shot 1] A medium shot frames <Subject 1>, the woman from <Picture 1>, as she waves.\n\
+             [Shot 2] {cut} the camera cuts to a close-up of her smiling."
+        )
+    }
+    fn video_codes(r: &LintReport) -> Vec<&str> {
+        r.issues
+            .iter()
+            .map(|i| i.code.as_str())
+            .filter(|c| c.contains("video") || *c == "retention-format" || *c == "missing-retention")
+            .collect()
+    }
+
+    #[test]
+    fn a_motion_video_prompt_passes_the_video_checks() {
+        let text = std::fs::read_to_string(fixtures_dir().join("good_r2v_motion_6shots.txt")).expect("fixture");
+        let mut ctx = video_ctx(VideoRole::Motion, &[0.0, 3.036, 4.605, 6.373, 8.041, 9.81]);
+        ctx.duration_s = Some(11.0);
+        let r = lint(&text, &ctx);
+        assert!(r.ok, "{:#?}", r.issues);
+        assert!(video_codes(&r).is_empty(), "{:#?}", r.issues);
+        assert_eq!(r.shots.len(), 6);
+    }
+
+    #[test]
+    fn reference_video_rules() {
+        let ctx = video_ctx(VideoRole::Motion, &[0.0, 3.04]);
+        let good = r2v_with(MOTION_DEFS, MOTION_SUMMARY, MOTION_RETENTION, &motion_shots("At 00:03.040,"));
+        assert!(video_codes(&lint(&good, &ctx)).is_empty(), "{:#?}", lint(&good, &ctx).issues);
+        // Cut times: 0.25 s either way is fine, more is not.
+        let close = r2v_with(MOTION_DEFS, MOTION_SUMMARY, MOTION_RETENTION, &motion_shots("At 00:03.200,"));
+        assert!(!has(&lint(&close, &ctx), "video-cut-time"));
+        let late = r2v_with(MOTION_DEFS, MOTION_SUMMARY, MOTION_RETENTION, &motion_shots("At 00:04.000,"));
+        let report = lint(&late, &ctx);
+        assert_eq!(severity_of(&report, "video-cut-time"), Some(Severity::Warning));
+        assert!(report.issues.iter().any(|i| i.message.contains("[Shot 2] At 00:03.040,")), "{:#?}", report.issues);
+        // A shot count other than the video's.
+        let three = video_ctx(VideoRole::Motion, &[0.0, 3.04, 4.6]);
+        assert_eq!(severity_of(&lint(&good, &three), "video-shot-count"), Some(Severity::Warning));
+        // Only <Video 1> exists, and it must be cited.
+        let second = good.replace("only the shots, cuts", "only the shots of <Video 2>, cuts");
+        assert_eq!(severity_of(&lint(&second, &ctx), "video-out-of-range"), Some(Severity::Error));
+        let uncited = r2v_with(
+            MOTION_DEFS,
+            "summary:\n[reference generation] The target video shows <Subject 1>; the woman in the reference is a different person.",
+            "retention_analysis:\n<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - her face is retained.",
+            &motion_shots("At 00:03.040,"),
+        );
+        assert_eq!(severity_of(&lint(&uncited, &ctx), "unused-video"), Some(Severity::Warning));
+        // The person in a motion video is someone else: say so, and never define her from it.
+        let not_excluded =
+            good.replace("; the woman in <Video 1> is a different person and does not appear", " and her moves");
+        assert_eq!(severity_of(&lint(&not_excluded, &ctx), "video-person-not-excluded"), Some(Severity::Warning));
+        let from_video = good.replace("the woman in <Picture 1>", "the woman in <Video 1>");
+        assert_eq!(severity_of(&lint(&from_video, &ctx), "video-person-as-subject"), Some(Severity::Warning));
+        let official = good.replace(
+            "the woman in <Picture 1>,",
+            "the woman whose appearance comes from <Picture 1> and whose walking motion comes from <Video 1>,",
+        );
+        assert!(!has(&lint(&official, &ctx), "video-person-as-subject"), "the guide's own form");
+        // A recreation takes the person from the video.
+        let recreate = video_ctx(VideoRole::Recreate, &[0.0, 3.04]);
+        assert!(!has(&lint(&from_video, &recreate), "video-person-as-subject"));
+        assert!(!has(&lint(&from_video, &recreate), "video-subject-missing"));
+        assert_eq!(severity_of(&lint(&good, &recreate), "video-subject-missing"), Some(Severity::Warning));
+        assert!(!has(&lint(&not_excluded, &recreate), "video-person-not-excluded"));
+        // The video's retention line: in brackets what it gives; its own definition line needs one.
+        let no_brackets = good.replace("<Video 1> (shots, cuts, camera moves and movement):", "<Video 1>:");
+        let report = lint(&no_brackets, &ctx);
+        assert_eq!(severity_of(&report, "retention-format"), Some(Severity::Warning));
+        assert!(report.issues.iter().any(|i| i.message.contains("cut and pacing structure")));
+        let own_line = r2v_with(
+            &format!("{MOTION_DEFS}\n<Video 1> is the reference for the shots, cuts and movement."),
+            MOTION_SUMMARY,
+            "retention_analysis:\n<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - her face is retained.",
+            &motion_shots("At 00:03.040,"),
+        );
+        assert_eq!(severity_of(&lint(&own_line, &ctx), "missing-retention"), Some(Severity::Warning));
+        // A reference video is [reference generation], never [video editing].
+        let editing = good.replace("[reference generation]", "[video editing]");
+        let report = lint(&editing, &ctx);
+        assert_eq!(errs(&report), vec!["bad-task-tag"]);
+        assert!(report.issues.iter().any(|i| i.message.contains("is [reference generation]")));
+        // Without video facts the video line is still a retention line, and nothing else is checked.
+        let unknown = r2v_ctx(6.0, 1, false);
+        assert!(video_codes(&lint(&late, &unknown)).is_empty(), "{:#?}", lint(&late, &unknown).issues);
+        assert!(video_codes(&lint(&second, &unknown)).is_empty());
     }
 
     #[test]

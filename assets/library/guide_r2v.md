@@ -1,7 +1,7 @@
-# H3 r2v prompt guide - images only (RTX 4060 8 GB laptop)
+# H3 r2v prompt guide - pictures and a reference video (RTX 4060 8 GB laptop)
 
 Short version of the [official reference-mode guide](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md)
-for **image references only** (no reference video, no reference audio). Camera, shot and dialogue details:
+for **image references** and **one reference video** (no reference audio; the video is in section 10). Camera, shot and dialogue details:
 [base guide](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md).
 
 ## 1. Images in the workflow
@@ -117,3 +117,18 @@ non_diegetic_music: <instruments, tempo, dynamics> / N/A
 - One continuous action per shot; 1 shot for 3-6 s, about one cut per 3 s at most.
 - **First-frame pin** (bypassed group in the workflow) pins **Ref 1** as frame 1 - turn it on only when Ref 1 is the real first frame, and write `<Picture 1> is the first frame of [Shot 1]` + `[keyframe completion]`.
 - Crop watermarks off photos first. One render at a time, 4-5 min cool-down, fans on Max.
+
+## 10. A reference video (`<Video 1>`)
+The official guide keeps `<Video N>` for whole-video relationships: *referencing the original video's camera movement, cuts, rhythm, or temporal structure*. A person or motion taken from it is still a `<Subject N>`, and a video that only guides shots, camera or movement is **`[reference generation]`** (`[video editing]` / `[video continuation]` are for changing or extending that video itself).
+
+| The video gives | How to write it |
+|---|---|
+| **Motion from another person**: shots, cuts, camera, movement and body physics; the person comes from the pictures | `<Subject 1> is the woman in <Picture 1>, ...` (never her look from the video). Summary and style sentences: *the woman in <Video 1> is a different person and does not appear; it gives only the shots, camera, movement and body physics*. Retention: `<Video 1> (shots, cuts, camera moves and movement): weak_reference - only ... are kept; the woman in <Video 1>, her look, clothes and place are not.` |
+| **The same person (recreate)** | `<Subject 1> is the woman in <Video 1>, <look>.` The place comes from the shots. Retention: `<Subject 1> (appears in [Shot 1] to [Shot 6]): fully_preserved - ...` and `<Video 1> (cut and pacing structure): weak_reference - ...` |
+| **Camera and cuts only** | The people, action and place come from your request. Retention: `<Video 1> (cut and camera structure): weak_reference - only the cut times and camera moves are kept.` |
+| The guide's own mixed form | `<Subject 1> is the woman whose appearance comes from <Picture 1> and whose walking motion comes from <Video 1>.` |
+
+- **One `[Shot N]` per shot of the video, at its cut time**: `[Shot 2] At 00:03.040, the camera cuts to ...` (the app finds the cuts with ffmpeg; the check warns past 0.25 s).
+- Tie each shot's movement to the video: *... lifts both arms high overhead, exactly like in <Video 1>.*
+- Motion from another person: say what keeps her own body - *her body keeps exactly her own size and proportions from <Picture 1>* - and describe her outfit fully, or the video's clothes leak in.
+- ComfyUI: H3 reads every frame of the video as 1/24 s - give it a **24 fps copy** (else the motion plays at the wrong speed), sized down (0.1 MP for a 10+ s clip on 8 GB). The clip length should not pass the video's: the app suggests the longest one that fits (11.75 s video -> 11 s, real 11.54 s).

@@ -24,6 +24,7 @@ use crate::gen::{ImageAttachment, Mode};
 use crate::lengths;
 use crate::lint::LintContext;
 use crate::lora::{self, Lora};
+use crate::video::{RefVideo, VideoFacts, VideoRole};
 
 /// Most reference images an r2v prompt can use (`<Picture 1>`..`<Picture 9>`).
 pub const MAX_R2V_REFS: usize = 9;
@@ -83,6 +84,13 @@ pub enum RefRole {
     Keyframe,
     /// A storyboard / shot plan (r2v).
     Storyboard,
+    /// A still of one shot of a motion video ([`crate::video::VideoRole::Motion`]): framing, camera
+    /// and movement, not the person's looks. Not a picture role ([`RefRole::video_roles`]).
+    VideoMotion,
+    /// A still of one shot of a video to recreate: framing, camera, action and place.
+    VideoShot,
+    /// A still of one shot of a camera reference video: framing and camera move only.
+    VideoCamera,
 }
 
 impl RefRole {
@@ -106,6 +114,10 @@ impl RefRole {
             RefRole::Storyboard,
         ]
     }
+    /// The roles of a reference video's shot stills (never a picture's role).
+    pub fn video_roles() -> &'static [RefRole] {
+        &[RefRole::VideoMotion, RefRole::VideoShot, RefRole::VideoCamera]
+    }
     /// UI label, e.g. "Person", "Same person (other photo)".
     pub fn label(&self) -> &'static str {
         match self {
@@ -124,6 +136,9 @@ impl RefRole {
             RefRole::LastFrame => "Exact last frame",
             RefRole::Keyframe => "Keyframe of a shot",
             RefRole::Storyboard => "Storyboard",
+            RefRole::VideoMotion => "Video shot: movement and camera",
+            RefRole::VideoShot => "Video shot: action, camera and place",
+            RefRole::VideoCamera => "Video shot: camera only",
         }
     }
     /// Short id for the command line and file names, e.g. `person`, `first-frame`.
@@ -144,10 +159,16 @@ impl RefRole {
             RefRole::LastFrame => "last-frame",
             RefRole::Keyframe => "keyframe",
             RefRole::Storyboard => "storyboard",
+            RefRole::VideoMotion => "video-motion",
+            RefRole::VideoShot => "video-shot",
+            RefRole::VideoCamera => "video-camera",
         }
     }
-    /// Roles that make sense in a mode (f2v: FirstFrame, LastFrame only).
+    /// Roles that make sense in a mode (f2v: FirstFrame, LastFrame only; video shot roles never).
     pub fn allowed_in(&self, mode: Mode) -> bool {
+        if RefRole::video_roles().contains(self) {
+            return false;
+        }
         match mode {
             Mode::F2v => matches!(self, RefRole::FirstFrame | RefRole::LastFrame),
             Mode::R2v => !matches!(self, RefRole::LastFrame),
@@ -167,7 +188,7 @@ impl std::str::FromStr for RefRole {
     /// `look`, `first`, `last`.
     fn from_str(s: &str) -> anyhow::Result<Self> {
         let key = s.trim().to_ascii_lowercase().replace(['_', ' '], "-");
-        if let Some(role) = RefRole::all().iter().find(|r| r.id() == key) {
+        if let Some(role) = RefRole::all().iter().chain(RefRole::video_roles()).find(|r| r.id() == key) {
             return Ok(*role);
         }
         match key.as_str() {
@@ -375,6 +396,9 @@ pub struct RequestSpec {
     /// trigger words are asked for word for word and checked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub loras: Vec<Lora>,
+    /// r2v: the reference video (`<Video 1>`) and its shots ([`crate::video`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<RefVideo>,
 }
 
 impl Default for RequestSpec {
@@ -396,6 +420,7 @@ impl Default for RequestSpec {
             notes: String::new(),
             first_frame_pinned: false,
             loras: Vec::new(),
+            video: None,
         }
     }
 }
@@ -413,7 +438,9 @@ impl RequestSpec {
     /// <notes>
     /// ```
     /// f2v uses `Picture 1:` / `Picture 2:` wording. With cuts: "6 s (real length 6.58 s), 2 cuts: ...".
-    /// First frame pinned (r2v): "Ref 1 is the first frame: ...".
+    /// First frame pinned (r2v): "Ref 1 is the first frame: ...". A reference video (r2v) adds
+    /// its role line and its shots with their cut times (`video_lines`), and the cuts follow it:
+    /// "11 s (real length 11.54 s), 5 cuts as in Video 1: ...".
     pub fn build_text(&self) -> String {
         let refs = self.used_refs();
         let mut lines: Vec<String> = refs.iter().enumerate().map(|(i, r)| self.ref_line(i, r)).collect();
@@ -424,6 +451,7 @@ impl RequestSpec {
             .map(|(i, _)| self.ref_name(i))
             .collect();
         lines.extend(Self::attached_line(&attached));
+        lines.extend(self.video_lines());
         let outfit = clean(&self.outfit);
         if !outfit.is_empty() {
             lines.push(outfit_sentence(outfit));
@@ -493,7 +521,9 @@ impl RequestSpec {
                 ));
             }
         }
-        if self.action.trim().is_empty() {
+        let video_shots = self.used_video().is_some_and(|v| !v.shots.is_empty());
+        let video_gives_action = video_shots && self.used_video().is_some_and(|v| v.role.gives_action());
+        if self.action.trim().is_empty() && !video_gives_action {
             out.push(
                 "The action is empty: describe what happens (one continuous action per shot works best)".to_string(),
             );
@@ -501,8 +531,9 @@ impl RequestSpec {
         if self.duration_s == 0 {
             out.push("The duration is 0 s: pick a length (3 s for tests, 6-15 s for finals)".to_string());
         }
+        self.video_warnings(&mut out);
         let max_cuts = lengths::suggested_max_cuts(self.duration_s as f32);
-        if self.cuts > max_cuts {
+        if self.cuts > max_cuts && !video_shots {
             out.push(format!(
                 "{} cuts in {} s is a lot: about one cut per 3 s works best (up to {max_cuts} here)",
                 self.cuts, self.duration_s
@@ -529,6 +560,10 @@ impl RequestSpec {
             first_frame_pinned: (self.mode == Mode::R2v).then_some(self.first_frame_pinned),
             has_last_frame: (self.mode == Mode::F2v).then(|| self.has_last_frame()),
             lora_triggers: lora::triggers_of(&self.loras),
+            video: self.used_video().map(|v| VideoFacts {
+                role: v.role,
+                shot_starts: v.shots_within(self.real_length()).iter().map(|s| s.start_s).collect(),
+            }),
         }
     }
 
@@ -567,8 +602,12 @@ impl RequestSpec {
     pub fn title(&self) -> String {
         const TITLE_WORDS: usize = 6;
         let ref1 = self.refs.first().map_or("", |r| r.description.as_str());
-        let Some(source) = [self.action.as_str(), ref1].into_iter().find(|s| !s.trim().is_empty()) else {
-            return "Untitled".to_string();
+        let shot1 = self.used_video().and_then(|v| v.shots.first()).map_or("", |s| s.description.as_str());
+        let Some(source) = [self.action.as_str(), ref1, shot1].into_iter().find(|s| !s.trim().is_empty()) else {
+            return match self.used_video().filter(|v| v.path.is_some()) {
+                Some(v) => format!("Video: {}", v.file_name()),
+                None => "Untitled".to_string(),
+            };
         };
         let words: Vec<&str> = source.split_whitespace().take(TITLE_WORDS).collect();
         let joined = words.join(" ");
@@ -588,6 +627,109 @@ impl RequestSpec {
     /// The refs the mode can use (the first 9 in r2v, the first 2 in f2v).
     fn used_refs(&self) -> &[RefImage] {
         &self.refs[..self.refs.len().min(max_refs(self.mode))]
+    }
+
+    /// The reference video, when the mode can use it (r2v only).
+    pub fn used_video(&self) -> Option<&RefVideo> {
+        self.video.as_ref().filter(|_| self.mode == Mode::R2v)
+    }
+
+    /// The real H3 length of the clip (unlimited when no duration is set).
+    fn real_length(&self) -> f32 {
+        match self.duration_s {
+            0 => f32::INFINITY,
+            d => lengths::real_seconds(d as f32),
+        }
+    }
+
+    /// `Video 1: ...` (what the video gives), then `Video 1 shots (...)` with one line per shot that
+    /// starts inside the clip: `Shot 1: ...`, `Shot 2 (cut at 00:03.040): ...`.
+    fn video_lines(&self) -> Vec<String> {
+        let Some(v) = self.used_video() else { return Vec::new() };
+        let recreate =
+            "Recreate Video 1 shot for shot: the same person, place, cuts, camera moves, movement and timing.";
+        let mut lines = vec![match v.role {
+            VideoRole::Motion => {
+                "Video 1: motion reference - another person, who never appears in the clip. Copy only \
+                 its shots, cuts, camera moves, body movement, timing and body physics; the person in Video 1, their \
+                 looks, clothes and place are not used."
+                    .to_string()
+            }
+            VideoRole::Recreate => match clean(&v.person) {
+                "" => format!("Video 1: the person and place to recreate. {recreate}"),
+                person => format!("Video 1: the person and place to recreate - {person}. {recreate}"),
+            },
+            VideoRole::Camera => "Video 1: camera reference only. Copy only its cut times and camera moves; the \
+                 people, action and place come from this request."
+                .to_string(),
+        }];
+        let shots = v.shots_within(self.real_length());
+        if !shots.is_empty() {
+            lines.push("Video 1 shots (one [Shot N] for each, opening at its cut time):".to_string());
+            for (i, shot) in shots.iter().enumerate() {
+                let head = match i {
+                    0 => "Shot 1".to_string(),
+                    _ => format!("Shot {} (cut at {})", i + 1, lengths::shot_timestamp(shot.start_s)),
+                };
+                lines.push(match clean(&shot.description) {
+                    "" => format!("{head}."),
+                    desc => format!("{head}: {}", sentence(desc)),
+                });
+            }
+        }
+        lines
+    }
+
+    /// What is missing or does not fit about the reference video.
+    fn video_warnings(&self, out: &mut Vec<String>) {
+        let Some(v) = self.video.as_ref() else { return };
+        if self.mode == Mode::F2v {
+            out.push("f2v cannot use a reference video: switch to r2v (the video is left out)".to_string());
+            return;
+        }
+        if v.shots.is_empty() {
+            out.push(match v.path {
+                None => "Video 1 has no file and no shots: pick the video, then Find shots".to_string(),
+                Some(_) => "Video 1 has no shots yet: Find shots (ffmpeg finds the cuts) or add them".to_string(),
+            });
+        }
+        let real = self.real_length();
+        let within = v.shots_within(real);
+        for (i, shot) in within.iter().enumerate() {
+            if shot.description.trim().is_empty() {
+                out.push(format!("Video 1 shot {} has no description: describe it with Bonsai or in words", i + 1));
+            }
+        }
+        let left_out = v.shots.len() - within.len();
+        if left_out > 0 {
+            let fits = v.length_s.map(crate::video::suggested_duration);
+            out.push(format!(
+                "{left_out} shot(s) of Video 1 start after the clip ends at {real:.2} s and are left out{}",
+                fits.map_or(String::new(), |d| format!(": {d} s fits the whole video"))
+            ));
+        }
+        if let (Some(length), true) = (v.length_s, real.is_finite()) {
+            if real > length + 0.1 {
+                out.push(format!(
+                    "The clip (real {real:.2} s) is longer than Video 1 ({length:.2} s): {} s fits it",
+                    crate::video::suggested_duration(length)
+                ));
+            }
+        }
+        if v.role == VideoRole::Recreate && v.person.trim().is_empty() {
+            out.push("Video 1: describe the person to recreate (Describe with Bonsai, or in words)".to_string());
+        }
+        let person_picture = self
+            .used_refs()
+            .iter()
+            .any(|r| matches!(r.role, RefRole::Person | RefRole::PersonAndPlace | RefRole::Face | RefRole::FirstFrame));
+        if v.role == VideoRole::Motion && !person_picture {
+            out.push(
+                "Motion from another person: add a picture of the new person (Ref 1, role Person) - the person in \
+                 the video never appears"
+                    .to_string(),
+            );
+        }
     }
 
     /// `Ref N` (r2v) / `Picture N` (f2v) for the ref at `index`.
@@ -647,6 +789,9 @@ impl RequestSpec {
                     RefRole::Storyboard => {
                         ("storyboard".to_string(), Some("Follow its shot order and framing.".to_string()))
                     }
+                    RefRole::VideoMotion | RefRole::VideoShot | RefRole::VideoCamera => {
+                        ("a frame of the reference video".to_string(), None)
+                    }
                 };
                 let mut line = join_ref(&format!("Ref {n}"), desc, &role);
                 if let Some(extra) = extra {
@@ -673,11 +818,15 @@ impl RequestSpec {
     /// "6 s (real length 6.58 s), one take: <action>. Camera: <...>. Style: <...>." The real length
     /// is spelled out, so Bonsai never has to work it out (the FL2VA line and the shot times need it).
     fn shot_line(&self) -> String {
-        let take = match (self.cuts, self.mode) {
-            (0, Mode::R2v) => "one take".to_string(),
-            (0, Mode::F2v) => "one shot".to_string(),
-            (1, _) => "1 cut".to_string(),
-            (n, _) => format!("{n} cuts"),
+        let video_shots = self.used_video().map_or(0, |v| v.shots_within(self.real_length()).len());
+        let take = match (self.cuts, self.mode, video_shots) {
+            (_, _, 1) => "one take as in Video 1".to_string(),
+            (_, _, 2) => "1 cut as in Video 1".to_string(),
+            (_, _, n) if n > 2 => format!("{} cuts as in Video 1", n - 1),
+            (0, Mode::R2v, _) => "one take".to_string(),
+            (0, Mode::F2v, _) => "one shot".to_string(),
+            (1, _, _) => "1 cut".to_string(),
+            (n, _, _) => format!("{n} cuts"),
         };
         let length = match self.duration_s {
             0 => "0 s".to_string(),
@@ -752,7 +901,7 @@ impl RequestSpec {
     }
 
     fn r2v_role_warnings(&self, out: &mut Vec<String>) {
-        if self.refs.is_empty() {
+        if self.refs.is_empty() && self.video.is_none() {
             out.push("r2v needs at least one reference picture".to_string());
         }
         for (i, r) in self.refs.iter().enumerate() {
@@ -865,6 +1014,9 @@ pub fn fill_missing(mut ctx: LintContext, from: &LintContext) -> LintContext {
     ctx.has_last_frame = ctx.has_last_frame.or(from.has_last_frame);
     if ctx.lora_triggers.is_empty() {
         ctx.lora_triggers = from.lora_triggers.clone();
+    }
+    if ctx.video.is_none() {
+        ctx.video = from.video.clone();
     }
     ctx
 }
@@ -1034,6 +1186,7 @@ pub fn context_from_text(mode: Mode, request: &str) -> LintContext {
             first_frame_pinned: Some(affirmed(pinned_re(), 1)),
             has_last_frame: None,
             lora_triggers: lora::triggers_in_request(request),
+            video: crate::video::facts_from_request(request),
         },
         Mode::F2v => {
             let last = affirmed(last_frame_re(), 0) || highest.is_some_and(|n| n >= 2);
@@ -1044,6 +1197,7 @@ pub fn context_from_text(mode: Mode, request: &str) -> LintContext {
                 first_frame_pinned: None,
                 has_last_frame: Some(last),
                 lora_triggers: lora::triggers_in_request(request),
+                video: None,
             }
         }
     }
@@ -1514,5 +1668,96 @@ Picture 2: the same woman seated at a window table (last frame).\n\
             assert!(!words.contains(" her ") && !words.contains(" his "), "{camera:?}");
         }
         assert_eq!(outfit_sentence("a black tuxedo."), "Outfit: a black tuxedo.");
+    }
+
+    fn motion_spec() -> RequestSpec {
+        let mut video = RefVideo {
+            role: VideoRole::Motion,
+            path: Some(PathBuf::from("clip.mp4")),
+            length_s: Some(11.75),
+            ..RefVideo::default()
+        };
+        video.set_starts(&[0.0, 3.04, 4.6]);
+        video.shots[0].description = "a close medium shot; the woman sways and lifts both arms".into();
+        video.shots[1].description = "a close frontal shot, hands behind her head; the camera pulls back.".into();
+        RequestSpec {
+            refs: vec![RefImage { description: "a young woman in a white dress".into(), ..RefImage::default() }],
+            duration_s: 11,
+            video: Some(video),
+            ..RequestSpec::default()
+        }
+    }
+
+    #[test]
+    fn a_reference_video_adds_its_lines_and_facts() {
+        let spec = motion_spec();
+        let text = spec.build_text();
+        assert!(text.contains("Video 1: motion reference - another person, who never appears"), "{text}");
+        assert!(text.contains("Video 1 shots (one [Shot N] for each, opening at its cut time):\nShot 1: a close"));
+        assert!(text.contains("\nShot 2 (cut at 00:03.040): a close frontal shot"), "{text}");
+        assert!(text.contains("\nShot 3 (cut at 00:04.600).\n"), "{text}");
+        assert!(text.contains("11 s (real length 11.54 s), 2 cuts as in Video 1."), "{text}");
+        let ctx = spec.lint_context();
+        let facts = ctx.video.clone().expect("video facts");
+        assert_eq!((facts.role, facts.shot_starts), (VideoRole::Motion, vec![0.0, 3.04, 4.6]));
+        // A typed request (the Text tab, History) gives the same facts back.
+        let typed = context_from_text(Mode::R2v, &text);
+        assert_eq!((typed.duration_s, typed.ref_count, typed.video.clone()), (Some(11.0), Some(1), ctx.video));
+        assert_eq!(fill_missing(LintContext::default(), &typed).video, typed.video);
+
+        let warnings = spec.warnings();
+        assert!(!warnings.iter().any(|w| w.starts_with("The action is empty")), "the shots carry it: {warnings:?}");
+        assert!(warnings.iter().any(|w| w.starts_with("Video 1 shot 3 has no description")), "{warnings:?}");
+        assert_eq!(spec.title(), "A young woman in a white");
+        let no_refs = RequestSpec { refs: Vec::new(), ..motion_spec() };
+        assert_eq!(no_refs.title(), "A close medium shot; the woman");
+
+        // A shorter clip leaves the later shots out.
+        let short = RequestSpec { duration_s: 4, ..motion_spec() };
+        let text = short.build_text();
+        assert!(text.contains("4 s (real length 4.46 s), 1 cut as in Video 1.") && !text.contains("Shot 3"), "{text}");
+        assert_eq!(short.lint_context().video.map(|v| v.shot_starts), Some(vec![0.0, 3.04]));
+        assert!(short
+            .warnings()
+            .iter()
+            .any(|w| w.contains("1 shot(s) of Video 1 start after the clip ends at 4.46 s")
+                && w.contains("11 s fits the whole video")));
+        let long = RequestSpec { duration_s: 15, ..motion_spec() };
+        assert!(long.warnings().iter().any(|w| w.contains("is longer than Video 1 (11.75 s): 11 s fits it")));
+
+        // Motion needs a picture of the new person; f2v cannot use a video.
+        let no_person = RequestSpec { refs: Vec::new(), ..motion_spec() };
+        assert!(no_person.warnings().iter().any(|w| w.starts_with("Motion from another person: add a picture")));
+        assert!(!no_person.warnings().iter().any(|w| w.contains("at least one reference picture")));
+        let f2v = RequestSpec { mode: Mode::F2v, ..motion_spec() };
+        assert!(!f2v.build_text().contains("Video 1") && f2v.lint_context().video.is_none());
+        assert!(f2v.warnings().iter().any(|w| w.starts_with("f2v cannot use a reference video")));
+    }
+
+    #[test]
+    fn recreate_and_camera_videos() {
+        let mut spec = motion_spec();
+        spec.refs.clear();
+        let video = spec.video.as_mut().expect("video");
+        video.role = VideoRole::Recreate;
+        assert!(spec.warnings().iter().any(|w| w.starts_with("Video 1: describe the person to recreate")));
+        spec.video.as_mut().expect("video").person = "a woman with long black hair in two pigtails.".into();
+        let text = spec.build_text();
+        assert!(text.starts_with(
+            "Video 1: the person and place to recreate - a woman with long black hair in two pigtails. Recreate Video 1 \
+             shot for shot"
+        ), "{text}");
+        assert!(!spec.warnings().iter().any(|w| w.contains("person to recreate") || w.contains("reference picture")));
+        assert_eq!(crate::video::facts_from_request(&text).map(|f| f.role), Some(VideoRole::Recreate));
+
+        spec.video.as_mut().expect("video").role = VideoRole::Camera;
+        let text = spec.build_text();
+        assert!(text.starts_with("Video 1: camera reference only."), "{text}");
+        assert!(spec.warnings().iter().any(|w| w.starts_with("The action is empty")), "camera: the action is yours");
+        assert_eq!(crate::video::facts_from_request(&text).map(|f| f.role), Some(VideoRole::Camera));
+        // Old drafts and History entries have no video.
+        let old: RequestSpec = serde_json::from_str(r#"{"mode":"r2v","duration_s":6}"#).expect("old json");
+        assert!(old.video.is_none());
+        assert!(!serde_json::to_string(&old).expect("json").contains("video"));
     }
 }

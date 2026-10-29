@@ -2481,6 +2481,7 @@ pub(super) fn role_icon(role: RefRole) -> &'static str {
         RefRole::LastFrame => ph::FLAG_CHECKERED,
         RefRole::Keyframe => ph::FILM_REEL,
         RefRole::Storyboard => ph::SQUARES_FOUR,
+        RefRole::VideoMotion | RefRole::VideoShot | RefRole::VideoCamera => ph::FILM_SLATE,
     }
 }
 
@@ -3574,6 +3575,7 @@ fn role_hint(mode: Mode, index: usize, role: RefRole) -> &'static str {
         RefRole::LastFrame => "What the last frame shows",
         RefRole::Keyframe => "What this later shot shows",
         RefRole::Storyboard => "The shots and their framing",
+        RefRole::VideoMotion | RefRole::VideoShot | RefRole::VideoCamera => "A shot of the reference video",
     }
 }
 

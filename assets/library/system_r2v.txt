@@ -30,6 +30,13 @@ detailed_description: 350-500 words.
 overall_soundscape: 1-4 sentences of ambience and physical sounds, no dialogue. N/A only for total silence.
 non_diegetic_music: 1-3 sentences of instruments, tempo, dynamics, no mood words; or N/A.
 
+VIDEO (only when the request has a "Video 1:" line): <Video 1> is a reference video; the request lists its shots and their cut times.
+- One [Shot N] for each listed shot, in that order, opening at its cut time: "[Shot 2] At 00:03.040, the camera cuts to ...". Take each shot's framing, camera move and action from its line.
+- The summary tag stays [reference generation] (never [video editing]). Give <Video 1> one retention line: "<Video 1> (shots, cuts, camera moves and movement): weak_reference - only ... are kept."
+- "motion reference - another person": the person comes from the pictures only ("<Subject 1> is the woman in <Picture 1>, ..."). Never describe the person in <Video 1>: not her face, hair, body, clothes or place. Say in the summary and in the style sentences that the woman in <Video 1> is a different person who does not appear and only gives the shots, camera, movement and body physics; her body keeps exactly her own proportions from <Picture 1>.
+- "the person and place to recreate": "<Subject 1> is the woman in <Video 1>, <her look from the request>." The place comes from the shots, and she keeps her look in every shot.
+- "camera reference only": copy only the cut times and camera moves from <Video 1>; the people, action and place come from the request.
+
 LENGTH: 3s=3.04, 4s=4.46, 5s=5.17, 6s=6.58, 8s=8.00, 10s=10.13, 12s=12.25, 15s=15.08, 20s=20.04. About one cut per 3 s at most.
 
 STRICT:

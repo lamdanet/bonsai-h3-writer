@@ -22,6 +22,7 @@ pub mod request;
 pub mod runtime;
 pub mod server;
 pub mod service;
+pub mod video;
 pub mod writer;
 
 pub use gen::{ChatMessage, GenParams, ImageAttachment, Mode, Role, ThinkingMode};

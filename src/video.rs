@@ -1,0 +1,791 @@
+//! A reference video for r2v (`<Video 1>`): what it gives the clip ([`VideoRole`]), its shots, and
+//! finding them with ffmpeg.
+//!
+//! The official reference guide keeps `<Video N>` for whole-video relationships - "referencing the
+//! original video's camera movement, cuts, rhythm, or temporal structure" - with the retention
+//! line `<Video 1> (cut and pacing structure): weak_reference - ...`, and a person or motion taken
+//! from it still belongs to a `<Subject N>` ("whose walking motion comes from <Video 1>"). Such a
+//! video is `[reference generation]`, never `video editing`.
+//!
+//! - [`VideoRole::Motion`]: another person's video gives the shots, cuts, camera, movement and
+//!   body physics; the person comes from the pictures and the one in the video never appears.
+//! - [`VideoRole::Recreate`]: the person in the video is the subject; the clip is remade shot for
+//!   shot.
+//! - [`VideoRole::Camera`]: only the cut times and camera moves; the action is the request's.
+//!
+//! Finding shots ([`scan`]): ffmpeg's scene score (`select='gt(scene,0.3)',showinfo`) gives the
+//! cut times (0.3 found all five cuts of the test clip at the frame, 0.4 only one), shots under
+//! [`MIN_SHOT_S`] are merged, and each shot becomes one still of three frames in time order
+//! ([`shot_strip`]) that Bonsai describes like a picture ([`VideoRole::describe_role`]), cached
+//! by the still's bytes. ffmpeg comes from the settings, `BH3_FFMPEG`, the PATH or a usual
+//! install folder ([`find_ffmpeg`]).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+use anyhow::{bail, Context};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::lengths;
+use crate::request::RefRole;
+
+/// Scene-change score a frame must pass to start a shot (ffmpeg `select='gt(scene,T)'`).
+pub const DEFAULT_THRESHOLD: f32 = 0.3;
+/// Shots shorter than this are merged into the one before (flashes, fades).
+pub const MIN_SHOT_S: f32 = 0.5;
+/// How far a prompt's cut may be from the video's cut before the checker warns.
+pub const CUT_TOLERANCE_S: f32 = 0.25;
+/// Folder of the shot stills under the config folder.
+pub const FRAMES_DIR: &str = "video_frames";
+/// Environment variable naming ffmpeg.exe (before the PATH is searched).
+pub const FFMPEG_ENV: &str = "BH3_FFMPEG";
+/// The error when no ffmpeg is found.
+pub const NO_FFMPEG: &str = "ffmpeg was not found: install it (winget install ffmpeg) or choose ffmpeg.exe in \
+     Settings > Prompt writing (or set BH3_FFMPEG); ComfyUI's venv has one in Lib\\site-packages\\imageio_ffmpeg\\binaries";
+
+/// Height of each frame in a portrait shot still (frames side by side).
+const STRIP_FRAME_HEIGHT: u32 = 512;
+/// Width of each frame in a landscape shot still (frames stacked).
+const STRIP_FRAME_WIDTH: u32 = 640;
+/// Gap between the frames of a still.
+const STRIP_GAP: u32 = 8;
+/// Longest side of the frame Bonsai describes the person from (Recreate).
+const PERSON_FRAME_SIDE: u32 = 1024;
+
+/// What the reference video gives the clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoRole {
+    /// Another person's video: its shots, cuts, camera, movement and body physics; the person comes
+    /// from the pictures.
+    #[default]
+    Motion,
+    /// The person in the video is the subject: remake it shot for shot.
+    Recreate,
+    /// Only the cut times and camera moves.
+    Camera,
+}
+
+impl VideoRole {
+    /// Every role, in UI order.
+    pub fn all() -> &'static [VideoRole] {
+        &[VideoRole::Motion, VideoRole::Recreate, VideoRole::Camera]
+    }
+
+    /// UI label.
+    pub fn label(&self) -> &'static str {
+        match self {
+            VideoRole::Motion => "Motion from another person",
+            VideoRole::Recreate => "Same person (recreate)",
+            VideoRole::Camera => "Camera and cuts only",
+        }
+    }
+
+    /// Short id for the command line: `motion`, `recreate`, `camera`.
+    pub fn id(&self) -> &'static str {
+        match self {
+            VideoRole::Motion => "motion",
+            VideoRole::Recreate => "recreate",
+            VideoRole::Camera => "camera",
+        }
+    }
+
+    /// One line on what the role does.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            VideoRole::Motion => {
+                "The pictures give the person; the video gives the shots, cuts, camera, movement and body physics. \
+                 The person in the video never appears."
+            }
+            VideoRole::Recreate => {
+                "The person in the video is the subject: the clip remakes the video shot for shot (pictures can add \
+                 other views of her)."
+            }
+            VideoRole::Camera => {
+                "Only the cut times and camera moves come from the video; the action, people and place are yours."
+            }
+        }
+    }
+
+    /// The role a shot still is described with ([`crate::describe::instruction`]).
+    pub fn describe_role(&self) -> RefRole {
+        match self {
+            VideoRole::Motion => RefRole::VideoMotion,
+            VideoRole::Recreate => RefRole::VideoShot,
+            VideoRole::Camera => RefRole::VideoCamera,
+        }
+    }
+
+    /// The shots carry the action (Motion, Recreate), so the request needs no action of its own.
+    pub fn gives_action(&self) -> bool {
+        !matches!(self, VideoRole::Camera)
+    }
+}
+
+impl std::fmt::Display for VideoRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.id())
+    }
+}
+
+impl std::str::FromStr for VideoRole {
+    type Err = anyhow::Error;
+    /// [`VideoRole::id`] and a few plain words: `move`, `movement`, `same`, `same-person`, `cuts`.
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        let key = s.trim().to_ascii_lowercase().replace(['_', ' '], "-");
+        match key.as_str() {
+            "motion" | "move" | "movement" | "motion-transfer" | "another-person" => Ok(VideoRole::Motion),
+            "recreate" | "same" | "same-person" | "remake" => Ok(VideoRole::Recreate),
+            "camera" | "cuts" | "camera-only" | "camera-and-cuts" => Ok(VideoRole::Camera),
+            _ => bail!("unknown video role '{}' (use motion, recreate or camera)", s.trim()),
+        }
+    }
+}
+
+/// One shot of the reference video.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoShot {
+    /// Where the shot starts in the video (0 for the first).
+    pub start_s: f32,
+    /// What the shot shows, in words (sent to Bonsai).
+    pub description: String,
+    /// Bonsai's text; while `description` still is it, a new description may replace it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_description: Option<String>,
+}
+
+impl VideoShot {
+    /// `description` is Bonsai's untouched text.
+    pub fn is_auto(&self) -> bool {
+        let text = self.description.trim();
+        !text.is_empty() && self.auto_description.as_deref().is_some_and(|auto| auto.trim() == text)
+    }
+
+    /// Bonsai may write it without asking: empty or still Bonsai's own text.
+    pub fn may_auto_describe(&self) -> bool {
+        self.description.trim().is_empty() || self.is_auto()
+    }
+
+    /// Put Bonsai's description in, like [`crate::describe::apply`]: only over an empty text,
+    /// Bonsai's own text or `replaces` (the text when it was asked for).
+    pub fn apply(&mut self, description: &str, replaces: &str) -> bool {
+        if !(self.may_auto_describe() || self.description.trim() == replaces.trim()) {
+            return false;
+        }
+        self.description = description.to_string();
+        self.auto_description = Some(description.to_string());
+        true
+    }
+}
+
+/// The reference video of a request.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefVideo {
+    pub role: VideoRole,
+    /// The video file (ffmpeg reads it; Bonsai only gets its shots in words).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// The video's own length in seconds, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_s: Option<f32>,
+    /// Recreate: the person in the video, in words.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub person: String,
+    /// Bonsai's text of `person` (same rule as [`VideoShot::auto_description`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_auto: Option<String>,
+    /// The shots in order, the first at 0.
+    pub shots: Vec<VideoShot>,
+}
+
+impl RefVideo {
+    /// The shot starts (seconds).
+    pub fn starts(&self) -> Vec<f32> {
+        self.shots.iter().map(|s| s.start_s).collect()
+    }
+
+    /// What the checker needs: the role and the shot starts.
+    pub fn facts(&self) -> VideoFacts {
+        VideoFacts { role: self.role, shot_starts: self.starts() }
+    }
+
+    /// The file name, or "no video".
+    pub fn file_name(&self) -> String {
+        self.path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map_or_else(|| "no video".to_string(), |n| n.to_string_lossy().into_owned())
+    }
+
+    /// A new file: the shots and the person of the old one no longer apply.
+    pub fn set_path(&mut self, path: PathBuf) {
+        if self.path.as_deref() != Some(path.as_path()) {
+            self.path = Some(path);
+            self.length_s = None;
+            self.shots.clear();
+            self.person.clear();
+            self.person_auto = None;
+        }
+    }
+
+    /// The person text is Bonsai's untouched text (or empty): a new description may replace it.
+    pub fn person_may_auto_describe(&self) -> bool {
+        let text = self.person.trim();
+        text.is_empty() || self.person_auto.as_deref().is_some_and(|auto| auto.trim() == text)
+    }
+
+    /// Put Bonsai's description of the person in (same rule as [`VideoShot::apply`]).
+    pub fn apply_person(&mut self, description: &str, replaces: &str) -> bool {
+        if !(self.person_may_auto_describe() || self.person.trim() == replaces.trim()) {
+            return false;
+        }
+        self.person = description.to_string();
+        self.person_auto = Some(description.to_string());
+        true
+    }
+
+    /// Shots found by [`scan`] (their old texts are kept where a shot starts at the same time).
+    pub fn set_starts(&mut self, starts: &[f32]) {
+        let old = std::mem::take(&mut self.shots);
+        self.shots = starts
+            .iter()
+            .map(|&start_s| {
+                old.iter()
+                    .find(|s| (s.start_s - start_s).abs() < 0.02)
+                    .cloned()
+                    .unwrap_or(VideoShot { start_s, ..VideoShot::default() })
+            })
+            .collect();
+    }
+
+    /// The shots that start inside a clip of `real_s` seconds.
+    pub fn shots_within(&self, real_s: f32) -> &[VideoShot] {
+        let n = self.shots.iter().take_while(|s| s.start_s < real_s - 0.05).count();
+        &self.shots[..n.max(self.shots.len().min(1))]
+    }
+}
+
+/// What the checker knows about the reference video ([`crate::lint::LintContext::video`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoFacts {
+    pub role: VideoRole,
+    /// The video's shot starts (seconds; the first is 0). Empty: unknown.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shot_starts: Vec<f32>,
+}
+
+/// The longest requested duration whose real H3 length still fits in a video of `length_s`
+/// seconds (at least 3): an 11.75 s video -> 11 s (real 11.54 s).
+pub fn suggested_duration(length_s: f32) -> u32 {
+    let mut best = 3;
+    for d in 3..=30u32 {
+        if lengths::real_seconds(d as f32) <= length_s + 0.01 {
+            best = d;
+        }
+    }
+    best
+}
+
+/// Shot starts from cut times: `[0, cuts...]` in order, without cuts closer than [`MIN_SHOT_S`] to
+/// the one before or to the end.
+pub fn shot_starts(cuts: &[f32], length_s: f32) -> Vec<f32> {
+    let mut sorted: Vec<f32> = cuts.iter().copied().filter(|t| t.is_finite() && *t > 0.0).collect();
+    sorted.sort_by(f32::total_cmp);
+    let mut starts = vec![0.0];
+    for t in sorted {
+        let last = starts.last().copied().unwrap_or(0.0);
+        let room_after = length_s <= 0.0 || t <= length_s - MIN_SHOT_S;
+        if t - last >= MIN_SHOT_S && room_after {
+            starts.push(t);
+        }
+    }
+    starts
+}
+
+/// Shot starts typed by hand: `0, 3.04, 4.6` or `00:03.040 00:04.600` (seconds or `MM:SS.mmm`,
+/// separated by commas, semicolons or spaces); 0 is added when missing.
+pub fn parse_starts(text: &str) -> anyhow::Result<Vec<f32>> {
+    let mut out = Vec::new();
+    for part in text.split([',', ';', ' ', '\n', '\t']).map(str::trim).filter(|p| !p.is_empty()) {
+        let value = lengths::parse_timestamp(part.trim_end_matches('s'))
+            .with_context(|| format!("'{part}' is not a time (use seconds like 3.04 or 00:03.040)"))?;
+        if !(0.0..=600.0).contains(&value) {
+            bail!("'{part}' is outside 0-600 s");
+        }
+        out.push(value);
+    }
+    out.sort_by(f32::total_cmp);
+    out.dedup_by(|a, b| (*a - *b).abs() < 0.001);
+    if out.first().is_none_or(|&f| f > 0.0) {
+        out.insert(0, 0.0);
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The request text
+// ---------------------------------------------------------------------------------------------
+
+/// `Shot 2 (cut at 00:03.040):` lines of a request (1 = shot, 2 = time).
+fn shot_line_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?im)^\s*Shot\s+(\d+)\s*\(cut\s+at\s+(\d{1,2}:\d{2}(?:\.\d{1,3})?)\)").ok()).as_ref()
+}
+
+/// The video facts of a typed request (the lines [`crate::request::RequestSpec::build_text`]
+/// writes): `None` without a `Video 1:` line.
+pub fn facts_from_request(text: &str) -> Option<VideoFacts> {
+    let line = text.lines().map(str::trim).find(|l| l.to_ascii_lowercase().starts_with("video 1:"))?;
+    let lower = line.to_ascii_lowercase();
+    let role = if lower.contains("recreate") {
+        VideoRole::Recreate
+    } else if lower.contains("camera reference") || lower.contains("camera and cuts") {
+        VideoRole::Camera
+    } else {
+        VideoRole::Motion
+    };
+    let mut starts = vec![0.0];
+    if let Some(re) = shot_line_re() {
+        for c in re.captures_iter(text) {
+            if let Some(t) = c.get(2).and_then(|m| lengths::parse_timestamp(m.as_str())) {
+                starts.push(t);
+            }
+        }
+    }
+    let shot_one = text.lines().any(|l| l.trim_start().to_ascii_lowercase().starts_with("shot 1:"));
+    let shot_starts = if starts.len() > 1 || shot_one { starts } else { Vec::new() };
+    Some(VideoFacts { role, shot_starts })
+}
+
+// ---------------------------------------------------------------------------------------------
+// ffmpeg
+// ---------------------------------------------------------------------------------------------
+
+/// Size, length and frame rate of a video.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct VideoInfo {
+    pub length_s: f32,
+    pub fps: f32,
+    /// Display size (a rotated phone video already turned).
+    pub width: u32,
+    pub height: u32,
+}
+
+impl VideoInfo {
+    /// Taller than wide.
+    pub fn portrait(&self) -> bool {
+        self.height >= self.width
+    }
+}
+
+/// ffmpeg.exe: `configured` (the settings), [`FFMPEG_ENV`], the PATH, then the usual install
+/// folders (WinGet links, `C:\ffmpeg\bin`, Program Files, next to this program).
+pub fn find_ffmpeg(configured: Option<&Path>) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    candidates.extend(configured.map(Path::to_path_buf));
+    candidates.extend(std::env::var_os(FFMPEG_ENV).filter(|v| !v.is_empty()).map(PathBuf::from));
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(name)));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join("Microsoft").join("WinGet").join("Links").join(name));
+    }
+    candidates.push(PathBuf::from(r"C:\ffmpeg\bin").join(name));
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        candidates.push(PathBuf::from(pf).join("ffmpeg").join("bin").join(name));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        candidates.push(dir.join(name));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// ffmpeg, or [`NO_FFMPEG`].
+pub fn require_ffmpeg(configured: Option<&Path>) -> anyhow::Result<PathBuf> {
+    find_ffmpeg(configured).with_context(|| NO_FFMPEG.to_string())
+}
+
+fn hidden(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::server::CREATE_NO_WINDOW);
+    }
+    cmd.stdin(std::process::Stdio::null());
+    cmd
+}
+
+/// Run ffmpeg with `args`; its log (stderr) when it ran, an error when it could not start.
+fn run_ffmpeg(ffmpeg: &Path, args: &[&std::ffi::OsStr]) -> anyhow::Result<(bool, String)> {
+    let out = hidden(ffmpeg).args(args).output().with_context(|| format!("starting ffmpeg ({})", ffmpeg.display()))?;
+    Ok((out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned()))
+}
+
+/// Length, frame rate and size of `video` (from ffmpeg's log of `ffmpeg -i video`).
+pub fn probe(ffmpeg: &Path, video: &Path) -> anyhow::Result<VideoInfo> {
+    if !video.is_file() {
+        bail!("the video {} does not exist", video.display());
+    }
+    let (_, log) = run_ffmpeg(ffmpeg, &["-hide_banner".as_ref(), "-i".as_ref(), video.as_os_str()])?;
+    parse_probe(&log).with_context(|| format!("ffmpeg could not read {} as a video", video.display()))
+}
+
+/// The facts of `ffmpeg -i` output: `Duration: 00:00:11.75`, the first `Video:` stream's `WxH` and
+/// `N fps`, and a 90-degree `displaymatrix` rotation (portrait phone videos).
+pub fn parse_probe(log: &str) -> Option<VideoInfo> {
+    static RES: OnceLock<Option<(Regex, Regex, Regex)>> = OnceLock::new();
+    let (duration, size, fps) = RES
+        .get_or_init(|| {
+            Some((
+                Regex::new(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)").ok()?,
+                Regex::new(r"Stream #[^\n]*?Video:[^\n]*?[ ,](\d{2,5})x(\d{2,5})\b").ok()?,
+                Regex::new(r"Stream #[^\n]*?Video:[^\n]*?,\s*(\d+(?:\.\d+)?)\s*fps").ok()?,
+            ))
+        })
+        .as_ref()?;
+    let d = duration.captures(log)?;
+    let h: f32 = d.get(1)?.as_str().parse().ok()?;
+    let m: f32 = d.get(2)?.as_str().parse().ok()?;
+    let s: f32 = d.get(3)?.as_str().parse().ok()?;
+    let length_s = h * 3600.0 + m * 60.0 + s;
+    let c = size.captures(log)?;
+    let (mut width, mut height): (u32, u32) = (c.get(1)?.as_str().parse().ok()?, c.get(2)?.as_str().parse().ok()?);
+    let fps = fps.captures(log).and_then(|c| c.get(1)?.as_str().parse().ok()).unwrap_or(0.0);
+    let lower = log.to_ascii_lowercase();
+    if lower.contains("rotation of -90") || lower.contains("rotation of 90") || lower.contains("rotation of 270") {
+        std::mem::swap(&mut width, &mut height);
+    }
+    (length_s > 0.0).then_some(VideoInfo { length_s, fps, width, height })
+}
+
+/// Cut times of `video`: frames whose scene score passes `threshold` (0-1, [`DEFAULT_THRESHOLD`]).
+pub fn detect_cuts(ffmpeg: &Path, video: &Path, threshold: f32) -> anyhow::Result<Vec<f32>> {
+    let filter = format!("select='gt(scene,{:.3})',showinfo", threshold.clamp(0.01, 0.99));
+    let args: [&std::ffi::OsStr; 11] = [
+        "-hide_banner".as_ref(),
+        "-nostats".as_ref(),
+        "-i".as_ref(),
+        video.as_os_str(),
+        "-an".as_ref(),
+        "-sn".as_ref(),
+        "-vf".as_ref(),
+        filter.as_ref(),
+        "-f".as_ref(),
+        "null".as_ref(),
+        "-".as_ref(),
+    ];
+    let (ok, log) = run_ffmpeg(ffmpeg, &args)?;
+    if !ok {
+        bail!("ffmpeg could not find the cuts of {}: {}", video.display(), last_line(&log));
+    }
+    Ok(parse_cut_times(&log))
+}
+
+/// The `pts_time:3.03637` values of ffmpeg's `showinfo` lines.
+pub fn parse_cut_times(log: &str) -> Vec<f32> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some(re) = RE.get_or_init(|| Regex::new(r"pts_time:\s*(\d+(?:\.\d+)?)").ok()).as_ref() else {
+        return Vec::new();
+    };
+    re.captures_iter(log).filter_map(|c| c.get(1)?.as_str().parse().ok()).collect()
+}
+
+fn last_line(log: &str) -> &str {
+    log.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("no message")
+}
+
+/// One frame of `video` at `t` seconds, scaled by `scale` (an ffmpeg `scale=` value), as an image.
+fn grab(ffmpeg: &Path, video: &Path, t: f32, scale: &str, tmp: &Path) -> anyhow::Result<image::RgbImage> {
+    if let Some(dir) = tmp.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let seek = format!("{:.3}", t.max(0.0));
+    let filter = format!("scale={scale}");
+    let args: [&std::ffi::OsStr; 14] = [
+        "-hide_banner".as_ref(),
+        "-loglevel".as_ref(),
+        "error".as_ref(),
+        "-ss".as_ref(),
+        seek.as_ref(),
+        "-i".as_ref(),
+        video.as_os_str(),
+        "-frames:v".as_ref(),
+        "1".as_ref(),
+        "-vf".as_ref(),
+        filter.as_ref(),
+        "-an".as_ref(),
+        "-y".as_ref(),
+        tmp.as_os_str(),
+    ];
+    let (ok, log) = run_ffmpeg(ffmpeg, &args)?;
+    if !ok || !tmp.is_file() {
+        bail!("ffmpeg could not take the frame at {seek} s of {}: {}", video.display(), last_line(&log));
+    }
+    let img = image::open(tmp).with_context(|| format!("reading {}", tmp.display()))?.to_rgb8();
+    let _ = std::fs::remove_file(tmp);
+    Ok(img)
+}
+
+fn save_jpeg(img: &image::RgbImage, out: &Path) -> anyhow::Result<()> {
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let file = std::fs::File::create(out).with_context(|| format!("writing {}", out.display()))?;
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 88);
+    encoder.encode_image(img).with_context(|| format!("writing {}", out.display()))
+}
+
+/// The times of a shot's frames in a still: three for a shot of 0.6 s or more, else its middle.
+pub fn strip_times(start: f32, end: f32) -> Vec<f32> {
+    let len = (end - start).max(0.0);
+    if len < 0.6 {
+        vec![start + len / 2.0]
+    } else {
+        [0.15, 0.5, 0.85].iter().map(|f| start + len * f).collect()
+    }
+}
+
+/// One still of a shot for Bonsai: its frames in time order, side by side (portrait) or stacked
+/// (landscape), written as JPEG to `out`.
+pub fn shot_strip(
+    ffmpeg: &Path,
+    video: &Path,
+    info: &VideoInfo,
+    start: f32,
+    end: f32,
+    out: &Path,
+) -> anyhow::Result<()> {
+    let scale = if info.portrait() { format!("-2:{STRIP_FRAME_HEIGHT}") } else { format!("{STRIP_FRAME_WIDTH}:-2") };
+    let tmp = out.with_extension("frame.png");
+    let mut frames = Vec::new();
+    for t in strip_times(start, end) {
+        frames.push(grab(ffmpeg, video, t.min((info.length_s - 0.05).max(0.0)), &scale, &tmp)?);
+    }
+    let (fw, fh) = frames.iter().fold((0, 0), |(w, h), f| (w.max(f.width()), h.max(f.height())));
+    let n = frames.len() as u32;
+    let gaps = STRIP_GAP * n.saturating_sub(1);
+    let (w, h) = if info.portrait() { (fw * n + gaps, fh) } else { (fw, fh * n + gaps) };
+    let mut canvas = image::RgbImage::from_pixel(w.max(1), h.max(1), image::Rgb([255, 255, 255]));
+    for (i, frame) in frames.iter().enumerate() {
+        let i = i as u32;
+        let (x, y) = if info.portrait() { (i * (fw + STRIP_GAP), 0) } else { (0, i * (fh + STRIP_GAP)) };
+        image::imageops::overlay(&mut canvas, frame, i64::from(x), i64::from(y));
+    }
+    save_jpeg(&canvas, out)
+}
+
+/// The shot stills and frames of a video live in `config_dir()\video_frames\<key>`, the key from
+/// the file's path, size and time (a changed file gets new stills).
+pub fn frames_dir(video: &Path) -> PathBuf {
+    let meta = std::fs::metadata(video).ok();
+    let len = meta.as_ref().map_or(0, |m| m.len());
+    let modified = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let full = std::fs::canonicalize(video).unwrap_or_else(|_| video.to_path_buf());
+    let digest = Sha256::digest(format!("{}|{len}|{modified}", full.display()).as_bytes());
+    let key: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    crate::config::config_dir().join(FRAMES_DIR).join(key)
+}
+
+/// A scanned video: its facts, shot starts and one still per shot for Bonsai.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VideoScan {
+    pub video: PathBuf,
+    pub info: VideoInfo,
+    /// Shot starts (the first is 0).
+    pub starts: Vec<f32>,
+    /// One still per shot ([`shot_strip`]), in shot order.
+    pub strips: Vec<PathBuf>,
+    /// A frame of the person (the middle of the longest shot), for Recreate.
+    pub person_frame: Option<PathBuf>,
+}
+
+/// Find the shots of `video` (ffmpeg's cut times, or `starts` when given) and make their stills
+/// in `dir` ([`frames_dir`] by default). Stills that already exist are reused.
+pub fn scan(
+    ffmpeg: &Path,
+    video: &Path,
+    starts: Option<&[f32]>,
+    threshold: f32,
+    dir: Option<&Path>,
+) -> anyhow::Result<VideoScan> {
+    let info = probe(ffmpeg, video)?;
+    let starts = match starts {
+        Some(given) => shot_starts(given, info.length_s),
+        None => shot_starts(&detect_cuts(ffmpeg, video, threshold)?, info.length_s),
+    };
+    let dir = dir.map_or_else(|| frames_dir(video), Path::to_path_buf);
+    let mut strips = Vec::new();
+    let mut longest = (0.0f32, 0.0f32);
+    for (i, &start) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).copied().unwrap_or(info.length_s);
+        if end - start > longest.1 - longest.0 {
+            longest = (start, end);
+        }
+        let out = dir.join(format!("shot-{:02}-{}-{}.jpg", i + 1, ms(start), ms(end)));
+        if !out.is_file() {
+            shot_strip(ffmpeg, video, &info, start, end, &out)?;
+        }
+        strips.push(out);
+    }
+    let middle = (longest.0 + longest.1) / 2.0;
+    let person = dir.join(format!("person-{}.jpg", ms(middle)));
+    if !person.is_file() {
+        let scale = if info.portrait() { format!("-2:{PERSON_FRAME_SIDE}") } else { format!("{PERSON_FRAME_SIDE}:-2") };
+        let frame = grab(ffmpeg, video, middle, &scale, &person.with_extension("frame.png"))?;
+        save_jpeg(&frame, &person)?;
+    }
+    Ok(VideoScan { video: video.to_path_buf(), info, starts, strips, person_frame: Some(person) })
+}
+
+fn ms(seconds: f32) -> u64 {
+    (seconds.max(0.0) * 1000.0).round() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_parse_and_map_to_describe_roles() {
+        for &role in VideoRole::all() {
+            assert_eq!(role.id().parse::<VideoRole>().expect("id"), role);
+            assert!(!role.describe_role().allowed_in(crate::gen::Mode::R2v), "{role}: not a picture role");
+        }
+        assert_eq!("same person".parse::<VideoRole>().expect("word"), VideoRole::Recreate);
+        assert_eq!("Camera_only".parse::<VideoRole>().expect("word"), VideoRole::Camera);
+        assert!("dance".parse::<VideoRole>().is_err());
+        assert!(VideoRole::Motion.gives_action() && !VideoRole::Camera.gives_action());
+    }
+
+    #[test]
+    fn ffmpeg_logs_are_parsed() {
+        let log = "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':\n  Duration: 00:00:11.75, start: 0.000000, \
+                   bitrate: 11708 kb/s\n  Stream #0:0[0x1](und): Video: h264 (Main) (avc1 / 0x31637661), \
+                   yuv420p(progressive), 896x1344 [SAR 1:1 DAR 2:3], 11416 kb/s, 29.97 fps, 29.97 tbr, 29970 tbn \
+                   (default)\n  Stream #0:1[0x2](und): Audio: aac (LC), 48000 Hz, stereo";
+        let info = parse_probe(log).expect("parsed");
+        assert!((info.length_s - 11.75).abs() < 1e-4);
+        assert!((info.fps - 29.97).abs() < 1e-4);
+        assert_eq!((info.width, info.height), (896, 1344));
+        assert!(info.portrait());
+        let rotated =
+            log.replace("(default)", "(default)\n    Side data:\n      displaymatrix: rotation of -90.00 degrees");
+        let info = parse_probe(&rotated).expect("rotated");
+        assert_eq!((info.width, info.height), (1344, 896));
+        assert!(parse_probe("not a video").is_none());
+
+        let cuts = "[Parsed_showinfo_1 @ 0x1] n:   0 pts:  91000 pts_time:3.03637 duration: 1001\n\
+                    [Parsed_showinfo_1 @ 0x1] n:   1 pts: 138000 pts_time:4.604605 duration: 1001";
+        assert_eq!(parse_cut_times(cuts), vec![3.03637, 4.604605]);
+    }
+
+    #[test]
+    fn shot_starts_merge_short_shots() {
+        let starts = shot_starts(&[3.03637, 4.604605, 6.37304, 8.041375, 9.80981], 11.75);
+        assert_eq!(starts, vec![0.0, 3.03637, 4.604605, 6.37304, 8.041375, 9.80981]);
+        // A flash 0.2 s after a cut, a cut at 0.1 s and one 0.3 s before the end are dropped.
+        assert_eq!(shot_starts(&[0.1, 3.0, 3.2, 5.8], 6.0), vec![0.0, 3.0]);
+        assert_eq!(shot_starts(&[], 5.0), vec![0.0]);
+        assert_eq!(parse_starts("3.04, 00:04.600; 6.37s").expect("times"), vec![0.0, 3.04, 4.6, 6.37]);
+        assert_eq!(parse_starts("0 2").expect("times"), vec![0.0, 2.0]);
+        assert!(parse_starts("soon").is_err());
+        let times = strip_times(0.0, 3.0);
+        assert_eq!(times.len(), 3);
+        for (got, want) in times.iter().zip([0.45, 1.5, 2.55]) {
+            assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+        }
+        assert_eq!(strip_times(2.0, 2.4).len(), 1);
+    }
+
+    #[test]
+    fn durations_fit_inside_the_video() {
+        assert_eq!(suggested_duration(11.75), 11);
+        assert!(lengths::real_seconds(11.0) <= 11.75);
+        assert_eq!(suggested_duration(6.6), 6);
+        assert_eq!(suggested_duration(1.0), 3);
+    }
+
+    #[test]
+    fn shots_keep_their_texts_and_descriptions_follow_the_user_rule() {
+        let mut v = RefVideo::default();
+        v.set_starts(&[0.0, 3.04]);
+        assert!(v.shots[1].apply("she spins", ""));
+        v.set_starts(&[0.0, 3.04, 4.6]);
+        assert_eq!(v.shots[1].description, "she spins");
+        assert!(v.shots[2].description.is_empty());
+        v.shots[1].description.push_str(" twice");
+        assert!(!v.shots[1].apply("she turns", ""), "typed text is kept");
+        assert!(v.apply_person("a woman", ""));
+        v.set_path(PathBuf::from("other.mp4"));
+        assert!(v.shots.is_empty() && v.person.is_empty());
+        assert_eq!(v.file_name(), "other.mp4");
+        let mut long = RefVideo::default();
+        long.set_starts(&[0.0, 3.0, 9.0]);
+        assert_eq!(long.shots_within(6.58).len(), 2);
+        assert_eq!(long.facts().shot_starts, vec![0.0, 3.0, 9.0]);
+    }
+
+    /// A real scan of a generated 3-shot clip (red 2 s, blue 1.5 s, a test pattern 2 s). Skipped
+    /// without ffmpeg (set `BH3_FFMPEG` to run it).
+    #[test]
+    fn scan_finds_the_cuts_of_a_generated_clip() {
+        let Some(ffmpeg) = find_ffmpeg(None) else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("bh3-video-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let clip = dir.join("three shots.mp4");
+        let status = hidden(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error"])
+            .args(["-f", "lavfi", "-i", "color=c=red:s=240x360:d=2:r=24"])
+            .args(["-f", "lavfi", "-i", "color=c=blue:s=240x360:d=1.5:r=24"])
+            .args(["-f", "lavfi", "-i", "testsrc=s=240x360:d=2:r=24"])
+            .args(["-filter_complex", "[0][1][2]concat=n=3:v=1:a=0", "-pix_fmt", "yuv420p", "-y"])
+            .arg(&clip)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(status.success(), "made the clip");
+
+        let found = scan(&ffmpeg, &clip, None, DEFAULT_THRESHOLD, Some(&dir.join("frames"))).expect("scan");
+        assert!((found.info.length_s - 5.5).abs() < 0.1, "{:?}", found.info);
+        assert_eq!((found.info.width, found.info.height), (240, 360));
+        assert_eq!(found.starts.len(), 3, "{:?}", found.starts);
+        assert!((found.starts[1] - 2.0).abs() < 0.05 && (found.starts[2] - 3.5).abs() < 0.05, "{:?}", found.starts);
+        assert_eq!(found.strips.len(), 3);
+        let strip = image::open(&found.strips[0]).expect("still").to_rgb8();
+        assert!(strip.width() > strip.height(), "portrait frames side by side");
+        let red = strip.get_pixel(10, 10);
+        assert!(red[0] > 200 && red[2] < 60, "shot 1 is red: {red:?}");
+        assert!(found.person_frame.as_ref().is_some_and(|p| p.is_file()));
+        // Given starts are used as they are; existing stills are reused.
+        let again = scan(&ffmpeg, &clip, Some(&[2.0]), DEFAULT_THRESHOLD, Some(&dir.join("frames"))).expect("again");
+        assert_eq!(again.starts, vec![0.0, 2.0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn request_lines_give_the_facts_back() {
+        let text = "Ref 1: a woman (person).\nVideo 1: motion reference - another person.\n\
+                    Video 1 shots (one [Shot N] for each, opening at its cut time):\nShot 1: she waves.\n\
+                    Shot 2 (cut at 00:03.040): she turns.\n";
+        let facts = facts_from_request(text).expect("video");
+        assert_eq!(facts.role, VideoRole::Motion);
+        assert_eq!(facts.shot_starts, vec![0.0, 3.04]);
+        let recreate = facts_from_request("Video 1: the person and place to recreate.").expect("video");
+        assert_eq!((recreate.role, recreate.shot_starts.len()), (VideoRole::Recreate, 0));
+        assert!(facts_from_request("Ref 1: a woman (person).").is_none());
+    }
+}

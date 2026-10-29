@@ -102,6 +102,27 @@ pub fn instruction(role: RefRole) -> &'static str {
             "Describe the storyboard: how many panels, and for each panel in order its framing, subject and \
              action, in one paragraph."
         }
+        RefRole::VideoMotion => {
+            "The picture holds frames of one shot of a video, in time order (left to right, or top to bottom). \
+             Describe the shot, not the person's looks: start with the framing (close-up, medium or wide shot) and \
+             the camera angle and height, then how the camera moves, then what the person does in order - body \
+             position, steps, turns, arm and hand gestures, head turns, expression changes - and how the body and \
+             hair move. Call the person \"the woman\", \"the man\" or \"the person\"; do not describe the face, hair \
+             colour, body shape, clothing or the place."
+        }
+        RefRole::VideoShot => {
+            "The picture holds frames of one shot of a video, in time order (left to right, or top to bottom). \
+             Describe the shot: start with the framing (close-up, medium or wide shot) and the camera angle and \
+             height, then how the camera moves, then what the person does in order (body position, steps, turns, \
+             gestures, head turns, expression), then the place and its light. Call the person \"the woman\", \"the \
+             man\" or \"the person\" and leave out her face and clothing details (they are described elsewhere)."
+        }
+        RefRole::VideoCamera => {
+            "The picture holds frames of one shot of a video, in time order (left to right, or top to bottom). \
+             Describe only the camera: the framing (close-up, medium or wide shot), the camera angle and height, and \
+             how the camera moves through the shot (static, pan, tilt, push in, pull out, tracking, handheld). Do \
+             not describe the people, what they do or the place."
+        }
     }
 }
 
@@ -421,9 +442,21 @@ mod tests {
     use crate::request::RefImage;
 
     #[test]
+    fn video_shot_stills_get_their_own_instructions() {
+        for &role in RefRole::video_roles() {
+            assert!(instruction(role).contains("frames of one shot of a video, in time order"), "{role}");
+            assert_eq!(role.id().parse::<RefRole>().expect("id"), role);
+            assert!(!RefRole::all().contains(&role), "{role} is not a picture role");
+        }
+        assert!(instruction(RefRole::VideoMotion).contains("not the person's looks"));
+        assert!(instruction(RefRole::VideoShot).contains("the place and its light"));
+        assert!(instruction(RefRole::VideoCamera).contains("Describe only the camera"));
+    }
+
+    #[test]
     fn requests_attach_the_picture_with_thinking_off() {
         let img = ImageAttachment { path: None, mime: "image/png".into(), base64: "AAAA".into() };
-        for &role in RefRole::all() {
+        for &role in RefRole::all().iter().chain(RefRole::video_roles()) {
             let msgs = messages(img.clone(), role);
             let body = crate::gen::build_chat_body(&msgs, &params(), true);
             assert_eq!(body["messages"][0]["content"], SYSTEM_PROMPT, "{role}");
