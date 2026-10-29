@@ -12,7 +12,7 @@
 //! its check with Fix from check, the fixes of the library and a field for your own.
 
 use bh3::diff::{self, Change, Part};
-use bh3::gen::GenParams;
+use bh3::gen::{GenParams, ThinkingMode};
 use bh3::history::HistoryEntry;
 use bh3::library::Library;
 use bh3::lint::{self, LintContext, LintIssue, LintReport};
@@ -79,6 +79,8 @@ struct FixJob {
     job: WriteJob,
     /// The answer so far.
     streamed: String,
+    /// Bonsai's thinking so far.
+    reasoning: String,
     phase: String,
     /// `AppState::time` when it was sent.
     started: f64,
@@ -299,7 +301,7 @@ fn start_fix(app: &mut AppState, from: usize, fix: String) {
         app.toast(ToastKind::Warn, why);
         return;
     }
-    let mut job = app.fix.job_for(from, fix.clone(), app.config.writer_params.clone());
+    let mut job = app.fix.job_for(from, fix.clone(), app.config.fix_params());
     job.save_history = app.config.save_history;
     let id = app.submit(JobKind::Write(job.clone()));
     let started = app.time;
@@ -313,6 +315,7 @@ fn start_fix(app: &mut AppState, from: usize, fix: String) {
         fix,
         job,
         streamed: String::new(),
+        reasoning: String::new(),
         phase: "Sending...".to_string(),
         started,
         cancel_requested: false,
@@ -344,9 +347,10 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
                 job.phase = phase.clone();
             }
         }
-        Event::JobDelta { id, content, .. } if *id == current => {
+        Event::JobDelta { id, content, reasoning } if *id == current => {
             if let Some(job) = fs.job.as_mut() {
                 job.streamed.push_str(content);
+                job.reasoning.push_str(reasoning);
             }
         }
         Event::WriteDone { id, outcome } if *id == current => {
@@ -391,6 +395,8 @@ struct Actions {
     use_in_write: Option<usize>,
     copy: Option<usize>,
     start_over: bool,
+    /// The thinking settings of fixes changed.
+    save_config: bool,
     go: Option<Workspace>,
 }
 
@@ -421,7 +427,11 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .default_width(350.0)
         .width_range(280.0..=520.0)
         .frame(side_frame())
-        .show(ctx, |ui| tools(ui, &mut app.fix, &app.library, blocked.as_deref(), &mut acts));
+        .show(ctx, |ui| {
+            let settings =
+                FixSettings { thinking: &mut app.config.fix_thinking, max_tokens: &mut app.config.fix_max_tokens };
+            tools(ui, &mut app.fix, &app.library, settings, blocked.as_deref(), &mut acts)
+        });
     let monospace = app.config.monospace_prompts;
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION))
@@ -516,6 +526,9 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
     }
     if let Some(ws) = acts.go {
         app.workspace = ws;
+    }
+    if acts.save_config {
+        app.save_config();
     }
 }
 
@@ -766,8 +779,13 @@ fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, acts: &mut 
         egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
             fix_quote(ui, &job.fix, Some(job.from));
             ui.add_space(8.0);
-            let text = if job.streamed.trim().is_empty() { "Waiting for Bonsai's answer..." } else { &job.streamed };
-            prompt_view(ui, "fix-streamed", text, monospace);
+            if job.streamed.trim().is_empty() && !job.reasoning.trim().is_empty() {
+                thinking_view(ui, &job.reasoning);
+            } else {
+                let text =
+                    if job.streamed.trim().is_empty() { "Waiting for Bonsai's answer..." } else { &job.streamed };
+                prompt_view(ui, "fix-streamed", text, monospace);
+            }
         });
         return;
     }
@@ -886,6 +904,34 @@ fn changes_layout(parts: &[Part], font: FontId) -> LayoutJob {
     job
 }
 
+/// Bonsai's thinking while it has not started the prompt: how much, and the text (dim, the end
+/// kept in view).
+fn thinking_view(ui: &mut Ui, reasoning: &str) {
+    let words = reasoning.split_whitespace().count();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(icons::THINK).color(theme::accent(ui.ctx())));
+        ui.label(RichText::new(format!("Thinking it through... {words} words")).color(Palette::TEXT_DIM));
+    });
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(Palette::INPUT)
+        .stroke(Stroke::new(1.0_f32, Palette::OUTLINE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ScrollArea::vertical()
+                .id_salt("fix-thinking-scroll")
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(RichText::new(reasoning.trim()).italics().color(Palette::TEXT_FAINT)).wrap(),
+                    );
+                });
+        });
+}
+
 /// The fix that made a version, as a quote with its version of origin.
 fn fix_quote(ui: &mut Ui, fix: &str, from: Option<usize>) {
     let accent = theme::accent(ui.ctx());
@@ -942,7 +988,20 @@ fn prompt_view(ui: &mut Ui, id_salt: impl std::hash::Hash, text: &str, monospace
 }
 
 /// The right panel: the selected version's check, the library's fixes, your own fix.
-fn tools(ui: &mut Ui, fs: &mut FixState, library: &Library, blocked: Option<&str>, acts: &mut Actions) {
+/// The settings of fixes shown in the Your fix card (`AppConfig::fix_thinking` / `fix_max_tokens`).
+struct FixSettings<'a> {
+    thinking: &'a mut ThinkingMode,
+    max_tokens: &'a mut u32,
+}
+
+fn tools(
+    ui: &mut Ui,
+    fs: &mut FixState,
+    library: &Library,
+    settings: FixSettings<'_>,
+    blocked: Option<&str>,
+    acts: &mut Actions,
+) {
     let index = fs.selected.min(fs.versions.len().saturating_sub(1));
     let Some(v) = fs.versions.get(index).cloned() else {
         return;
@@ -977,6 +1036,8 @@ fn tools(ui: &mut Ui, fs: &mut FixState, library: &Library, blocked: Option<&str
                 blocked
             };
             ui.add_space(4.0);
+            thinking_settings(ui, settings, acts);
+            ui.add_space(4.0);
             let send = widgets::primary_button(ui, &format!("{} Fix v{}", icons::FIX, index + 1), why.is_none())
                 .on_hover_text(format!(
                     "Makes v{} from v{} (Ctrl+Enter in the field)",
@@ -998,6 +1059,33 @@ fn tools(ui: &mut Ui, fs: &mut FixState, library: &Library, blocked: Option<&str
                 ui.label(RichText::new(why).small().color(Palette::WARN));
             }
         });
+    });
+}
+
+/// How much Bonsai thinks before a fix, and its token budget.
+fn thinking_settings(ui: &mut Ui, settings: FixSettings<'_>, acts: &mut Actions) {
+    ui.label(RichText::new("Thinking").color(Palette::TEXT_DIM)).on_hover_text(
+        "Thinking first carries a change through the whole prompt: a man made into a boy also loses \
+         his beard. Off is fastest but may change only the words the fix names.",
+    );
+    let options = ThinkingMode::all().map(|m| (m, m.label()));
+    if widgets::enum_buttons(ui, settings.thinking, &options) {
+        acts.save_config = true;
+    }
+    let hint = match settings.thinking {
+        ThinkingMode::Off => ("Fastest, but may change only the words the fix names.", Palette::WARN),
+        ThinkingMode::Low | ThinkingMode::Medium => ("Thinks a little before it writes.", Palette::TEXT_FAINT),
+        ThinkingMode::High => ("Thinks the fix through first: about 1-3 minutes.", Palette::TEXT_FAINT),
+    };
+    ui.label(RichText::new(hint.0).small().color(hint.1));
+    widgets::prop_row(ui, "Max tokens", |ui| {
+        let field = egui::DragValue::new(&mut *settings.max_tokens).range(1000..=32_000).speed(50);
+        let resp = ui
+            .add_sized([ui.available_width(), 22.0], field)
+            .on_hover_text("Thinking and the prompt share this budget (a prompt needs ~600-900 tokens)");
+        if resp.changed() {
+            acts.save_config = true;
+        }
     });
 }
 
@@ -1178,6 +1266,7 @@ mod tests {
             fix: "smile".into(),
             job,
             streamed: String::new(),
+            reasoning: String::new(),
             phase: String::new(),
             started: 0.0,
             cancel_requested: false,

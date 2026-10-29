@@ -891,6 +891,20 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         params_header(ui, &mut c.writer_params, &GenParams::prompt_writer(), "Reset to tested defaults");
         gen_params_ui(ui, &mut c.writer_params, &WRITER_RANGES);
     });
+    widgets::panel(ui, "settings-writer-fixes", "Fixes", true, |ui| {
+        widgets::prop_row(ui, "Thinking", |ui| {
+            let options = ThinkingMode::all().map(|m| (m, m.label()));
+            widgets::enum_buttons(ui, &mut c.fix_thinking, &options);
+        });
+        widgets::prop_row(ui, "Max tokens", |ui| {
+            let field = egui::DragValue::new(&mut c.fix_max_tokens).range(1000..=32_000).speed(50);
+            ui.add_sized([ui.available_width().min(160.0), 22.0], field);
+        });
+        hint(
+            ui,
+            "Fixes (the Fix workspace, bh3 fix, MCP fix_prompt) think first - High by default - so a change              reaches the whole prompt: a man made into a boy also loses his beard. Thinking and the prompt share              Max tokens.",
+        );
+    });
     widgets::panel(ui, "settings-writer-requests", "Requests", true, |ui| {
         widgets::prop_row(ui, "Default duration", |ui| {
             let labels: Vec<(u32, String)> = lengths::DURATIONS.iter().map(|d| (*d, format!("{d} s"))).collect();

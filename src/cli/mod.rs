@@ -2027,7 +2027,8 @@ fn fix_job(ctx: &Ctx, args: &FixArgs) -> Result<(WriteJob, Vec<String>), CliErro
     }
     let entry = find_entry(args.id.as_deref().unwrap_or("last"))?;
     let cfg = ctx.config();
-    let params = args.gen.apply(cfg.writer_params.clone());
+    // Fixes think first (`fix_thinking`, high by default) so a change reaches the whole prompt.
+    let params = args.gen.apply(cfg.fix_params());
     let mut job = WriteJob::followup_of(&entry, typed.unwrap_or_default(), params);
     if entry.lint_context.is_none() && entry.spec.is_none() {
         // A text entry saved before the check facts were stored with it: read the missing facts
@@ -2070,7 +2071,7 @@ fn pasted_fix_job(ctx: &Ctx, args: &FixArgs, typed: Option<&str>, prompt: &str) 
         })?,
     };
     let cfg = ctx.config();
-    let params = args.gen.apply(cfg.writer_params.clone());
+    let params = args.gen.apply(cfg.fix_params());
     let lint_ctx = args.context.apply(LintContext { mode, ..LintContext::default() })?;
     let fix = fix_text(typed, &args.context, prompt, &lint_ctx, "the prompt")?;
     let mut job = WriteJob::fix_of_prompt(prompt, fix, lint_ctx, params);
@@ -3085,7 +3086,7 @@ fn cmd_tokens(ctx: &Ctx, args: &TokensArgs) -> CliResult {
 // ---------------------------------------------------------------------------------------------
 
 /// Settings `config get` / `config set` know, in display order.
-const CONFIG_KEYS: [&str; 36] = [
+const CONFIG_KEYS: [&str; 38] = [
     "bonsai_dir",
     "runtime.model",
     "runtime.mmproj",
@@ -3115,6 +3116,8 @@ const CONFIG_KEYS: [&str; 36] = [
     "writer.top_k",
     "writer.min_p",
     "writer.seed",
+    "fix_thinking",
+    "fix_max_tokens",
     "chat.thinking",
     "chat.temperature",
     "chat.max_tokens",
@@ -3243,6 +3246,8 @@ fn config_get(cfg: &AppConfig, key: &str) -> Result<(String, ConfigValue), CliEr
         "default_duration" => ConfigValue::Count(cfg.default_duration),
         "save_history" => ConfigValue::Bool(cfg.save_history),
         "auto_describe" => ConfigValue::Bool(cfg.auto_describe),
+        "fix_thinking" => ConfigValue::Thinking(cfg.fix_thinking),
+        "fix_max_tokens" => ConfigValue::Count(cfg.fix_max_tokens),
         _ => return Err(unknown_key(&key)),
     };
     Ok((key, value))
@@ -3343,6 +3348,8 @@ fn config_set(cfg: &mut AppConfig, key: &str, value: &str) -> Result<String, Cli
         ("default_duration", ConfigValue::Count(n)) => cfg.default_duration = n,
         ("save_history", ConfigValue::Bool(b)) => cfg.save_history = b,
         ("auto_describe", ConfigValue::Bool(b)) => cfg.auto_describe = b,
+        ("fix_thinking", ConfigValue::Thinking(t)) => cfg.fix_thinking = t,
+        ("fix_max_tokens", ConfigValue::Count(n)) => cfg.fix_max_tokens = n,
         _ => return Err(unknown_key(&key)),
     }
     Ok(key)
@@ -3937,6 +3944,13 @@ mod tests {
         assert_eq!(cfg.writer_params.seed, Some(42));
         config_set(&mut cfg, "writer.seed", "random").unwrap();
         assert_eq!(cfg.writer_params.seed, None);
+        // Fixes think on their own setting, high by default.
+        assert_eq!((cfg.fix_thinking, cfg.fix_max_tokens), (ThinkingMode::High, 8000));
+        config_set(&mut cfg, "fix_thinking", "off").unwrap();
+        config_set(&mut cfg, "fix_max_tokens", "12000").unwrap();
+        assert_eq!((cfg.fix_params().thinking, cfg.fix_params().max_tokens), (ThinkingMode::Off, 12000));
+        assert_eq!(cfg.fix_params().temperature, 0.3, "the rest is the writer's");
+        assert!(config_set(&mut cfg, "fix_max_tokens", "0").is_err());
         config_set(&mut cfg, "bonsai_dir", r"D:\Bonsai-demo").unwrap();
         assert!(cfg.bonsai_dir.is_some());
         config_set(&mut cfg, "bonsai_dir", "none").unwrap();
