@@ -83,8 +83,9 @@ Turn a request into a prompt.
   and the **Describe pictures automatically** switch.
 - **Request** area with two tabs:
   - *Builder*: the references (role such as person, place, outfit, prop, style or first frame; a
-    description; an optional image with a thumbnail and a "send to Bonsai" switch with a token
-    warning; reorder and remove; up to 9 in r2v, first and last frame in f2v), the shot (duration
+    description; an optional picture shown as a large thumbnail with its role's icon - click the
+    slot, or drop pictures from Explorer onto the References card - and a "send to Bonsai" switch
+    with a token warning; reorder and remove; up to 9 in r2v, first and last frame in f2v), the shot (duration
     with the real H3 length, cuts, action), the look (style, camera, place, outfit, people
     without a photo), dialogue lines, LoRAs and notes.
   - **LoRAs**: add a saved LoRA with **Use**, or **New LoRA** with its name, trigger phrases

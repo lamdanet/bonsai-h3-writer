@@ -10,6 +10,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Pictures in Write are shown big**: each reference card has a large thumbnail, cropped to fill
+  its square, with the role's icon; an empty one says *Add picture*. Pictures can be dropped from
+  Explorer onto the References card (onto a card, else into the first empty one, else as new
+  references).
 - **Fix workspace.** Fixing moved out of Write into its own workspace: every fix becomes a version
   (v1, v2, v3 ...) in a timeline with its score ring, the fix that made it and the time; click a
   version to see it, fix any version further (a branch keeps only its own fixes), copy it or take

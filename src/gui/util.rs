@@ -69,11 +69,22 @@ pub fn pick_file(title: &str, filter: &str, extensions: &[&str], start: Option<&
 
 /// Native "open images" dialog (several files).
 pub fn pick_images(title: &str) -> Vec<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title(title)
-        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
-        .pick_files()
-        .unwrap_or_default()
+    rfd::FileDialog::new().set_title(title).add_filter("Images", &IMAGE_EXTENSIONS).pick_files().unwrap_or_default()
+}
+
+/// File types offered for pictures.
+pub const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
+
+/// The picture files among files dropped on the window, in drop order.
+pub fn dropped_images(files: &[egui::DroppedFile]) -> Vec<PathBuf> {
+    files.iter().filter_map(|f| f.path.clone()).filter(|p| is_image(p)).collect()
+}
+
+/// `path` has a picture file extension.
+pub fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
 /// Native "save as" dialog for a text file.

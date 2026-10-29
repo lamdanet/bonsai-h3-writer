@@ -53,7 +53,7 @@ use super::util;
 use super::widgets::{self, icons};
 
 /// Thumbnail size of a reference picture.
-const THUMB: f32 = 56.0;
+const THUMB: f32 = 104.0;
 /// Box around one reference (an inset darker than the card it sits in).
 const CARD_FILL: Color32 = Color32::from_rgb(19, 21, 26);
 const CARD_LINE: Color32 = Color32::from_rgb(40, 44, 53);
@@ -2013,15 +2013,27 @@ fn references_panel(ui: &mut Ui, spec: &mut RequestSpec, dv: &DescribeView<'_>) 
         }
         let count = refs.len();
         let mut action = None;
+        let mut hovered_card = None;
         for (i, r) in refs.iter_mut().enumerate() {
             let role = r.role;
-            if let Some(a) = ref_card(ui, mode, i, count, r, first_frame_pinned, dv) {
-                action = Some(a);
+            let (a, rect) = ref_card(ui, mode, i, count, r, first_frame_pinned, dv);
+            if a.is_some() {
+                action = a;
+            }
+            if ui.rect_contains_pointer(rect) {
+                hovered_card = Some(i);
             }
             if r.role != role {
                 events.push(RefEvent::RoleChanged { index: i, from: role });
             }
-            ui.add_space(4.0);
+            ui.add_space(6.0);
+        }
+        let dropped = ui.input(|i| util::dropped_images(&i.raw.dropped_files));
+        if let Some(event) = drop_pictures(refs, mode, dropped, hovered_card) {
+            for old in event.1 {
+                ui.ctx().forget_image(&util::file_uri(&old));
+            }
+            events.push(event.0);
         }
         match action {
             Some(RefAction::Up(i)) if i > 0 && i < refs.len() => refs.swap(i, i - 1),
@@ -2051,10 +2063,42 @@ fn references_panel(ui: &mut Ui, spec: &mut RequestSpec, dv: &DescribeView<'_>) 
                 let role = new_ref_role(mode, refs);
                 refs.push(RefImage { role, ..RefImage::default() });
             }
-            ui.label(RichText::new("Order = the Load Image order in ComfyUI").small().color(Palette::TEXT_DIM));
+            ui.label(
+                RichText::new("Order = the Load Image order in ComfyUI · drop pictures here from Explorer")
+                    .small()
+                    .color(Palette::TEXT_DIM),
+            );
         });
     });
     events
+}
+
+/// Pictures dropped on the window: the first goes into the card under the pointer, else the
+/// first card without a picture, else a new reference; the others become new references (see
+/// `RefEvent::Picked`). Returns the event and the pictures it replaced (to forget their
+/// thumbnails); `None` when nothing was dropped or there is no room.
+fn drop_pictures(
+    refs: &mut Vec<RefImage>,
+    mode: Mode,
+    mut dropped: Vec<PathBuf>,
+    hovered: Option<usize>,
+) -> Option<(RefEvent, Vec<PathBuf>)> {
+    if dropped.is_empty() {
+        return None;
+    }
+    let first = dropped.remove(0);
+    let target = hovered.or_else(|| refs.iter().position(|r| r.image_path.is_none()));
+    let index = match target.filter(|i| *i < refs.len()) {
+        Some(i) => i,
+        None if refs.len() < request::max_refs(mode) => {
+            let role = new_ref_role(mode, refs);
+            refs.push(RefImage { role, ..RefImage::default() });
+            refs.len() - 1
+        }
+        None => return None,
+    };
+    let replaced: Vec<PathBuf> = refs[index].image_path.replace(first).into_iter().collect();
+    Some((RefEvent::Picked { index, more: dropped }, replaced))
 }
 
 /// Role of an added picture: the first / last frame in f2v; the place after a person in r2v.
@@ -2074,7 +2118,8 @@ fn new_ref_role(mode: Mode, refs: &[RefImage]) -> RefRole {
     }
 }
 
-/// One reference: thumbnail, name, role, "send to Bonsai", reorder/remove, description.
+/// One reference: thumbnail, name, role, "send to Bonsai", reorder/remove, description. Returns
+/// what was asked for and the card's rect.
 fn ref_card(
     ui: &mut Ui,
     mode: Mode,
@@ -2083,15 +2128,15 @@ fn ref_card(
     r: &mut RefImage,
     pinned: &mut bool,
     dv: &DescribeView<'_>,
-) -> Option<RefAction> {
+) -> (Option<RefAction>, Rect) {
     let name = ref_name(mode, index);
     let unused = index >= request::max_refs(mode);
     let mut action = None;
-    egui::Frame::new()
+    let shown = egui::Frame::new()
         .fill(CARD_FILL)
         .stroke(Stroke::new(1.0_f32, CARD_LINE))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::same(6))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if unused {
@@ -2109,7 +2154,7 @@ fn ref_card(
                             ui.allocate_ui_with_layout(
                                 egui::vec2(62.0, 22.0),
                                 Layout::left_to_right(Align::Center),
-                                |ui| ui.label(RichText::new(&name).strong()),
+                                |ui| ui.label(RichText::new(&name).font(theme::semibold(13.5)).color(Palette::TEXT)),
                             );
                             role_combo(ui, mode, index, r, pinned, if narrow { 124.0 } else { 196.0 });
                             send_checkbox(ui, r, narrow);
@@ -2143,7 +2188,7 @@ fn ref_card(
                     ui.add(
                         TextEdit::multiline(&mut r.description)
                             .id_salt(("write-ref-desc", index))
-                            .desired_rows(2)
+                            .desired_rows(3)
                             .desired_width(f32::INFINITY)
                             .hint_text(hint),
                     );
@@ -2160,7 +2205,7 @@ fn ref_card(
                 });
             });
         });
-    action
+    (action, shown.response.rect)
 }
 
 fn role_combo(ui: &mut Ui, mode: Mode, index: usize, r: &mut RefImage, pinned: &mut bool, width: f32) {
@@ -2264,21 +2309,22 @@ fn send_checkbox(ui: &mut Ui, r: &mut RefImage, narrow: bool) {
     }
 }
 
-/// 56x56 picture slot: the thumbnail, or "Pick image..." when there is none. Click to choose a
-/// file (or several: the others become new references, returned), right-click for more.
+/// Picture slot ([`THUMB`] square): the picture cropped to fill it with its role's icon, or an
+/// "Add picture" placeholder. Click to choose a file (or several: the others become new
+/// references, returned), right-click for more; pictures dropped from Explorer land here when the
+/// pointer is on the card (see [`drop_pictures`]).
 fn thumb_slot(ui: &mut Ui, r: &mut RefImage, name: &str) -> Option<Vec<PathBuf>> {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(THUMB, THUMB), Sense::click());
-    let radius = CornerRadius::same(4);
-    let inner = rect.size() - egui::vec2(4.0, 4.0);
+    let radius = CornerRadius::same(8);
+    let accent = theme::accent(ui.ctx());
+    let dragging_files = ui.input(|i| !i.raw.hovered_files.is_empty());
     ui.painter().rect_filled(rect, radius, Palette::INPUT);
     let existing = r.image_path.clone();
     let exists = existing.as_deref().is_some_and(Path::is_file);
     let tooltip = match &existing {
         Some(path) if exists => {
-            let image =
-                egui::Image::new(util::file_uri(path)).fit_to_exact_size(inner).corner_radius(CornerRadius::same(3));
-            let size = image.load_and_calc_size(ui, inner).unwrap_or(inner);
-            image.paint_at(ui, Rect::from_center_size(rect.center(), size));
+            paint_cover(ui, &util::file_uri(path), rect, radius);
+            role_chip(ui, rect, r.role);
             format!("{}\nClick to choose another picture · right-click for more", path.display())
         }
         Some(path) => {
@@ -2286,37 +2332,55 @@ fn thumb_slot(ui: &mut Ui, r: &mut RefImage, name: &str) -> Option<Vec<PathBuf>>
                 rect.center(),
                 Align2::CENTER_CENTER,
                 icons::WARN,
-                FontId::proportional(20.0),
+                FontId::proportional(24.0),
                 Palette::WARN,
             );
             format!("File not found:\n{}\nClick to choose the picture again", path.display())
         }
         None => {
-            let color = if resp.hovered() { Palette::TEXT } else { Palette::TEXT_DIM };
-            for (line, dy) in [("Pick", -7.0), ("image...", 7.0)] {
-                let pos = rect.center() + egui::vec2(0.0, dy);
-                ui.painter().text(pos, Align2::CENTER_CENTER, line, FontId::proportional(11.5), color);
-            }
-            "Pick image... (optional; several at once add references)\nBonsai describes the picture once in words; \
-             the picture itself is sent with the prompt only with \"Send to Bonsai\""
+            let color = if resp.hovered() || dragging_files { accent } else { Palette::TEXT_FAINT };
+            let painter = ui.painter();
+            painter.text(
+                rect.center() - egui::vec2(0.0, 10.0),
+                Align2::CENTER_CENTER,
+                icons::IMAGE,
+                FontId::proportional(28.0),
+                color,
+            );
+            painter.text(
+                rect.center() + egui::vec2(0.0, 20.0),
+                Align2::CENTER_CENTER,
+                "Add picture",
+                FontId::proportional(11.5),
+                color,
+            );
+            "Add a picture (optional; several at once add references, or drop them here from Explorer)\n\
+             Bonsai describes the picture once in words; the picture itself is sent with the prompt only \
+             with \"Send to Bonsai\""
                 .to_string()
         }
     };
-    let stroke_color = if resp.hovered() { Palette::BLUE_HOVER } else { Palette::OUTLINE };
-    ui.painter().rect_stroke(rect, radius, Stroke::new(1.0_f32, stroke_color), egui::StrokeKind::Inside);
+    let stroke = if dragging_files {
+        Stroke::new(1.5_f32, accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0_f32, Palette::BLUE_HOVER)
+    } else {
+        Stroke::new(1.0_f32, Palette::OUTLINE)
+    };
+    ui.painter().rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
 
     let mut pick = resp.clicked();
     let mut remove = false;
     if existing.is_some() && ui.rect_contains_pointer(rect) {
-        let x_rect = Rect::from_min_size(rect.right_top() + egui::vec2(-17.0, 1.0), egui::vec2(16.0, 16.0));
+        let x_rect = Rect::from_min_size(rect.right_top() + egui::vec2(-22.0, 4.0), egui::vec2(18.0, 18.0));
         let x = ui.interact(x_rect, ui.id().with(("write-thumb-remove", name)), Sense::click());
         let fill = if x.hovered() { Palette::ERR } else { Color32::from_black_alpha(170) };
-        ui.painter().rect_filled(x_rect, CornerRadius::same(3), fill);
+        ui.painter().rect_filled(x_rect, CornerRadius::same(9), fill);
         ui.painter().text(
             x_rect.center(),
             Align2::CENTER_CENTER,
             icons::CLOSE,
-            FontId::proportional(10.0),
+            FontId::proportional(11.0),
             Color32::WHITE,
         );
         if x.on_hover_text("Remove the picture").clicked() {
@@ -2364,6 +2428,60 @@ fn thumb_slot(ui: &mut Ui, r: &mut RefImage, name: &str) -> Option<Vec<PathBuf>>
         r.send_image = false;
     }
     more
+}
+
+/// The picture at `uri` cropped to fill `rect` (centred), with rounded corners. Nothing while it
+/// is still loading.
+pub(super) fn paint_cover(ui: &Ui, uri: &str, rect: Rect, radius: CornerRadius) {
+    let poll = ui.ctx().try_load_texture(uri, egui::TextureOptions::LINEAR, egui::SizeHint::Scale(1.0.into()));
+    let Ok(egui::load::TexturePoll::Ready { texture }) = poll else {
+        return;
+    };
+    let (w, h) = (texture.size.x.max(1.0), texture.size.y.max(1.0));
+    let target = rect.width() / rect.height().max(1.0);
+    // Keep the middle part of the picture that has the slot's shape.
+    let uv = if w / h > target {
+        let keep = target * h / w;
+        Rect::from_min_max(egui::pos2(0.5 - keep / 2.0, 0.0), egui::pos2(0.5 + keep / 2.0, 1.0))
+    } else {
+        let keep = (w / h) / target;
+        Rect::from_min_max(egui::pos2(0.0, 0.5 - keep / 2.0), egui::pos2(1.0, 0.5 + keep / 2.0))
+    };
+    egui::Image::new(texture).uv(uv).corner_radius(radius).paint_at(ui, rect);
+}
+
+/// The role's icon in a dark chip in the bottom-left corner of a thumbnail.
+fn role_chip(ui: &Ui, rect: Rect, role: RefRole) {
+    let chip = Rect::from_min_size(rect.left_bottom() + egui::vec2(5.0, -25.0), egui::vec2(20.0, 20.0));
+    ui.painter().rect_filled(chip, CornerRadius::same(10), Color32::from_black_alpha(170));
+    ui.painter().text(
+        chip.center(),
+        Align2::CENTER_CENTER,
+        role_icon(role),
+        FontId::proportional(12.0),
+        Color32::WHITE,
+    );
+}
+
+/// Icon of a picture role.
+pub(super) fn role_icon(role: RefRole) -> &'static str {
+    use egui_phosphor::regular as ph;
+    match role {
+        RefRole::Person | RefRole::SamePerson => ph::USER,
+        RefRole::PersonAndPlace => ph::USER_FOCUS,
+        RefRole::Face => ph::SMILEY,
+        RefRole::Hair => ph::SCISSORS,
+        RefRole::Body => ph::PERSON,
+        RefRole::Pose => ph::PERSON_SIMPLE_WALK,
+        RefRole::Place => ph::MAP_PIN,
+        RefRole::Outfit => ph::T_SHIRT,
+        RefRole::Prop => ph::CUBE,
+        RefRole::Style => ph::PALETTE,
+        RefRole::FirstFrame => ph::FILM_STRIP,
+        RefRole::LastFrame => ph::FLAG_CHECKERED,
+        RefRole::Keyframe => ph::FILM_REEL,
+        RefRole::Storyboard => ph::SQUARES_FOUR,
+    }
 }
 
 pub(super) fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec) {
@@ -3739,6 +3857,31 @@ mod tests {
         assert_eq!(ws.describes[0].status_text(12.4), "Describing... 12s");
         ws.describes[0].phase = phase::QUEUED.to_string();
         assert!(ws.describes[0].status_text(3.0).starts_with("Waiting"));
+    }
+
+    #[test]
+    fn dropped_pictures_fill_the_card_under_the_pointer_or_an_empty_one() {
+        let pic = |name: &str| PathBuf::from(format!(r"C:\pics\{name}.jpg"));
+        let mut refs = vec![
+            RefImage { image_path: Some(pic("a")), ..RefImage::default() },
+            RefImage { role: RefRole::Place, ..RefImage::default() },
+        ];
+        // Nothing dropped, nothing happens.
+        assert!(drop_pictures(&mut refs, Mode::R2v, Vec::new(), None).is_none());
+        // Over Ref 1: it replaces that picture; the second one becomes a new reference.
+        let (event, replaced) = drop_pictures(&mut refs, Mode::R2v, vec![pic("b"), pic("c")], Some(0)).unwrap();
+        assert_eq!(event, RefEvent::Picked { index: 0, more: vec![pic("c")] });
+        assert_eq!((replaced, refs[0].image_path.clone()), (vec![pic("a")], Some(pic("b"))));
+        // Pointer unknown: the first card without a picture, then a new card.
+        let (event, replaced) = drop_pictures(&mut refs, Mode::R2v, vec![pic("d")], None).unwrap();
+        assert_eq!((event, replaced.is_empty()), (RefEvent::Picked { index: 1, more: vec![] }, true));
+        let (event, _) = drop_pictures(&mut refs, Mode::R2v, vec![pic("e")], None).unwrap();
+        assert_eq!((event, refs.len()), (RefEvent::Picked { index: 2, more: vec![] }, 3));
+        // f2v is full with two pictures.
+        let mut f2v = vec![RefImage::default(), RefImage::default()];
+        f2v.iter_mut().for_each(|r| r.image_path = Some(pic("x")));
+        assert!(drop_pictures(&mut f2v, Mode::F2v, vec![pic("f")], None).is_none());
+        assert!(util::is_image(&pic("g")) && !util::is_image(Path::new("notes.txt")));
     }
 
     #[test]
