@@ -107,6 +107,9 @@ pub struct AppConfig {
     /// Write workspace: when a picture is picked for a reference, Bonsai describes it once
     /// (`crate::describe`) into the empty description, so prompts are written from text.
     pub auto_describe: bool,
+    /// ffmpeg.exe that finds a reference video's shots ([`crate::video::find_ffmpeg`]); `None`:
+    /// `BH3_FFMPEG`, the PATH or a usual install folder.
+    pub ffmpeg_path: Option<PathBuf>,
     /// Show Bonsai's reasoning text when thinking is on.
     pub show_reasoning: bool,
     /// UI zoom factor.
@@ -192,6 +195,7 @@ impl Default for AppConfig {
             default_duration: 6,
             save_history: true,
             auto_describe: true,
+            ffmpeg_path: None,
             show_reasoning: true,
             ui_scale: 1.0,
             accent: DEFAULT_ACCENT,

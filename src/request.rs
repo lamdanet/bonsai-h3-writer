@@ -642,42 +642,9 @@ impl RequestSpec {
         }
     }
 
-    /// `Video 1: ...` (what the video gives), then `Video 1 shots (...)` with one line per shot that
-    /// starts inside the clip: `Shot 1: ...`, `Shot 2 (cut at 00:03.040): ...`.
+    /// The reference video's request lines ([`RefVideo::request_lines`]) for this clip's length.
     fn video_lines(&self) -> Vec<String> {
-        let Some(v) = self.used_video() else { return Vec::new() };
-        let recreate =
-            "Recreate Video 1 shot for shot: the same person, place, cuts, camera moves, movement and timing.";
-        let mut lines = vec![match v.role {
-            VideoRole::Motion => {
-                "Video 1: motion reference - another person, who never appears in the clip. Copy only \
-                 its shots, cuts, camera moves, body movement, timing and body physics; the person in Video 1, their \
-                 looks, clothes and place are not used."
-                    .to_string()
-            }
-            VideoRole::Recreate => match clean(&v.person) {
-                "" => format!("Video 1: the person and place to recreate. {recreate}"),
-                person => format!("Video 1: the person and place to recreate - {person}. {recreate}"),
-            },
-            VideoRole::Camera => "Video 1: camera reference only. Copy only its cut times and camera moves; the \
-                 people, action and place come from this request."
-                .to_string(),
-        }];
-        let shots = v.shots_within(self.real_length());
-        if !shots.is_empty() {
-            lines.push("Video 1 shots (one [Shot N] for each, opening at its cut time):".to_string());
-            for (i, shot) in shots.iter().enumerate() {
-                let head = match i {
-                    0 => "Shot 1".to_string(),
-                    _ => format!("Shot {} (cut at {})", i + 1, lengths::shot_timestamp(shot.start_s)),
-                };
-                lines.push(match clean(&shot.description) {
-                    "" => format!("{head}."),
-                    desc => format!("{head}: {}", sentence(desc)),
-                });
-            }
-        }
-        lines
+        self.used_video().map_or_else(Vec::new, |v| v.request_lines(self.real_length()))
     }
 
     /// What is missing or does not fit about the reference video.

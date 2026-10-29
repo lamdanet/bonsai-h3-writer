@@ -130,6 +130,16 @@ impl Fixture {
             format!("--last-frame={}", self.fact("last_frame")),
             "--json".into(),
         ]
+        .into_iter()
+        .chain(self.video_args())
+        .collect()
+    }
+
+    /// `--video-role R --video-cuts T` from a `video=role:starts` fact.
+    fn video_args(&self) -> Vec<String> {
+        let Some((_, value)) = self.facts.iter().find(|(k, _)| k == "video") else { return Vec::new() };
+        let (role, starts) = value.split_once(':').unwrap();
+        vec!["--video-role".into(), role.into(), "--video-cuts".into(), starts.into()]
     }
 }
 
@@ -201,6 +211,86 @@ fn lint_passes_every_good_fixture() {
         assert_eq!(report["mode"], fixture.fact("mode"), "{}", fixture.file);
         assert_eq!(report["context"]["ref_count"], fixture.fact("refs").parse::<u64>().unwrap(), "{}", fixture.file);
     }
+}
+
+#[test]
+fn lint_checks_a_prompt_against_its_reference_video() {
+    let dir = ConfigDir::new("lint-video");
+    let fixture = fixture_list().into_iter().find(|f| f.file.contains("motion")).unwrap();
+    let mut args = fixture.lint_args();
+    let run = dir.run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    run.expect(0);
+    let report = run.json();
+    assert_eq!(report["context"]["video"]["role"], "motion");
+    assert_eq!(report["context"]["video"]["shot_starts"].as_array().map(Vec::len), Some(6));
+    // The same prompt against a video with other cuts: one shot too many, and a cut 0.3 s off.
+    let cuts = args.iter().position(|a| a == "--video-cuts").unwrap() + 1;
+    args[cuts] = "3.34, 4.605, 6.373, 8.041".into();
+    let run = dir.run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    run.expect(0);
+    let codes: Vec<String> =
+        run.json()["issues"].as_array().unwrap().iter().map(|i| i["code"].as_str().unwrap().to_string()).collect();
+    assert!(
+        codes.contains(&"video-shot-count".to_string()) && codes.contains(&"video-cut-time".to_string()),
+        "{codes:?}"
+    );
+    // Video facts are r2v only.
+    dir.run(&["lint", "--mode", "f2v", "--file", &fixture.path(), "--video-role", "motion"]).expect(2);
+}
+
+#[test]
+fn video_finds_the_shots_of_a_clip() {
+    let Some(ffmpeg) = bh3::video::find_ffmpeg(None) else {
+        eprintln!("no ffmpeg (set BH3_FFMPEG): skipped");
+        return;
+    };
+    let dir = ConfigDir::new("video-scan");
+    let clip = dir.path().join("two shots.mp4");
+    let made = std::process::Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=2:r=24"])
+        .args(["-f", "lavfi", "-i", "color=c=white:s=320x240:d=2:r=24"])
+        .args(["-filter_complex", "[0][1]concat=n=2:v=1:a=0", "-pix_fmt", "yuv420p", "-y"])
+        .arg(&clip)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let clip_arg = clip.to_string_lossy().into_owned();
+    let run = dir.run(&["video", &clip_arg, "--role", "camera", "--json"]);
+    run.expect(0);
+    let json = run.json();
+    assert_eq!(json["video"]["role"], "camera");
+    let shots = json["video"]["shots"].as_array().unwrap();
+    assert_eq!(shots.len(), 2, "{json}");
+    assert!((shots[1]["start_s"].as_f64().unwrap() - 2.0).abs() < 0.05);
+    assert_eq!((json["width"].as_u64(), json["height"].as_u64()), (Some(320), Some(240)));
+    assert_eq!(json["suggested_duration"], 3);
+    assert!(json["stills"].as_array().unwrap().iter().all(|p| Path::new(p.as_str().unwrap()).is_file()));
+    // Given cuts are used as they are.
+    let run = dir.run(&["video", &clip_arg, "--cuts", "1", "--json"]);
+    assert_eq!(run.expect(0).json()["video"]["shots"].as_array().map(Vec::len), Some(2));
+    // A missing video is a usage error.
+    dir.run(&["video", "no such clip.mp4"]).expect(2);
+    // write --video --dry-run puts the shots into the request without Bonsai.
+    let run = dir.run(&[
+        "write",
+        "--mode",
+        "r2v",
+        "--video",
+        &clip_arg,
+        "--video-role",
+        "camera",
+        "--dry-run",
+        "--json",
+        "--request",
+        "Ref 1: a man in a grey suit (person). 3 s: he walks to the door.",
+    ]);
+    run.expect(0);
+    let request = run.json()["request"].as_str().unwrap_or_default().to_string();
+    assert!(
+        request.contains("Video 1: camera reference only.") && request.contains("Shot 2 (cut at 00:02.000)."),
+        "{}",
+        run.stdout
+    );
 }
 
 #[test]

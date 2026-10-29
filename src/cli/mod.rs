@@ -46,6 +46,7 @@ use crate::lint::{self, LintContext, LintIssue, LintReport, Severity};
 use crate::lora::{self, Lora};
 use crate::request::{self, RefRole, RequestSpec};
 use crate::server::{self, BonsaiInstall, ServerManager, ServerState, StartOptions, WaitCancelled};
+use crate::video::{self, RefVideo, VideoRole, VideoScan};
 use crate::writer::{self, WriteJob, WriteOutcome};
 
 /// Exit code: success.
@@ -108,8 +109,22 @@ Examples:
   bh3 write --mode r2v --request \"Ref 1: a young woman with short black hair in a denim jacket. Place: a rainy neon street at night. 6 s, one take: she turns to the camera and smiles.\"
   bh3 write --mode f2v --request-file req.txt --json --stop-after
   bh3 write --spec-file form.json --out prompt.txt --copy
+  bh3 write --mode r2v --video dance.mp4 --video-role motion --describe --request \"Ref 1: a woman in a white dress (person). 11 s.\"
 The checker reads the length (\"6 s\"), the pictures (\"Ref 2\" / \"Picture 2\"), \"Ref 1 is the first frame\" and
-\"last frame\" from the request; --duration / --refs / --pinned / --last-frame override that.";
+\"last frame\" from the request; --duration / --refs / --pinned / --last-frame override that. --video adds a reference
+video (<Video 1>): ffmpeg finds its shots, --describe lets Bonsai describe them (see `bh3 video`).";
+
+const VIDEO_EXAMPLES: &str = "\
+Examples:
+  bh3 video dance.mp4
+  bh3 video dance.mp4 --role motion --describe --json > video.json
+  bh3 video clip.mp4 --role recreate --cuts \"3.04, 4.61, 6.37\" --describe --stop-after
+ffmpeg finds the cuts (a scene change above --threshold), each shot becomes one still of three frames, and with
+--describe Bonsai describes every still once (~10-20 s each, cached like pictures). The JSON's \"video\" goes into a
+request form's \"video\" field (bh3 write --spec-file); bh3 write --video does all of it itself.
+Roles: motion (the person comes from the pictures, the video gives shots, camera, movement and body physics),
+recreate (the person in the video is the subject), camera (only the cut times and camera moves).
+ffmpeg: --ffmpeg, the ffmpeg_path setting, BH3_FFMPEG or the PATH (winget install ffmpeg).";
 
 const DESCRIBE_EXAMPLES: &str = "\
 Examples:
@@ -193,6 +208,9 @@ enum Cmd {
     /// Describe a picture once with Bonsai's vision input (the text for a reference's description)
     #[command(after_help = DESCRIBE_EXAMPLES)]
     Describe(DescribeArgs),
+    /// Find the shots of a reference video with ffmpeg (and describe them with Bonsai) for <Video 1>
+    #[command(after_help = VIDEO_EXAMPLES)]
+    Video(VideoArgs),
     /// Send a follow-up fix for a saved prompt, or for any prompt (also a cut-off one) from a file
     #[command(after_help = FIX_EXAMPLES)]
     Fix(FixArgs),
@@ -280,9 +298,14 @@ struct WriteArgs {
     #[arg(long = "image", value_name = "PATH")]
     images: Vec<PathBuf>,
     /// With --spec-file: Bonsai first describes the form's pictures that have an image_path but no
-    /// description (once each, cached; see `bh3 describe`), so the prompt is written from text
+    /// description (once each, cached; see `bh3 describe`), so the prompt is written from text; with
+    /// --video also the video's shots
     #[arg(long)]
     describe: bool,
+    /// r2v: a reference video (<Video 1>): ffmpeg finds its shots and their cut times, which go into
+    /// the request (see `bh3 video`); its role comes from --video-role [default: motion]
+    #[arg(long, value_name = "FILE")]
+    video: Option<PathBuf>,
     #[command(flatten)]
     context: ContextArgs,
     #[command(flatten)]
@@ -304,6 +327,33 @@ struct DescribeArgs {
     /// Ask Bonsai again even when this picture and role were described before
     #[arg(long)]
     no_cache: bool,
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+#[derive(Debug, Args)]
+struct VideoArgs {
+    /// The video (mp4, mov, webm ...: anything ffmpeg reads)
+    #[arg(value_name = "VIDEO")]
+    video: PathBuf,
+    /// What the video gives: motion (another person), recreate (the same person), camera (cuts only)
+    #[arg(long, value_name = "ROLE", default_value = "motion", value_parser = parse_video_role)]
+    role: VideoRole,
+    /// Use these shot starts instead of finding the cuts (seconds or MM:SS.mmm: "3.04, 4.61"; 0 is added)
+    #[arg(long, value_name = "TIMES")]
+    cuts: Option<String>,
+    /// How different two frames must be to count as a cut, 0.05-0.95 (lower finds more cuts)
+    #[arg(long, value_name = "T", default_value_t = video::DEFAULT_THRESHOLD, value_parser = parse_threshold)]
+    threshold: f32,
+    /// Bonsai describes every shot from its still (and, for recreate, the person)
+    #[arg(long)]
+    describe: bool,
+    /// Ask Bonsai again even for stills described before
+    #[arg(long)]
+    no_cache: bool,
+    /// ffmpeg.exe [default: the ffmpeg_path setting, BH3_FFMPEG, the PATH]
+    #[arg(long, value_name = "FILE")]
+    ffmpeg: Option<PathBuf>,
     #[command(flatten)]
     run: RunArgs,
 }
@@ -416,6 +466,13 @@ struct ContextArgs {
     /// A LoRA trigger phrase the prompt must hold word for word, repeatable (write / fix: also asked for)
     #[arg(long = "trigger", value_name = "TEXT")]
     triggers: Vec<String>,
+    /// r2v: what the reference video <Video 1> gives - motion (another person), recreate or camera
+    #[arg(long, value_name = "ROLE", value_parser = parse_video_role)]
+    video_role: Option<VideoRole>,
+    /// r2v: the reference video's cut times ("3.04, 4.61" or MM:SS.mmm): one [Shot N] per shot of the
+    /// video at its cut time is checked
+    #[arg(long, value_name = "TIMES")]
+    video_cuts: Option<String>,
 }
 
 /// Generation settings (defaults from the config).
@@ -776,6 +833,15 @@ fn parse_refs(text: &str) -> Result<usize, String> {
 /// `--role`: a [`RefRole::id`] such as `person`, `place` or `first-frame`.
 fn parse_role(text: &str) -> Result<RefRole, String> {
     text.parse::<RefRole>().map_err(|e| e.to_string())
+}
+
+/// `--video-role` / `video --role`: `motion`, `recreate` or `camera`.
+fn parse_video_role(text: &str) -> Result<VideoRole, String> {
+    text.parse::<VideoRole>().map_err(|e| e.to_string())
+}
+
+fn parse_threshold(text: &str) -> Result<f32, String> {
+    parse_number(text, 0.05f32, 0.95)
 }
 
 fn parse_temperature(text: &str) -> Result<f32, String> {
@@ -1318,6 +1384,7 @@ fn dispatch(ctx: &Ctx, command: Cmd) -> CliResult {
         Cmd::Restart(args) => cmd_start(ctx, &args, true),
         Cmd::Write(args) => cmd_write(ctx, &args),
         Cmd::Describe(args) => cmd_describe(ctx, &args),
+        Cmd::Video(args) => cmd_video(ctx, &args),
         Cmd::Fix(args) => cmd_fix(ctx, &args),
         Cmd::Lint(args) => cmd_lint(ctx, &args),
         Cmd::Chat(args) => cmd_chat(ctx, &args),
@@ -1754,10 +1821,10 @@ struct WriteJson<'a> {
 }
 
 fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
-    if args.describe && args.spec_file.is_none() {
+    if args.describe && args.spec_file.is_none() && args.video.is_none() {
         return Err(CliError::usage(
-            "--describe needs --spec-file (it fills the form's empty descriptions); for a typed request run \
-             `bh3 describe <picture>` first and put its text into the request",
+            "--describe needs --spec-file (it fills the form's empty descriptions) or --video (its shots); for a \
+             typed request run `bh3 describe <picture>` first and put its text into the request",
         ));
     }
     let cfg = ctx.config();
@@ -1777,17 +1844,33 @@ fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
         if args.describe {
             describe_refs(ctx, &mut spec, &args.run, args.prompt.dry_run, &mut session)?;
         }
+        if let Some(path) = &args.video {
+            spec.video.get_or_insert_with(RefVideo::default).set_path(absolute(path));
+        }
+        if let (Some(v), Some(role)) = (spec.video.as_mut(), args.context.video_role) {
+            v.role = role;
+        }
+        if let Some(v) = spec.video.as_mut().filter(|v| v.path.is_some() && (v.shots.is_empty() || args.describe)) {
+            let fill = VideoFill { describe: args.describe, use_cache: true, dry_run: args.prompt.dry_run };
+            fill_video(ctx, v, cfg, None, video::DEFAULT_THRESHOLD, fill, &args.run, &mut session)?;
+        }
         for warning in spec.warnings() {
             ctx.note(format!("note: {warning}"));
         }
         WriteJob::from_spec(&spec, params).map_err(CliError::from)?
     } else {
         let mode: Mode = args.mode.map(Into::into).ok_or_else(|| CliError::usage("--mode r2v|f2v is required"))?;
-        let text = match (&args.request, &args.request_file) {
+        let mut text = match (&args.request, &args.request_file) {
             (Some(text), _) => normalize_text(text),
             (None, Some(path)) => read_text_file(path)?,
             (None, None) => read_stdin_text("the request")?,
         };
+        if let Some(path) = &args.video {
+            let role = args.context.video_role.unwrap_or_default();
+            let fill = VideoFill { describe: args.describe, use_cache: true, dry_run: args.prompt.dry_run };
+            let found = (path.as_path(), role, args.context.duration);
+            text = with_video_lines(ctx, mode, &text, found, fill, &args.run, &mut session)?;
+        }
         text_job(mode, &lora::with_request_lines(&text, &loras), params)?
     };
     job.lint_ctx = args.context.apply(job.lint_ctx.clone())?;
@@ -1835,6 +1918,234 @@ fn describe_refs(
         describe::apply(r, &described.description, "");
     }
     Ok(())
+}
+
+/// What [`fill_video`] does besides finding the shots.
+#[derive(Debug, Clone, Copy)]
+struct VideoFill {
+    /// Bonsai describes the shots without text (and the person of a recreation).
+    describe: bool,
+    /// Descriptions of stills seen before come from the cache.
+    use_cache: bool,
+    /// Only the cache: Bonsai is not asked.
+    dry_run: bool,
+}
+
+/// Find the shots of `v`'s video with ffmpeg (keeping the shots it already has, or `cuts`) and,
+/// with `fill.describe`, let Bonsai describe the stills of the shots that have no text yet and
+/// the person of a recreation. `session` keeps a Bonsai this started.
+#[allow(clippy::too_many_arguments)]
+fn fill_video(
+    ctx: &Ctx,
+    v: &mut RefVideo,
+    cfg: &AppConfig,
+    ffmpeg: Option<&Path>,
+    threshold: f32,
+    fill: VideoFill,
+    run: &RunArgs,
+    session: &mut Option<Session>,
+) -> Result<VideoScan, CliError> {
+    let path = v.path.clone().ok_or_else(|| CliError::usage("the reference video has no file"))?;
+    if !path.is_file() {
+        return Err(CliError::usage(format!("the video {} does not exist", path.display())));
+    }
+    let ffmpeg =
+        video::require_ffmpeg(ffmpeg.or(cfg.ffmpeg_path.as_deref())).map_err(|e| CliError::fail(format!("{e:#}")))?;
+    let keep = (!v.shots.is_empty()).then(|| v.starts());
+    let scan =
+        video::scan(&ffmpeg, &path, keep.as_deref(), threshold, None).map_err(|e| CliError::fail(format!("{e:#}")))?;
+    v.length_s = Some(scan.info.length_s);
+    v.set_starts(&scan.starts);
+    ctx.note(format!(
+        "{}: {:.2} s, {} shot(s) (clips up to {} s fit it)",
+        file_label(&path),
+        scan.info.length_s,
+        scan.starts.len(),
+        video::suggested_duration(scan.info.length_s)
+    ));
+    if !fill.describe {
+        return Ok(scan);
+    }
+    let cache = DescriptionCache::open();
+    let role = v.role.describe_role();
+    let mut todo: Vec<(Option<usize>, PathBuf, RefRole)> = v
+        .shots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.description.trim().is_empty())
+        .filter_map(|(i, _)| Some((Some(i), scan.strips.get(i)?.clone(), role)))
+        .collect();
+    if v.role == VideoRole::Recreate && v.person.trim().is_empty() {
+        if let Some(frame) = &scan.person_frame {
+            todo.push((None, frame.clone(), RefRole::Person));
+        }
+    }
+    for (shot, still, role) in todo {
+        let name = shot.map_or_else(|| "Video 1 person".to_string(), |i| format!("Video 1 shot {}", i + 1));
+        let described = if fill.dry_run {
+            match cache.lookup(&still, role) {
+                Some(hit) => hit,
+                None => {
+                    ctx.note(format!("{name}: not described yet (--dry-run does not ask Bonsai)."));
+                    continue;
+                }
+            }
+        } else {
+            describe_picture(ctx, &still, role, fill.use_cache, run, session)
+                .map_err(|e| CliError { message: format!("{name}: {}", e.message), ..e })?
+        };
+        ctx.note(format!("{name}: {}", described.description));
+        match shot {
+            Some(i) => {
+                v.shots[i].apply(&described.description, "");
+            }
+            None => {
+                v.apply_person(&described.description, "");
+            }
+        }
+    }
+    Ok(scan)
+}
+
+/// A typed request with the lines of a reference video (`write --video`, MCP `write_prompt`'s
+/// `video`): `video` = (file, role, requested seconds when known - else read from the request).
+fn with_video_lines(
+    ctx: &Ctx,
+    mode: Mode,
+    text: &str,
+    video: (&Path, VideoRole, Option<f32>),
+    fill: VideoFill,
+    run: &RunArgs,
+    session: &mut Option<Session>,
+) -> Result<String, CliError> {
+    let (path, role, seconds) = video;
+    if mode == Mode::F2v {
+        return Err(CliError::usage("a reference video is for r2v prompts: f2v cannot use one"));
+    }
+    let mut v = RefVideo { role, ..RefVideo::default() };
+    v.set_path(absolute(path));
+    fill_video(ctx, &mut v, ctx.config(), None, video::DEFAULT_THRESHOLD, fill, run, session)?;
+    let seconds = seconds.or_else(|| request::context_from_text(mode, text).duration_s);
+    let real = seconds.map_or(f32::INFINITY, lengths::real_seconds);
+    for (i, shot) in v.shots_within(real).iter().enumerate() {
+        if shot.description.trim().is_empty() {
+            ctx.note(format!("note: Video 1 shot {} has no description (describing asks Bonsai)", i + 1));
+        }
+    }
+    Ok(format!("{}\n{}", text.trim_end(), v.request_lines(real).join("\n")))
+}
+
+/// `video --json` (and the MCP `scan_video` tool).
+#[derive(Debug, Serialize)]
+struct VideoJson<'a> {
+    /// The reference video for a request form's `video` field.
+    video: &'a RefVideo,
+    fps: f32,
+    width: u32,
+    height: u32,
+    /// The longest clip (requested seconds) whose real length fits in the video.
+    suggested_duration: u32,
+    /// One still per shot (what Bonsai describes).
+    stills: &'a [PathBuf],
+    person_frame: Option<&'a Path>,
+    started_server: bool,
+    stopped_server: bool,
+    warnings: &'a [String],
+}
+
+/// What `video` (and MCP `scan_video`) produced.
+struct VideoRun {
+    video: RefVideo,
+    scan: VideoScan,
+    started: bool,
+    stopped: bool,
+    warnings: Vec<String>,
+    session: Option<Session>,
+}
+
+impl VideoRun {
+    fn json(&self) -> VideoJson<'_> {
+        VideoJson {
+            video: &self.video,
+            fps: self.scan.info.fps,
+            width: self.scan.info.width,
+            height: self.scan.info.height,
+            suggested_duration: video::suggested_duration(self.scan.info.length_s),
+            stills: &self.scan.strips,
+            person_frame: self.scan.person_frame.as_deref(),
+            started_server: self.started,
+            stopped_server: self.stopped,
+            warnings: &self.warnings,
+        }
+    }
+
+    fn text(&self) -> String {
+        let info = &self.scan.info;
+        let mut lines = vec![format!(
+            "{}: {:.2} s, {}x{}, {:.2} fps - {} ({}; clips up to {} s fit it)",
+            self.video.file_name(),
+            info.length_s,
+            info.width,
+            info.height,
+            info.fps,
+            plural(self.video.shots.len(), "shot"),
+            self.video.role.label(),
+            video::suggested_duration(info.length_s)
+        )];
+        if !self.video.person.trim().is_empty() {
+            lines.push(format!("Person: {}", self.video.person.trim()));
+        }
+        for (i, shot) in self.video.shots.iter().enumerate() {
+            let text = match shot.description.trim() {
+                "" => self.scan.strips.get(i).map_or_else(String::new, |p| format!("(still: {})", p.display())),
+                d => d.to_string(),
+            };
+            lines.push(format!("Shot {}  {}  {text}", i + 1, lengths::shot_timestamp(shot.start_s)));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Scan (and describe) a video end to end, then stop Bonsai with `--stop-after`.
+fn run_video(ctx: &Ctx, args: &VideoArgs) -> Result<VideoRun, CliError> {
+    let cuts = match &args.cuts {
+        Some(text) => Some(video::parse_starts(text).map_err(|e| CliError::usage(format!("--cuts: {e:#}")))?),
+        None => None,
+    };
+    let mut v = RefVideo { role: args.role, ..RefVideo::default() };
+    v.set_path(absolute(&args.video));
+    if let Some(starts) = &cuts {
+        v.set_starts(starts);
+    }
+    let cfg = ctx.config();
+    let mut session = None;
+    let fill = VideoFill { describe: args.describe, use_cache: !args.no_cache, dry_run: false };
+    let scanned = fill_video(ctx, &mut v, cfg, args.ffmpeg.as_deref(), args.threshold, fill, &args.run, &mut session);
+    let mut warnings = Vec::new();
+    let stopped = match session.as_mut() {
+        Some(s) => ctx.end_session(s, args.run.stop_after, &mut warnings),
+        None => false,
+    };
+    let started = session.as_ref().is_some_and(|s| s.started);
+    let scan = scanned.inspect_err(|_| {
+        if let Some(s) = &session {
+            s.keep_running_note(ctx, args.run.stop_after);
+        }
+    })?;
+    Ok(VideoRun { video: v, scan, started, stopped, warnings, session })
+}
+
+fn cmd_video(ctx: &Ctx, args: &VideoArgs) -> CliResult {
+    let done = run_video(ctx, args)?;
+    if ctx.json {
+        print_json(&done.json())?;
+    } else {
+        print_line(&done.text());
+    }
+    if let Some(s) = &done.session {
+        s.keep_running_note(ctx, args.run.stop_after);
+    }
+    Ok(EXIT_OK)
 }
 
 /// The picture of `describe`, as an absolute path (missing or not a picture: usage error).
@@ -2568,6 +2879,22 @@ impl ContextArgs {
                 ctx.ref_count = Some(if last { 2 } else { 1 });
             }
         }
+        if self.video_role.is_some() || self.video_cuts.is_some() {
+            if ctx.mode == Mode::F2v {
+                return Err(CliError::usage(
+                    "--video-role / --video-cuts are for r2v prompts (f2v has no reference video)",
+                ));
+            }
+            let mut facts = ctx.video.take().unwrap_or_default();
+            if let Some(role) = self.video_role {
+                facts.role = role;
+            }
+            if let Some(cuts) = &self.video_cuts {
+                facts.shot_starts =
+                    video::parse_starts(cuts).map_err(|e| CliError::usage(format!("--video-cuts: {e:#}")))?;
+            }
+            ctx.video = Some(facts);
+        }
         Ok(ctx)
     }
 }
@@ -3148,7 +3475,7 @@ fn cmd_tokens(ctx: &Ctx, args: &TokensArgs) -> CliResult {
 // ---------------------------------------------------------------------------------------------
 
 /// Settings `config get` / `config set` know, in display order.
-const CONFIG_KEYS: [&str; 40] = [
+const CONFIG_KEYS: [&str; 41] = [
     "bonsai_dir",
     "runtime.model",
     "runtime.mmproj",
@@ -3171,6 +3498,7 @@ const CONFIG_KEYS: [&str; 40] = [
     "default_duration",
     "save_history",
     "auto_describe",
+    "ffmpeg_path",
     "writer.thinking",
     "writer.temperature",
     "writer.max_tokens",
@@ -3314,6 +3642,7 @@ fn config_get(cfg: &AppConfig, key: &str) -> Result<(String, ConfigValue), CliEr
         "default_duration" => ConfigValue::Count(cfg.default_duration),
         "save_history" => ConfigValue::Bool(cfg.save_history),
         "auto_describe" => ConfigValue::Bool(cfg.auto_describe),
+        "ffmpeg_path" => ConfigValue::Path(cfg.ffmpeg_path.clone()),
         "fix_method" => ConfigValue::Method(cfg.fix_method),
         "fix_thinking" => ConfigValue::Thinking(cfg.fix_thinking),
         "fix_steps_thinking" => ConfigValue::Thinking(cfg.fix_steps_thinking),
@@ -3425,6 +3754,7 @@ fn config_set(cfg: &mut AppConfig, key: &str, value: &str) -> Result<String, Cli
         ("default_duration", ConfigValue::Count(n)) => cfg.default_duration = n,
         ("save_history", ConfigValue::Bool(b)) => cfg.save_history = b,
         ("auto_describe", ConfigValue::Bool(b)) => cfg.auto_describe = b,
+        ("ffmpeg_path", ConfigValue::Path(p)) => cfg.ffmpeg_path = p,
         ("fix_method", ConfigValue::Method(m)) => cfg.fix_method = m,
         ("fix_thinking", ConfigValue::Thinking(t)) => cfg.fix_thinking = t,
         ("fix_steps_thinking", ConfigValue::Thinking(t)) => cfg.fix_steps_thinking = t,
@@ -3997,6 +4327,48 @@ mod tests {
             &request::context_from_text(Mode::R2v, "Ref 1: a woman. Ref 2: a cafe. 6 s."),
         );
         assert_eq!((filled.duration_s, filled.ref_count, filled.first_frame_pinned), (Some(8.0), Some(2), Some(false)));
+    }
+
+    #[test]
+    fn video_options_parse_and_give_check_facts() {
+        let cli = parse(&["video", "clip.mp4", "--role", "same person", "--cuts", "3.04, 4.6", "--threshold", "0.2"])
+            .unwrap();
+        match cli.command {
+            Cmd::Video(args) => {
+                assert_eq!(
+                    (args.role, args.cuts.as_deref(), args.threshold),
+                    (VideoRole::Recreate, Some("3.04, 4.6"), 0.2)
+                );
+                assert!(!args.describe);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(parse(&["video", "clip.mp4", "--threshold", "2"]).is_err());
+        assert!(parse(&["video", "clip.mp4", "--role", "dance"]).is_err());
+        match parse(&["write", "--mode", "r2v", "--request", "x", "--video", "v.mp4", "--video-role", "camera"])
+            .unwrap()
+            .command
+        {
+            Cmd::Write(args) => {
+                assert_eq!(args.video.as_deref(), Some(Path::new("v.mp4")));
+                assert_eq!(args.context.video_role, Some(VideoRole::Camera));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let r2v = LintContext { mode: Mode::R2v, ..LintContext::default() };
+        let opts = ContextArgs { video_cuts: Some("3.04 00:04.600".into()), ..ContextArgs::default() };
+        let facts = opts.apply(r2v.clone()).unwrap().video.unwrap();
+        assert_eq!((facts.role, facts.shot_starts.clone()), (VideoRole::Motion, vec![0.0, 3.04, 4.6]));
+        let opts = ContextArgs { video_role: Some(VideoRole::Recreate), ..ContextArgs::default() };
+        let from_request = LintContext { video: Some(facts.clone()), ..r2v.clone() };
+        let kept = opts.apply(from_request).unwrap().video.unwrap();
+        assert_eq!((kept.role, kept.shot_starts), (VideoRole::Recreate, facts.shot_starts));
+        let bad = ContextArgs { video_cuts: Some("soon".into()), ..ContextArgs::default() };
+        assert_eq!(bad.apply(r2v).unwrap_err().code, EXIT_USAGE);
+        let f2v = LintContext { mode: Mode::F2v, ..LintContext::default() };
+        let opts = ContextArgs { video_role: Some(VideoRole::Motion), ..ContextArgs::default() };
+        assert_eq!(opts.apply(f2v).unwrap_err().code, EXIT_USAGE);
     }
 
     #[test]

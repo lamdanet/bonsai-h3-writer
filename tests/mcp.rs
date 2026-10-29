@@ -19,11 +19,12 @@ const DEAD_URL: &str = "http://127.0.0.1:9";
 /// Longest wait for one answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The 14 tools of `tools/list`.
-const TOOLS: [&str; 14] = [
+/// The 15 tools of `tools/list`.
+const TOOLS: [&str; 15] = [
     "bonsai_status",
     "write_prompt",
     "describe_image",
+    "scan_video",
     "fix_prompt",
     "lint_prompt",
     "clip_length",

@@ -550,7 +550,8 @@ fn gen_args(args: &ToolArgs<'_>) -> Result<GenArgs, CliError> {
     })
 }
 
-/// The check facts `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`.
+/// The check facts `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `video_role`,
+/// `video_cuts`.
 fn context_args(args: &ToolArgs<'_>) -> Result<ContextArgs, CliError> {
     Ok(ContextArgs {
         duration: args.seconds("duration_s")?,
@@ -559,7 +560,32 @@ fn context_args(args: &ToolArgs<'_>) -> Result<ContextArgs, CliError> {
         last_frame: args.flag("has_last_frame")?,
         loras: owned(args.texts("loras")?),
         triggers: owned(args.texts("triggers")?),
+        video_role: video_role_arg(args, "video_role")?,
+        video_cuts: cuts_arg(args, "video_cuts")?,
     })
+}
+
+/// `motion`, `recreate` or `camera`.
+fn video_role_arg(args: &ToolArgs<'_>, key: &str) -> Result<Option<VideoRole>, CliError> {
+    match args.text(key)? {
+        None => Ok(None),
+        Some(text) => text.parse().map(Some).map_err(|_| args.bad(key, "\"motion\", \"recreate\" or \"camera\"")),
+    }
+}
+
+/// Cut times as an array of seconds (`[3.04, 4.61]`) or a string (`"3.04, 00:04.610"`), checked.
+fn cuts_arg(args: &ToolArgs<'_>, key: &str) -> Result<Option<String>, CliError> {
+    let text = match args.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(items)) => {
+            let times: Option<Vec<String>> = items.iter().map(|i| i.as_f64().map(|t| t.to_string())).collect();
+            times.ok_or_else(|| args.bad(key, "an array of seconds such as [3.04, 4.61]"))?.join(",")
+        }
+        Some(_) => return Err(args.bad(key, "an array of seconds such as [3.04, 4.61]")),
+    };
+    video::parse_starts(&text).map_err(|e| args.bad(key, &format!("cut times ({e:#})")))?;
+    Ok(Some(text))
 }
 
 fn owned(texts: Vec<&str>) -> Vec<String> {
@@ -641,6 +667,26 @@ fn tools() -> Vec<Tool> {
     let last_frame =
         |default: &str| boolean(&format!("f2v: a last frame (Picture 2) is used, FL2VA [default: {default}]"));
     let unknown = "unknown, its checks are skipped";
+    let video_role = |what: &str| {
+        choice(
+            &["motion", "recreate", "camera"],
+            &format!(
+                "r2v reference video <Video 1>: motion (the person comes from the pictures, the video gives shots, \
+                 camera, movement and body physics), recreate (the person in the video is the subject) or camera \
+                 (only cut times and camera moves) [default: {what}]"
+            ),
+        )
+    };
+    let video_cuts = |what: &str| {
+        json!({
+            "type": "array",
+            "items": { "type": "number" },
+            "description": format!(
+                "r2v: the reference video's cut times in seconds (scan_video finds them): one [Shot N] per shot of \
+                 the video at its cut time is checked [default: {what}]"
+            )
+        })
+    };
     let loras = |what: &str| {
         json!({
             "type": "array",
@@ -685,8 +731,10 @@ fn tools() -> Vec<Tool> {
                           facts from the request; pass duration_s / refs / first_frame_pinned / has_last_frame when \
                           the text is ambiguous (e.g. ages such as \"in her 20s\"). LoRAs: pass the names of saved \
                           ones in loras (list_loras) or their trigger phrases in triggers; the prompt must hold them \
-                          word for word. Returns the prompt (give it to the user unchanged) and the check report; fix \
-                          problems with fix_prompt.",
+                          word for word. A reference video (r2v, <Video 1>): pass its file in video and its role in \
+                          video_role; ffmpeg finds its shots and Bonsai describes them (describe_video), and they go \
+                          into the request with their cut times. Returns the prompt (give it to the user unchanged) \
+                          and the check report; fix problems with fix_prompt.",
             properties: json!({
                 "mode": mode("Prompt kind: r2v (reference pictures Ref 1..9) or f2v (first frame, optional last frame)"),
                 "request": string(
@@ -706,6 +754,11 @@ fn tools() -> Vec<Tool> {
                                     1,100 tokens and 18 s each with every prompt - describe_image once and the \
                                     description in the request is usually enough"
                 },
+                "video": string("r2v: a reference video file (absolute path) for <Video 1>; its shots are added to \
+                                 the request (see scan_video)"),
+                "video_role": video_role("motion"),
+                "describe_video": boolean("With video: Bonsai describes each shot (about 10-20 s each, cached) \
+                                           [default: true]"),
                 "thinking": thinking(),
                 "temperature": temperature("0.4"),
                 "max_tokens": max_tokens("1500"),
@@ -748,6 +801,32 @@ fn tools() -> Vec<Tool> {
             run: tool_describe,
         },
         Tool {
+            name: "scan_video",
+            title: "Find a video's shots",
+            description: "For an r2v reference video (<Video 1>): ffmpeg finds its cuts and length, each shot \
+                          becomes one still of three frames, and Bonsai describes each still for the role (motion: \
+                          framing, camera and movement, not the person's looks; recreate: also the place and, once, \
+                          the person; camera: the camera only). Returns the shots with their start times and texts, \
+                          the suggested clip length (the longest whose real H3 length fits the video), and the \
+                          'video' object for a request form. write_prompt's video does the same itself. Needs ffmpeg \
+                          (the ffmpeg_path setting, BH3_FFMPEG or the PATH); describing starts Bonsai when needed.",
+            properties: json!({
+                "path": string("The video file (absolute path; anything ffmpeg reads)"),
+                "role": video_role("motion"),
+                "cuts": video_cuts("found by ffmpeg"),
+                "threshold": number(0.05, 0.95, "How different two frames must be to count as a cut (lower finds \
+                                                   more) [default: 0.3]"),
+                "describe": boolean("Bonsai describes each shot [default: true]"),
+                "no_cache": boolean("Ask Bonsai again even for stills described before [default: false]"),
+                "auto_start": auto_start(),
+            }),
+            required: &["path"],
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            run: tool_scan_video,
+        },
+        Tool {
             name: "fix_prompt",
             title: "Fix an H3 prompt",
             description: "Send a follow-up fix for a saved prompt (default: the newest) and get the new prompt with \
@@ -773,6 +852,8 @@ fn tools() -> Vec<Tool> {
                 "refs": refs("the entry's; with prompt: unknown"),
                 "first_frame_pinned": pinned("the entry's; with prompt: unknown"),
                 "has_last_frame": last_frame("the entry's; with prompt: unknown"),
+                "video_role": video_role("the entry's; with prompt: no video checks"),
+                "video_cuts": video_cuts("the entry's"),
                 "loras": loras(" (with fix: also asked for in it; the prompt's own LoRAs stay checked)"),
                 "triggers": triggers(" (with fix: also asked for in it)"),
                 "thinking": thinking(),
@@ -792,8 +873,9 @@ fn tools() -> Vec<Tool> {
             title: "Check an H3 prompt",
             description: "Check an H3 prompt against the official format without Bonsai: errors break the format, \
                           warnings hurt the video, info are hints (stable codes). Give the facts you know \
-                          (duration_s, refs, first_frame_pinned, has_last_frame); unknown facts skip their checks. \
-                          The mode is detected when it is missing.",
+                          (duration_s, refs, first_frame_pinned, has_last_frame, and for a reference video \
+                          video_role and video_cuts); unknown facts skip their checks. The mode is detected when it \
+                          is missing.",
             properties: json!({
                 "prompt": string("The H3 prompt text"),
                 "mode": mode("Prompt kind [default: detected from the text]"),
@@ -801,6 +883,8 @@ fn tools() -> Vec<Tool> {
                 "refs": refs(unknown),
                 "first_frame_pinned": pinned(unknown),
                 "has_last_frame": last_frame(unknown),
+                "video_role": video_role("no reference video checks"),
+                "video_cuts": video_cuts(unknown),
                 "loras": loras(""),
                 "triggers": triggers(""),
             }),
@@ -1047,6 +1131,15 @@ fn tool_write(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError
     let save_history = args.flag("save_history")?;
     ctx.auto_start = args.flag("auto_start")?;
     let cfg = ctx.config();
+    let mut session = None;
+    let mut request = request;
+    if let Some(path) = args.text("video")?.map(str::trim).filter(|p| !p.is_empty()) {
+        let role = video_role_arg(args, "video_role")?.unwrap_or_default();
+        let describe = args.flag("describe_video")?.unwrap_or(true);
+        let fill = VideoFill { describe, use_cache: true, dry_run: false };
+        let found = (Path::new(path), role, context.duration);
+        request = with_video_lines(ctx, mode, &request, found, fill, &RunArgs::default(), &mut session)?;
+    }
     let request = lora::with_request_lines(&request, &context.loras()?);
     let mut job = text_job(mode, &request, gen.apply(cfg.writer_params.clone()))?;
     job.lint_ctx = context.apply(job.lint_ctx.clone())?;
@@ -1054,8 +1147,35 @@ fn tool_write(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError
     for path in images {
         job.images.push(ImageAttachment::from_file(Path::new(path)).map_err(CliError::from)?);
     }
-    let done = run_job(ctx, &job, &RunArgs::default(), Vec::new(), None)?;
+    let done = run_job(ctx, &job, &RunArgs::default(), Vec::new(), session)?;
     Ok(prompt_output(&job, &done))
+}
+
+fn tool_scan_video(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
+    let path = PathBuf::from(args.text("path")?.unwrap_or_default().trim());
+    if path.as_os_str().is_empty() {
+        return Err(CliError::usage("scan_video: 'path' is empty"));
+    }
+    let video_args = VideoArgs {
+        video: path,
+        role: video_role_arg(args, "role")?.unwrap_or_default(),
+        cuts: cuts_arg(args, "cuts")?,
+        threshold: args.number("threshold", 0.05, 0.95)?.map_or(video::DEFAULT_THRESHOLD, |t| t as f32),
+        describe: args.flag("describe")?.unwrap_or(true),
+        no_cache: args.flag("no_cache")?.unwrap_or(false),
+        ffmpeg: None,
+        run: RunArgs::default(),
+    };
+    ctx.auto_start = args.flag("auto_start")?;
+    let done = run_video(ctx, &video_args)?;
+    let warnings: Vec<String> = done.warnings.iter().map(|w| tool_text(w)).collect();
+    let mut text = done.text();
+    for warning in &warnings {
+        text.push_str(&format!("\n\nWarning: {warning}"));
+    }
+    let mut data = value_of(&done.json());
+    data["warnings"] = json!(warnings);
+    Ok(ToolOutput::ok(text, data))
 }
 
 fn tool_describe(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
@@ -1464,7 +1584,7 @@ mod tests {
         assert_eq!(ids, [&json!(1), &json!("b")]);
         assert_eq!(reply(&server, r#"[{"jsonrpc":"2.0","method":"notifications/initialized"}]"#), None);
         let list = reply(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":"x"}}"#);
-        assert_eq!(list.unwrap()["result"]["tools"].as_array().map(Vec::len), Some(14));
+        assert_eq!(list.unwrap()["result"]["tools"].as_array().map(Vec::len), Some(15));
     }
 
     #[test]
@@ -1473,8 +1593,9 @@ mod tests {
         let mut names: Vec<&str> = tools.iter().map(|t| t.name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 14, "{names:?}");
+        assert_eq!(names.len(), 15, "{names:?}");
         assert!(names.contains(&"list_loras"), "{names:?}");
+        assert!(names.contains(&"scan_video"), "{names:?}");
         assert!(names.contains(&"describe_image"), "{names:?}");
         for tool in &tools {
             let definition = tool.definition();
