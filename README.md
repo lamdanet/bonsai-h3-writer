@@ -167,7 +167,8 @@ into the people, the place, objects and the style, and press **Run**.
   Re-describe; all Shot settings) and the request the graph makes.
 - Right-click the canvas to add a node, drop a wire on empty space to add a node that fits,
   Delete removes the selected nodes. The mouse wheel zooms; drag the empty canvas to move
-  around. The canvas is saved in `nodes.json` in the config folder.
+  around; **Fit** (or `.`, as in ComfyUI) shows the whole graph, as when the workspace opens.
+  Each kind of node has its own colour and icon in its header. The canvas is saved in `nodes.json` in the config folder.
 
 ### Chat
 

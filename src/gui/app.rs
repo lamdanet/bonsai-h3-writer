@@ -574,7 +574,7 @@ fn close_dialog(ctx: &egui::Context, losses: &[&str], keys: bool) -> Option<bool
 
 impl eframe::App for BonsaiApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        nodes_ws::wheel_zoom(&self.state, ctx, raw_input);
+        nodes_ws::wheel_zoom(&mut self.state, ctx, raw_input);
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

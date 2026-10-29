@@ -30,9 +30,12 @@ use bh3::request::{CameraPreset, RefRole, StylePreset};
 use bh3::service::{phase, Event, JobId, JobKind};
 use bh3::writer::WriteJob;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
+    self, Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    TextEdit, Ui,
 };
-use egui_snarl::ui::{AnyPins, NodeLayout, PinInfo, PinPlacement, SnarlPin, SnarlStyle, SnarlViewer};
+use egui_snarl::ui::{
+    AnyPins, BackgroundPattern, Grid, NodeLayout, PinInfo, PinPlacement, SnarlPin, SnarlStyle, SnarlViewer,
+};
 use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId, Snarl};
 
 use super::app::{AppState, ToastKind, Workspace};
@@ -84,10 +87,52 @@ pub struct NodesState {
     canvas_id: Option<egui::Id>,
     /// Where the canvas was drawn last frame (the mouse wheel zooms there, see [`wheel_zoom`]).
     canvas_rect: Option<egui::Rect>,
+    /// Each node's rect last frame: on screen and in the graph (for Fit).
+    node_rects: Vec<(NodeId, Rect, Rect)>,
+    /// The graph rects of the frame before (Fit waits until the nodes have their sizes).
+    prev_rects: Vec<(NodeId, Rect)>,
+    /// Fitting the view to the graph (see [`Fit`]).
+    fit: Fit,
     /// The canvas JSON last written.
     saved: String,
     last_save: f64,
     saved_loras: LoraList,
+}
+
+/// Fit the view to the graph (Fit button, `.`, and when the workspace is first shown).
+/// egui-snarl has no API for its view, so the nodes are moved to sit around the view's centre,
+/// then one zoom event at the canvas centre is fed in (`App::raw_input_hook`, see
+/// [`wheel_zoom`]) and the pointer is put back the frame after.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Fit {
+    Idle,
+    /// Fit as soon as the nodes have been drawn once.
+    #[default]
+    Requested,
+    /// Feed in this zoom at this point next frame.
+    Zoom {
+        factor: f32,
+        center: Pos2,
+    },
+    /// Put the pointer back where it was (`None`: outside the window).
+    Restore(Option<Pos2>),
+}
+
+/// The view that shows the graph whole: how far to move every node (graph units) so the graph's
+/// middle is at the view's centre, and the zoom factor that fits it into `canvas` with a margin.
+/// `rects` are (on screen, in the graph) per node. `None` without nodes.
+fn fit_view(rects: &[(Rect, Rect)], canvas: Rect) -> Option<(egui::Vec2, f32)> {
+    let (screen, graph) = rects.first()?;
+    let scale = (screen.width() / graph.width().max(1.0)).max(0.01);
+    let bounds = rects.iter().fold(Rect::NOTHING, |b, (_, g)| b.union(*g));
+    // The canvas centre in graph units: map it through the first node's two rects.
+    let centre = graph.min + (canvas.center() - screen.min) / scale;
+    let shift = centre - bounds.center();
+    let margin = 60.0;
+    let want = ((canvas.width() - 2.0 * margin) / bounds.width().max(1.0))
+        .min((canvas.height() - 2.0 * margin) / bounds.height().max(1.0))
+        .clamp(0.25, 1.25);
+    Some((shift, want / scale))
 }
 
 /// An aspect of a picture node Bonsai is describing.
@@ -141,6 +186,7 @@ enum Act {
     Run,
     Cancel,
     OpenInWrite(NodeId),
+    Fit,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -298,15 +344,12 @@ fn header_text(kind: &NodeKind, refs: &BTreeMap<usize, usize>, id: NodeId) -> St
 fn snarl_style() -> SnarlStyle {
     SnarlStyle {
         node_frame: Some(node_frame(Palette::OUTLINE, 1.0)),
-        header_frame: Some(
-            egui::Frame::new()
-                .fill(Palette::PANEL_HEADER)
-                .corner_radius(CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 })
-                .inner_margin(Margin::symmetric(8, 4)),
-        ),
-        bg_frame: Some(egui::Frame::new().fill(Palette::REGION)),
+        header_frame: Some(header_frame(Palette::PANEL_HEADER)),
+        bg_frame: Some(egui::Frame::new().fill(Palette::GAP)),
+        bg_pattern: Some(BackgroundPattern::Grid(Grid::new(egui::vec2(40.0, 40.0), 0.0))),
+        bg_pattern_stroke: Some(Stroke::new(1.0_f32, Color32::from_rgb(24, 27, 33))),
         pin_size: Some(10.0),
-        wire_width: Some(2.0),
+        wire_width: Some(2.5),
         pin_placement: Some(PinPlacement::Edge),
         collapsible: Some(true),
         ..SnarlStyle::new()
@@ -317,8 +360,32 @@ fn node_frame(outline: Color32, width: f32) -> egui::Frame {
     egui::Frame::new()
         .fill(Palette::PANEL_BODY)
         .stroke(Stroke::new(width, outline))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::same(6))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(8))
+        .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) })
+}
+
+/// The header of a node, tinted with its kind's colour.
+fn header_frame(tint: Color32) -> egui::Frame {
+    egui::Frame::new()
+        .fill(tint)
+        .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
+        .inner_margin(Margin::symmetric(10, 6))
+}
+
+/// A node kind's colour (header tint and icon) and icon.
+fn kind_look(kind: &NodeKind) -> (Color32, &'static str) {
+    use egui_phosphor::regular as ph;
+    match kind {
+        NodeKind::Picture(_) => (Palette::INFO, ph::IMAGE),
+        NodeKind::Person(_) => (Color32::from_rgb(240, 140, 60), ph::USER),
+        NodeKind::Place(_) => (Color32::from_rgb(70, 190, 180), ph::MAP_PIN),
+        NodeKind::Prop(_) => (Color32::from_rgb(170, 176, 190), ph::CUBE),
+        NodeKind::Style(_) => (Color32::from_rgb(232, 200, 70), ph::PALETTE),
+        NodeKind::Lora(_) => (Color32::from_rgb(240, 96, 110), ph::LIGHTNING),
+        NodeKind::Shot(_) => (Color32::from_rgb(170, 130, 245), ph::FILM_SLATE),
+        NodeKind::Prompt(_) => (Palette::OK, ph::SPARKLE),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -337,6 +404,8 @@ struct Viewer<'a> {
     saved_loras: &'a LoraList,
     now: f64,
     acts: Vec<Act>,
+    /// Each node's rect this frame: on screen and in the graph.
+    rects: Vec<(NodeId, Rect, Rect)>,
 }
 
 impl Viewer<'_> {
@@ -410,6 +479,31 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
         }
     }
 
+    /// The header in the node kind's colour.
+    fn header_frame(
+        &mut self,
+        _default: egui::Frame,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<NodeKind>,
+    ) -> egui::Frame {
+        let (color, _) = kind_look(&snarl[node]);
+        header_frame(color.gamma_multiply(0.22))
+    }
+
+    fn final_node_rect(
+        &mut self,
+        node: NodeId,
+        ui_rect: Rect,
+        graph_rect: Rect,
+        _ui: &mut Ui,
+        _scale: f32,
+        _snarl: &mut Snarl<NodeKind>,
+    ) {
+        self.rects.push((node, ui_rect, graph_rect));
+    }
+
     /// A picture's thumbnail sits beside its outputs; the other nodes stack inputs, widgets and
     /// outputs.
     fn node_layout(
@@ -432,10 +526,14 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
         _inputs: &[InPin],
         _outputs: &[OutPin],
         ui: &mut Ui,
-        _scale: f32,
+        scale: f32,
         snarl: &mut Snarl<NodeKind>,
     ) {
-        ui.label(RichText::new(header_text(&snarl[node], self.refs, node)).strong().color(Palette::TEXT));
+        // Sizes given here do not follow the canvas zoom by themselves.
+        let (color, icon) = kind_look(&snarl[node]);
+        ui.label(RichText::new(icon).size(15.0 * scale).color(color));
+        let title = header_text(&snarl[node], self.refs, node);
+        ui.label(RichText::new(title).font(theme::semibold(13.5 * scale)).color(Palette::TEXT));
     }
 
     fn inputs(&mut self, node: &NodeKind) -> usize {
@@ -769,36 +867,29 @@ fn prompt_widgets(ui: &mut Ui, node: NodeId, p: &PromptNode, writing: Option<&st
     act
 }
 
-/// A clickable picture square: the thumbnail, or "Pick picture...".
+/// A clickable picture square: the picture cropped to fill it, or "Add picture".
 fn thumbnail(ui: &mut Ui, path: Option<&Path>, side: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), Sense::click());
-    let radius = CornerRadius::same(4);
+    let radius = CornerRadius::same((side / 14.0).round().clamp(3.0, 10.0) as u8);
     ui.painter().rect_filled(rect, radius, Palette::INPUT);
     match path {
-        Some(path) if path.is_file() => {
-            let inner = rect.size() - egui::vec2(4.0, 4.0);
-            let image = egui::Image::new(util::file_uri(path)).fit_to_exact_size(inner).corner_radius(radius);
-            let size = image.load_and_calc_size(ui, inner).unwrap_or(inner);
-            image.paint_at(ui, egui::Rect::from_center_size(rect.center(), size));
-        }
+        Some(path) if path.is_file() => write::paint_cover(ui, &util::file_uri(path), rect, radius),
         Some(_) => {
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
                 icons::WARN,
-                FontId::proportional(20.0),
+                FontId::proportional(side * 0.18),
                 Palette::WARN,
             );
         }
         None => {
-            let color = if resp.hovered() { Palette::TEXT } else { Palette::TEXT_DIM };
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "Pick picture...",
-                FontId::proportional(12.0),
-                color,
-            );
+            let color = if resp.hovered() { theme::accent(ui.ctx()) } else { Palette::TEXT_FAINT };
+            let painter = ui.painter();
+            let icon_pos = rect.center() - egui::vec2(0.0, side * 0.09);
+            painter.text(icon_pos, Align2::CENTER_CENTER, icons::IMAGE, FontId::proportional(side * 0.24), color);
+            let label_pos = rect.center() + egui::vec2(0.0, side * 0.17);
+            painter.text(label_pos, Align2::CENTER_CENTER, "Add picture", FontId::proportional(side * 0.1), color);
         }
     }
     let stroke = if resp.hovered() { Palette::BLUE_HOVER } else { Palette::OUTLINE };
@@ -854,9 +945,10 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             });
         });
 
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::REGION)).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::GAP)).show(ctx, |ui| {
         run_bar(ui, &app.nodes, app.time, &mut acts);
         let ns = &mut app.nodes;
+        start_fit(ns);
         let running = running_nodes(ns);
         let writing = match &ns.run {
             Some(Run { output, stage: Stage::Writing { phase, .. }, started, .. }) => {
@@ -875,11 +967,14 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             saved_loras: &ns.saved_loras,
             now: app.time,
             acts: Vec::new(),
+            rects: Vec::new(),
         };
         ns.canvas_rect = Some(ui.max_rect());
         ns.snarl.show(&mut viewer, &snarl_style(), CANVAS, ui);
         ns.canvas_id = Some(ui.id());
         acts.append(&mut viewer.acts);
+        ns.prev_rects = ns.node_rects.iter().map(|(id, _, g)| (*id, *g)).collect();
+        ns.node_rects = viewer.rects;
     });
 
     let typing = ctx.memory(|m| m.focused().is_some());
@@ -889,7 +984,37 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter)) {
         acts.push(Act::Run);
     }
+    if !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Period)) {
+        acts.push(Act::Fit);
+    }
+    if app.nodes.fit != Fit::Idle {
+        ctx.request_repaint();
+    }
     apply(app, ctx, acts, &selected);
+}
+
+/// A requested fit, once the nodes have been drawn: move them to the view's centre and queue
+/// the zoom for the next frame.
+fn start_fit(ns: &mut NodesState) {
+    if ns.fit != Fit::Requested {
+        return;
+    }
+    let Some(canvas) = ns.canvas_rect else { return };
+    if ns.snarl.node_ids().next().is_none() {
+        ns.fit = Fit::Idle;
+        return;
+    }
+    // egui-snarl measures new nodes over a frame or two: wait until their sizes hold still.
+    let graph: Vec<(NodeId, Rect)> = ns.node_rects.iter().map(|(id, _, g)| (*id, *g)).collect();
+    if graph.is_empty() || graph != ns.prev_rects {
+        return;
+    }
+    let rects: Vec<(Rect, Rect)> = ns.node_rects.iter().map(|(_, s, g)| (*s, *g)).collect();
+    let Some((shift, factor)) = fit_view(&rects, canvas) else { return };
+    for node in ns.snarl.nodes_info_mut() {
+        node.pos += shift;
+    }
+    ns.fit = Fit::Zoom { factor, center: canvas.center() };
 }
 
 /// Picture nodes being described and the Prompt node being written.
@@ -904,8 +1029,27 @@ fn running_nodes(ns: &NodesState) -> HashSet<NodeId> {
 /// Over the canvas the plain mouse wheel zooms, like ComfyUI. egui-snarl zooms only on egui's
 /// zoom gesture (Ctrl+wheel or a pinch), so wheel events there get Ctrl added before egui reads
 /// them (`App::raw_input_hook`). Not while a menu or popup is open, nor on other workspaces.
-pub fn wheel_zoom(app: &AppState, ctx: &egui::Context, raw: &mut egui::RawInput) {
-    if app.workspace != Workspace::Nodes || ctx.memory(|m| m.any_popup_open()) {
+pub fn wheel_zoom(app: &mut AppState, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if app.workspace != Workspace::Nodes {
+        return;
+    }
+    match app.nodes.fit {
+        Fit::Zoom { factor, center } => {
+            raw.events.push(egui::Event::PointerMoved(center));
+            raw.events.push(egui::Event::Zoom(factor));
+            app.nodes.fit = Fit::Restore(ctx.pointer_latest_pos());
+            return;
+        }
+        Fit::Restore(pos) => {
+            let moved = raw.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
+            if !moved {
+                raw.events.push(pos.map_or(egui::Event::PointerGone, egui::Event::PointerMoved));
+            }
+            app.nodes.fit = Fit::Idle;
+        }
+        Fit::Idle | Fit::Requested => {}
+    }
+    if ctx.memory(|m| m.any_popup_open()) {
         return;
     }
     let Some(rect) = app.nodes.canvas_rect else { return };
@@ -955,14 +1099,22 @@ fn left_panel(ui: &mut Ui, acts: &mut Vec<Act>) {
 /// The strip above the canvas: Run / Cancel and what the run is doing.
 fn run_bar(ui: &mut Ui, ns: &NodesState, now: f64, acts: &mut Vec<Act>) {
     widgets::area_header(ui, "Nodes", |ui| {
+        let fit =
+            ui.button(format!("{} Fit", egui_phosphor::regular::CORNERS_OUT)).on_hover_text("Show the whole graph (.)");
+        if fit.clicked() {
+            acts.push(Act::Fit);
+        }
         if ns.run.is_some() {
             if ui.button(format!("{} Cancel", icons::STOP)).on_hover_text("Stop the run").clicked() {
                 acts.push(Act::Cancel);
             }
         } else {
-            let run = egui::Button::new(RichText::new(format!("{} Run", icons::PLAY)).strong().color(Color32::WHITE))
-                .fill(theme::accent(ui.ctx()))
-                .min_size(egui::vec2(96.0, 22.0));
+            let run = egui::Button::new(
+                RichText::new(format!("{} Run", icons::PLAY)).font(theme::semibold(13.5)).color(Color32::WHITE),
+            )
+            .fill(theme::accent(ui.ctx()))
+            .stroke(Stroke::NONE)
+            .min_size(egui::vec2(96.0, 26.0));
             let tip = "Describe what the wires need, then write the prompt (Ctrl+Enter)";
             if ui.add(run).on_hover_text(tip).clicked() {
                 acts.push(Act::Run);
@@ -1256,6 +1408,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Vec<Act>, selected: &[No
             Act::Run => start_run(app),
             Act::Cancel => cancel_run(app),
             Act::OpenInWrite(node) => open_in_write(app, node),
+            Act::Fit => app.nodes.fit = Fit::Requested,
         }
     }
     cancel_stale(app);
@@ -1649,6 +1802,33 @@ mod tests {
         assert_eq!(header_text(&new_node(1), &BTreeMap::new(), NodeId(0)), "Person");
         assert_eq!(header_text(&new_node(0), &BTreeMap::from([(4, 2)]), NodeId(4)), "Picture  ·  Ref 2");
         assert_eq!(short("abcdefgh", 5), "abcd…");
+    }
+
+    #[test]
+    fn fit_centres_the_graph_and_zooms_it_into_the_canvas() {
+        let canvas = Rect::from_min_size(Pos2::new(100.0, 50.0), egui::vec2(1000.0, 600.0));
+        // Two nodes drawn at zoom 0.5: graph x 0..2000 (screen 100..1100), y 0..400.
+        let node = |gx: f32, gw: f32| {
+            let graph = Rect::from_min_size(Pos2::new(gx, 0.0), egui::vec2(gw, 400.0));
+            let screen = Rect::from_min_size(Pos2::new(100.0 + gx * 0.5, 50.0), egui::vec2(gw * 0.5, 200.0));
+            (screen, graph)
+        };
+        let (shift, factor) = fit_view(&[node(0.0, 400.0), node(1600.0, 400.0)], canvas).unwrap();
+        // The canvas centre is graph (1000, 600); the graph's middle is (1000, 200).
+        assert_eq!(shift, egui::vec2(0.0, 400.0));
+        // 2000 wide into 1000 - 2 * 60: zoom 0.44, from 0.5.
+        assert!((factor - 0.44 / 0.5).abs() < 1e-4, "{factor}");
+        assert!(fit_view(&[], canvas).is_none());
+        // A narrow graph: its height decides (600 - 2 * 60 for 400: 1.2).
+        let (_, factor) = fit_view(&[node(0.0, 40.0)], canvas).unwrap();
+        assert!((factor - 1.2 / 0.5).abs() < 1e-4, "{factor}");
+        // A small one is not blown up past 1.25.
+        let tiny = (
+            Rect::from_min_size(Pos2::new(100.0, 50.0), egui::vec2(20.0, 10.0)),
+            Rect::from_min_size(Pos2::ZERO, egui::vec2(40.0, 20.0)),
+        );
+        let (_, factor) = fit_view(&[tiny], canvas).unwrap();
+        assert!((factor - 1.25 / 0.5).abs() < 1e-4, "{factor}");
     }
 
     #[test]
