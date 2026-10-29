@@ -100,11 +100,22 @@ pub struct AppConfig {
     pub show_reasoning: bool,
     /// UI zoom factor.
     pub ui_scale: f32,
-    /// Accent colour (Blender orange by default).
+    /// Accent colour ([`DEFAULT_ACCENT`] by default).
     pub accent: [u8; 3],
     /// Use a monospace font for prompt text.
     pub monospace_prompts: bool,
+    /// The look the settings were saved with (0: the Blender-style look before 0.2). A file of the
+    /// old look still on its default accent gets the new default once (see [`AppConfig::load_from`]).
+    #[serde(default)]
+    pub ui_style: u32,
 }
+
+/// The default accent colour (violet).
+pub const DEFAULT_ACCENT: [u8; 3] = [139, 92, 246];
+/// The default accent of the Blender-style look (orange).
+const OLD_DEFAULT_ACCENT: [u8; 3] = [232, 125, 13];
+/// The current [`AppConfig::ui_style`].
+const UI_STYLE: u32 = 1;
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -132,8 +143,9 @@ impl Default for AppConfig {
             auto_describe: true,
             show_reasoning: true,
             ui_scale: 1.0,
-            accent: [232, 125, 13],
+            accent: DEFAULT_ACCENT,
             monospace_prompts: true,
+            ui_style: UI_STYLE,
         }
     }
 }
@@ -162,7 +174,16 @@ impl AppConfig {
     /// Load from a specific file.
     pub fn load_from(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        let mut config: Self = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        if config.ui_style < UI_STYLE {
+            // Settings of the Blender-style look: its default orange becomes the new default
+            // (a colour the user picked stays).
+            if config.accent == OLD_DEFAULT_ACCENT {
+                config.accent = DEFAULT_ACCENT;
+            }
+            config.ui_style = UI_STYLE;
+        }
+        Ok(config)
     }
 
     /// Like [`load`](Self::load), plus a warning to show when `config.json` exists but cannot be
@@ -331,6 +352,14 @@ mod tests {
         std::fs::write(&path, r#"{"bonsai_dir": "D:\\Bonsai-demo", "ctx_size": 16384}"#).unwrap();
         let old = AppConfig::load_from(&path).unwrap();
         assert_eq!(old.runtime, RuntimeConfig::default());
+        assert_eq!((old.accent, old.ui_style), (DEFAULT_ACCENT, UI_STYLE));
+        // The old look's default orange becomes the new default once; a picked colour stays.
+        std::fs::write(&path, r#"{"accent": [232, 125, 13]}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).unwrap().accent, DEFAULT_ACCENT);
+        std::fs::write(&path, r#"{"accent": [92, 170, 76]}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).unwrap().accent, [92, 170, 76]);
+        std::fs::write(&path, r#"{"accent": [232, 125, 13], "ui_style": 1}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).unwrap().accent, OLD_DEFAULT_ACCENT, "picked again after the switch");
         assert!(!old.runtime.is_active() && old.gpu_layers.is_none() && old.extra_args.is_empty());
         assert_eq!(cfg.extra_server_args(), vec!["--threads".to_string(), "8".to_string()]);
         assert_eq!(
