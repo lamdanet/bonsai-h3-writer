@@ -11,6 +11,7 @@
 //! selected version (the fix that made it, the prompt with its sections and tags coloured). Right:
 //! its check with Fix from check, the fixes of the library and a field for your own.
 
+use bh3::config::{AppConfig, FixMethod};
 use bh3::diff::{self, Change, Part};
 use bh3::gen::{GenParams, ThinkingMode};
 use bh3::history::HistoryEntry;
@@ -51,6 +52,8 @@ struct Version {
     at_limit: bool,
     /// Words removed and added against the version it was made from.
     delta: Option<(usize, usize)>,
+    /// What a two-step fix listed to change before it wrote this version.
+    edits: Option<String>,
 }
 
 impl Version {
@@ -58,7 +61,7 @@ impl Version {
         let prompt = prompt.trim().to_string();
         let lint = lint::lint(&prompt, &ctx);
         let time = chrono::Local::now().format("%H:%M").to_string();
-        Self { prompt, fix: None, parent: None, ctx, lint, history_id, time, at_limit: false, delta: None }
+        Self { prompt, fix: None, parent: None, ctx, lint, history_id, time, at_limit: false, delta: None, edits: None }
     }
 
     /// This version made from `parent` (the version at that index, `of`) by `fix`.
@@ -81,6 +84,10 @@ struct FixJob {
     streamed: String,
     /// Bonsai's thinking so far.
     reasoning: String,
+    /// A two-step fix's list of what to change, once its second step runs.
+    plan: Option<String>,
+    /// The step of a two-step fix (1 or 2), `None` for a one-step fix.
+    step: Option<u8>,
     phase: String,
     /// `AppState::time` when it was sent.
     started: f64,
@@ -205,6 +212,7 @@ impl FixState {
         version.lint = outcome.lint.clone();
         version.history_id = outcome.history_id.clone();
         version.at_limit = at_limit;
+        version.edits = outcome.edits.clone();
         let version = version.made_from(job.from, &self.versions[job.from], Some(job.fix.clone()));
         self.versions.push(version);
         self.selected = self.versions.len() - 1;
@@ -301,8 +309,9 @@ fn start_fix(app: &mut AppState, from: usize, fix: String) {
         app.toast(ToastKind::Warn, why);
         return;
     }
-    let mut job = app.fix.job_for(from, fix.clone(), app.config.fix_params());
+    let mut job = fix_job(&app.fix, &app.config, from, fix.clone());
     job.save_history = app.config.save_history;
+    let step = job.focused.is_some().then_some(1);
     let id = app.submit(JobKind::Write(job.clone()));
     let started = app.time;
     let fs = &mut app.fix;
@@ -316,11 +325,23 @@ fn start_fix(app: &mut AppState, from: usize, fix: String) {
         job,
         streamed: String::new(),
         reasoning: String::new(),
+        plan: None,
+        step,
         phase: "Sending...".to_string(),
         started,
         cancel_requested: false,
     });
     fs.show_job = true;
+}
+
+/// The job for `fix` on version `from`, sent the way the settings say (`fix_method`).
+fn fix_job(fs: &FixState, config: &AppConfig, from: usize, fix: String) -> WriteJob {
+    let params = config.fix_params();
+    let job = fs.job_for(from, fix, params.clone());
+    match config.fix_method {
+        FixMethod::TwoSteps => job.focused(params),
+        FixMethod::OneStep => job,
+    }
 }
 
 fn cancel_fix(app: &mut AppState) {
@@ -344,6 +365,12 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
     match ev {
         Event::JobPhase { id, phase } if *id == current => {
             if let Some(job) = fs.job.as_mut().filter(|j| !j.cancel_requested) {
+                if phase == phase::APPLY_EDITS {
+                    // Step 1's answer is the plan; step 2 streams the prompt.
+                    job.plan = Some(std::mem::take(&mut job.streamed).trim().to_string());
+                    job.reasoning.clear();
+                    job.step = Some(2);
+                }
                 job.phase = phase.clone();
             }
         }
@@ -428,8 +455,13 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .width_range(280.0..=520.0)
         .frame(side_frame())
         .show(ctx, |ui| {
-            let settings =
-                FixSettings { thinking: &mut app.config.fix_thinking, max_tokens: &mut app.config.fix_max_tokens };
+            let c = &mut app.config;
+            let settings = FixSettings {
+                method: &mut c.fix_method,
+                thinking: &mut c.fix_thinking,
+                steps_thinking: &mut c.fix_steps_thinking,
+                max_tokens: &mut c.fix_max_tokens,
+            };
             tools(ui, &mut app.fix, &app.library, settings, blocked.as_deref(), &mut acts)
         });
     let monospace = app.config.monospace_prompts;
@@ -459,6 +491,11 @@ fn load_demo(fs: &mut FixState) {
     let fixed = PROMPT.replace("white linen sundress", "red silk dress");
     let mut v3 = Version::new(&fixed, ctx, Some("demo-3".into())).made_from(1, &v2, writer::fix_from_report(&v2.lint));
     v3.time = "14:06".into();
+    v3.edits = Some(
+        "1. summary: \"wearing a white linen sundress\" -> \"wearing a red silk dress\"\n\
+         2. retention_analysis: \"her swimwear ... is replaced by a white linen sundress\" -> \"... by a red silk dress\""
+            .into(),
+    );
     fs.versions.extend([v2, v3]);
     fs.selected = 2;
     fs.fix_text = "Make her laugh at the end.".into();
@@ -757,7 +794,16 @@ fn job_card(ui: &mut Ui, n: usize, job: &FixJob, selected: bool, now: f64, accen
                 });
             });
             let secs = widgets::fmt_secs((now - job.started).max(0.0) as u64);
-            ui.label(RichText::new(format!("{} {secs}", job.phase)).small().color(accent));
+            let step = match job.step {
+                Some(n) => format!("Step {n} of 2 · "),
+                None => String::new(),
+            };
+            let phase = job
+                .phase
+                .strip_prefix("Step 1 of 2: ")
+                .or_else(|| job.phase.strip_prefix("Step 2 of 2: "))
+                .unwrap_or(&job.phase);
+            ui.label(RichText::new(format!("{step}{phase} {secs}")).small().color(accent));
             ui.add(egui::Label::new(RichText::new(shorten(&job.fix, 110)).color(Palette::TEXT_DIM)).wrap());
         });
     let resp = ui.interact(shown.response.rect, ui.id().with("fix-job-card"), Sense::click());
@@ -779,8 +825,18 @@ fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, acts: &mut 
         egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
             fix_quote(ui, &job.fix, Some(job.from));
             ui.add_space(8.0);
+            if let Some(plan) = &job.plan {
+                plan_view(ui, plan, true);
+                ui.add_space(6.0);
+            }
             if job.streamed.trim().is_empty() && !job.reasoning.trim().is_empty() {
                 thinking_view(ui, &job.reasoning);
+            } else if job.step == Some(1) {
+                ui.label(
+                    RichText::new("Step 1 of 2: what to change").font(theme::semibold(13.0)).color(Palette::TEXT_DIM),
+                );
+                let text = if job.streamed.trim().is_empty() { "Waiting for Bonsai's list..." } else { &job.streamed };
+                prompt_view(ui, "fix-plan-streamed", text, false);
             } else {
                 let text =
                     if job.streamed.trim().is_empty() { "Waiting for Bonsai's answer..." } else { &job.streamed };
@@ -822,7 +878,13 @@ fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, acts: &mut 
     fs.show_changes = show_changes && count > 1;
     egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
         match &v.fix {
-            Some(fix) => fix_quote(ui, fix, v.parent),
+            Some(fix) => {
+                fix_quote(ui, fix, v.parent);
+                if let Some(edits) = &v.edits {
+                    ui.add_space(6.0);
+                    plan_view(ui, edits, false);
+                }
+            }
             None => {
                 ui.label(RichText::new("v1 - the prompt as it came in").color(Palette::TEXT_FAINT));
             }
@@ -932,6 +994,21 @@ fn thinking_view(ui: &mut Ui, reasoning: &str) {
         });
 }
 
+/// A two-step fix's list of what to change, folded unless `open`.
+fn plan_view(ui: &mut Ui, plan: &str, open: bool) {
+    let count = plan.lines().filter(|l| !l.trim().is_empty()).count();
+    egui::CollapsingHeader::new(
+        RichText::new(format!("What Bonsai changed ({count} places)")).color(Palette::TEXT_DIM),
+    )
+    .id_salt(("fix-plan", open))
+    .default_open(open)
+    .show(ui, |ui| {
+        for line in plan.lines().filter(|l| !l.trim().is_empty()) {
+            ui.add(egui::Label::new(RichText::new(line.trim()).small().color(Palette::TEXT)).wrap());
+        }
+    });
+}
+
 /// The fix that made a version, as a quote with its version of origin.
 fn fix_quote(ui: &mut Ui, fix: &str, from: Option<usize>) {
     let accent = theme::accent(ui.ctx());
@@ -990,7 +1067,11 @@ fn prompt_view(ui: &mut Ui, id_salt: impl std::hash::Hash, text: &str, monospace
 /// The right panel: the selected version's check, the library's fixes, your own fix.
 /// The settings of fixes shown in the Your fix card (`AppConfig::fix_thinking` / `fix_max_tokens`).
 struct FixSettings<'a> {
+    method: &'a mut FixMethod,
+    /// Thinking of a one-step fix.
     thinking: &'a mut ThinkingMode,
+    /// Thinking of a two-step fix.
+    steps_thinking: &'a mut ThinkingMode,
     max_tokens: &'a mut u32,
 }
 
@@ -1062,32 +1143,59 @@ fn tools(
     });
 }
 
-/// How much Bonsai thinks before a fix, and its token budget.
+/// How a fix is sent, how much Bonsai thinks for it, and its token budget.
 fn thinking_settings(ui: &mut Ui, settings: FixSettings<'_>, acts: &mut Actions) {
-    ui.label(RichText::new("Thinking").color(Palette::TEXT_DIM)).on_hover_text(
-        "Thinking first carries a change through the whole prompt: a man made into a boy also loses \
-         his beard. Off is fastest but may change only the words the fix names.",
-    );
-    let options = ThinkingMode::all().map(|m| (m, m.label()));
-    if widgets::enum_buttons(ui, settings.thinking, &options) {
+    let methods = [FixMethod::TwoSteps, FixMethod::OneStep].map(|m| (m, m.label()));
+    if widgets::enum_buttons(ui, settings.method, &methods) {
         acts.save_config = true;
     }
-    let hint = match settings.thinking {
-        ThinkingMode::Off => ("Fastest (~25 s), but may change only the words the fix names.", Palette::WARN),
-        ThinkingMode::Low => ("Thinks the fix through first: about a minute. Tested best.", Palette::TEXT_FAINT),
-        ThinkingMode::Medium => ("Thinks longer: slower than Low.", Palette::TEXT_FAINT),
-        ThinkingMode::High => ("Thinks for minutes and may run out of tokens before the prompt.", Palette::WARN),
+    let (about, thinking) = match settings.method {
+        FixMethod::TwoSteps => (
+            "Bonsai first lists every place the fix touches - in the prompt alone, without the request it \
+             came from - then writes the prompt with that list.",
+            settings.steps_thinking,
+        ),
+        FixMethod::OneStep => ("One request after the conversation the prompt came from.", settings.thinking),
     };
-    ui.label(RichText::new(hint.0).small().color(hint.1));
+    ui.label(RichText::new(about).small().color(Palette::TEXT_FAINT));
+    ui.add_space(2.0);
+    ui.label(RichText::new("Thinking").color(Palette::TEXT_DIM));
+    let options = ThinkingMode::all().map(|m| (m, m.label()));
+    if widgets::enum_buttons(ui, thinking, &options) {
+        acts.save_config = true;
+    }
+    let (hint, color) = thinking_hint(*settings.method, *thinking);
+    ui.label(RichText::new(hint).small().color(color));
     widgets::prop_row(ui, "Max tokens", |ui| {
         let field = egui::DragValue::new(&mut *settings.max_tokens).range(1000..=32_000).speed(50);
         let resp = ui
             .add_sized([ui.available_width(), 22.0], field)
-            .on_hover_text("Thinking and the prompt share this budget (a prompt needs ~600-900 tokens)");
+            .on_hover_text("Thinking and the answer share this budget, per request (a prompt needs ~600-900 tokens)");
         if resp.changed() {
             acts.save_config = true;
         }
     });
+}
+
+/// What a thinking level does for a fix sent with `method` (measured with "man into a boy").
+fn thinking_hint(method: FixMethod, thinking: ThinkingMode) -> (&'static str, Color32) {
+    match (method, thinking) {
+        (FixMethod::TwoSteps, ThinkingMode::Off) => {
+            ("Tested best: about 50 s, every place changed.", Palette::TEXT_FAINT)
+        }
+        (FixMethod::TwoSteps, ThinkingMode::Medium) => ("About 5 minutes; worked in the test.", Palette::WARN),
+        (FixMethod::TwoSteps, _) => {
+            ("Ran out of tokens thinking in the test, before it listed anything.", Palette::WARN)
+        }
+        (FixMethod::OneStep, ThinkingMode::Off) => {
+            ("Fastest (~25 s), but may change only the words the fix names.", Palette::WARN)
+        }
+        (FixMethod::OneStep, ThinkingMode::Low) => {
+            ("Thinks the fix through first: about a minute.", Palette::TEXT_FAINT)
+        }
+        (FixMethod::OneStep, ThinkingMode::Medium) => ("Thinks longer: slower than Low.", Palette::TEXT_FAINT),
+        (FixMethod::OneStep, ThinkingMode::High) => ("Ran 5 minutes and was cut off in the test.", Palette::WARN),
+    }
 }
 
 /// Score ring, verdict, counts, what it is checked against, the issues and Fix from check.
@@ -1260,6 +1368,7 @@ mod tests {
             lint: lint::lint(PROMPT, &ctx()),
             result: bh3::client::ChatResult { finish_reason: "stop".into(), ..Default::default() },
             history_id: Some("h5".into()),
+            edits: None,
         };
         let running = FixJob {
             id: 7,
@@ -1268,6 +1377,8 @@ mod tests {
             job,
             streamed: String::new(),
             reasoning: String::new(),
+            plan: None,
+            step: None,
             phase: String::new(),
             started: 0.0,
             cancel_requested: false,
@@ -1302,6 +1413,24 @@ mod tests {
         // Comparing with itself falls back to the parent.
         fs.compare_with = Some(2);
         assert_eq!(fs.compared(), Some(1));
+    }
+
+    #[test]
+    fn fixes_go_the_way_the_settings_say() {
+        let mut fs = FixState::default();
+        fs.start(PROMPT, ctx(), None, None);
+        let mut config = AppConfig::default();
+        // Two steps by default, thinking off for both.
+        let job = fix_job(&fs, &config, 0, "Make him a boy.".into());
+        let focused = job.focused.as_ref().expect("two steps");
+        assert_eq!((job.params.thinking, focused.apply_params.thinking), (ThinkingMode::Off, ThinkingMode::Off));
+        assert!(job.needs_edits());
+        // One step thinks low.
+        config.fix_method = FixMethod::OneStep;
+        let job = fix_job(&fs, &config, 0, "Make him a boy.".into());
+        assert!(job.focused.is_none());
+        assert_eq!((job.params.thinking, job.params.max_tokens), (ThinkingMode::Low, 8000));
+        assert_eq!(thinking_hint(FixMethod::TwoSteps, ThinkingMode::High).1, Palette::WARN);
     }
 
     #[test]

@@ -3917,6 +3917,7 @@ mod tests {
             lint: lint::lint(prompt, ctx),
             result: bh3::client::ChatResult { finish_reason: "stop".into(), ..Default::default() },
             history_id: None,
+            edits: None,
         }
     }
 

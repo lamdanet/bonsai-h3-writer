@@ -6,6 +6,7 @@
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
+use bh3::config::FixMethod;
 use bh3::config::{AppConfig, EnvVar};
 use bh3::gen::{GenParams, ThinkingMode};
 use bh3::lengths;
@@ -892,7 +893,15 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         gen_params_ui(ui, &mut c.writer_params, &WRITER_RANGES);
     });
     widgets::panel(ui, "settings-writer-fixes", "Fixes", true, |ui| {
-        widgets::prop_row(ui, "Thinking", |ui| {
+        widgets::prop_row(ui, "Way", |ui| {
+            let methods = [FixMethod::TwoSteps, FixMethod::OneStep].map(|m| (m, m.label()));
+            widgets::enum_buttons(ui, &mut c.fix_method, &methods);
+        });
+        widgets::prop_row(ui, "Two steps: thinking", |ui| {
+            let options = ThinkingMode::all().map(|m| (m, m.label()));
+            widgets::enum_buttons(ui, &mut c.fix_steps_thinking, &options);
+        });
+        widgets::prop_row(ui, "One step: thinking", |ui| {
             let options = ThinkingMode::all().map(|m| (m, m.label()));
             widgets::enum_buttons(ui, &mut c.fix_thinking, &options);
         });
@@ -902,10 +911,11 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         });
         hint(
             ui,
-            "Fixes (the Fix workspace, bh3 fix, MCP fix_prompt) think first - Low by default, about a minute - \
-             so a change reaches the whole prompt: a man made into a boy also loses his beard. Off is fastest but \
-             may change only the words the fix names; High can think for minutes and run out of tokens. \
-             Thinking and the prompt share Max tokens.",
+            "Fixes (the Fix workspace, bh3 fix, MCP fix_prompt). Two steps (default): Bonsai first lists every \
+             place the fix touches in the prompt alone, without the request it came from, then writes the prompt \
+             with that list - tested best with thinking off (about 50 s). One step: one request after the \
+             conversation the prompt came from - thinking low (about a minute) so a man made into a boy also \
+             loses his beard. High ran out of tokens in the tests. Thinking and the answer share Max tokens.",
         );
     });
     widgets::panel(ui, "settings-writer-requests", "Requests", true, |ui| {
