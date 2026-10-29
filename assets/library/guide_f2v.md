@@ -31,6 +31,6 @@ First + last frame (Last frame switched on) = **FL2VA**:
 ### Jiggle tips (from our tests)
 - **One continuous action per shot** (e.g. walks the whole time). Stopping or switching action mid-shot looked like sudden shaking.
 - **Tie the jiggle to the movement**: *her chest bounces in time with each footstep and settles between steps*.
-- Bouncing LoRA: keep both triggers - *her breast is bouncing up and down, her breast is bouncing from left to right*. Slop LoRA: *her breasts bounce, shake, jiggle and sway*. The body action sets the direction.
+- Breastplay jiggle LoRA: *The woman <action>, causing her breasts to jiggle side to side* or *... to bounce up and down* - pick the one that fits the movement. Slop LoRA: *her breasts bounce, shake, jiggle and sway*. The body action sets the direction.
 - Save LoRAs with their triggers in the Write form (LoRAs panel) or `bh3 loras add`: the request then asks for the triggers word for word and the check flags a missing or changed one.
 - Add *her body keeps exactly the same size and proportions* and describe the clothes clearly.
