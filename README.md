@@ -411,11 +411,18 @@ reason its way to the format. You can still choose per job in the **Generation**
 
 Reasoning and answer share the **Max tokens** budget, so raise it when you turn thinking on.
 
-**Fixes are different: they think first** (High, with 8,000 tokens). A fix that changes who
+**Fixes are different: they think first** (Low, with 8,000 tokens). A fix that changes who
 someone is has to change every section that describes them - a man made into a boy also loses
-his beard - and without thinking Bonsai tends to change only the words the fix names. Every fix
-also ends with "Carry this fix through the whole prompt ...". A fix then takes about 1-3 minutes;
-its thinking is shown live in the Fix workspace. Change it in the Fix workspace's **Your fix**
+his beard - and every fix ends with "Carry this fix through the whole prompt ...". Measured with
+"Change the man into a boy of about ten" on a prompt about a bearded man in his forties:
+
+| Thinking | Time | Result |
+|---|---|---|
+| Off | 26 s | beard gone, but broad shoulders, deep voice and grey-streaked hair kept |
+| **Low** (fix default) | 64 s | a boy everywhere: small frame, short dark hair, small footsteps |
+| High | 5 min | thought 4,000+ words, cut off at 8,000 tokens, grey-streaked hair kept |
+
+The thinking is shown live in the Fix workspace. Change it in the Fix workspace's **Your fix**
 card or in Settings > Prompt writing > Fixes (`fix_thinking`, `fix_max_tokens`).
 Default settings for prompts: temperature 0.4, top-p 0.95, top-k 20, min-p 0.05, max tokens 1500.
 For chat: temperature 0.7 and max tokens 2048. Both can be changed in **Settings**.

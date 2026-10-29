@@ -480,11 +480,12 @@ its prompt and then the fix (with the earlier fixes of its chain, and the instru
 the fix through the whole prompt), so the cached system prompt is reused. The result is saved as
 a new history entry whose `parent_id` is the fixed one.
 
-A fix **thinks first**: `fix_thinking` (default `high`) and `fix_max_tokens` (default 8000) are
+A fix **thinks first**: `fix_thinking` (default `low`) and `fix_max_tokens` (default 8000) are
 used instead of `writer.thinking` / `writer.max_tokens`, because a fix that changes who someone
 is has to change every section that describes them (a man made into a boy also loses his
-beard); without thinking Bonsai tends to change only the words the fix names. That takes about
-1-3 minutes. `--thinking off` (and `--max-tokens`) override it for one fix.
+beard); without thinking Bonsai tends to change only the words the fix names. Low takes about
+a minute (off ~25 s; high ran 5 minutes and was cut off at 8,000 tokens in the test). `--thinking`
+and `--max-tokens` override it for one fix.
 
 | Option | Meaning |
 |---|---|
@@ -828,7 +829,7 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | `writer.top_p` / `writer.min_p` | 0-1 | 0.95 / 0.05 | prompt writing: sampling |
 | `writer.top_k` | 0-1000 | 20 | prompt writing: sampling |
 | `writer.seed` | number, or `none` | none | prompt writing: fixed seed |
-| `fix_thinking` | off/low/medium/high | high | fixes (`bh3 fix`, MCP `fix_prompt`, the Fix workspace): thinking |
+| `fix_thinking` | off/low/medium/high | low | fixes (`bh3 fix`, MCP `fix_prompt`, the Fix workspace): thinking |
 | `fix_max_tokens` | number | 8000 | fixes: max new tokens, reasoning included |
 | `chat.*` | as `writer.*` | thinking off, temperature 0.7, max tokens 2048 | chat defaults |
 

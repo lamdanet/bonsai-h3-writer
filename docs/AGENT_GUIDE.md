@@ -13,9 +13,9 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   `--out` file that cannot be written (exit 1; the prompt was written and saved, the problem is in
   `.warnings`: do not write it again).
 - Leave thinking at its defaults: **off** for `write` (thinking burned 1,000-3,000 tokens of the
-  1,500 without answering; off writes a valid prompt in 10-25 s), **high** for `fix` (with 8,000
-  tokens, so the fix is carried through the whole prompt - about 1-3 minutes). Do not pass
-  `--thinking` unless the user asks; `bh3 fix --thinking off` is the fast way for a small fix.
+  1,500 without answering; off writes a valid prompt in 10-25 s), **low** for `fix` (with 8,000
+  tokens, so the fix is carried through the whole prompt - about a minute). Do not pass
+  `--thinking` unless the user asks; never `--thinking high` (it ran 5 minutes and was cut off).
 - Describe the pictures **in words** in the request. When the user gives a picture file, run
   `bh3 describe <file> --role person|place|outfit|style|first-frame|... --json` once (~18 s, cached
   afterwards) and put `.description` into the request as that picture's line. `--image` sends the
