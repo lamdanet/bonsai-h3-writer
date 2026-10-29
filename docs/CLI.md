@@ -23,6 +23,7 @@ A compact guide for LLM agents is in [AGENT_GUIDE.md](AGENT_GUIDE.md) (also `bh3
 - [Server: status, start, stop, restart](#server-status-start-stop-restart)
 - [write](#write)
 - [describe](#describe)
+- [video](#video)
 - [fix](#fix)
 - [lint](#lint)
 - [loras](#loras)
@@ -253,7 +254,8 @@ lead-ins, markdown headings, trailing notes), checks it and saves it to the hist
 | `--stdin` | the request from stdin |
 | `--mode r2v\|f2v` | the prompt kind; required unless `--spec-file` gives it (then it overrides the spec's mode) |
 | `--image PATH` | a picture for Bonsai's vision input, repeatable, in Ref order. Costs ~1,100 tokens and ~18 s per picture with every prompt on the laptop; describing it once with [`bh3 describe`](#describe) and putting the text into the request is cheaper |
-| `--describe` | with `--spec-file`: Bonsai first describes the form's pictures that have no description (see [describe](#describe)) |
+| `--describe` | with `--spec-file`: Bonsai first describes the form's pictures that have no description (see [describe](#describe)); with `--video` also the video's shots |
+| `--video FILE` | r2v: a reference video (`<Video 1>`): ffmpeg finds its shots and their cut times, which go into the request (a typed one gets the lines of [video](#video) at its end; a spec file's `video` is set); the role comes from `--video-role` [default: `motion`] |
 
 Write the request like the templates (`bh3 templates`): one line per picture (`Ref 1: ...` for
 r2v, `Picture 1: ...` for f2v), the length and cuts (`6 s, one take: ...`), the action, camera and
@@ -270,6 +272,8 @@ from the request; these options override them:
 | `--last-frame[=BOOL]` | f2v: `Picture 2` or `last frame` (off when not mentioned) | I2VA vs FL2VA first line |
 | `--lora NAME` | the quoted triggers of `LoRA ... trigger words ...: "..."` lines | the LoRA triggers word for word ([loras](#loras)) |
 | `--trigger TEXT` | (same) | the same, for one phrase without a saved LoRA |
+| `--video-role motion\|recreate\|camera` | r2v: a `Video 1:` line (its role) | the reference video's person rules (`video-person-*`, `video-subject-missing`) |
+| `--video-cuts TIMES` | r2v: the `Shot N (cut at MM:SS.mmm)` lines | one `[Shot N]` per shot of the video at its cut (`video-shot-count`, `video-cut-time`); seconds or `MM:SS.mmm`, separated by commas or spaces, 0 added |
 
 `--pinned` alone means true; write `--pinned=false` to say it is off (also `yes`/`no`, `1`/`0`).
 In f2v, `--refs 2` implies a last frame and `--last-frame` implies 2 pictures. `--lora` and
@@ -469,6 +473,63 @@ that has an `image_path`, an empty `description` and `send_image` off (cache fir
 request per new picture), then writes the prompt from the filled-in form. With `--dry-run` only
 cached descriptions are filled in. `--describe` needs `--spec-file`.
 
+## video
+
+```text
+bh3 video <VIDEO> [--role motion|recreate|camera] [--cuts TIMES] [--threshold T] [--describe] [--no-cache]
+          [--ffmpeg FILE] [options]
+```
+
+A reference video for an r2v prompt (`<Video 1>`). **ffmpeg** finds its shots: a frame whose scene
+score passes `--threshold` [default 0.3] starts a shot (`select='gt(scene,T)',showinfo`; on the
+11.75 s test clip all five cuts were found at the frame in under half a second, 0.4 found one),
+and shots under 0.5 s join the one before. Each shot becomes **one still of three frames** in time
+order (side by side for a portrait video, stacked for a landscape one) in
+`<config folder>\video_frames\<key>\`; with `--describe` Bonsai describes every still once for
+the role (cached like pictures, ~10-20 s each), and for `recreate` also the person once.
+
+| Option | Meaning |
+|---|---|
+| `VIDEO` | the video (mp4, mov, webm ...: anything ffmpeg reads) |
+| `--role ROLE` | what the video gives [default: `motion`]: `motion` - another person's video gives the shots, cuts, camera, movement and body physics, the person comes from the pictures and never appears (stills described as framing, camera and movement, not her looks); `recreate` - the person in the video is the subject (stills: framing, camera, action, place; the person once); `camera` - only the cut times and camera moves (stills: the camera only). Also `same-person`, `camera-only` |
+| `--cuts TIMES` | use these shot starts instead of finding the cuts: seconds or `MM:SS.mmm` (`"3.04, 4.61"`; 0 is added) |
+| `--threshold T` | 0.05-0.95; lower finds more cuts (two shots of similar brightness may need 0.2) |
+| `--describe` | Bonsai describes every shot without text |
+| `--no-cache` | ask Bonsai again even for stills described before |
+| `--ffmpeg FILE` | ffmpeg.exe [default: the `ffmpeg_path` setting, `BH3_FFMPEG`, the PATH, WinGet's links, `C:\ffmpeg\bin`] |
+| `--no-auto-start`, `--timeout`, `--stop-after`, `--stream` | as for `write` (only with `--describe`) |
+
+```text
+dance.mp4: 11.75 s, 896x1344, 29.97 fps - 6 shots (Motion from another person; clips up to 11 s fit it)
+Shot 1  00:00.000  a close medium shot from chest height at a three-quarter front angle; the woman sways ...
+Shot 2  00:03.036  a close frontal shot; she holds both hands behind her head, then the camera pulls back ...
+```
+
+With `--json`: `video` (the object for a spec file's `video` field: `role`, `path`, `length_s`,
+`person`, `shots[]` with `start_s` and `description`), `fps`, `width`, `height`,
+`suggested_duration` (the longest requested clip whose real H3 length fits the video: 11.75 s ->
+11, real 11.54 s), `stills`, `person_frame`, `started_server`, `stopped_server`, `warnings`.
+No ffmpeg: exit 1 with how to get one. A missing video: exit 2.
+
+**In a request.** `bh3 write --video FILE` does the same and adds to the request:
+
+```text
+Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, cuts, camera moves, body movement, timing and body physics; the person in Video 1, their looks, clothes and place are not used.
+Video 1 shots (one [Shot N] for each, opening at its cut time):
+Shot 1: a close medium shot ...
+Shot 2 (cut at 00:03.036): a close frontal shot ...
+```
+
+(`recreate`: `Video 1: the person and place to recreate - <person>. Recreate Video 1 shot for
+shot ...`; `camera`: `Video 1: camera reference only. ...`). The form's shot line then says `11 s
+(real length 11.54 s), 5 cuts as in Video 1: ...`; shots that start after the clip's real length
+are left out (with a note). The check facts come from these lines: `--video-role` and
+`--video-cuts` override them. The system prompt has the official forms for it:
+`[reference generation]`, a `<Video 1> (shots, cuts, camera moves and movement): weak_reference -
+...` retention line, and for `motion` the person only from the pictures.
+
+ComfyUI: H3 reads every frame of the video as 1/24 s - give it a 24 fps copy, sized down.
+
 ## fix
 
 ```text
@@ -550,7 +611,7 @@ Get-Clipboard | bh3 fix --stdin --fix "Finish the last shot: she sits down and s
 
 ```text
 bh3 lint [--mode r2v|f2v] [--file FILE] [--duration N] [--refs N] [--pinned[=BOOL]] [--last-frame[=BOOL]]
-         [--lora NAME]... [--trigger TEXT]... [--json]
+         [--lora NAME]... [--trigger TEXT]... [--video-role ROLE] [--video-cuts TIMES] [--json]
 ```
 
 Checks a prompt against the official H3 format: sections and their order, task tags, picture
@@ -560,6 +621,8 @@ dialogue tags and description length. Exit 0 when there are no errors, 1 when th
 - Without `--file` the prompt is read from stdin (a terminal or empty stdin is a usage error).
 - Without `--mode` the mode is detected from the text (r2v when it cannot tell).
 - The check facts are only what you pass: unknown facts skip their checks.
+- A motion transfer prompt: `--video-role motion --video-cuts "3.04, 4.6, 6.37"` checks one
+  `[Shot N]` per shot of the video at its cut and the person rules (see `video-*` below).
 
 ```text
 r2v prompt: score 0 - 5 errors, 1 warning, 2 info (r2v, 15 s, 2 pictures)
@@ -837,6 +900,7 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | `default_duration` | 1-120 | 6 | the app's default clip length |
 | `save_history` | true/false | true | save written prompts |
 | `auto_describe` | true/false | true | the app describes a picture picked for a reference once with Bonsai (see [describe](#describe)) |
+| `ffmpeg_path` | a path or `none` | none | ffmpeg.exe that finds a reference video's shots ([video](#video)); none: `BH3_FFMPEG`, the PATH or a usual install folder |
 | `writer.thinking` | off/low/medium/high | off | prompt writing: thinking |
 | `writer.temperature` | 0-2 | 0.4 | prompt writing: temperature |
 | `writer.max_tokens` | number | 1500 | prompt writing: max new tokens |
@@ -982,7 +1046,8 @@ fields get these defaults:
   "extra_people": "",
   "notes": "",
   "first_frame_pinned": false,
-  "loras": [{ "name": "Wind", "triggers": ["hair blowing in the wind"], "hint": "" }]
+  "loras": [{ "name": "Wind", "triggers": ["hair blowing in the wind"], "hint": "" }],
+  "video": null
 }
 ```
 
@@ -997,6 +1062,7 @@ fields get these defaults:
 | `camera` | `auto`, `static`, `push_in`, `pull_out`, `tracking`, `arc`, `handheld`, `close_side_view`, `custom` (then `camera_custom`) |
 | `first_frame_pinned` | r2v: Ref 1 is the exact first frame (First-frame pin on) |
 | `loras` | LoRAs and their trigger words (see [loras](#loras)); default none. `--lora NAME` adds saved ones |
+| `video` | r2v: the reference video `{ "role": "motion" \| "recreate" \| "camera", "path", "length_s", "person", "shots": [{ "start_s", "description" }] }` (what `bh3 video --json` gives as `video`); a video with a `path` and no `shots` is scanned with ffmpeg, `--describe` describes shots without text; `write --video FILE` sets it |
 
 r2v uses up to 9 refs, f2v up to 2. The form becomes a request text like the templates (see it
 with `--dry-run`), and its facts drive the check. Problems such as an empty action are printed as
@@ -1021,7 +1087,7 @@ Codes are stable: scripts and agents can match on them. Severity `error` breaks 
 | `text-after-sections` | warning | both | notes after the last section, separated by a blank line |
 | `prompt-cut-off` | warning | both | the last section stops mid-sentence: the prompt is cut off ([fix it](#fixing-a-pasted-prompt)) |
 | `missing-task-tag` | error | r2v | summary does not start with a `[task]` tag |
-| `bad-task-tag` | error | r2v | unknown, repeated or video/audio-only task tag |
+| `bad-task-tag` | error | r2v | unknown or repeated tag, or a video editing / continuation / audio tag (a reference video that guides shots, camera or movement is `[reference generation]`) |
 | `keyframe-without-frame` | error | r2v | keyframe tag, `is the first frame` or `begins from <Picture N>` with the First-frame pin off |
 | `pinned-frame-not-used` | warning | r2v | Ref 1 is pinned but the tag / first-frame line / "begins from" is missing |
 | `first-frame-picture` | error | r2v | the first frame is a picture other than `<Picture 1>` |
@@ -1075,6 +1141,15 @@ Codes are stable: scripts and agents can match on them. Severity `error` breaks 
 | `fl2va-ending` | warning | f2v | with a last frame, the description never reaches Picture 2 |
 | `lora-trigger-missing` | error | both | a LoRA trigger is not in the prompt word for word ([loras](#loras)) |
 | `lora-trigger-altered` | warning | both | a LoRA trigger is there only with other case or apostrophes |
+| `video-out-of-range` | error | r2v | a reference video is known and `<Video N>` is not `<Video 1>` |
+| `unused-video` | warning | r2v | a reference video is known but `<Video 1>` is never cited |
+| `video-shot-count` | warning | r2v | the description has a different number of shots than the video (`--video-cuts`) |
+| `video-cut-time` | warning | r2v | a shot opens more than 0.25 s from the video's cut |
+| `video-person-as-subject` | warning | r2v | motion / camera reference: a person is defined from `<Video 1>` (she is someone else) |
+| `video-person-not-excluded` | warning | r2v | motion reference: nothing says the person in `<Video 1>` is a different person who does not appear |
+| `video-subject-missing` | warning | r2v | recreation: no `<Subject N>` comes from `<Video 1>` |
+
+`<Video 1> (...): marker - ...` lines are retention lines without any video facts too.
 
 ## Text encoding on Windows
 

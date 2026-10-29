@@ -32,12 +32,14 @@ server.
 | `src/history.rs` | saved prompts (`history\<id>.json`) |
 | `src/writer.rs` | messages, output cleanup, lint, history for one job |
 | `src/describe.rs` | describe a reference picture once with the vision input: request per role, cleanup, cache by sha256 + role |
+| `src/video.rs` | the reference video (`<Video 1>`): `VideoRole`, `RefVideo` and its shots, its request lines, check facts; ffmpeg: find, probe, cut times, shot stills, `scan` |
 | `src/nodes.rs` | the node builder: node kinds and pins, `compile` of a graph into a request + check facts |
 | `src/lora.rs` | LoRAs and their trigger words: saved list (`loras.json`), request lines, finding a trigger in a prompt |
 | `src/service.rs` | GUI background thread (commands in, events out) |
 | `src/cli/mod.rs` | `bh3` CLI (clap): commands, `--json` reports, exit codes; `src/bin/bh3.rs` only calls it |
 | `src/cli/models.rs` | `bh3 models ...` / `bh3 runtime ...` |
 | `src/gui/nodes_ws.rs` | Nodes workspace: the canvas, Properties, Run (describe, then write into the Prompt node) |
+| `src/gui/video_panel.rs` | the Reference video card (Write's Builder, a Video node's Properties) and its jobs (`VideoWork` per `VideoSlot`) |
 | `src/cli/loras.rs` | `bh3 loras ...` |
 | `src/cli/mcp.rs` | `bh3 mcp`: MCP server (JSON-RPC over stdin/stdout) whose tools run the CLI's code paths (docs/MCP.md) |
 | `src/main.rs`, `src/gui/*` | desktop app (bin `bonsai-h3-writer`) |
@@ -98,6 +100,41 @@ server.
   Describe jobs are not "unsaved work" for the close dialog.
 - CLI `bh3 describe <image> --role R [--no-cache]`, `bh3 write --spec-file F --describe`; MCP
   `describe_image`.
+
+## Reference video (`<Video 1>`)
+- The official reference guide keeps `<Video N>` for whole-video relationships ("referencing the
+  original video's camera movement, cuts, rhythm, or temporal structure"); a person or motion
+  taken from it is still a `<Subject N>`; such a video is `[reference generation]`, its retention
+  line `<Video 1> (cut and pacing structure): weak_reference - ...`. `VideoRole::Motion` (another
+  person's video: shots, camera, movement, body physics; the person from the pictures),
+  `Recreate` (the person in the video is the subject), `Camera` (cut times and camera moves).
+- `RequestSpec::video` (r2v only): `RefVideo::request_lines` - the role line, then
+  `Shot 1: ...`, `Shot 2 (cut at 00:03.036): ...` for the shots inside the real length - and the
+  shot line says `5 cuts as in Video 1`. `video::facts_from_request` reads the lines back, so a
+  typed request and History give the same `LintContext::video` (`VideoFacts`: role, shot starts).
+- Finding shots (`video::scan`): ffmpeg's scene score (`select='gt(scene,0.3)',showinfo`; all 5
+  cuts of the 11.75 s test clip at the frame in 0.4 s, 0.4 found 1), shots under 0.5 s merged;
+  one still per shot of three frames (`select` by frame number from the shot start + `tile`, one
+  ffmpeg run, JPEG) in `config_dir()\video_frames\<key of path, size, time>`, reused; a person
+  frame (middle of the longest shot) for Recreate. A fresh scan of the test clip: 3.7 s (19
+  ffmpeg runs and joining in Rust took 7 s).
+- Stills are described like pictures (`describe` with the new non-picture roles `VideoMotion`,
+  `VideoShot`, `VideoCamera`; same cache by bytes + role). `video::suggested_duration`: the
+  longest requested length whose real H3 length fits the video (11.75 s -> 11, 11.54 s).
+- ffmpeg: `AppConfig::ffmpeg_path`, `BH3_FFMPEG`, the PATH, WinGet's links, `C:\ffmpeg\bin`,
+  Program Files, next to the exe (`video::find_ffmpeg`).
+- Lint: `<Video N>` retention lines; with `LintContext::video`: `<Video 1>` only and cited, one
+  shot per video shot within `CUT_TOLERANCE_S` (0.25 s), Motion/Camera never define a person from
+  `<Video 1>` (a definition line whose first source is the video and names a person), Motion says
+  the person is someone else, Recreate defines one from it (`video-*` codes).
+- GUI: `Command::ScanVideo` runs `scan` on its own service thread (`Event::VideoScanned` /
+  `VideoScanFailed`); `video_panel` has the card and the jobs (`VideoWork`: scan, stills, describe
+  jobs, error) for a `VideoSlot` (Write, or a Video node) reached through `write::video_parts` /
+  `nodes_ws::video_parts`. A new video sets the clip length; auto describe describes the shots
+  after the scan; the Write button and a Nodes Run wait for them. `NodeKind::Video` goes into the
+  Shot's fourth input (`Pin::Video`), so older canvases keep their wires.
+- CLI `bh3 video`, `write --video`, `--video-role` / `--video-cuts`; MCP `scan_video`,
+  `write_prompt` `video`.
 
 ## Nodes workspace
 - `bh3::nodes` is canvas-free: `NodeKind` (Picture with `Aspect`s per `RefRole`, Person / Place /

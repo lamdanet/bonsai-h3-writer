@@ -21,6 +21,13 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   `bh3 describe <file> --role person|place|outfit|style|first-frame|... --json` once (~18 s, cached
   afterwards) and put `.description` into the request as that picture's line. `--image` sends the
   picture with every prompt (~1,100 tokens and ~18 s each time) and is rarely better.
+- A **video** whose shots, cuts, camera and movement the clip should follow (r2v, `<Video 1>`):
+  `bh3 write --mode r2v --video <file> --video-role motion|recreate|camera --describe ...` - ffmpeg
+  finds its shots and Bonsai describes them (~10-20 s each, cached); the request gets them with
+  their cut times. `motion`: the person comes from the pictures (give a `Ref 1 ... (person)` line)
+  and the one in the video never appears; `recreate`: the person in the video is the subject;
+  `camera`: only cut times and camera moves. Ask for the clip length `bh3 video <file> --json`
+  gives as `.suggested_duration`.
 - Use `--stop-after` when the user renders in ComfyUI next: it stops Bonsai (frees ~7.7 GB of VRAM)
   if your command started it. A Bonsai that was already running is left alone.
 - Do not run `bh3 stop`, `bh3 restart` or `bh3 start --force` unless the user asks: `stop` ends every
@@ -118,6 +125,7 @@ She says "Good morning."
 | `status` | is Bonsai ready? install, model, GPU |
 | `write --mode r2v\|f2v --request-file F` | request -> prompt, checked and saved |
 | `describe IMAGE --role ROLE` | a picture file -> one paragraph for its Ref line (cached; needs the vision projector) |
+| `video FILE [--role ROLE] [--describe]` | a reference video -> its shots with cut times and descriptions (ffmpeg; `write --video` does it itself) |
 | `fix --last \| --id ID \| --file F \| --stdin` + `--fix TEXT \| --from-lint` | follow-up change of a saved or a pasted prompt |
 | `lint [--file F]` | check any prompt (stdin without `--file`) |
 | `loras list \| show NAME \| add NAME --trigger T \| remove NAME` | saved LoRAs; `--lora NAME` / `--trigger T` on write, fix, lint |
@@ -142,9 +150,10 @@ runtime is reported with Microsoft's link - the user has to install it.
 
 `bh3 mcp` is an MCP server on stdin/stdout, so an MCP client calls the writer as native tools
 instead of running commands: `claude mcp add bonsai-h3 -- "<path>\bh3.exe" mcp`. Tools:
-`bonsai_status`, `write_prompt`, `describe_image`, `fix_prompt`, `lint_prompt`, `clip_length`,
-`get_guide`, `list_templates`, `list_loras`, `list_history`, `get_history_entry`, `start_bonsai`,
-`stop_bonsai`, `chat` (`write_prompt`, `fix_prompt` and `lint_prompt` take `loras` / `triggers`). The rules above apply: thinking off, describe the pictures in words (`describe_image` for a
+`bonsai_status`, `write_prompt`, `describe_image`, `scan_video`, `fix_prompt`, `lint_prompt`,
+`clip_length`, `get_guide`, `list_templates`, `list_loras`, `list_history`, `get_history_entry`,
+`start_bonsai`, `stop_bonsai`, `chat` (`write_prompt`, `fix_prompt` and `lint_prompt` take `loras` /
+`triggers`; `write_prompt` takes a reference `video` with its `video_role`). The rules above apply: thinking off, describe the pictures in words (`describe_image` for a
 picture file), fix with `fix_prompt` (`from_lint:
 true` or `fix`; a pasted prompt goes in `prompt`), give the user the prompt unchanged, and call `stop_bonsai` only when the user wants
 the GPU back. A failed call is a result with `isError: true` and the reason. See `docs/MCP.md`.

@@ -106,6 +106,21 @@ Turn a request into a prompt.
     says so and you describe the picture in words. The Write button waits until the pictures are
     described. "Send to Bonsai" (off by default) still sends the picture itself with every prompt,
     at ~1,100 tokens and ~18 s each time.
+  - **Reference video** (r2v, `<Video 1>`): choose or drop a video and **ffmpeg** finds its shots
+    (cut times from the scene changes; the 6 cuts of the test clip at the frame), each shown with
+    one still of three frames; the clip length follows the video (an 11.75 s video gives 11 s,
+    real 11.54 s). Bonsai describes every shot from its still - like the pictures, once, cached,
+    *written by Bonsai - edit freely* - and the request lists the shots with their cut times, so
+    the prompt has one `[Shot N]` per shot at the video's cut. What the video gives:
+    - **Motion** (another person): the pictures give the person; the video gives the shots, cuts,
+      camera, movement and body physics, and the person in it never appears (the check warns when
+      the prompt does not say so, or takes her look from the video).
+    - **Same person**: the person in the video is the subject (Bonsai describes her once); the clip
+      remakes the video shot for shot.
+    - **Camera only**: the cut times and camera moves; the action is yours.
+    Add or remove a cut, change its time, **Find shots** again, **Describe shots**. ffmpeg comes
+    from Settings / `ffmpeg_path`, `BH3_FFMPEG` or the PATH (`winget install ffmpeg`; ComfyUI's
+    venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to choose it.
   - *Text*: the request that is sent, editable, with "Rebuild from form" after you edit it.
 - **Write prompt** (Ctrl+Enter) and **Cancel** (Esc), with the current step (starting Bonsai,
   loading the model, writing).
@@ -154,11 +169,12 @@ into the people, the place, objects and the style, and press **Run**.
 - **Person** takes a face, hair, body, outfit and pose; **Place**, **Object** and **Style** take
   their aspect. Each has a name and notes in the node. Wire them into the **Shot** (length, cuts,
   action, camera and look in the node; dialogue and the rest in Properties), which also takes a
-  First frame (pinned as Ref 1) and **LoRA** nodes. The Shot's Request goes into a **Prompt**
-  node: the output, like ComfyUI's Save Image.
+  First frame (pinned as Ref 1), **LoRA** nodes and a **Video** node (a reference video: its
+  shots, cuts, camera and movement - the same card as in Write, in Properties). The Shot's
+  Request goes into a **Prompt** node: the output, like ComfyUI's Save Image.
 - Nothing happens while you wire. **Run** (Ctrl+Enter) checks the graph and lists what is
-  missing, has Bonsai describe the wired aspects that have no text yet (pictures it saw before
-  come from the description cache), then writes the prompt into the Prompt node, live, with its
+  missing, has Bonsai describe the wired aspects and the video's shots that have no text yet
+  (pictures it saw before come from the description cache), then writes the prompt into the Prompt node, live, with its
   check score. The running node has a green outline, a failed one a red outline; **Cancel**
   stops the run. The prompt is saved to History; **Open in Write** checks and fixes it there.
 - The graph becomes the same form the Builder makes, so Bonsai gets the request it is tuned for
@@ -499,6 +515,11 @@ bh3 lint --file p.txt --duration 6 --refs 2
 
 # Let Bonsai describe a reference picture once (cached), for the request's "Ref 1: ..." line
 bh3 describe photo.jpg --role person
+
+# A reference video: ffmpeg finds its shots, Bonsai describes them; then a prompt that follows it
+bh3 video dance.mp4 --role motion --describe
+bh3 write --mode r2v --video dance.mp4 --video-role motion --describe --request "Ref 1: a woman in a white dress (person). 11 s."
+bh3 lint --file p.txt --duration 11 --refs 1 --video-role motion --video-cuts "3.04, 4.6, 6.37, 8.04, 9.81"
 ```
 
 | Commands | What they do |
@@ -506,6 +527,7 @@ bh3 describe photo.jpg --role person
 | `status`, `start [--wait]`, `stop`, `restart` | Bonsai server status and control (`stop` frees the GPU for ComfyUI) |
 | `write`, `fix`, `lint` | write a prompt, send a follow-up fix, check any prompt |
 | `describe <IMAGE> --role ROLE` | Bonsai describes a picture once (cached) for its role |
+| `video <VIDEO> [--role ROLE] [--describe]` | ffmpeg finds a reference video's shots; Bonsai describes them (`<Video 1>`) |
 | `chat` | one message to Bonsai, optionally with an H3 system prompt or images |
 | `templates`, `template <ID>`, `fixes`, `system-prompt`, `guide` | the library texts, including your edits |
 | `history list \| show \| export \| delete` | the saved prompts |

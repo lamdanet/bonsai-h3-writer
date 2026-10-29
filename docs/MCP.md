@@ -42,10 +42,11 @@ The client starts `bh3 mcp` itself; it runs until the client closes its stdin (e
 | Tool | Arguments | What it does |
 |---|---|---|
 | `bonsai_status` | - | state (`ready`, `loading`, `starting`, `stopped`, `failed`), URL, model, context, slots, vision, the Bonsai folder, `auto_start`, GPU memory and temperature, other programs on the GPU. Changes nothing |
-| `write_prompt` | `mode` (`r2v` / `f2v`), `request`; optional `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `loras` (saved LoRA names), `triggers`, `images` (absolute paths), `thinking`, `temperature`, `max_tokens` (256-16384), `auto_start`, `save_history` | writes, cleans, checks and saves a prompt, like `bh3 write` |
+| `write_prompt` | `mode` (`r2v` / `f2v`), `request`; optional `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `loras` (saved LoRA names), `triggers`, `images` (absolute paths), `video` (r2v: a reference video, absolute path), `video_role` (`motion` default, `recreate`, `camera`), `describe_video` (default true), `thinking`, `temperature`, `max_tokens` (256-16384), `auto_start`, `save_history` | writes, cleans, checks and saves a prompt, like `bh3 write`; with `video` ffmpeg finds its shots, Bonsai describes them and they go into the request with their cut times |
 | `describe_image` | `path` (absolute); optional `role` (`person` default, `same-person`, `face`, `hair`, `body`, `pose`, `place`, `person-and-place`, `outfit`, `prop`, `style`, `first-frame`, `last-frame`, `keyframe`, `storyboard`), `no_cache`, `auto_start` | Bonsai looks at the picture once and writes one paragraph for its role, like `bh3 describe`; the same picture and role comes from the cache without Bonsai. Put the text into `write_prompt`'s request (`Ref 1: <description>`) instead of sending `images` with every prompt. Fails (`failure`) when Bonsai has no vision projector |
-| `fix_prompt` | `fix` or `from_lint: true`; optional `history_id` (default `last`) or `prompt` (a prompt that is not saved, maybe cut off) with `mode`, `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `loras`, `triggers`, `two_steps`, `thinking`, `temperature`, `max_tokens`, `auto_start`, `save_history` | follow-up fix of a saved or a pasted prompt, saved as a new entry, like `bh3 fix`: by default in two steps (Bonsai lists what to change in the prompt alone, then writes it; ~50 s), `two_steps: false` for one request |
-| `lint_prompt` | `prompt`; optional `mode`, `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `loras`, `triggers` | checks any prompt without Bonsai, like `bh3 lint` |
+| `scan_video` | `path` (absolute); optional `role` (`motion` default, `recreate`, `camera`), `cuts` (shot starts in seconds, instead of finding them), `threshold` (0.05-0.95, default 0.3), `describe` (default true), `no_cache`, `auto_start` | a reference video for r2v (`<Video 1>`), like `bh3 video`: ffmpeg finds the shots (cut times from scene changes), each becomes one still of three frames that Bonsai describes for the role (motion: framing, camera and movement, not the person's looks). Gives the shots, `suggested_duration` (the longest clip whose real H3 length fits the video) and `video` (for a request form). Needs ffmpeg (setting `ffmpeg_path`, `BH3_FFMPEG` or the PATH) |
+| `fix_prompt` | `fix` or `from_lint: true`; optional `history_id` (default `last`) or `prompt` (a prompt that is not saved, maybe cut off) with `mode`, `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `video_role`, `video_cuts`, `loras`, `triggers`, `two_steps`, `thinking`, `temperature`, `max_tokens`, `auto_start`, `save_history` | follow-up fix of a saved or a pasted prompt, saved as a new entry, like `bh3 fix`: by default in two steps (Bonsai lists what to change in the prompt alone, then writes it; ~50 s), `two_steps: false` for one request |
+| `lint_prompt` | `prompt`; optional `mode`, `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `video_role`, `video_cuts` (the video's cut times in seconds), `loras`, `triggers` | checks any prompt without Bonsai, like `bh3 lint`; with the video facts also one `[Shot N]` per shot of the video at its cut and the person rules |
 | `clip_length` | `seconds` | frames, real length (`6.58` for 6 s), suggested most cuts, laptop size limit |
 | `get_guide` | `mode` | the short H3 guide of the mode and the official guide's URL |
 | `list_templates` | optional `mode` | request templates with `<...>` parts to fill |
@@ -82,6 +83,10 @@ the whole prompt again, complete.
 - `describe_image` text: the description. `structuredContent`: `path`, `role`, `description`,
   `cached`, `model`, `created`, `elapsed_ms`, `timings`, `finish_reason`, `started_server`,
   `warnings`.
+- `scan_video` text: the video's length and size, then one line per shot (`Shot 2  00:03.036
+  <description>`). `structuredContent`: `video` (`role`, `path`, `length_s`, `person`, `shots[]`
+  with `start_s`, `description`), `fps`, `width`, `height`, `suggested_duration`, `stills`,
+  `person_frame`, `started_server`, `stopped_server`, `warnings`.
 - The prompt goes into MiniMax H3 unchanged; problems are fixed with `fix_prompt`, not by hand.
 - A failed call is a normal result with `isError: true`: the text says why (with the tool to
   use, e.g. "Start it with start_bonsai."), `structuredContent` is `{"error", "kind"}` with
@@ -93,7 +98,9 @@ the whole prompt again, complete.
 ## Typical flow
 
 1. Picture files from the user: `describe_image` once per picture (with its `role`), then use
-   the descriptions as the picture lines of the request.
+   the descriptions as the picture lines of the request. A motion video (r2v): pass it as
+   `write_prompt`'s `video` with its `video_role` (or look at it first with `scan_video`), and
+   ask for a clip of `suggested_duration` seconds.
 2. `write_prompt` with `mode` and a request in plain words (`list_templates` shows the form);
    with the user's LoRAs in `loras` when they render with LoRAs (`list_loras`).
 3. `structuredContent.lint.ok` false: `fix_prompt` with `from_lint: true`, or with `fix` in your

@@ -10,6 +10,19 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **A reference video for motion prompts (`<Video 1>`, r2v).** Write's Builder has a
+  **Reference video** card and Nodes a **Video** node: ffmpeg finds the video's shots (scene
+  changes; all 5 cuts of the test clip at the frame, in under half a second), each shot becomes a
+  still of three frames that Bonsai describes once (cached like pictures), and the request lists
+  the shots with their cut times - one `[Shot N]` per shot, at the video's cut. Three roles:
+  **Motion from another person** (the pictures give the person, the video the shots, camera,
+  movement and body physics; the person in it never appears), **Same person (recreate)** and
+  **Camera and cuts only**. The clip length follows the video. The system prompt and the r2v
+  guide have the official `<Video N>` forms (`[reference generation]`, `<Video 1> (cut and pacing
+  structure): weak_reference - ...`); the check accepts them and adds `video-*` codes: shots
+  against the video's cuts (0.25 s), `<Video 1>` cited, and the person rules of each role.
+  `bh3 video`, `bh3 write --video`, `--video-role` / `--video-cuts` check facts, MCP `scan_video`
+  and `write_prompt`'s `video`; setting `ffmpeg_path` (else `BH3_FFMPEG` or the PATH).
 - **Pictures in Write are shown big**: each reference card has a large thumbnail, cropped to fill
   its square, with the role's icon; an empty one says *Add picture*. Pictures can be dropped from
   Explorer onto the References card (onto a card, else into the first empty one, else as new
