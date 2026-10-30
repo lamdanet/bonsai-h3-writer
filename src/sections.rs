@@ -12,7 +12,13 @@
 //! - and the app writes the rest itself: the summary with the "someone else" sentence, every
 //!   retention line, the style sentence, `non_diegetic_music`, the cut times at the shots'
 //!   start, `<Subject 1>, the woman from <Picture 1>` at its first mention, and the labels' angle
-//!   brackets (Bonsai wrote "Subject 1" in 3 of 4 runs).
+//!   brackets (Bonsai wrote "Subject 1" in 3 of 4 runs);
+//! - her clothes are held in every shot: the app takes her main garments from `<Subject 1>`
+//!   ([`outfit_of`]) and names them in the summary, her retention line and one short sentence per
+//!   shot ([`dress_shot`]) - with the outfit only in `<Subject 1>`, a render with a bikini
+//!   reference video and jiggle LoRAs lost her clothes;
+//! - each shot holds exactly its own LoRA phrase ([`one_phrase`]): Bonsai also used the other
+//!   phrase its LoRA's hint quotes, and breasts were named nine times in six shots.
 //!
 //! The parts come from the request text ([`parse`]), so a form, a typed request, History and MCP
 //! all work. It is used for a fresh r2v write with a **motion** reference video
@@ -278,17 +284,17 @@ pub fn shot_messages(
 ) -> Vec<ChatMessage> {
     let n = input.shots.len();
     let (start, notes) = &input.shots[i];
-    let place = cast.place.as_deref().map_or(String::new(), |p| format!(" in {p}"));
+    let place = cast.place.as_deref().map_or(String::new(), |p| format!(" in {p},"));
     let begin = match i {
         0 => format!(
-            "[Shot 1] A <framing>. {}, the {} from {}, <standing{place}> ...",
+            "[Shot 1] A <framing>. {}, the {} from {},{place} <what she does> ...",
             cast.person, cast.noun, cast.picture
         ),
         _ => format!("[Shot {}] At {}, the camera cuts to a <framing> ...", i + 1, stamp(*start)),
     };
     let mut user = format!("Labels:\n{subjects}\n\nShot {} of {n} notes: {notes}", i + 1);
     if let Some((phrase, hint)) = phrase {
-        user.push_str(&format!("\nLoRA phrase, word for word: \"{phrase}\"."));
+        user.push_str(&format!("\nLoRA phrase, word for word, and no other: \"{phrase}\"."));
         if !hint.is_empty() {
             user.push_str(&format!(" {hint}"));
         }
@@ -298,18 +304,168 @@ pub fn shot_messages(
     vec![ChatMessage::system(SHOT_SYSTEM), ChatMessage::user(format!("{user}\nBegin: {begin}\nAbout {words} words."))]
 }
 
-/// The LoRA phrase and hint of each shot: the request's plan, else every trigger in turn.
+/// Every trigger phrase of the request's LoRAs.
+fn all_triggers(input: &Input) -> Vec<String> {
+    input.loras.iter().flat_map(|l| l.triggers.iter().cloned()).collect()
+}
+
+/// The LoRA phrase and hint of each shot: the request's plan, else every trigger in turn. A hint
+/// that quotes another trigger is not sent (Breastplay's names both of its phrases, and Bonsai
+/// put both into one shot); a `causing ...` phrase then gets where it goes instead.
 fn phrases(input: &Input) -> Vec<Option<(String, String)>> {
+    let triggers = all_triggers(input);
     let all: Vec<(String, String)> =
         input.loras.iter().flat_map(|l| l.triggers.iter().map(move |t| (t.clone(), l.hint.clone()))).collect();
-    let hint_of = |phrase: &str| all.iter().find(|(t, _)| t == phrase).map_or(String::new(), |(_, h)| h.clone());
+    let hint_of = |phrase: &str| {
+        let hint = all.iter().find(|(t, _)| t == phrase).map_or(String::new(), |(_, h)| h.clone());
+        let others = triggers.iter().filter(|t| t.as_str() != phrase).any(|t| hint.contains(t.as_str()));
+        match (others, phrase.starts_with("causing")) {
+            (false, _) => hint,
+            (true, true) => format!("End the clause of the movement with \", {phrase}\"."),
+            (true, false) => String::new(),
+        }
+    };
     (0..input.shots.len())
         .map(|i| match input.plan.get(i) {
             Some(p) => Some((p.clone(), hint_of(p))),
             None if all.is_empty() => None,
-            None => Some(all[i % all.len()].clone()),
+            None => {
+                let phrase = all[i % all.len()].0.clone();
+                Some((phrase.clone(), hint_of(&phrase)))
+            }
         })
         .collect()
+}
+
+/// A shot with exactly its own phrase `own`: a `causing ...` trigger of another LoRA phrase in its
+/// place becomes `own` (Bonsai wrote shot 5's phrase wrong), the other triggers' `, causing ...`
+/// clauses and a repeat of `own` go.
+pub fn one_phrase(text: &str, own: &str, triggers: &[String]) -> String {
+    let mut text = text.to_string();
+    let others: Vec<&str> = triggers.iter().map(String::as_str).filter(|t| *t != own).collect();
+    if !text.contains(own) && own.starts_with("causing") {
+        if let Some(other) = others.iter().find(|t| t.starts_with("causing") && text.contains(**t)) {
+            text = text.replacen(other, own, 1);
+        }
+    }
+    for other in others.iter().filter(|t| t.starts_with("causing")) {
+        text = text.replace(&format!(", {other}"), "");
+    }
+    if own.starts_with("causing") {
+        let clause = format!(", {own}");
+        if let Some(first) = text.find(&clause) {
+            let (head, tail) = text.split_at(first + clause.len());
+            text = format!("{head}{}", tail.replace(&clause, ""));
+        }
+    }
+    text
+}
+
+/// Garment words that make a part of `wears ...` an item of the outfit (not jewellery or nails).
+const GARMENTS: [&str; 40] = [
+    "top",
+    "tops",
+    "skirt",
+    "dress",
+    "shirt",
+    "t-shirt",
+    "blouse",
+    "jeans",
+    "trousers",
+    "pants",
+    "shorts",
+    "bikini",
+    "swimsuit",
+    "jacket",
+    "coat",
+    "cardigan",
+    "sweater",
+    "jumper",
+    "hoodie",
+    "leggings",
+    "heels",
+    "shoes",
+    "boots",
+    "sneakers",
+    "trainers",
+    "sandals",
+    "stockings",
+    "tights",
+    "bodysuit",
+    "leotard",
+    "corset",
+    "bra",
+    "uniform",
+    "gown",
+    "robe",
+    "vest",
+    "jumpsuit",
+    "romper",
+    "suit",
+    "kimono",
+];
+
+/// Her main garments from the person's subject line, short: "white short-sleeve ribbed top and
+/// tight white midi skirt" from "wears a white short-sleeve ribbed top with a deep V neckline
+/// ..., a tight white midi skirt that ends below the knee, small pearl earrings, ...". At most
+/// three, without their details; `None` when the line names none.
+pub fn outfit_of(subjects: &str, cast: &Cast) -> Option<String> {
+    let line = subjects.lines().find(|l| l.trim_start().starts_with(&cast.person))?;
+    let lower = line.to_ascii_lowercase();
+    let at = ["wears ", "wearing ", "dressed in "].iter().find_map(|k| lower.find(k).map(|i| i + k.len()))?;
+    let worn = line[at..].split(". ").next().unwrap_or("").trim_end_matches('.');
+    let mut items: Vec<String> = Vec::new();
+    for part in worn.split(", ") {
+        let part = part.trim().trim_start_matches("and ").trim();
+        let cut = [" with ", " that ", " which ", " over ", " ending ", " stretched ", " hugging ", " in "]
+            .iter()
+            .filter_map(|k| part.find(k))
+            .min()
+            .map_or(part, |i| &part[..i]);
+        for item in cut.split(" and ") {
+            let item = item.trim();
+            let item = ["a ", "an ", "the ", "her ", "his "].iter().find_map(|a| item.strip_prefix(a)).unwrap_or(item);
+            let last = item.split_whitespace().last().unwrap_or("").to_ascii_lowercase();
+            if GARMENTS.contains(&last.as_str()) && items.len() < 3 {
+                items.push(item.to_string());
+            }
+        }
+    }
+    match items.len() {
+        0 => None,
+        1 => Some(items.remove(0)),
+        _ => {
+            let last = items.pop().unwrap_or_default();
+            Some(format!("{} and {last}", items.join(", ")))
+        }
+    }
+}
+
+fn pronoun(noun: &str) -> &'static str {
+    match noun {
+        "woman" | "girl" => "She",
+        "man" | "boy" => "He",
+        _ => "They",
+    }
+}
+
+/// One short sentence that keeps her clothes on in a shot, after its first sentence (the
+/// framing): "She is dressed in her white ribbed top and white midi skirt." Kept as it is when the
+/// shot already names the outfit.
+pub fn dress_shot(shot: &str, outfit: &str, noun: &str) -> String {
+    if shot.contains(outfit) {
+        return shot.to_string();
+    }
+    let verb = if pronoun(noun) == "They" { "are" } else { "is" };
+    let sentence = format!("{} {verb} dressed in {} {outfit}.", pronoun(noun), possessive(noun));
+    let body_at = shot.find("] ").map_or(0, |i| i + 2);
+    match shot[body_at..].find(". ") {
+        Some(end) => {
+            let split = body_at + end + 2;
+            format!("{}{sentence} {}", &shot[..split], &shot[split..])
+        }
+        None => format!("{} {sentence}", shot.trim_end()),
+    }
 }
 
 /// The labels the app owns: "Subject 1" / "<Subject 1" -> `<Subject 1>` (also Picture, Video).
@@ -429,7 +585,7 @@ pub fn style_sentence(style: &str) -> String {
 }
 
 /// The retention lines: every subject fully kept, then `<Video 1>`'s line.
-pub fn retention(subjects: &str, cast: Option<&Cast>, shots: usize) -> String {
+pub fn retention(subjects: &str, cast: Option<&Cast>, shots: usize, outfit: Option<&str>) -> String {
     let span = match shots {
         0 | 1 => "[Shot 1]".to_string(),
         n => format!("[Shot 1] to [Shot {n}]"),
@@ -439,9 +595,13 @@ pub fn retention(subjects: &str, cast: Option<&Cast>, shots: usize) -> String {
         .filter_map(|l| label_of(l).map(|label| (label, l)))
         .map(|(label, line)| {
             let kept = match cast {
-                Some(c) if c.person == label => {
-                    format!("{} face, hair, figure and outfit are retained", possessive(&c.noun))
-                }
+                Some(c) if c.person == label => match outfit {
+                    Some(o) => {
+                        let her = possessive(&c.noun);
+                        format!("{her} face, hair and figure and {her} {o} are retained, unchanged in every shot")
+                    }
+                    None => format!("{} face, hair, figure and outfit are retained", possessive(&c.noun)),
+                },
                 _ if line.contains(" environment ") => "the place, its objects and its light are retained".to_string(),
                 _ => "its look is retained".to_string(),
             };
@@ -454,8 +614,12 @@ pub fn retention(subjects: &str, cast: Option<&Cast>, shots: usize) -> String {
 
 /// The summary: `[reference generation]`, the "someone else" sentence, then who is where in how
 /// many shots.
-pub fn summary(cast: Option<&Cast>, shots: usize) -> String {
-    let who = cast.map_or("the person from the pictures".to_string(), |c| c.person.clone());
+pub fn summary(cast: Option<&Cast>, shots: usize, outfit: Option<&str>) -> String {
+    let who = match (cast, outfit) {
+        (Some(c), Some(o)) => format!("{}, dressed in {} {o},", c.person, possessive(&c.noun)),
+        (Some(c), None) => c.person.clone(),
+        (None, _) => "the person from the pictures".to_string(),
+    };
     let place = cast.and_then(|c| c.place.as_deref()).map_or(String::new(), |p| format!(" in {p}"));
     let shots = match shots {
         1 => "one shot that follows".to_string(),
@@ -519,6 +683,8 @@ pub fn write<E>(
         place: None,
     };
     let who = cast.as_ref().unwrap_or(&fallback_cast);
+    let outfit = cast.as_ref().and_then(|c| outfit_of(&subjects, c));
+    let triggers = all_triggers(input);
 
     // Each shot alone; a missing phrase or a broken sentence is asked once more.
     let n = input.shots.len();
@@ -528,8 +694,10 @@ pub fn write<E>(
         let messages = shot_messages(input, &subjects, who, i, phrase);
         let mut text = tidy_shot(&run(Step::Shot(i + 1, n), &messages, SHOT_TOKENS)?, i, input.shots[i].0, who);
         if let Some((p, _)) = phrase {
+            text = one_phrase(&text, p, &triggers);
             if !phrase_is_clean(&text, p) {
                 let again = tidy_shot(&run(Step::Shot(i + 1, n), &messages, SHOT_TOKENS)?, i, input.shots[i].0, who);
+                let again = one_phrase(&again, p, &triggers);
                 if phrase_is_clean(&again, p) || !text.contains(p) {
                     text = again;
                 }
@@ -538,6 +706,9 @@ pub fn write<E>(
                 true => repair_phrase(&text, p, &who.noun),
                 false => add_phrase(&text, p, &who.noun),
             };
+        }
+        if let Some(o) = &outfit {
+            text = dress_shot(&text, o, &who.noun);
         }
         shots.push(text);
     }
@@ -554,8 +725,8 @@ pub fn write<E>(
     let prompt = format!(
         "subject_definitions:\n{subjects}\n\nsummary:\n{}\n\nretention_analysis:\n{}\n\ndetailed_description:\n{}\n{}\n\n\
          overall_soundscape: {sound}\n\nnon_diegetic_music: N/A\n",
-        summary(cast.as_ref(), n),
-        retention(&subjects, cast.as_ref(), n),
+        summary(cast.as_ref(), n, outfit.as_deref()),
+        retention(&subjects, cast.as_ref(), n, outfit.as_deref()),
         style_sentence(&input.style),
         shots.join("\n"),
     );
@@ -585,7 +756,7 @@ Shot 1: Medium shot from the thighs up, eye level, steady framing. The woman rai
 Shot 2 (cut at 00:03.036): Wide full-body shot, facing the camera, eye level, steady framing. The woman sways.
 Outfit: white heels.
 11 s (real length 11.54 s), 1 cut as in Video 1. Style: natural live-action look, soft daylight, true colours.
-LoRA \"Breastplay jiggle\" trigger words, write each one word for word in the description: \"causing her breasts to jiggle side to side\"; \"causing her breasts to bounce up and down\". Write 'The woman <action>, causing ...' for sways.
+LoRA \"Breastplay jiggle\" trigger words, write each one word for word in the description: \"causing her breasts to jiggle side to side\"; \"causing her breasts to bounce up and down\". Write 'The woman <action>, causing her breasts to jiggle side to side' for sways and turns and 'The woman <action>, causing her breasts to bounce up and down' for steps.
 LoRA \"Slop bounce\" trigger words, write each one word for word in the description: \"breasts bounce, shake, jiggle and sway\".
 Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to the shot's movement: Shot 1 \"causing her breasts to bounce up and down\"; Shot 2 \"breasts bounce, shake, jiggle and sway\".";
 
@@ -604,7 +775,12 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         assert_eq!(input.plan, ["causing her breasts to bounce up and down", "breasts bounce, shake, jiggle and sway"]);
         assert_eq!(input.extra, ["Outfit: white heels."]);
         let p = phrases(&input);
-        assert_eq!(p[0].as_ref().map(|(_, h)| h.starts_with("Write 'The woman")), Some(true), "the LoRA's hint");
+        // The hint quotes the other phrase too, so the shot gets where its own phrase goes instead.
+        assert_eq!(
+            p[0].as_ref().map(|(_, h)| h.as_str()),
+            Some("End the clause of the movement with \", causing her breasts to bounce up and down\".")
+        );
+        assert_eq!(p[1].as_ref().map(|(_, h)| h.as_str()), Some(""), "Slop's own hint is empty here");
 
         // Not for other roles, dialogue or a request without a video.
         assert!(parse(&REQUEST.replace("motion reference", "camera reference only")).is_none());
@@ -691,8 +867,8 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         let prompt = format!(
             "subject_definitions:\n{subjects}\n\nsummary:\n{}\n\nretention_analysis:\n{}\n\ndetailed_description:\n{}\n{}\n\n\
              overall_soundscape: Light wind in the shrubs.\n\nnon_diegetic_music: N/A\n",
-            summary(c.as_ref(), 2),
-            retention(subjects, c.as_ref(), 2),
+            summary(c.as_ref(), 2, Some("white ribbed top")),
+            retention(subjects, c.as_ref(), 2, Some("white ribbed top")),
             style_sentence("natural live-action look, soft daylight, true colours"),
             shots.join("\n")
         );
@@ -715,10 +891,79 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
             .filter(|i| i.severity != crate::lint::Severity::Info && i.code != "description-short")
             .collect();
         assert!(errors.is_empty(), "{errors:?}\n{prompt}");
-        assert!(prompt.contains("<Subject 1> (appears in [Shot 1] to [Shot 2]): fully_preserved - her face, hair, figure and outfit are retained."));
+        assert!(prompt.contains(
+            "<Subject 1> (appears in [Shot 1] to [Shot 2]): fully_preserved - her face, hair and figure and her white \
+             ribbed top are retained, unchanged in every shot."
+        ));
+        assert!(prompt
+            .contains("The target video shows <Subject 1>, dressed in her white ribbed top, moving in <Subject 2>"));
+        assert_eq!(
+            retention(subjects, c.as_ref(), 2, None).lines().next(),
+            Some("<Subject 1> (appears in [Shot 1] to [Shot 2]): fully_preserved - her face, hair, figure and outfit are retained.")
+        );
         assert!(
             prompt.contains("The target video is a clip with a natural live-action look, soft daylight, true colours.")
         );
+    }
+
+    #[test]
+    fn her_clothes_are_named_in_every_shot() {
+        // The <Subject 1> line of the prompt whose render lost her clothes.
+        let subjects = "<Subject 1> is the woman in <Picture 1>, a woman in her early twenties with long straight \
+                        black hair, fair skin, and a slim face. She has a very large full bust, a narrow waist, and \
+                        wide full hips and thighs, and wears a white short-sleeve ribbed top with a deep V neckline \
+                        and a row of small white buttons, stretched over her bust, a tight white midi skirt that ends \
+                        below the knee, small pearl earrings, a thin silver necklace, and long white nails with pink \
+                        tips.\n<Subject 2> is the outdoor paved path environment in <Picture 1>, with hedges.";
+        let c = cast(subjects).expect("a person");
+        let outfit = outfit_of(subjects, &c);
+        assert_eq!(outfit.as_deref(), Some("white short-sleeve ribbed top and tight white midi skirt"));
+        let blouse = "<Subject 1> is the woman in <Picture 1>, wearing a crisp white blouse and a black pencil \
+                      skirt, black heels and gold earrings.";
+        assert_eq!(outfit_of(blouse, &c).as_deref(), Some("crisp white blouse, black pencil skirt and black heels"));
+        assert_eq!(outfit_of("<Subject 1> is the woman in <Picture 1>, young.", &c), None);
+
+        let shot = "[Shot 6] At 00:09.810, the camera cuts to a rear view, steady framing. The woman sways.";
+        assert_eq!(
+            dress_shot(shot, "white top and skirt", "woman"),
+            "[Shot 6] At 00:09.810, the camera cuts to a rear view, steady framing. She is dressed in her white top \
+             and skirt. The woman sways."
+        );
+        let named = "[Shot 1] A wide shot of her white top and skirt.";
+        assert_eq!(dress_shot(named, "white top and skirt", "woman"), named, "named already");
+        assert_eq!(
+            dress_shot("[Shot 2] A wide shot", "white top", "man"),
+            "[Shot 2] A wide shot He is dressed in his white top."
+        );
+    }
+
+    #[test]
+    fn each_shot_keeps_exactly_its_own_phrase() {
+        let triggers: Vec<String> = [
+            "causing her breasts to jiggle side to side",
+            "causing her breasts to bounce up and down",
+            "breasts bounce, shake, jiggle and sway",
+        ]
+        .map(String::from)
+        .to_vec();
+        let (jiggle, bounce) = (triggers[0].as_str(), triggers[1].as_str());
+        // Shot 2 of that prompt: its own phrase twice and the other once.
+        let shot2 = format!(
+            "She holds her hands behind her head, {bounce}. She shifts her weight, {bounce}, then turns. Her hips sway, \
+             {jiggle}, as her legs cross."
+        );
+        assert_eq!(
+            one_phrase(&shot2, bounce, &triggers),
+            format!("She holds her hands behind her head, {bounce}. She shifts her weight, then turns. Her hips sway, as her legs cross.")
+        );
+        // Shot 5: the wrong phrase is swapped for the planned one.
+        let shot5 = format!("She turns to the right, her hips swaying, {jiggle}.");
+        assert_eq!(
+            one_phrase(&shot5, bounce, &triggers),
+            format!("She turns to the right, her hips swaying, {bounce}.")
+        );
+        let slop = format!("As she sways, her {}.", triggers[2]);
+        assert_eq!(one_phrase(&slop, &triggers[2], &triggers), slop, "a clean shot stays");
     }
 
     #[test]
@@ -730,8 +975,9 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
             let content = match step {
                 // Bonsai drops the brackets and the phrase of shot 2 the first time.
                 Step::Subjects => {
-                    "Subject 1 is the woman in Picture 1, young, with a very full bust.\nSubject 2 is the \
-                                   outdoor walkway environment in Picture 1, with shrubs."
+                    "Subject 1 is the woman in Picture 1, young. She has a very full bust, and wears a white ribbed \
+                     top with small buttons, a tight white midi skirt that ends below the knee and a silver necklace.\n\
+                     Subject 2 is the outdoor walkway environment in Picture 1, with shrubs."
                         .to_string()
                 }
                 Step::Shot(1, _) => "[Shot 1] A medium shot from the thighs up. The woman raises both arms, causing \
@@ -748,21 +994,33 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         let steps: Vec<Step> = asked.iter().map(|(s, _)| *s).collect();
         assert_eq!(steps, [Step::Subjects, Step::Shot(1, 2), Step::Shot(2, 2), Step::Shot(2, 2), Step::Sound]);
         assert!(asked[0].1.contains("Outfit: white heels."), "the extra lines go along");
-        assert!(asked[1].1.contains("LoRA phrase, word for word: \"causing her breasts to bounce up and down\""));
+        assert!(asked[1]
+            .1
+            .contains("LoRA phrase, word for word, and no other: \"causing her breasts to bounce up and down\""));
+        assert!(!asked[1].1.contains("causing her breasts to jiggle side to side"), "no hint quoting the other phrase");
+        assert!(asked[1]
+            .1
+            .contains("End the clause of the movement with \", causing her breasts to bounce up and down\"."));
         assert!(!asked[1].1.contains("Shot 2"), "a shot sees only its own notes");
         let p = &result.content;
         assert!(p.starts_with("subject_definitions:\n<Subject 1> is the woman in <Picture 1>"), "{p}");
+        // Her clothes in every shot, after the framing.
         assert!(
-            p.contains("[Shot 1] A medium shot from the thighs up. <Subject 1>, the woman from <Picture 1>, raises"),
+            p.contains(
+                "[Shot 1] A medium shot from the thighs up. She is dressed in her white ribbed top and tight white \
+                 midi skirt. <Subject 1>, the woman from <Picture 1>, raises"
+            ),
             "{p}"
         );
         // Still broken after the second answer: the words around the phrase are repaired.
         assert!(
             p.contains(
-                "[Shot 2] At 00:03.036, the camera cuts to a wide shot. Her breasts bounce, shake, jiggle and sway."
+                "[Shot 2] At 00:03.036, the camera cuts to a wide shot. She is dressed in her white ribbed top and \
+                 tight white midi skirt. Her breasts bounce, shake, jiggle and sway."
             ),
             "{p}"
         );
+        assert!(p.contains("dressed in her white ribbed top and tight white midi skirt, moving in <Subject 2>"), "{p}");
         assert!(p.contains("fully_preserved - the place, its objects and its light are retained."));
         assert_eq!(result.elapsed_ms, 5000);
         assert!(result.reasoning.starts_with("Written section by section: Writing subject_definitions"));

@@ -10,6 +10,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Her clothes in every shot.** A motion prompt written section by section names her main
+  garments (taken from `<Subject 1>`) in the summary, her retention line and one short sentence
+  per shot ("She is dressed in her white ribbed top and white midi skirt."): with the outfit only
+  in `<Subject 1>`, a render with a bikini reference video and jiggle LoRAs lost her clothes. Each
+  shot also keeps exactly its own LoRA phrase (one shot had three, nine in six shots): extra
+  `causing ...` phrases go, a wrong one becomes the planned one, and a LoRA hint that quotes the
+  other phrases is not sent.
 - **Motion workspace.** A page for a motion prompt from her picture and another person's video:
   the steps, the guide and its settings on the left; her picture, the reference video card, LoRAs
   and notes; Write; the prompt and its check. No Text tab or templates. It shares Write's form

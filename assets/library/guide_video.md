@@ -128,6 +128,10 @@ prompt ~70 s. Four prompts in a row scored 98, 98, 96 and 100.
   at a time.
 - **LoRAs:** both jiggle LoRAs at 0.4 together, one alone at 1.0. A LoRA you switch off in
   ComfyUI: take its trigger out too (Fix > LoRAs > Remove).
+- **Her clothes vanish:** the prompt names her outfit in every shot ("She is dressed in her ...")
+  and in the summary and retention line; check those are there. Then render the same seed with
+  both LoRAs at 0: clothes that stay mean the LoRAs take them off - use 0.2-0.25 each, or one
+  LoRA. A reference video with a lot of bare skin (a bikini) pulls the same way.
 - Paste the prompt into the workflow's prompt node unchanged.
 
 ## 8. Worked example: your woman, another woman's moves
