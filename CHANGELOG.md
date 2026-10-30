@@ -10,6 +10,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Her picture brings the place.** On the Motion page a new picture is "Person + place" (the
+  video's place is never used, and a Person description leaves the background out, so the clip
+  had no place); a picture still set to Person shows "No place yet" with a **Use Person + place**
+  button that has Bonsai describe it again with the place.
 - **Motion page, new layout.** Two columns: the setup (Write on top, step chips that tick off her
   picture, the video, the shot texts and LoRAs, then her picture, the video and LoRAs) and the
   prompt at full height. Each shot shows its still beside a five-line text box. No left panel,

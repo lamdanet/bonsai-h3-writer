@@ -702,7 +702,7 @@ fn shot_row(
                         ui.add(
                             egui::Image::new(util::file_uri(still))
                                 .max_height(132.0)
-                                .max_width(210.0)
+                                .max_width(270.0)
                                 .corner_radius(CornerRadius::same(4)),
                         )
                         .on_hover_text("The frames Bonsai looks at, in time order");

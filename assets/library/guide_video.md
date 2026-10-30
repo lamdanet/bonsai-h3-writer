@@ -36,7 +36,9 @@ Write - no Text tab or templates. Write's Builder works the same way (r2v).
    her, garment by garment (neckline, buttons, length, shoes, jewellery). **Read the text**: her
    figure (bust, waist, hips) and her outfit are all H3 knows about her body - correct them in
    your own words when Bonsai got them wrong (it once said "slim build" for a very full figure).
-   With **Person + place** she is the one subject, `<Subject 1>`, which ends "She wears this exact
+   On the Motion page a new picture is **Person + place** by itself (the video's place is never used,
+   so the place comes from her picture); a Person picture shows "No place yet" with a **Use Person +
+   place** button. With **Person + place** she is the one subject, `<Subject 1>`, which ends "She wears this exact
    outfit, fully dressed, in every shot."; the place is told in the summary and the shots.
 2. **Video.** Reference video card -> **Add a video** (or drop it on the card) and pick the role.
    ffmpeg finds the cuts in under a second, each shot gets one still of three frames, and the clip

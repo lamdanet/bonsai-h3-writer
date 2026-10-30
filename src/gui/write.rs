@@ -2016,6 +2016,65 @@ pub(super) fn motion_only(spec: &RequestSpec) -> RequestSpec {
     }
 }
 
+/// A picture gives the place: a place picture, or her picture as "Person + place".
+fn has_place(refs: &[RefImage]) -> bool {
+    refs.iter().any(|r| matches!(r.role, RefRole::Place | RefRole::PersonAndPlace))
+}
+
+/// A picture picked on the Motion page brings its place along: the video's place is never used,
+/// so while no picture gives one, a new Person picture becomes "Person + place" (before Bonsai
+/// describes it, so the description has the place too).
+fn give_place(spec: &mut RequestSpec, events: &[RefEvent]) {
+    for event in events {
+        if let RefEvent::Picked { index, .. } = event {
+            if has_place(&spec.refs) {
+                return;
+            }
+            if let Some(r) = spec.refs.get_mut(*index).filter(|r| r.role == RefRole::Person) {
+                r.role = RefRole::PersonAndPlace;
+            }
+        }
+    }
+}
+
+/// Her picture when no picture gives the place (its index): the clip would have no place.
+fn motion_without_place(spec: &RequestSpec) -> Option<usize> {
+    if has_place(&spec.refs) {
+        return None;
+    }
+    spec.refs.iter().position(|r| r.role == RefRole::Person && r.image_path.is_some())
+}
+
+/// "No place yet" with a button that makes her picture "Person + place" and asks Bonsai to
+/// describe it again with the place (a description you typed is kept; Bonsai's is offered).
+fn place_notice(ui: &mut Ui, r: &mut RefImage, index: usize) -> Option<RefEvent> {
+    let mut event = None;
+    egui::Frame::new()
+        .fill(Palette::WARN.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0_f32, Palette::WARN.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} No place yet: the video's place is never used, so the clip takes its place from her \
+                         picture - with the role Person, Bonsai leaves the background out.",
+                        icons::WARN
+                    ))
+                    .color(Palette::WARN),
+                );
+                let tip = "Her picture becomes Person + place and Bonsai describes it again with the place (~15 s)";
+                if ui.button("Use Person + place").on_hover_text(tip).clicked() {
+                    r.role = RefRole::PersonAndPlace;
+                    event = Some(RefEvent::Describe { index, fresh: false });
+                }
+            });
+        });
+    event
+}
+
 /// The Write-only fields that hold something (not sent from Motion).
 fn motion_unused(spec: &RequestSpec) -> Vec<&'static str> {
     let mut out = Vec::new();
@@ -2133,7 +2192,15 @@ fn motion_builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f6
             ui.add_space(4.0);
         }
         let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
-        acts.refs.extend(references_panel(ui, &mut ws.spec, &dv, true));
+        let events = references_panel(ui, &mut ws.spec, &dv, true);
+        give_place(&mut ws.spec, &events);
+        acts.refs.extend(events);
+        if let Some(index) = motion_without_place(&ws.spec) {
+            if let Some(event) = place_notice(ui, &mut ws.spec.refs[index], index) {
+                acts.refs.push(event);
+            }
+            ui.add_space(6.0);
+        }
         let view = ws.video_work.view(now);
         let spec = &mut ws.spec;
         acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view, true));
@@ -4262,6 +4329,23 @@ mod tests {
         ws.tab = RequestTab::Text;
         let ctx = ws.request_lint_context();
         assert_eq!((ctx.duration_s, ctx.ref_count, ctx.first_frame_pinned), (Some(8.0), Some(2), Some(true)));
+    }
+
+    #[test]
+    fn her_picture_brings_its_place_on_the_motion_page() {
+        let her = RefImage { role: RefRole::Person, image_path: Some("her.jpg".into()), ..RefImage::default() };
+        let mut spec = RequestSpec { refs: vec![her.clone()], ..RequestSpec::default() };
+        assert_eq!(motion_without_place(&spec), Some(0), "a Person picture alone: no place");
+        // Picked on the Motion page: Person + place before Bonsai describes it.
+        give_place(&mut spec, &[RefEvent::Picked { index: 0, more: Vec::new() }]);
+        assert_eq!(spec.refs[0].role, RefRole::PersonAndPlace);
+        assert_eq!(motion_without_place(&spec), None);
+        // With a place picture of its own, her picture stays Person.
+        let cafe = RefImage { role: RefRole::Place, image_path: Some("cafe.jpg".into()), ..RefImage::default() };
+        let mut two = RequestSpec { refs: vec![cafe, her], ..RequestSpec::default() };
+        give_place(&mut two, &[RefEvent::Picked { index: 1, more: Vec::new() }]);
+        assert_eq!(two.refs[1].role, RefRole::Person);
+        assert_eq!(motion_without_place(&two), None);
     }
 
     #[test]
