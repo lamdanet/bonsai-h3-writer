@@ -111,3 +111,75 @@ prompt ~50 s. Four prompts in a row scored 98.
 - **LoRAs:** both jiggle LoRAs at 0.4 together, one alone at 1.0. A LoRA you switch off in
   ComfyUI: take its trigger out too (Fix > LoRAs > Remove).
 - Paste the prompt into the workflow's prompt node unchanged.
+
+## 8. Worked example: your woman, another woman's moves
+Tested in the app with an 11.75 s clip of a woman in a pink bikini posing by a lake (6 shots) and a
+photo of another woman in a white ribbed top and pencil skirt on a campus path. Goal: the woman
+from the photo does exactly the clip's moves, on her own path, with jiggle.
+
+**1. Write workspace, mode r2v.** Add reference -> the photo, role **Person + place** (it shows the
+path too). Bonsai writes (~12 s):
+> a young woman with long straight black hair and fair skin, wearing a white short-sleeved ribbed
+> top and a white pencil skirt, ... her chest very full ..., her waist narrow and hips wide, ...
+> standing on a paved path outdoors with a red brick building and green trees in the background
+
+Check the figure and the outfit - add what is missing (here: *white pointed-toe heels*).
+
+**2. Reference video card -> Add a video** -> the original clip, role **Motion**. In under a second:
+`11.75 s · clips up to 11 s fit it`, six shots at 0, 3.04, 4.60, 6.37, 8.04, 9.81 s, and the clip
+length goes to 11 s. Bonsai describes the six shots (~60 s).
+
+**3. Correct the shot texts.** What Bonsai wrote, and what the clip really shows:
+
+| Shot | Bonsai | Corrected |
+|---|---|---|
+| 1 | Medium shot, eye level, static. The woman stands in profile ... raises both arms overhead, tilts her head back | Medium shot from the thighs up, three-quarter front, eye level, static. The woman sways and spreads both arms out, then raises them overhead and looks up. |
+| 2 | Medium shot, eye level, static. ... hands behind her head ... crosses one leg over the other | Close shot, both hands behind her head; the camera pulls back fast to a wide full-body shot as she crosses one leg in front of the other. |
+| 3 | ... with a slow push in. She stands in profile, hands on her hips | Medium side view, static. Hands on her stomach, she turns her head and shoulders toward the camera. |
+| 4 | Medium shot ... The woman stands on grass ... raises her right arm outward | Wide full-body shot, eye level, static. She stands in place, sways her hips and opens her right arm to the side. |
+| 5 | Medium shot, eye level, static. ... turns her body to the right | Low-angle shot from waist height looking up at her. She turns her body to the right and looks back down into the camera. |
+| 6 | Medium shot, eye level, static. ... back to the camera | Close rear view at hip height, static. Her back to the camera, she shifts her hips from side to side. |
+
+**4. LoRAs panel:** Use **Breastplay jiggle** and **Slop bounce**.
+
+**5. Write prompt.** What Bonsai gets (Text tab), shortened:
+```text
+Ref 1: <her description> (person and place). Use the place from Ref 1.
+Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, cuts, camera moves, body movement, timing and body physics. ...
+Write in the summary: "The person in <Video 1> is someone else ... keeps exactly their own body size and proportions."
+Write in retention_analysis: "<Video 1> (shots, cuts, camera moves and movement): weak_reference - ..."
+Video 1 shots (one [Shot N] for each, opening at its cut time; about 70 words per shot, in the place of the pictures):
+Shot 1: Medium shot from the thighs up, three-quarter front ...
+Shot 2 (cut at 00:03.036): Close shot, both hands behind her head; the camera pulls back fast ...
+...
+11 s (real length 11.54 s), 5 cuts as in Video 1. Style: natural live-action look, soft daylight, true colours.
+LoRA "Breastplay jiggle" trigger words, write each one word for word in the description: "causing her breasts to jiggle side to side"; "causing her breasts to bounce up and down". ...
+LoRA "Slop bounce" trigger words, ...: "breasts bounce, shake, jiggle and sway". ...
+Put at least one LoRA trigger phrase into every [Shot N], tied to that shot's movement, and use every trigger phrase at least once.
+```
+and the video rules after the r2v system prompt. ~50 s later, score 98. The prompt, shortened:
+```text
+summary:
+[reference generation] The person in <Video 1> is someone else and only a reference for the shots, camera, movement and body physics; their face, hair, figure, clothes and place do not appear, and the person from the pictures keeps exactly their own body size and proportions. The target video shows <Subject 1> on a paved path ...
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1], ... [Shot 6]): fully_preserved - her long straight black hair, ... full chest, narrow waist, wide hips ... are retained in every shot.
+<Video 1> (shots, cuts, camera moves and movement): weak_reference - only the shots, cut times, camera moves, body movement, timing and body physics are kept.
+
+detailed_description:
+The target video is a natural live-action clip ... No subtitles, captions, text, watermarks or logos.
+[Shot 1] A medium shot at eye level frames <Subject 1>, the woman from <Picture 1>, ... she raises both arms overhead, tilts her head back, ... causing her breasts to jiggle side to side. ...
+[Shot 2] At 00:03.036, the camera cuts to ... She shifts her weight, crosses one leg over the other, ... causing her breasts to bounce up and down, ...
+...
+[Shot 6] At 00:09.810, the camera cuts to ... She shifts her weight, turning her hips slightly to the right, then back, ... causing her breasts to bounce up and down. ... As she sways, her breasts bounce, shake, jiggle and sway, ...
+```
+
+**6. Before you render, check:** score 90+; the "someone else" sentence; one `[Shot N]` per shot at
+00:03.036, 00:04.605 ...; her figure and outfit; no grass, lake or bikini; a trigger in every shot.
+Something off: Fix workspace -> Fix from check, or your own fix (*"In [Shot 4] she stands in a
+wide full-body shot."*).
+
+**7. ComfyUI:** the motion transfer workflow, Picture 1 = the photo, Motion video = the 24 fps
+copy, duration 11 (or 11.5 - inside the video), 0.2 MP, motion video 0.1 MP, Breastplay 0.4 +
+Slop 0.4, the prompt pasted into the prompt node. First test: the same steps with a 3-4 s piece
+of the clip (trim both copies the same) before the whole 11 s.
