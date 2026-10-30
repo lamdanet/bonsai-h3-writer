@@ -2081,6 +2081,22 @@ fn motion_without_place(spec: &RequestSpec) -> Option<usize> {
     spec.refs.iter().position(|r| r.role == RefRole::Person && r.image_path.is_some())
 }
 
+/// Words that name shoes (or none) in the notes.
+const SHOE_WORDS: [&str; 10] =
+    ["shoe", "heel", "boot", "sneaker", "trainer", "sandal", "barefoot", "flats", "loafer", "slipper"];
+
+/// Her picture shows no feet (Bonsai's description says "feet not visible") and the notes name no
+/// shoes: the prompt names none, and a render took the video woman's bare feet.
+fn motion_without_shoes(spec: &RequestSpec) -> bool {
+    let unseen = spec.refs.iter().any(|r| {
+        let d = r.description.to_ascii_lowercase();
+        matches!(r.role, RefRole::Person | RefRole::PersonAndPlace)
+            && (d.contains("feet not visible") || d.contains("feet are not visible"))
+    });
+    let notes = spec.notes.to_ascii_lowercase();
+    unseen && !SHOE_WORDS.iter().any(|w| notes.contains(w))
+}
+
 /// "No place yet" with a button that makes her picture "Person + place" and asks Bonsai to
 /// describe it again with the place (a description you typed is kept; Bonsai's is offered).
 fn place_notice(ui: &mut Ui, r: &mut RefImage, index: usize) -> Option<RefEvent> {
@@ -2246,11 +2262,22 @@ fn motion_builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f6
             }
             ui.add_space(6.0);
         }
+        let no_shoes = motion_without_shoes(&ws.spec);
+        if no_shoes {
+            icon_line(
+                ui,
+                icons::WARN,
+                Palette::WARN,
+                "Her feet are not in her picture: write her shoes in Notes below (e.g. \"white high heels\") - \
+                 without them a render took the video woman's bare feet.",
+            );
+            ui.add_space(6.0);
+        }
         let view = ws.video_work.view(now);
         let spec = &mut ws.spec;
         acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view, true));
         lora_panel(ui, &mut ws.spec, &ws.saved_loras, &mut ws.lora_delete, acts);
-        widgets::panel(ui, "motion-notes", "Notes", false, |ui| {
+        widgets::panel(ui, "motion-notes", "Notes", no_shoes, |ui| {
             ui.add(
                 TextEdit::multiline(&mut ws.spec.notes)
                     .id_salt("motion-notes")
@@ -4389,6 +4416,24 @@ mod tests {
         give_place(&mut two, &[RefEvent::Picked { index: 1, more: Vec::new() }]);
         assert_eq!(two.refs[1].role, RefRole::Person);
         assert_eq!(motion_without_place(&two), None);
+    }
+
+    #[test]
+    fn her_shoes_are_asked_for_when_her_feet_are_not_in_her_picture() {
+        let her = RefImage {
+            role: RefRole::PersonAndPlace,
+            image_path: Some("her.jpg".into()),
+            description: "a 25-year-old woman ... a tight white midi skirt, feet not visible, small stud earrings"
+                .into(),
+            ..RefImage::default()
+        };
+        let mut spec = RequestSpec { refs: vec![her], ..RequestSpec::default() };
+        assert!(motion_without_shoes(&spec));
+        spec.notes = "White high heels.".into();
+        assert!(!motion_without_shoes(&spec), "named in the notes");
+        spec.notes.clear();
+        spec.refs[0].description = "a 25-year-old woman ... white pointed-toe high heels".into();
+        assert!(!motion_without_shoes(&spec), "her picture shows them");
     }
 
     #[test]

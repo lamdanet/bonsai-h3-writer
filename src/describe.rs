@@ -33,9 +33,24 @@ use crate::client::{ChatResult, ServerProps, Timings};
 use crate::gen::{ChatMessage, GenParams, ImageAttachment, ThinkingMode};
 use crate::request::RefRole;
 
-/// Most new tokens of a description (a 40-90 word paragraph is ~60-130 tokens, a person and place
-/// in up to 120 words ~170).
-pub const MAX_TOKENS: u32 = 260;
+/// Most new tokens of a description (a 40-90 word paragraph is ~60-130 tokens, a person in up to
+/// 120 words ~170, a person and place in up to 150 words ~210).
+pub const MAX_TOKENS: u32 = 340;
+
+/// What to say about a person, in order. Claude's subject lines (from the photo) had what
+/// Bonsai's lacked: how the hair is worn (a render gave her the video woman's pigtails), eyes and
+/// lips, the shapes of the jewellery, the nail colours, the shoes (left out, she came out barefoot
+/// like the video woman) and dress or top and skirt.
+macro_rules! person_facts {
+    () => {
+        "the apparent age as one number (\"a 25-year-old woman\"); the hair - colour, length, texture, how it is \
+         worn (loose down the back, over the shoulders, ponytail, pigtails, bun) and the bangs; the skin tone, eyes \
+         and lips; the figure as it looks, overall and then how slim or full the bust, waist, hips and thighs are; \
+         each garment - say whether it is one dress or a separate top and skirt - with its colour, material or knit, \
+         fit, sleeves, neckline, buttons and length; the shoes, or \"feet not visible\"; the earrings, necklace and \
+         pendant with their shapes; the nails with their colours and nail art; then the pose and expression"
+    };
+}
 /// Sampling temperature: low, the description should say what is there, not invent.
 pub const TEMPERATURE: f32 = 0.2;
 /// Folder of the cache under the config folder.
@@ -56,10 +71,11 @@ attractiveness or beauty, and give no advice.";
 pub fn instruction(role: RefRole) -> &'static str {
     match role {
         RefRole::Person | RefRole::SamePerson => {
-            "Describe the person: apparent age range, face, hair (colour, length, style), skin tone, the figure as \
-             it looks (how slim or full the bust, waist, hips and thighs are), each garment with its cut, length, \
-             neckline, colour, material and details such as buttons, the shoes, jewellery and nails, and the pose \
-             and expression. Leave out the background."
+            concat!(
+                "In 70 to 120 words, describe the person, in this order: ",
+                person_facts!(),
+                ". Leave out the background."
+            )
         }
         RefRole::Face => {
             "Describe only the face: apparent age range, face shape, eyes and brows, nose, lips, skin tone, makeup, \
@@ -83,12 +99,12 @@ pub fn instruction(role: RefRole) -> &'static str {
             "Describe the place only: the kind of setting, the light and time of day, the key objects and \
              surfaces, the colours and the mood. Leave out any people."
         }
-        RefRole::PersonAndPlace => {
-            "In up to 120 words, describe the person (apparent age range, hair, skin tone, the figure as it looks - \
-             how slim or full the bust, waist, hips and thighs are - each garment with its cut, length, neckline, \
-             colour, material and details such as buttons, the shoes, jewellery and nails, pose), then the place \
-             around them (setting, ground, light and time of day, key objects, colours)."
-        }
+        RefRole::PersonAndPlace => concat!(
+            "In up to 150 words, describe the person first, in this order: ",
+            person_facts!(),
+            ". Then the place around them in about 30 words: the setting, the ground, the light and time of day, the \
+             key objects and colours."
+        ),
         RefRole::Outfit => {
             "Describe only the outfit: each garment with its cut, colours, materials and details, plus shoes and \
              accessories. Do not describe the person wearing it or the background."
@@ -762,7 +778,15 @@ mod tests {
         assert!(instruction(RefRole::VideoMotion).contains("Never describe the shot size or the camera"));
         assert!(instruction(RefRole::VideoShot).contains("leave out the shot size and the camera"));
         assert!(instruction(RefRole::Person).contains("how slim or full the bust, waist, hips and thighs are"));
-        assert!(instruction(RefRole::PersonAndPlace).contains("details such as buttons, the shoes, jewellery"));
+        // What Claude's lines had and Bonsai's lacked: how the hair is worn, eyes, shoes, nail colours.
+        for role in [RefRole::Person, RefRole::SamePerson, RefRole::PersonAndPlace] {
+            let asked = instruction(role);
+            assert!(asked.contains("how it is worn (loose down the back") && asked.contains("eyes and lips"), "{role}");
+            assert!(asked.contains("the shoes, or \"feet not visible\"") && asked.contains("nail art"), "{role}");
+            assert!(asked.contains("one dress or a separate top and skirt"), "{role}");
+        }
+        assert!(instruction(RefRole::PersonAndPlace).contains("Then the place around them"));
+        assert!(instruction(RefRole::Person).ends_with("Leave out the background."));
         assert!(instruction(RefRole::VideoShot).contains("the place and its light"));
         assert!(instruction(RefRole::VideoCamera).contains("about the camera only"));
     }
@@ -858,7 +882,7 @@ mod tests {
         assert!(instruction(RefRole::Style).contains("not the content"));
         assert!(instruction(RefRole::FirstFrame).contains("camera angle"));
         assert_eq!(instruction(RefRole::LastFrame), instruction(RefRole::FirstFrame));
-        assert!(instruction(RefRole::Person).contains("apparent age range"));
+        assert!(instruction(RefRole::Person).contains("apparent age as one number"));
     }
 
     #[test]

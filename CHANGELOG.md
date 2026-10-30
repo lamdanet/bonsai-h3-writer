@@ -10,6 +10,15 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Fuller subject lines, like the ones written from the photo.** Bonsai describes a person in a
+  fixed order: the age as a number, the hair and **how it is worn** (loose, ponytail, bun) and the
+  bangs, skin, eyes and lips, the figure, each garment (a dress, or a top and a skirt) with its
+  knit, fit, sleeves, neckline, buttons and length, **the shoes or "feet not visible"**, the shapes
+  of the jewellery and the nail colours (70-120 words; 150 with the place). The subject_definitions
+  request gets the same form and one example line, and her line ends "Preserve her exact identity,
+  face, hairstyle and body proportions; she wears this exact outfit, fully dressed, in every shot."
+  On the Motion page, a picture without her feet asks for her shoes in Notes (a render without
+  shoes in the prompt took the video woman's bare feet). Describe her picture again (↻) to use it.
 - **Motion prompts hold her place, hair and clothes in every shot.** A render copied the video's
   lake, grass and the other woman's pigtails in a shot that looked like the video, and lost her
   skirt: the prompt named no place (her picture was "Person"), her hair only in `<Subject 1>`, and

@@ -185,10 +185,18 @@ impl Step {
 pub const SUBJECTS_SYSTEM: &str = "You write the subject_definitions section of a MiniMax H3 video prompt from \
 reference pictures described in words. Output only its lines, one per subject, no heading.
 - Ref k is <Picture k>.
-- A person: \"<Subject N> is the woman in <Picture k>, <apparent age, hair, skin, face>. She has <her figure: how full \
-or slim the bust, waist, hips and thighs are>, and wears <every garment with its cut, length, neckline, colour, \
-material and details, the shoes, jewellery and nails>.\" Keep every fact about the figure and the clothes; leave out \
-the pose. For a man: \"the man\", \"He\".
+- A person: \"<Subject N> is the woman in <Picture k>, a <age>-year-old adult woman with <the hair: colour, length, \
+texture, how it is worn and the bangs>, <skin>, <eyes>, <lips>, <earrings>, <necklace> and <nails with their colours \
+and nail art>. She has <her figure: overall, then how full or slim the bust, waist, hips and thighs are>, and wears \
+<every garment - a dress, or a top and a skirt - with its colour, material, fit, sleeves, neckline, buttons and \
+length>, and <the shoes>.\" Keep every fact of the picture text about her looks and clothes, in its words; leave out \
+the pose and the expression; when the feet are not visible, write the shoes you are asked for, else none. For a man: \
+\"the man\", \"He\".
+  Example of the form, for another woman: \"<Subject 1> is the woman in <Picture 1>, a 28-year-old adult woman with \
+shoulder-length wavy auburn hair worn loose and tucked behind one ear, light freckled skin, green eyes, glossy nude \
+lips, small gold hoop earrings and short red nails. She has a slim, toned figure with a small bust, a narrow waist \
+and narrow hips, and wears a cropped black leather jacket over a white cotton tank top, high-waisted blue \
+straight-leg jeans and white canvas sneakers.\"
 - The same person in another photo: one line, \"<Subject 1> is the woman whose appearance comes from <Picture 1> and \
 <Picture 2>: ...\".
 - The place around the person in a \"person and place\" picture is no subject: write it last, on a line of its \
@@ -297,10 +305,16 @@ fn lower_article(text: &str) -> String {
     text.to_string()
 }
 
-/// The person's subject line ends with a plain sentence that she keeps her clothes on: "She wears
-/// this exact outfit, fully dressed, in every shot." (once).
+/// The person's subject line ends with a plain sentence that she stays herself and keeps her
+/// clothes on (once): "Preserve her exact identity, face, hairstyle and body proportions; she
+/// wears this exact outfit, fully dressed, in every shot."
 pub fn with_clothes_kept(subjects: &str, cast: &Cast) -> String {
-    let kept = format!("{} wears this exact outfit, fully dressed, in every shot.", pronoun(&cast.noun));
+    let kept = format!(
+        "Preserve {her} exact identity, face, hairstyle and body proportions; {she} wears this exact outfit, fully \
+         dressed, in every shot.",
+        her = possessive(&cast.noun),
+        she = pronoun(&cast.noun).to_ascii_lowercase()
+    );
     subjects
         .lines()
         .map(|l| {
@@ -1357,7 +1371,10 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         assert_eq!(c.place, None, "no place subject");
         let kept = with_clothes_kept(&subjects, &c);
         assert!(
-            kept.ends_with("white midi skirt. She wears this exact outfit, fully dressed, in every shot."),
+            kept.ends_with(
+                "white midi skirt. Preserve her exact identity, face, hairstyle and body proportions; she wears this \
+                 exact outfit, fully dressed, in every shot."
+            ),
             "{kept}"
         );
         assert_eq!(with_clothes_kept(&kept, &c), kept, "once");

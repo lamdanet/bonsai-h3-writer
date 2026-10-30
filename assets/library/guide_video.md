@@ -34,9 +34,13 @@ Write - no Text tab or templates. The video is only there: Write has no video ca
 it (the other roles, Same person and Camera only, are in a Video node in Nodes).
 
 1. **Picture.** Add reference -> your woman, role **Person** or **Person + place**. Bonsai describes
-   her, garment by garment (neckline, buttons, length, shoes, jewellery). **Read the text**: her
-   figure (bust, waist, hips) and her outfit are all H3 knows about her body - correct them in
-   your own words when Bonsai got them wrong (it once said "slim build" for a very full figure).
+   her in a fixed order: her age as a number, her hair and how it is worn (loose, ponytail, bun)
+   and the bangs, skin, eyes and lips, her figure, each garment (a dress, or a top and a skirt)
+   with its knit, fit, sleeves, neckline, buttons and length, the shoes or "feet not visible", the
+   jewellery's shapes and the nail colours. **Read the text**: her figure (bust, waist, hips) and
+   her outfit are all H3 knows about her body - correct them in your own words when Bonsai got them
+   wrong (it once said "slim build" for a very full figure). Feet not in the picture: write her
+   shoes in Notes ("white high heels"), or she may take the video woman's bare feet.
    On the Motion page a new picture is **Person + place** by itself (the video's place is never used,
    so the place comes from her picture); a Person picture shows "No place yet" with a **Use Person +
    place** button. With **Person + place** she is the one subject, `<Subject 1>`, which ends "She wears this exact
