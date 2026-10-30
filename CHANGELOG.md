@@ -10,6 +10,8 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Guides read as pages.** The Library shows the guides formatted - headings, lists, bold,
+  tables and code boxes - with a **Read | Edit** switch (Edit: the text as before).
 - **Video rules only with a video.** Bonsai's rules for a reference video moved out of the r2v
   system prompt into their own Library item, **System prompt - r2v video rules**; they are added at
   the end of the system prompt only when the request has a video, so other r2v requests save about

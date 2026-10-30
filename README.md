@@ -211,7 +211,8 @@ The texts behind the writer, ready to edit: the r2v and f2v system prompts, the 
 (added to the r2v system prompt only for a request with a reference video), the request templates,
 the follow-up fixes, the checklist and short readable guides - also **Guide - motion from a video**
 (the book button on the Reference video card opens it): building a motion prompt from a reference
-video step by step, what to check in Bonsai's shot texts, LoRAs and ComfyUI. Save (Ctrl+S), Revert, Reset to
+video step by step, what to check in Bonsai's shot texts, LoRAs and ComfyUI. Guides open as a formatted
+page (headings, lists, tables); **Edit** shows their text. Save (Ctrl+S), Revert, Reset to
 built-in, Copy, and a token count while Bonsai runs. Edited items get a badge; your versions are
 stored separately, so the built-in texts are never lost.
 

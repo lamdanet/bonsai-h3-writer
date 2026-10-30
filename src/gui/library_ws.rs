@@ -26,6 +26,7 @@ use eframe::egui::{
 };
 
 use super::app::{AppState, ToastKind};
+use super::markdown;
 use super::theme::{self, Palette};
 use super::util;
 use super::widgets::{self, icons};
@@ -166,6 +167,8 @@ pub struct LibraryState {
     disk_conflicts: HashSet<LibraryItem>,
     /// The first frame ran (env overrides applied).
     started: bool,
+    /// Guides are shown as text to edit instead of a formatted page.
+    pub edit_guides: bool,
 }
 
 impl LibraryState {
@@ -193,6 +196,7 @@ impl Default for LibraryState {
             disk_settle: false,
             disk_conflicts: HashSet::new(),
             started: false,
+            edit_guides: false,
         }
     }
 }
@@ -527,6 +531,11 @@ impl Group {
     }
 }
 
+/// A readable guide (shown as a formatted page unless Edit is chosen).
+fn is_guide(item: LibraryItem) -> bool {
+    matches!(item, LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo)
+}
+
 fn item_icon(item: LibraryItem) -> &'static str {
     match item {
         LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => icons::CHAT,
@@ -690,9 +699,18 @@ fn editor_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     let counting = app.library_ws.token_job.as_ref().is_some_and(|job| job.item == item);
     let any_counting = app.library_ws.token_job.is_some();
     let has_text = app.library_ws.buffers.get(&item).is_some_and(|t| !t.trim().is_empty());
+    let guide = is_guide(item);
+    let reading = guide && !app.library_ws.edit_guides;
+    let mut edit_guides = app.library_ws.edit_guides;
 
     widgets::area_header(ui, item.label(), |ui| {
         let compact = ui.available_width() < 560.0;
+        if guide {
+            ui.allocate_ui(egui::vec2(130.0, 26.0), |ui| {
+                widgets::enum_buttons(ui, &mut edit_guides, &[(false, "Read"), (true, "Edit")]);
+            });
+            ui.separator();
+        }
         let text = |full: String, short: &str| if compact { short.to_string() } else { full };
 
         // Right to left: the rightmost button comes first.
@@ -770,8 +788,19 @@ fn editor_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
         });
     });
+    app.library_ws.edit_guides = edit_guides;
     if conflict {
         disk_conflict_strip(ui, item, actions);
+    }
+    if reading {
+        let text = app.library_ws.buffers.get(&item).cloned().unwrap_or_else(|| app.library.text(item).to_string());
+        egui::ScrollArea::vertical().id_salt(("lib-read", item.id())).auto_shrink([false, false]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { left: 18, right: 22, top: 6, bottom: 24 }).show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(920.0));
+                markdown::show(ui, &text);
+            });
+        });
+        return;
     }
 
     // Editor above, footer strip below (drawn after the editor so it shows this frame's cursor).
