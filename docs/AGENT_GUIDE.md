@@ -105,7 +105,8 @@ She says "Good morning."
 - Shots: `[Shot 1]` has no time; later shots open with `[Shot N] At MM:SS.mmm,`; times rise and stay
   inside the real length (6 s renders 6.58 s, see `bh3 lengths`).
 - Speech: `<Subject 1> (S1) says, <d>[English] Good morning.</d>`.
-- `bh3 guide r2v|f2v` prints the short guides, `bh3 lint --file F --json` checks any prompt.
+- `bh3 guide r2v|f2v` prints the short guides (`bh3 guide video`: motion prompts from a reference
+  video), `bh3 lint --file F --json` checks any prompt.
 
 ## Exit codes
 

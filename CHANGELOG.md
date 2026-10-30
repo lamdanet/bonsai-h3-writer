@@ -10,6 +10,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Guide - motion from a video** in the Library (the book button on the Reference video card,
+  `bh3 guide video`, MCP `get_guide` `video`): building a motion prompt from a reference video step
+  by step - the roles, which file goes where (the original to the app, a 24 fps copy to ComfyUI),
+  what to check in Bonsai's shot texts, LoRAs, fixes, the checks and ComfyUI - with the test results.
 - **Add or remove a LoRA with a fix.** The Fix workspace has a **LoRAs** card (the version's
   LoRAs with Remove, your saved LoRAs to Add); `bh3 fix --lora NAME` / `--remove-lora NAME` and
   MCP `fix_prompt` `loras` / `remove_loras` do the same, also without a fix text. A removal asks

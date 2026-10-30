@@ -48,7 +48,7 @@ The client starts `bh3 mcp` itself; it runs until the client closes its stdin (e
 | `fix_prompt` | `fix` or `from_lint: true` (or only `loras` / `remove_loras`); optional `history_id` (default `last`) or `prompt` (a prompt that is not saved, maybe cut off) with `mode`, `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `video_role`, `video_cuts`, `loras` (LoRAs to add), `remove_loras` (saved names or trigger phrases to take out), `triggers`, `two_steps`, `thinking`, `temperature`, `max_tokens`, `auto_start`, `save_history` | follow-up fix of a saved or a pasted prompt, saved as a new entry, like `bh3 fix`: by default in two steps (Bonsai lists what to change in the prompt alone, then writes it; ~50 s), `two_steps: false` for one request |
 | `lint_prompt` | `prompt`; optional `mode`, `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `video_role`, `video_cuts` (the video's cut times in seconds), `loras`, `triggers` | checks any prompt without Bonsai, like `bh3 lint`; with the video facts also one `[Shot N]` per shot of the video at its cut and the person rules |
 | `clip_length` | `seconds` | frames, real length (`6.58` for 6 s), suggested most cuts, laptop size limit |
-| `get_guide` | `mode` | the short H3 guide of the mode and the official guide's URL |
+| `get_guide` | `mode` (`r2v`, `f2v` or `video`) | the short H3 guide of the mode and the official guide's URL; `video`: how to build a motion prompt from a reference video |
 | `list_templates` | optional `mode` | request templates with `<...>` parts to fill |
 | `list_loras` | - | the user's saved LoRAs: name, trigger words, hint (`bh3 loras list`) |
 | `list_history` | optional `limit` (default 20, max 200), `search`, `starred` | saved prompts, newest first |
