@@ -187,8 +187,10 @@ material and details, the shoes, jewellery and nails>.\" Keep every fact about t
 the pose. For a man: \"the man\", \"He\".
 - The same person in another photo: one line, \"<Subject 1> is the woman whose appearance comes from <Picture 1> and \
 <Picture 2>: ...\".
-- A place (a place picture, or the place around a person in a \"person and place\" picture): its own line, \
-\"<Subject N> is the <kind of place> environment in <Picture k>, with <ground, key objects, colours> under <light>.\"
+- The place around the person in a \"person and place\" picture is no subject: write it last, on a line of its \
+own, \"Place: <a noun phrase under 20 words: the kind of place, the ground, key objects and the light>\".
+- A picture of a place alone: \"<Subject N> is the <kind of place> environment in <Picture k>, with <ground, key \
+objects, colours> under <light>.\"
 - An outfit or object: \"<Subject N> is the <item> in <Picture k>, ...\".
 - People first, from <Subject 1>. Only what the text says: no story, no mood words.";
 
@@ -239,8 +241,11 @@ pub struct Cast {
     pub noun: String,
     /// `<Picture 1>`
     pub picture: String,
-    /// `<Subject 2>`, when a line is an environment.
+    /// `<Subject 2>`, when a line is an environment (a picture of a place alone).
     pub place: Option<String>,
+    /// The place around her in words ("an outdoor paved path beside ..."), from the `Place:` line
+    /// of a person-and-place picture (no subject of its own).
+    pub setting: Option<String>,
 }
 
 /// The `<Subject N>` a line starts with.
@@ -258,7 +263,52 @@ fn person_re() -> Option<&'static Regex> {
 pub fn cast(subjects: &str) -> Option<Cast> {
     let person = subjects.lines().find_map(|l| person_re()?.captures(l.trim()))?;
     let place = subjects.lines().filter(|l| l.contains(" environment ")).find_map(label_of).map(str::to_string);
-    Some(Cast { person: person[1].to_string(), noun: person[2].to_string(), picture: person[3].to_string(), place })
+    Some(Cast {
+        person: person[1].to_string(),
+        noun: person[2].to_string(),
+        picture: person[3].to_string(),
+        place,
+        setting: None,
+    })
+}
+
+/// The `Place: ...` line of the subjects answer, without the label and closing full stop.
+pub fn place_of(answer: &str) -> Option<String> {
+    answer.lines().find_map(|l| {
+        let l = l.trim().trim_start_matches(['-', '*']).trim();
+        let rest = l.strip_prefix("Place:").or_else(|| l.strip_prefix("place:"))?;
+        let rest = rest.trim().trim_end_matches('.').trim();
+        (!rest.is_empty()).then(|| lower_article(rest))
+    })
+}
+
+/// "An outdoor path" -> "an outdoor path" (articles only).
+fn lower_article(text: &str) -> String {
+    for article in ["A ", "An ", "The "] {
+        if let Some(rest) = text.strip_prefix(article) {
+            return format!("{}{rest}", article.to_ascii_lowercase());
+        }
+    }
+    text.to_string()
+}
+
+/// The person's subject line ends with a plain sentence that she keeps her clothes on: "She wears
+/// this exact outfit, fully dressed, in every shot." (once).
+pub fn with_clothes_kept(subjects: &str, cast: &Cast) -> String {
+    let kept = format!("{} wears this exact outfit, fully dressed, in every shot.", pronoun(&cast.noun));
+    subjects
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with(&cast.person) && !l.contains("in every shot") {
+                let l = l.trim_end();
+                let end = if l.ends_with(['.', '!', '?']) { "" } else { "." };
+                format!("{l}{end} {kept}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn possessive(noun: &str) -> &'static str {
@@ -284,7 +334,11 @@ pub fn shot_messages(
 ) -> Vec<ChatMessage> {
     let n = input.shots.len();
     let (start, notes) = &input.shots[i];
-    let place = cast.place.as_deref().map_or(String::new(), |p| format!(" in {p},"));
+    let place = match (&cast.place, &cast.setting) {
+        (Some(label), _) => format!(" in {label},"),
+        (None, Some(_)) => " <where she is in the place>".to_string(),
+        (None, None) => String::new(),
+    };
     let begin = match i {
         0 => format!(
             "[Shot 1] A <framing>. {}, the {} from {},{place} <what she does> ...",
@@ -292,7 +346,12 @@ pub fn shot_messages(
         ),
         _ => format!("[Shot {}] At {}, the camera cuts to a <framing> ...", i + 1, stamp(*start)),
     };
-    let mut user = format!("Labels:\n{subjects}\n\nShot {} of {n} notes: {notes}", i + 1);
+    let mut user = format!("Labels:\n{subjects}");
+    if let (None, Some(setting)) = (&cast.place, &cast.setting) {
+        let mention = if i == 0 { "name it in a few words" } else { "at most a few words of it" };
+        user.push_str(&format!("\nThe place, from {} ({mention}): {setting}", cast.picture));
+    }
+    user.push_str(&format!("\n\nShot {} of {n} notes: {notes}", i + 1));
     if let Some((phrase, hint)) = phrase {
         user.push_str(&format!("\nLoRA phrase, word for word, and no other: \"{phrase}\"."));
         if !hint.is_empty() {
@@ -635,7 +694,11 @@ pub fn summary(cast: Option<&Cast>, shots: usize, outfit: Option<&str>) -> Strin
         (Some(c), None) => c.person.clone(),
         (None, _) => "the person from the pictures".to_string(),
     };
-    let place = cast.and_then(|c| c.place.as_deref()).map_or(String::new(), |p| format!(" in {p}"));
+    let place = match cast.map(|c| (&c.place, &c.setting)) {
+        Some((Some(label), _)) => format!(" in {label}"),
+        Some((None, Some(setting))) => format!(" in {setting},"),
+        _ => String::new(),
+    };
     let shots = match shots {
         1 => "one shot that follows".to_string(),
         n => format!("{n} shots that follow"),
@@ -686,19 +749,25 @@ pub fn write<E>(
             .join("\n")
     };
     let messages = subjects_messages(input, images);
-    let mut subjects = subject_lines(&run(Step::Subjects, &messages, SUBJECTS_TOKENS)?);
+    let mut answer = run(Step::Subjects, &messages, SUBJECTS_TOKENS)?;
+    let mut subjects = subject_lines(&answer);
     if subjects.is_empty() {
-        subjects = subject_lines(&run(Step::Subjects, &messages, SUBJECTS_TOKENS)?);
+        answer = run(Step::Subjects, &messages, SUBJECTS_TOKENS)?;
+        subjects = subject_lines(&answer);
     }
-    let cast = cast(&subjects);
+    let cast = cast(&subjects).map(|c| Cast { setting: c.place.is_none().then(|| place_of(&answer)).flatten(), ..c });
     let fallback_cast = Cast {
         person: "<Subject 1>".to_string(),
         noun: "woman".to_string(),
         picture: "<Picture 1>".to_string(),
         place: None,
+        setting: place_of(&answer),
     };
     let who = cast.as_ref().unwrap_or(&fallback_cast);
     let outfit = cast.as_ref().and_then(|c| outfit_of(&subjects, c));
+    if let (Some(c), Some(_)) = (&cast, &outfit) {
+        subjects = with_clothes_kept(&subjects, c);
+    }
     let triggers = all_triggers(input);
 
     // Each shot alone; a missing phrase or a broken sentence is asked once more.
@@ -728,7 +797,12 @@ pub fn write<E>(
         shots.push(text);
     }
 
-    let place_line = subjects.lines().find(|l| l.contains(" environment ")).unwrap_or("the place of the pictures");
+    let place_line = subjects
+        .lines()
+        .find(|l| l.contains(" environment "))
+        .map(str::to_string)
+        .or_else(|| who.setting.clone())
+        .unwrap_or_else(|| "the place of the pictures".to_string());
     let sound_user = format!(
         "Place: {place_line}\nThe {} stands in place and moves her arms, hips and body through {n} short shots; she \
          does not walk, so no footsteps.",
@@ -968,10 +1042,50 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
              both arms."
         );
         let man = Cast { noun: "man".into(), ..c.clone() };
+        assert_eq!(c.setting, None);
         assert_eq!(
             dress_shot("[Shot 2] A wide shot", "white top", &man),
             "[Shot 2] A wide shot He is dressed in his white top."
         );
+    }
+
+    #[test]
+    fn a_person_and_place_picture_gives_one_subject() {
+        let answer = "Subject 1 is the woman in Picture 1, young, and wears a white ribbed top and a white midi \
+                      skirt.\nPlace: An outdoor paved path beside a reddish-brown building under soft daylight.";
+        assert_eq!(
+            place_of(answer).as_deref(),
+            Some("an outdoor paved path beside a reddish-brown building under soft daylight")
+        );
+        assert_eq!(place_of("- Place: a cafe."), Some("a cafe".to_string()));
+        assert_eq!(place_of("<Subject 1> is the woman in <Picture 1>."), None);
+
+        let subjects = fix_labels(answer).lines().next().unwrap_or_default().to_string();
+        let c = Cast { setting: place_of(answer), ..cast(&subjects).expect("a person") };
+        assert_eq!(c.place, None, "no place subject");
+        let kept = with_clothes_kept(&subjects, &c);
+        assert!(
+            kept.ends_with("white midi skirt. She wears this exact outfit, fully dressed, in every shot."),
+            "{kept}"
+        );
+        assert_eq!(with_clothes_kept(&kept, &c), kept, "once");
+
+        let s = summary(Some(&c), 6, Some("white ribbed top and white midi skirt"));
+        assert!(
+            s.ends_with(
+                "The target video shows <Subject 1>, dressed in her white ribbed top and white midi skirt, moving in an \
+                 outdoor paved path beside a reddish-brown building under soft daylight, in 6 shots that follow the \
+                 cuts, camera and movement of <Video 1>."
+            ),
+            "{s}"
+        );
+        let r = retention(&kept, Some(&c), 6, Some("white ribbed top"));
+        assert_eq!(r.lines().count(), 2, "her line and <Video 1>'s: {r}");
+
+        let input = parse(REQUEST).expect("parts");
+        let first = shot_messages(&input, &kept, &c, 0, None);
+        assert!(first[1].content.contains("The place, from <Picture 1> (name it in a few words): an outdoor paved"));
+        assert!(first[1].content.contains("<Subject 1>, the woman from <Picture 1>, <where she is in the place>"));
     }
 
     #[test]

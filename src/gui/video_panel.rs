@@ -454,12 +454,14 @@ fn capitalize(text: &str) -> String {
 const ROLES: [(VideoRole, &str); 3] =
     [(VideoRole::Motion, "Motion"), (VideoRole::Recreate, "Same person"), (VideoRole::Camera, "Camera only")];
 
-/// The Reference video panel; returns what needs the service.
+/// The Reference video panel; returns what needs the service. `wide`: the Motion view - each shot
+/// with its still beside a bigger text box, and no role switch while the role is Motion.
 pub fn video_panel(
     ui: &mut Ui,
     video: &mut Option<RefVideo>,
     duration_s: &mut u32,
     view: &VideoView<'_>,
+    wide: bool,
 ) -> Vec<VideoEvent> {
     let mut events = Vec::new();
     let title = match video.as_ref() {
@@ -473,7 +475,7 @@ pub fn video_panel(
         }
         match video.as_mut() {
             None => empty_card(ui, &mut events),
-            Some(v) => video_card(ui, v, duration_s, view, &mut events),
+            Some(v) => video_card(ui, v, duration_s, view, wide, &mut events),
         }
     });
     events
@@ -496,7 +498,14 @@ fn empty_card(ui: &mut Ui, events: &mut Vec<VideoEvent>) {
     });
 }
 
-fn video_card(ui: &mut Ui, v: &mut RefVideo, duration_s: &mut u32, view: &VideoView<'_>, events: &mut Vec<VideoEvent>) {
+fn video_card(
+    ui: &mut Ui,
+    v: &mut RefVideo,
+    duration_s: &mut u32,
+    view: &VideoView<'_>,
+    wide: bool,
+    events: &mut Vec<VideoEvent>,
+) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(egui_phosphor::regular::FILM_SLATE).size(16.0).color(theme::accent(ui.ctx())));
         let name = v.file_name();
@@ -516,12 +525,14 @@ fn video_card(ui: &mut Ui, v: &mut RefVideo, duration_s: &mut u32, view: &VideoV
             }
         });
     });
-    let before = v.role;
-    widgets::enum_buttons(ui, &mut v.role, &ROLES);
-    if v.role != before {
-        events.push(VideoEvent::RoleChanged(before));
+    if !(wide && v.role == VideoRole::Motion) {
+        let before = v.role;
+        widgets::enum_buttons(ui, &mut v.role, &ROLES);
+        if v.role != before {
+            events.push(VideoEvent::RoleChanged(before));
+        }
+        ui.label(RichText::new(v.role.hint()).small().color(Palette::TEXT_DIM));
     }
-    ui.label(RichText::new(v.role.hint()).small().color(Palette::TEXT_DIM));
 
     // Length and the clip that fits.
     if let Some(length) = v.length_s {
@@ -582,7 +593,7 @@ fn video_card(ui: &mut Ui, v: &mut RefVideo, duration_s: &mut u32, view: &VideoV
             if i == 0 { None } else { Some(v.shots[i - 1].start_s) },
             v.shots.get(i + 1).map(|s| s.start_s).or(length),
         );
-        if shot_row(ui, i, &mut v.shots[i], prev, next, view, events) {
+        if shot_row(ui, i, &mut v.shots[i], prev, next, view, wide, events) {
             remove = Some(i);
         }
     }
@@ -633,6 +644,7 @@ fn guide_button(ui: &mut Ui, events: &mut Vec<VideoEvent>) {
 
 /// One shot: its number and start, the still, the text and its describe state. Returns true
 /// when its remove button was clicked.
+#[allow(clippy::too_many_arguments)]
 fn shot_row(
     ui: &mut Ui,
     i: usize,
@@ -640,6 +652,7 @@ fn shot_row(
     prev: Option<f32>,
     next: Option<f32>,
     view: &VideoView<'_>,
+    wide: bool,
     events: &mut Vec<VideoEvent>,
 ) -> bool {
     let mut remove = false;
@@ -679,24 +692,51 @@ fn shot_row(
                     });
                 }
             });
-            if let Some(still) = view.still(shot.start_s) {
-                ui.add(
-                    egui::Image::new(util::file_uri(still))
-                        .max_height(72.0)
-                        .max_width(ui.available_width())
-                        .corner_radius(CornerRadius::same(4)),
-                )
-                .on_hover_text("The frames Bonsai looks at, in time order");
-            }
-            ui.add(
-                TextEdit::multiline(&mut shot.description)
-                    .id_salt(("video-shot", i))
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("What the shot shows: framing, camera move, movement"),
-            );
             let target = VideoTarget::Shot(start_ms(shot.start_s));
-            state_row(ui, target, shot.is_auto(), shot.description.trim().is_empty(), view, events);
+            let hint = "What the shot shows: framing, camera move, movement";
+            let still = view.still(shot.start_s);
+            if wide && ui.available_width() >= 460.0 {
+                // The still on the left, a text box tall enough to read the whole shot on the right.
+                ui.horizontal_top(|ui| {
+                    if let Some(still) = still {
+                        ui.add(
+                            egui::Image::new(util::file_uri(still))
+                                .max_height(132.0)
+                                .max_width(210.0)
+                                .corner_radius(CornerRadius::same(4)),
+                        )
+                        .on_hover_text("The frames Bonsai looks at, in time order");
+                    }
+                    ui.vertical(|ui| {
+                        ui.add(
+                            TextEdit::multiline(&mut shot.description)
+                                .id_salt(("video-shot", i))
+                                .desired_rows(5)
+                                .desired_width(f32::INFINITY)
+                                .hint_text(hint),
+                        );
+                        state_row(ui, target, shot.is_auto(), shot.description.trim().is_empty(), view, events);
+                    });
+                });
+            } else {
+                if let Some(still) = still {
+                    ui.add(
+                        egui::Image::new(util::file_uri(still))
+                            .max_height(72.0)
+                            .max_width(ui.available_width())
+                            .corner_radius(CornerRadius::same(4)),
+                    )
+                    .on_hover_text("The frames Bonsai looks at, in time order");
+                }
+                ui.add(
+                    TextEdit::multiline(&mut shot.description)
+                        .id_salt(("video-shot", i))
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(hint),
+                );
+                state_row(ui, target, shot.is_auto(), shot.description.trim().is_empty(), view, events);
+            }
         });
     ui.add_space(4.0);
     remove

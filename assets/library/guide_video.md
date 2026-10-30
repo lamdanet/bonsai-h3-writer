@@ -36,7 +36,8 @@ Write - no Text tab or templates. Write's Builder works the same way (r2v).
    her, garment by garment (neckline, buttons, length, shoes, jewellery). **Read the text**: her
    figure (bust, waist, hips) and her outfit are all H3 knows about her body - correct them in
    your own words when Bonsai got them wrong (it once said "slim build" for a very full figure).
-   With **Person + place** the request asks for the place as its own `<Subject 2>`.
+   With **Person + place** she is the one subject, `<Subject 1>`, which ends "She wears this exact
+   outfit, fully dressed, in every shot."; the place is told in the summary and the shots.
 2. **Video.** Reference video card -> **Add a video** (or drop it on the card) and pick the role.
    ffmpeg finds the cuts in under a second, each shot gets one still of three frames, and the clip
    length is set to the longest that fits the video (11.75 s -> 11 s, real 11.54 s; **Use N s**
@@ -168,7 +169,7 @@ length goes to 11 s. Bonsai describes the six shots (~3.5 min).
 
 **5. Write prompt.** What Bonsai gets (Text tab), shortened:
 ```text
-Ref 1: <her description> (person and place). Use the place from Ref 1 as its own subject, "the ... environment in <Picture 1>".
+Ref 1: <her description> (person and place). Use the place from Ref 1.
 Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, cuts, camera moves, body movement, timing and body physics. ...
 Write in the summary: "The person in <Video 1> is someone else ... keeps exactly their own body size and proportions."
 Write in retention_analysis: "<Video 1> (shots, cuts, camera moves and movement): weak_reference - ..."

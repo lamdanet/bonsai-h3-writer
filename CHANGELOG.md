@@ -10,6 +10,14 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Motion page, new layout.** Two columns: the setup (Write on top, step chips that tick off her
+  picture, the video, the shot texts and LoRAs, then her picture, the video and LoRAs) and the
+  prompt at full height. Each shot shows its still beside a five-line text box. No left panel,
+  no first-frame pin, "Send to Bonsai" or video role switch, and the right side has only Bonsai,
+  Check and Fix.
+- **One subject for her picture.** A person-and-place picture gives one subject, `<Subject 1>`,
+  ending "She wears this exact outfit, fully dressed, in every shot."; the place is told in the
+  summary and the shots from the picture (before, the place was `<Subject 2>`).
 - **Motion always writes section by section.** Its page no longer has the switch (an unticked
   box had sent a motion prompt to the one-request writer: padded shots, music, no clothes in the
   shots); Write still follows Settings > Prompt writing > Video prompts. Shot 1 names her clothes

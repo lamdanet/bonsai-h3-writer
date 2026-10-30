@@ -781,13 +781,9 @@ impl RequestSpec {
                         ("pose".to_string(), Some(format!("Copy only the pose of Ref {n}, not the person in it.")))
                     }
                     RefRole::Place => ("place".to_string(), Some(format!("Use the place from Ref {n}."))),
-                    // Its own subject: else the place only shows up in the shot lines.
-                    RefRole::PersonAndPlace => (
-                        "person and place".to_string(),
-                        Some(format!(
-                            "Use the place from Ref {n} as its own subject, \"the ... environment in <Picture {n}>\"."
-                        )),
-                    ),
+                    RefRole::PersonAndPlace => {
+                        ("person and place".to_string(), Some(format!("Use the place from Ref {n}.")))
+                    }
                     RefRole::Outfit => ("outfit".to_string(), Some(format!("Use the outfit from Ref {n}."))),
                     RefRole::Prop => ("object".to_string(), None),
                     RefRole::Style => ("style only".to_string(), Some(format!("Only copy the look of Ref {n}."))),

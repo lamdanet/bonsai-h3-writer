@@ -1307,7 +1307,7 @@ fn video_properties(ui: &mut Ui, ns: &mut NodesState, node: NodeId, now: f64, ac
     let before = duration;
     let work = ns.video_work.entry(node).or_default();
     let Some(NodeKind::Video(v)) = ns.snarl.get_node_mut(node) else { return };
-    let events = video_panel::video_panel(ui, &mut v.video, &mut duration, &work.view(now));
+    let events = video_panel::video_panel(ui, &mut v.video, &mut duration, &work.view(now), false);
     if !events.is_empty() {
         acts.push(Act::Video(node, events));
     }

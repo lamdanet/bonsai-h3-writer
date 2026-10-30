@@ -1022,15 +1022,14 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
     }
     let view = view_of(app);
 
-    egui::SidePanel::left("write-left")
-        .resizable(true)
-        .default_width(250.0)
-        .width_range(200.0..=380.0)
-        .frame(side_frame())
-        .show(ctx, |ui| match motion {
-            true => motion_left_panel(ui, &mut app.config, &mut acts),
-            false => left_panel(ui, &mut app.write, &app.library, &mut app.config, &mut acts),
-        });
+    if !motion {
+        egui::SidePanel::left("write-left")
+            .resizable(true)
+            .default_width(250.0)
+            .width_range(200.0..=380.0)
+            .frame(side_frame())
+            .show(ctx, |ui| left_panel(ui, &mut app.write, &app.library, &mut app.config, &mut acts));
+    }
 
     egui::SidePanel::right("write-right")
         .resizable(true)
@@ -1049,9 +1048,13 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
             right.show(ui);
         });
 
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1)))
-        .show(ctx, |ui| centre(ui, &mut app.write, &app.config, &view, &mut acts));
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1))).show(
+        ctx,
+        |ui| match motion {
+            true => motion_centre(ui, &mut app.write, &app.config, &view, &mut acts),
+            false => centre(ui, &mut app.write, &app.config, &view, &mut acts),
+        },
+    );
 
     apply_actions(app, ctx, acts, &view);
 }
@@ -1850,22 +1853,17 @@ fn centre(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, act
 }
 
 fn request_area(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
-    let warnings = ws.form_to_send().warnings();
-    if ws.motion {
-        motion_header(ui, ws, &warnings);
-    } else {
-        request_header(ui, ws, &warnings);
-    }
+    let warnings = ws.spec.warnings();
+    request_header(ui, ws, &warnings);
     egui::TopBottomPanel::bottom("write-request-actions")
         .exact_height(ACTION_BAR_H)
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::symmetric(10, 8)))
         .show_inside(ui, |ui| action_bar(ui, ws, view, acts));
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 6, bottom: 0 }))
-        .show_inside(ui, |ui| match (ws.motion, ws.tab) {
-            (true, _) => motion_builder(ui, ws, &warnings, view.now, acts),
-            (false, RequestTab::Builder) => builder(ui, ws, &warnings, view.now, acts),
-            (false, RequestTab::Text) => text_tab(ui, ws),
+        .show_inside(ui, |ui| match ws.tab {
+            RequestTab::Builder => builder(ui, ws, &warnings, view.now, acts),
+            RequestTab::Text => text_tab(ui, ws),
         });
 }
 
@@ -1997,7 +1995,17 @@ fn action_bar(ui: &mut Ui, ws: &WriteState, view: &View, acts: &mut Actions) {
 pub(super) fn motion_only(spec: &RequestSpec) -> RequestSpec {
     RequestSpec {
         mode: Mode::R2v,
-        refs: spec.refs.clone(),
+        refs: spec
+            .refs
+            .iter()
+            .cloned()
+            .map(|mut r| {
+                if matches!(r.role, RefRole::FirstFrame | RefRole::LastFrame | RefRole::Keyframe) {
+                    r.role = RefRole::Person;
+                }
+                r
+            })
+            .collect(),
         duration_s: spec.duration_s,
         style: spec.style,
         style_custom: spec.style_custom.clone(),
@@ -2026,57 +2034,6 @@ fn motion_unused(spec: &RequestSpec) -> Vec<&'static str> {
     out
 }
 
-fn motion_left_panel(ui: &mut Ui, config: &mut AppConfig, acts: &mut Actions) {
-    ScrollArea::vertical().id_salt("motion-left-scroll").auto_shrink([false, false]).show(ui, |ui| {
-        widgets::panel(ui, "motion-steps", "Motion from a video", true, |ui| {
-            ui.label(
-                RichText::new(
-                    "Her look comes from her picture; the shots, cuts, camera and body movement from another \
-                     person's video.",
-                )
-                .small()
-                .color(Palette::TEXT_DIM),
-            );
-            ui.add_space(4.0);
-            for step in [
-                "1  Her picture - role Person + place also gives the place.",
-                "2  The video - the original file; ffmpeg finds the cuts and Bonsai reads each shot's framing and \
-                 movement (~35 s a shot).",
-                "3  Check the shot texts: low angles, pans and small steps can be wrong.",
-                "4  LoRAs - each shot gets one trigger phrase.",
-                "5  Write prompt (Ctrl+Enter) - about a minute.",
-            ] {
-                bullet(ui, step);
-            }
-            ui.add_space(4.0);
-            if ui.button(format!("{}  Open the guide", icons::BOOK)).clicked() {
-                acts.video.push(VideoEvent::OpenGuide);
-            }
-        });
-        widgets::panel(ui, "motion-settings", "Settings", true, |ui| {
-            bullet(
-                ui,
-                "Written section by section: Bonsai writes her definition, then each shot alone; the app writes the \
-                 summary, the retention lines, her clothes in every shot, the cut times and the style.",
-            );
-            let describe = ui
-                .checkbox(&mut config.auto_describe, "Describe pictures automatically")
-                .on_hover_text("A picture you pick, and the video's shots, are described by Bonsai once");
-            if describe.changed() {
-                acts.auto_describe_changed = true;
-            }
-            ui.add_space(2.0);
-            for tip in [
-                "The video's role, shots, cut times and ffmpeg are on the Reference video card.",
-                "In ComfyUI use the 24 fps copy of the video, trimmed like here.",
-                "The same form as Write: Write's action, dialogue and other fields are not sent from here.",
-            ] {
-                bullet(ui, tip);
-            }
-        });
-    });
-}
-
 fn motion_header(ui: &mut Ui, ws: &WriteState, warnings: &[String]) {
     let summary = request_summary(&ws.form_to_send());
     widgets::area_header(ui, "Motion request", |ui| {
@@ -2088,10 +2045,83 @@ fn motion_header(ui: &mut Ui, ws: &WriteState, warnings: &[String]) {
     });
 }
 
-/// Step 1 her picture, step 2 the video, step 3 LoRAs, then notes.
+/// Two columns: the setup (Write on top, then her picture, the video and its shots, LoRAs) and
+/// the prompt at full height.
+fn motion_centre(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, acts: &mut Actions) {
+    let total_w = ui.available_width();
+    egui::SidePanel::left("motion-setup")
+        .resizable(true)
+        .show_separator_line(false)
+        .default_width((total_w * 0.56).round())
+        .width_range(420.0..=(total_w - 320.0).max(421.0))
+        .frame(egui::Frame::new().fill(Palette::REGION).outer_margin(Margin { right: 2, ..Margin::ZERO }))
+        .show_inside(ui, |ui| motion_setup(ui, ws, view, acts));
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(Palette::REGION))
+        .show_inside(ui, |ui| prompt_area(ui, ws, config, view, acts));
+}
+
+fn motion_setup(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
+    let warnings = ws.form_to_send().warnings();
+    motion_header(ui, ws, &warnings);
+    egui::TopBottomPanel::top("motion-actions")
+        .exact_height(ACTION_BAR_H)
+        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::symmetric(10, 8)))
+        .show_inside(ui, |ui| action_bar(ui, ws, view, acts));
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 2, bottom: 0 }))
+        .show_inside(ui, |ui| motion_builder(ui, ws, &warnings, view.now, acts));
+}
+
+/// The steps as chips: done ones ticked, with what they hold.
+fn motion_steps(ui: &mut Ui, ws: &WriteState, acts: &mut Actions) {
+    let spec = &ws.spec;
+    let picture = spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty());
+    let video = spec.video.as_ref().filter(|v| v.path.is_some());
+    let shots = video.map_or(0, |v| v.shots.len());
+    let described = video.map_or(0, |v| v.shots.iter().filter(|s| !s.description.trim().is_empty()).count());
+    let loras = spec.loras.iter().filter(|l| !l.clean_triggers().is_empty()).count();
+    let steps = [
+        ("1 Her picture".to_string(), picture),
+        (
+            match shots {
+                0 => "2 Video".to_string(),
+                n => format!("2 Video · {n} shots"),
+            },
+            video.is_some(),
+        ),
+        (format!("3 Shot texts · {described}/{shots}"), shots > 0 && described == shots),
+        (
+            match loras {
+                0 => "4 LoRAs (optional)".to_string(),
+                n => format!("4 LoRAs · {n}"),
+            },
+            loras > 0,
+        ),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (text, done) in steps {
+            let (icon, color) = if done { (icons::CHECK, Palette::OK) } else { (icons::CIRCLE, Palette::TEXT_DIM) };
+            egui::Frame::new()
+                .fill(Palette::WIDGET.gamma_multiply(0.6))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| ui.label(RichText::new(format!("{icon} {text}")).small().color(color)));
+        }
+        let guide = ui.small_button(format!("{} Guide", icons::BOOK));
+        if guide.on_hover_text("How to build a motion prompt from a video (Library)").clicked() {
+            acts.video.push(VideoEvent::OpenGuide);
+        }
+    });
+}
+
+/// Step 1 her picture, step 2 the video and its shots, step 3 LoRAs, then notes.
 fn motion_builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f64, acts: &mut Actions) {
     ScrollArea::vertical().id_salt("motion-builder-scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(2.0);
+        motion_steps(ui, ws, acts);
+        ui.add_space(6.0);
         let unused = motion_unused(&ws.spec);
         if !unused.is_empty() {
             icon_line(
@@ -2103,10 +2133,10 @@ fn motion_builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f6
             ui.add_space(4.0);
         }
         let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
-        acts.refs.extend(references_panel(ui, &mut ws.spec, &dv));
+        acts.refs.extend(references_panel(ui, &mut ws.spec, &dv, true));
         let view = ws.video_work.view(now);
         let spec = &mut ws.spec;
-        acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view));
+        acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view, true));
         lora_panel(ui, &mut ws.spec, &ws.saved_loras, &mut ws.lora_delete, acts);
         widgets::panel(ui, "motion-notes", "Notes", false, |ui| {
             ui.add(
@@ -2138,11 +2168,11 @@ fn builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f64, acts
             ui.add_space(6.0);
         }
         let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
-        acts.refs.extend(references_panel(ui, &mut ws.spec, &dv));
+        acts.refs.extend(references_panel(ui, &mut ws.spec, &dv, false));
         if ws.spec.mode == Mode::R2v {
             let view = ws.video_work.view(now);
             let spec = &mut ws.spec;
-            acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view));
+            acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view, false));
         }
         shot_panel(ui, &mut ws.spec);
         look_panel(ui, &mut ws.spec);
@@ -2227,14 +2257,19 @@ impl DescribeView<'_> {
 }
 
 /// The References panel; returns what needs the service (pictures picked, roles changed, describes).
-fn references_panel(ui: &mut Ui, spec: &mut RequestSpec, dv: &DescribeView<'_>) -> Vec<RefEvent> {
+/// The reference pictures. `motion`: the Motion view - titled "Her picture", without the first-frame
+/// pin (a motion prompt's picture is never a frame) and "Send to Bonsai".
+fn references_panel(ui: &mut Ui, spec: &mut RequestSpec, dv: &DescribeView<'_>, motion: bool) -> Vec<RefEvent> {
     let mode = spec.mode;
     let max = request::max_refs(mode);
-    let title = format!("References  ·  {}/{max}", spec.refs.len().min(max));
+    let title = match motion {
+        true => "Her picture".to_string(),
+        false => format!("References  ·  {}/{max}", spec.refs.len().min(max)),
+    };
     let mut events = Vec::new();
     widgets::panel(ui, "write-refs", &title, true, |ui| {
         let RequestSpec { refs, first_frame_pinned, .. } = spec;
-        if mode == Mode::R2v {
+        if mode == Mode::R2v && !motion {
             let mut pinned = *first_frame_pinned;
             let resp = ui
                 .checkbox(&mut pinned, "Ref 1 is the exact first frame (First-frame pin)")
@@ -2257,7 +2292,7 @@ fn references_panel(ui: &mut Ui, spec: &mut RequestSpec, dv: &DescribeView<'_>) 
         let mut hovered_card = None;
         for (i, r) in refs.iter_mut().enumerate() {
             let role = r.role;
-            let (a, rect) = ref_card(ui, mode, i, count, r, first_frame_pinned, dv);
+            let (a, rect) = ref_card(ui, mode, i, count, r, first_frame_pinned, dv, motion);
             if a.is_some() {
                 action = a;
             }
@@ -2361,6 +2396,7 @@ fn new_ref_role(mode: Mode, refs: &[RefImage]) -> RefRole {
 
 /// One reference: thumbnail, name, role, "send to Bonsai", reorder/remove, description. Returns
 /// what was asked for and the card's rect.
+#[allow(clippy::too_many_arguments)]
 fn ref_card(
     ui: &mut Ui,
     mode: Mode,
@@ -2369,6 +2405,7 @@ fn ref_card(
     r: &mut RefImage,
     pinned: &mut bool,
     dv: &DescribeView<'_>,
+    motion: bool,
 ) -> (Option<RefAction>, Rect) {
     let name = ref_name(mode, index);
     let unused = index >= request::max_refs(mode);
@@ -2398,7 +2435,9 @@ fn ref_card(
                                 |ui| ui.label(RichText::new(&name).font(theme::semibold(13.5)).color(Palette::TEXT)),
                             );
                             role_combo(ui, mode, index, r, pinned, if narrow { 124.0 } else { 196.0 });
-                            send_checkbox(ui, r, narrow);
+                            if !motion {
+                                send_checkbox(ui, r, narrow);
+                            }
                         },
                         |ui| {
                             let remove = widgets::icon_button(ui, icons::TRASH, "Remove this picture");
@@ -3309,11 +3348,15 @@ impl RightPanel<'_> {
     fn show(&mut self, ui: &mut Ui) {
         ScrollArea::vertical().id_salt("write-right-scroll").auto_shrink([false, false]).show(ui, |ui| {
             self.bonsai(ui);
-            self.generation(ui);
+            if !self.ws.motion {
+                self.generation(ui);
+            }
             self.check(ui);
             self.fix(ui);
-            self.checklist(ui);
-            self.last_run(ui);
+            if !self.ws.motion {
+                self.checklist(ui);
+                self.last_run(ui);
+            }
         });
     }
 
