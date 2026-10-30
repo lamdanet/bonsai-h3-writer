@@ -17,6 +17,7 @@ use bh3::gen::{GenParams, ThinkingMode};
 use bh3::history::HistoryEntry;
 use bh3::library::Library;
 use bh3::lint::{self, LintContext, LintIssue, LintReport};
+use bh3::lora::{self, Lora, LoraList};
 use bh3::service::{phase, Event, JobId, JobKind};
 use bh3::writer::{self, WriteJob, WriteOutcome};
 use eframe::egui::{
@@ -116,6 +117,10 @@ pub struct FixState {
     compare_with: Option<usize>,
     /// The last diff: (older, newer) and its parts.
     diff: Option<((usize, usize), Vec<Part>)>,
+    /// The saved LoRAs (`loras.json`), read when the LoRAs card is first shown.
+    saved_loras: Option<LoraList>,
+    /// The saved LoRA picked in the LoRAs card's Add list.
+    lora_pick: String,
 }
 
 impl FixState {
@@ -252,7 +257,7 @@ pub fn open_from_write(app: &mut AppState, fix: Option<String>) {
     }
     if let Some(fix) = fix {
         let from = app.fix.selected;
-        start_fix(app, from, fix);
+        start_fix(app, from, fix, None);
     }
 }
 
@@ -300,7 +305,9 @@ fn start_pasted(app: &mut AppState) {
 // ---------------------------------------------------------------------------------------------
 
 /// Send `fix` on version `from`.
-fn start_fix(app: &mut AppState, from: usize, fix: String) {
+/// Send `fix` on version `from`; `triggers`: the LoRA triggers the new version is checked for (a
+/// LoRA added or taken out), else the version's own.
+fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<String>>) {
     let fix = fix.trim().to_string();
     if fix.is_empty() || app.fix.job.is_some() || from >= app.fix.versions.len() {
         return;
@@ -311,6 +318,9 @@ fn start_fix(app: &mut AppState, from: usize, fix: String) {
     }
     let mut job = fix_job(&app.fix, &app.config, from, fix.clone());
     job.save_history = app.config.save_history;
+    if let Some(triggers) = triggers {
+        job.lint_ctx.lora_triggers = triggers;
+    }
     let step = job.focused.is_some().then_some(1);
     let id = app.submit(JobKind::Write(job.clone()));
     let started = app.time;
@@ -425,6 +435,8 @@ struct Actions {
     /// The thinking settings of fixes changed.
     save_config: bool,
     go: Option<Workspace>,
+    /// A fix that adds these LoRAs to this version and takes those out.
+    lora_change: Option<(usize, Vec<Lora>, Vec<Lora>)>,
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
@@ -541,7 +553,12 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
         start_pasted(app);
     }
     if let Some((from, fix)) = acts.send {
-        start_fix(app, from, fix);
+        start_fix(app, from, fix, None);
+    }
+    if let Some((from, add, remove)) = acts.lora_change.filter(|(from, ..)| *from < app.fix.versions.len()) {
+        let triggers = lora::changed_triggers(&app.fix.versions[from].ctx.lora_triggers, &add, &remove);
+        let fix = lora::change_lines(&add, &remove, &triggers).join("\n");
+        start_fix(app, from, fix, Some(triggers));
     }
     if let Some(v) = acts.copy.and_then(|i| app.fix.versions.get(i)) {
         ctx.copy_text(v.prompt.clone());
@@ -1092,6 +1109,11 @@ fn tools(
         widgets::panel(ui, "fix-check", &format!("Check of v{}", index + 1), true, |ui| {
             check_card(ui, index, &v, running, acts);
         });
+        let why = if running { Some("Wait until the fix that runs has finished") } else { blocked };
+        let saved = fs.saved_loras.get_or_insert_with(LoraList::load);
+        widgets::panel(ui, "fix-loras", &format!("LoRAs of v{}", index + 1), true, |ui| {
+            lora_card(ui, index, &v, saved, &mut fs.lora_pick, why, acts);
+        });
         widgets::panel(ui, "fix-fixes", "Fixes", true, |ui| {
             ui.label(RichText::new("Click one to put it into the field below.").small().color(Palette::TEXT_FAINT));
             fix_chips(ui, &library.fixes_for(v.ctx.mode), fs);
@@ -1140,6 +1162,82 @@ fn tools(
                 ui.label(RichText::new(why).small().color(Palette::WARN));
             }
         });
+    });
+}
+
+/// The LoRAs whose triggers the version is checked for, each with Remove, and the saved LoRAs to
+/// Add: either sends a fix ([`lora::change_lines`]) and the new version is checked for the new set.
+fn lora_card(
+    ui: &mut Ui,
+    index: usize,
+    v: &Version,
+    saved: &LoraList,
+    pick: &mut String,
+    why: Option<&str>,
+    acts: &mut Actions,
+) {
+    let (named, rest) = lora::split_by_saved(&v.ctx.lora_triggers, saved);
+    let mut used: Vec<Lora> = named;
+    used.extend(rest.into_iter().map(|t| Lora::new("", vec![t], "")));
+    if used.is_empty() {
+        ui.label(RichText::new("No LoRA triggers are checked in this version.").small().color(Palette::TEXT_DIM));
+    }
+    for l in &used {
+        ui.horizontal(|ui| {
+            let triggers = l.clean_triggers();
+            let name = if l.name.trim().is_empty() { "Trigger".to_string() } else { l.name.trim().to_string() };
+            let resp = ui.add(egui::Label::new(RichText::new(&name).strong()).truncate());
+            resp.on_hover_text(triggers.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join("\n"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let remove = ui.add_enabled(why.is_none(), egui::Button::new("Remove").small());
+                let tip = format!(
+                    "Bonsai rewrites only the sentences with {name}'s trigger words, the others stay word for word; \
+                     v{} is no longer checked for them",
+                    index + 2
+                );
+                if remove.on_hover_text(tip).on_disabled_hover_text(why.unwrap_or_default()).clicked() {
+                    acts.lora_change = Some((index, Vec::new(), vec![l.clone()]));
+                }
+                let count = match triggers.len() {
+                    1 => "1 trigger".to_string(),
+                    n => format!("{n} triggers"),
+                };
+                ui.label(RichText::new(count).small().color(Palette::TEXT_DIM));
+            });
+        });
+    }
+    let offered: Vec<&Lora> = saved
+        .loras
+        .iter()
+        .filter(|l| !l.clean_triggers().is_empty() && !used.iter().any(|u| u.is_named(&l.name)))
+        .collect();
+    if offered.is_empty() {
+        let text = if saved.loras.is_empty() { "Save LoRAs in Write's LoRAs panel to add them here." } else { "" };
+        if !text.is_empty() {
+            ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
+        }
+        return;
+    }
+    if !offered.iter().any(|l| l.is_named(pick)) {
+        *pick = offered[0].name.clone();
+    }
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("fix-lora-pick")
+            .width(ui.available_width() - 70.0)
+            .selected_text(pick.as_str())
+            .show_ui(ui, |ui| {
+                for l in &offered {
+                    ui.selectable_value(pick, l.name.clone(), &l.name);
+                }
+            });
+        let add = ui.add_enabled(why.is_none(), egui::Button::new(format!("{} Add", icons::ADD)));
+        let tip =
+            "Bonsai puts its trigger words into the shots, tied to their movement; the new version is checked for them";
+        if add.on_hover_text(tip).on_disabled_hover_text(why.unwrap_or_default()).clicked() {
+            if let Some(l) = offered.iter().find(|l| l.is_named(pick)) {
+                acts.lora_change = Some((index, vec![(*l).clone()], Vec::new()));
+            }
+        }
     });
 }
 
