@@ -360,7 +360,7 @@ struct VideoArgs {
 
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("entry").required(true).args(["id", "last", "file", "stdin"])))]
-#[command(group(ArgGroup::new("change").required(true).args(["fix", "from_lint"])))]
+#[command(group(ArgGroup::new("change").required(true).multiple(true).args(["fix", "from_lint", "remove_loras", "loras"])))]
 #[command(group(ArgGroup::new("pasted").args(["file", "stdin"])))]
 struct FixArgs {
     /// History id of the prompt to fix (see `bh3 history list`)
@@ -382,8 +382,13 @@ struct FixArgs {
     #[arg(skip)]
     text: Option<String>,
     /// What to change, e.g. "Make the detailed_description longer (about 350 words)."
-    #[arg(long, value_name = "TEXT")]
+    #[arg(long, value_name = "TEXT", conflicts_with = "from_lint")]
     fix: Option<String>,
+    /// Take a LoRA out of the prompt, repeatable: a saved LoRA's name (`bh3 loras list`) or one
+    /// trigger phrase. Bonsai rewrites its sentences without the trigger words, and the check no
+    /// longer asks for them (`--lora NAME` adds one the same way)
+    #[arg(long = "remove-lora", value_name = "NAME")]
+    remove_loras: Vec<String>,
     /// Ask Bonsai to fix what the prompt check finds (its errors and warnings) instead of --fix TEXT
     #[arg(long)]
     from_lint: bool,
@@ -2363,7 +2368,9 @@ fn fix_job(ctx: &Ctx, args: &FixArgs) -> Result<(WriteJob, Vec<String>), CliErro
         );
     }
     job.lint_ctx = args.context.apply(job.lint_ctx.clone())?;
-    let fix = fix_text(typed, &args.context, &entry.output, &job.lint_ctx, &entry.id)?;
+    let removed = removed_loras(args)?;
+    lora::remove_triggers(&mut job.lint_ctx.lora_triggers, &removed);
+    let fix = fix_text(typed, args, &removed, &entry.output, &job.lint_ctx, &entry.id)?;
     job.request = fix.clone();
     if let Some(followup) = job.followup.as_mut() {
         followup.fix = fix;
@@ -2399,8 +2406,10 @@ fn pasted_fix_job(ctx: &Ctx, args: &FixArgs, typed: Option<&str>, prompt: &str) 
     };
     let cfg = ctx.config();
     let (method, params) = fix_settings(args, cfg);
-    let lint_ctx = args.context.apply(LintContext { mode, ..LintContext::default() })?;
-    let fix = fix_text(typed, &args.context, prompt, &lint_ctx, "the prompt")?;
+    let mut lint_ctx = args.context.apply(LintContext { mode, ..LintContext::default() })?;
+    let removed = removed_loras(args)?;
+    lora::remove_triggers(&mut lint_ctx.lora_triggers, &removed);
+    let fix = fix_text(typed, args, &removed, prompt, &lint_ctx, "the prompt")?;
     let mut job = WriteJob::fix_of_prompt(prompt, fix, lint_ctx, params.clone());
     job.save_history = cfg.save_history && !args.prompt.no_history;
     Ok(if method == FixMethod::TwoSteps { job.focused(params) } else { job })
@@ -2420,26 +2429,51 @@ fn fix_settings(args: &FixArgs, cfg: &AppConfig) -> (FixMethod, GenParams) {
     (method, args.gen.apply(cfg.fix_params_for(method)))
 }
 
-/// The fix to send: the typed one with a `LoRA ...` line per LoRA named for it, else the check's
-/// problems of `prompt` (`--from-lint`, which also names missing LoRA triggers). `what` names the
-/// prompt when there is nothing to fix.
+/// The LoRAs of `--remove-lora`: saved ones by name, else the text as one trigger phrase.
+fn removed_loras(args: &FixArgs) -> Result<Vec<Lora>, CliError> {
+    let saved = loras::load_saved()?;
+    let mut out = Vec::new();
+    for name in args.remove_loras.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        out.push(saved.find(name).cloned().unwrap_or_else(|| Lora::new("", vec![name.to_string()], "")));
+    }
+    if out.len() < args.remove_loras.len() {
+        return Err(CliError::usage("--remove-lora is empty: give a saved LoRA's name or its trigger words"));
+    }
+    Ok(out)
+}
+
+/// The fix to send: the typed one (or none) with a line per LoRA taken out ([`lora::removal_line`])
+/// and per LoRA added (its `LoRA ...` request line), else the check's problems of `prompt`
+/// (`--from-lint`, which also names missing LoRA triggers; the removals go first). `what` names
+/// the prompt when there is nothing to fix.
 fn fix_text(
     typed: Option<&str>,
-    context: &ContextArgs,
+    args: &FixArgs,
+    removed: &[Lora],
     prompt: &str,
     lint_ctx: &LintContext,
     what: &str,
 ) -> Result<String, CliError> {
-    if let Some(text) = typed {
-        return Ok(lora::with_request_lines(text, &context.loras()?));
+    let added = args.context.loras()?;
+    // A removal names the triggers that stay (`lint_ctx` holds the added ones too): told only
+    // what to remove, Bonsai took "breasts" out of every other trigger as well.
+    let removals = lora::change_lines(&[], removed, &lint_ctx.lora_triggers);
+    if typed.is_some() || (!args.from_lint && !(removals.is_empty() && added.is_empty())) {
+        let mut lines: Vec<String> = typed.map(str::to_string).into_iter().collect();
+        lines.extend(removals);
+        return Ok(lora::with_request_lines(&lines.join("\n"), &added));
     }
     let report = lint::lint(prompt, lint_ctx);
-    writer::fix_from_report(&report).ok_or_else(|| {
-        CliError::fail(format!(
+    let found = writer::fix_from_report(&report);
+    match (found, removals.is_empty()) {
+        (Some(fix), true) => Ok(fix),
+        (Some(fix), false) => Ok(format!("{}\n{fix}", removals.join("\n"))),
+        (None, false) => Ok(removals.join("\n")),
+        (None, true) => Err(CliError::fail(format!(
             "nothing to fix: the check finds no errors or warnings in {what} ({})",
             score_words(&report)
-        ))
-    })
+        ))),
+    }
 }
 
 /// Run a write job end to end and print the result (`warnings`: problems found before the run).

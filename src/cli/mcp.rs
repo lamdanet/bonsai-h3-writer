@@ -854,7 +854,12 @@ fn tools() -> Vec<Tool> {
                 "has_last_frame": last_frame("the entry's; with prompt: unknown"),
                 "video_role": video_role("the entry's; with prompt: no video checks"),
                 "video_cuts": video_cuts("the entry's"),
-                "loras": loras(" (with fix: also asked for in it; the prompt's own LoRAs stay checked)"),
+                "loras": loras(" (added: asked for in the fix, alone or with fix; the prompt's own LoRAs stay checked)"),
+                "remove_loras": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "LoRAs to take out of the prompt: saved names (list_loras) or trigger phrases; Bonsai                                     rewrites their sentences without the trigger words and the check no longer asks for                                     them (alone or with fix)"
+                },
                 "triggers": triggers(" (with fix: also asked for in it)"),
                 "thinking": thinking(),
                 "temperature": temperature("0.4"),
@@ -1202,8 +1207,12 @@ fn tool_describe(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliEr
 fn tool_fix(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
     let fix = args.text("fix")?.map(normalize_text);
     let from_lint = args.flag("from_lint")?.unwrap_or(false);
-    if fix.is_some() == from_lint {
-        return Err(CliError::usage("fix_prompt: pass either fix (what to change) or from_lint: true"));
+    let remove_loras = owned(args.texts("remove_loras")?);
+    let lora_change = !remove_loras.is_empty() || !args.texts("loras")?.is_empty();
+    if fix.is_some() && from_lint || (fix.is_none() && !from_lint && !lora_change) {
+        return Err(CliError::usage(
+            "fix_prompt: pass either fix (what to change) or from_lint: true (or only loras / remove_loras)",
+        ));
     }
     if fix.as_deref().is_some_and(|f| f.trim().is_empty()) {
         return Err(CliError::usage("fix_prompt: 'fix' is empty: say what to change"));
@@ -1232,6 +1241,7 @@ fn tool_fix(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> 
         text,
         fix,
         from_lint,
+        remove_loras,
         one_step: two_steps == Some(false),
         two_steps: two_steps == Some(true),
         context: context_args(args)?,

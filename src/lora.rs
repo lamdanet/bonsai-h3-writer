@@ -11,6 +11,9 @@
 //!   [`crate::lint::LintContext::lora_triggers`], and the check reports a missing trigger
 //!   ([`find_trigger`]: `lora-trigger-missing`) and one Bonsai changed in case or apostrophes
 //!   (`lora-trigger-altered`).
+//! - A fix can add a LoRA (its request line in the fix, its triggers into the check) or take one
+//!   out ([`removal_line`], [`remove_triggers`]: its words leave the prompt and the check), see
+//!   [`change_lines`].
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -120,6 +123,88 @@ pub fn request_line(lora: &Lora) -> Option<String> {
         }
     }
     Some(line)
+}
+
+/// The fix line that takes a LoRA out of a prompt (`None` without triggers):
+/// `Remove the LoRA "Slop bounce" (no longer used): take its trigger words "a"; "b" out of the prompt
+/// ...`. It does not start with `LoRA`, so [`triggers_in_request`] never reads it as triggers to keep.
+pub fn removal_line(lora: &Lora) -> Option<String> {
+    let triggers = lora.clean_triggers();
+    if triggers.is_empty() {
+        return None;
+    }
+    let quoted: Vec<String> = triggers.iter().map(|t| format!("\"{t}\"")).collect();
+    let name = match clean_trigger(&lora.name) {
+        name if name.is_empty() => " ".to_string(),
+        name => format!(" \"{name}\" "),
+    };
+    // Whole phrases, not words: told to take out its "trigger words", Bonsai changed "breasts" in
+    // every other LoRA's trigger too.
+    let (phrase, them) = match quoted.len() {
+        1 => (format!("the exact phrase {}", quoted[0]), "this whole phrase"),
+        _ => (format!("the exact phrases {}", quoted.join(" and ")), "one of these whole phrases"),
+    };
+    Some(format!(
+        "Remove the LoRA{name}(it is no longer used): find {phrase} and rewrite only the sentence that holds {them}, \
+         so it describes the same movement without it. The same words elsewhere in the prompt stay exactly as they are."
+    ))
+}
+
+/// The line that keeps the triggers of the LoRAs still used when another is taken out (`None`
+/// without any): Bonsai took "breasts" out of every trigger when it was only told what to remove.
+pub fn keep_line(triggers: &[String]) -> Option<String> {
+    let quoted: Vec<String> =
+        triggers.iter().map(|t| clean_trigger(t)).filter(|t| !t.is_empty()).map(|t| format!("\"{t}\"")).collect();
+    (!quoted.is_empty()).then(|| {
+        format!(
+            "Keep the trigger words of the LoRAs still used exactly as they are, word for word, wherever they are: {}.",
+            quoted.join("; ")
+        )
+    })
+}
+
+/// `triggers` without the triggers of `loras`.
+pub fn remove_triggers(triggers: &mut Vec<String>, loras: &[Lora]) {
+    let gone = triggers_of(loras);
+    triggers.retain(|t| !gone.contains(&clean_trigger(t)));
+}
+
+/// The lines of a fix that takes `remove` out ([`removal_line`]) and adds `add` (their request
+/// lines); with a removal, `kept` (the triggers checked afterwards) follow in a [`keep_line`].
+pub fn change_lines(add: &[Lora], remove: &[Lora], kept: &[String]) -> Vec<String> {
+    let mut lines: Vec<String> = remove.iter().filter_map(removal_line).collect();
+    if !lines.is_empty() {
+        lines.extend(keep_line(kept));
+    }
+    lines.extend(add.iter().filter_map(request_line));
+    lines
+}
+
+/// The triggers checked after a fix that adds `add` and takes `remove` out of a prompt checked for
+/// `triggers`.
+pub fn changed_triggers(triggers: &[String], add: &[Lora], remove: &[Lora]) -> Vec<String> {
+    let mut out = triggers.to_vec();
+    merge_triggers(&mut out, triggers_of(add));
+    remove_triggers(&mut out, remove);
+    out
+}
+
+/// The saved LoRAs whose triggers are all in `triggers`, and the triggers no saved LoRA covers
+/// (shown as LoRAs without a name).
+pub fn split_by_saved(triggers: &[String], saved: &LoraList) -> (Vec<Lora>, Vec<String>) {
+    let have: Vec<String> = triggers.iter().map(|t| clean_trigger(t)).collect();
+    let used: Vec<Lora> = saved
+        .loras
+        .iter()
+        .filter(|l| {
+            let own = l.clean_triggers();
+            !own.is_empty() && own.iter().all(|t| have.contains(t))
+        })
+        .cloned()
+        .collect();
+    let covered = triggers_of(&used);
+    let rest = have.into_iter().filter(|t| !covered.contains(t)).collect();
+    (used, rest)
 }
 
 /// `text` with the request lines of `loras` that it does not hold yet, at the end.
@@ -399,5 +484,50 @@ mod tests {
         std::fs::write(&path, "{ broken").unwrap();
         assert!(LoraList::load_from(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fix_takes_a_lora_out_or_adds_one() {
+        let slop = Lora::new("Slop bounce", vec!["breasts bounce, shake, jiggle and sway".into()], "");
+        let play = Lora::new(
+            "Breastplay jiggle",
+            vec![
+                "causing her breasts to jiggle side to side".into(),
+                "causing her breasts to bounce up and down".into(),
+            ],
+            "",
+        );
+        let line = removal_line(&slop).expect("line");
+        assert!(line.starts_with(
+            "Remove the LoRA \"Slop bounce\" (it is no longer used): find the exact phrase \"breasts bounce, shake, \
+             jiggle and sway\" and rewrite only the sentence that holds this whole phrase"
+        ));
+        assert!(line.ends_with("The same words elsewhere in the prompt stay exactly as they are."));
+        assert!(triggers_in_request(&line).is_empty(), "a removal is never read as triggers to keep");
+        assert!(removal_line(&Lora::new("x", Vec::new(), "")).is_none());
+        let mut triggers = triggers_of(&[play.clone(), slop.clone()]);
+        remove_triggers(&mut triggers, std::slice::from_ref(&slop));
+        assert_eq!(triggers, play.clean_triggers());
+        let after = changed_triggers(
+            &triggers_of(std::slice::from_ref(&slop)),
+            std::slice::from_ref(&play),
+            std::slice::from_ref(&slop),
+        );
+        assert_eq!(after, play.clean_triggers());
+        let lines = change_lines(std::slice::from_ref(&play), std::slice::from_ref(&slop), &after);
+        assert!(lines[0].starts_with("Remove the LoRA") && lines[1].starts_with("Keep the trigger words"));
+        assert!(lines[2].starts_with("LoRA \"Breastplay jiggle\""));
+        assert_eq!(change_lines(std::slice::from_ref(&play), &[], &after).len(), 1, "no keep line without a removal");
+        let keep = keep_line(&triggers).expect("keep");
+        assert!(keep
+            .contains("\"causing her breasts to jiggle side to side\"; \"causing her breasts to bounce up and down\""));
+        assert!(triggers_in_request(&keep).is_empty() && keep_line(&[]).is_none());
+        assert_eq!(triggers_in_request(&lines.join("\n")), play.clean_triggers());
+
+        let saved = LoraList { loras: vec![play.clone(), slop.clone()] };
+        let mut used = triggers_of(std::slice::from_ref(&play));
+        used.push("hair blowing in the wind".into());
+        let (named, rest) = split_by_saved(&used, &saved);
+        assert_eq!((named, rest), (vec![play], vec!["hair blowing in the wind".to_string()]));
     }
 }
