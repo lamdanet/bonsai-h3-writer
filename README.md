@@ -176,6 +176,18 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   **Remove**, and your saved LoRAs to **Add**. Either sends a fix: Bonsai puts the triggers into
   the shots, tied to their movement, or rewrites only the sentences with the removed LoRA's
   phrase and keeps the others word for word; the new version is checked for the new set.
+- **Show Bonsai** (right): let Bonsai look while it fixes. It lists the pictures (with a file) of
+  the request the prompt came from and its reference video; **+ Picture...** and **+ Video...**
+  add others (for a pasted prompt too; ffmpeg finds an added video's cuts). What you tick goes with
+  every fix: her picture as it is, the video as one still per shot of the clip (its start, middle
+  and end - the Motion page's stills are reused), each labelled for Bonsai (`<Picture 1> (Person +
+  place)`, `<Video 1> shot 2 (00:03.036 to 00:04.605) ... the person in it is someone else`). They
+  go on the fix's own message, so the earlier turns stay the same; a two-step fix shows them to
+  the step that finds what to change. **Match the video** and **Match her picture** put a ready
+  fix into the field (every shot against its still; her definition against her picture). The
+  card says what it costs (about 500 tokens a still, 600-1,000 a picture, ~18 s per 1,100 tokens)
+  and warns when a fix with this Max tokens may not fit Bonsai's context. Nothing is ticked at
+  first.
 - **Right**: the version's check with **Fix from check**, the library's fixes as buttons and a
   field for your own, **One step | Two steps** with the thinking for it (see [Why thinking is off
   by default](#why-thinking-is-off-by-default)); **Fix vN** (Ctrl+Enter in the field) makes a new

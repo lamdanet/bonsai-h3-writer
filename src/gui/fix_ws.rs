@@ -9,17 +9,24 @@
 //!
 //! Left: the timeline of versions (score, fix, time; the running fix at the end). Centre: the
 //! selected version (the fix that made it, the prompt with its sections and tags coloured). Right:
-//! its check with Fix from check, the fixes of the library and a field for your own.
+//! its check with Fix from check, the fixes of the library, what Bonsai sees with a fix (the
+//! request's pictures and one still per shot of its video, or ones added here: "Show Bonsai")
+//! and a field for your own.
+
+use std::path::{Path, PathBuf};
 
 use bh3::config::{AppConfig, FixMethod};
 use bh3::diff::{self, Change, Part};
-use bh3::gen::{GenParams, ThinkingMode};
+use bh3::gen::{self, GenParams, ImageAttachment, ThinkingMode};
 use bh3::history::HistoryEntry;
+use bh3::lengths;
 use bh3::library::Library;
 use bh3::lint::{self, LintContext, LintIssue, LintReport};
 use bh3::lora::{self, Lora, LoraList};
-use bh3::service::{phase, Event, JobId, JobKind};
-use bh3::writer::{self, WriteJob, WriteOutcome};
+use bh3::request::{self, IMAGE_SECONDS, IMAGE_TOKENS};
+use bh3::service::{phase, Command, Event, JobId, JobKind};
+use bh3::video::{self, VideoRole};
+use bh3::writer::{self, Shown, WriteJob, WriteOutcome};
 use eframe::egui::{
     self, text::LayoutJob, Align, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers,
     RichText, ScrollArea, Sense, Stroke, TextEdit, TextFormat, Ui,
@@ -27,8 +34,19 @@ use eframe::egui::{
 
 use super::app::{AppState, ToastKind, Workspace};
 use super::theme::{self, Palette};
+use super::util;
+use super::video_panel;
 use super::widgets::{self, icons};
 use super::write::{self, SentRequest};
+
+/// The fix offered while the video is shown: every shot checked against its still.
+const MATCH_VIDEO: &str = "Compare every [Shot N] with the frames of <Video 1> shot N above. Where the prompt says \
+     something else, correct the shot size, the camera angle and height, the camera move, which way she faces, her \
+     pose and her movement. Keep her looks and clothes from <Picture 1>, the cut times, the LoRA phrases and every \
+     other word.";
+/// The fix offered while her picture is shown: her definition checked against it.
+const MATCH_PICTURE: &str = "Compare <Subject 1> with <Picture 1> above: correct her hair, face, figure and every \
+     garment where the prompt says something else, everywhere she is described. Keep the shots as they are.";
 
 /// Id of the field for your own fix (Ctrl+Enter there sends it).
 const FIX_FIELD: &str = "fix-own-fix";
@@ -121,6 +139,128 @@ pub struct FixState {
     saved_loras: Option<LoraList>,
     /// The saved LoRA picked in the LoRAs card's Add list.
     lora_pick: String,
+    /// What Bonsai can see with a fix.
+    show: ShowState,
+}
+
+/// What can be shown to Bonsai with a fix: the pictures and the video of the request the prompt
+/// came from, and ones added here. What is ticked goes with every fix ([`ShowState::shown`]).
+#[derive(Default)]
+struct ShowState {
+    pictures: Vec<ShowPicture>,
+    video: Option<ShowVideo>,
+}
+
+/// A picture that can be shown with a fix.
+struct ShowPicture {
+    path: PathBuf,
+    /// What it is for Bonsai, e.g. `<Picture 1> (Person + place)`.
+    label: String,
+    /// About what it costs ([`gen::image_tokens`]).
+    tokens: u32,
+    on: bool,
+}
+
+/// The reference video, shown as one still per shot of the clip (its frames from the shot's
+/// start, middle and end).
+struct ShowVideo {
+    path: PathBuf,
+    role: VideoRole,
+    /// The request's shot starts (`None`: ffmpeg finds the cuts).
+    starts: Option<Vec<f32>>,
+    /// The clip's real length: shots after it are not in the prompt.
+    clip_s: f32,
+    /// (start, end, still) of the clip's shots, once made.
+    stills: Vec<(f32, f32, PathBuf)>,
+    /// About what the stills cost together.
+    tokens: u32,
+    on: bool,
+    /// The ffmpeg job that makes the stills (it reuses the Motion page's).
+    scan: Option<JobId>,
+    error: Option<String>,
+}
+
+impl ShowState {
+    /// The pictures (those with a file) and the video of the request behind v1, none ticked.
+    fn of(source: Option<&SentRequest>) -> Self {
+        let Some(spec) = source.and_then(|s| s.spec.as_ref()) else {
+            return Self::default();
+        };
+        let pictures = spec
+            .refs
+            .iter()
+            .take(request::max_refs(spec.mode))
+            .enumerate()
+            .filter_map(|(i, r)| {
+                Some(ShowPicture::new(r.image_path.clone()?, format!("<Picture {}> ({})", i + 1, r.role.label())))
+            })
+            .collect();
+        let clip_s = clip_length(spec.duration_s);
+        let video = spec.used_video().and_then(|v| {
+            let starts = Some(v.starts()).filter(|s| !s.is_empty());
+            Some(ShowVideo::new(v.path.clone()?, v.role, starts, clip_s))
+        });
+        Self { pictures, video }
+    }
+
+    /// The pictures and stills ticked, and about what they cost.
+    fn ticked(&self) -> (usize, u32) {
+        let pictures = self.pictures.iter().filter(|p| p.on);
+        let video = self.video.as_ref().filter(|v| v.on);
+        let count = pictures.clone().count() + video.map_or(0, |v| v.stills.len());
+        (count, pictures.map(|p| p.tokens).sum::<u32>() + video.map_or(0, |v| v.tokens))
+    }
+
+    /// Why a fix cannot show the ticked video yet.
+    fn waiting(&self) -> Option<String> {
+        let v = self.video.as_ref().filter(|v| v.on)?;
+        match (&v.error, v.scan) {
+            (Some(e), _) => Some(format!("The video's stills could not be made ({e}): untick the video")),
+            (None, Some(_)) => Some("Wait until ffmpeg has made the video's stills".to_string()),
+            (None, None) if v.stills.is_empty() => Some("The video has no stills: untick it and tick it again".into()),
+            _ => None,
+        }
+    }
+
+    /// What is ticked, read for Bonsai: the pictures in order, then the video's shots. Pictures in
+    /// `skip` (sent with the request already) are left out.
+    fn shown(&self, skip: &[PathBuf]) -> Result<Vec<Shown>, String> {
+        if let Some(why) = self.waiting() {
+            return Err(why);
+        }
+        let read = |path: &Path| ImageAttachment::from_file(path).map_err(|e| format!("{e:#}"));
+        let mut out = Vec::new();
+        for p in self.pictures.iter().filter(|p| p.on && !skip.contains(&p.path)) {
+            out.push(Shown { label: p.label.clone(), image: read(&p.path)? });
+        }
+        if let Some(v) = self.video.as_ref().filter(|v| v.on) {
+            for (i, (start, end, still)) in v.stills.iter().enumerate() {
+                out.push(Shown { label: video::still_label(v.role, i + 1, *start, *end), image: read(still)? });
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl ShowPicture {
+    fn new(path: PathBuf, label: String) -> Self {
+        let tokens = gen::image_tokens(&path).unwrap_or(IMAGE_TOKENS as u32);
+        Self { path, label, tokens, on: false }
+    }
+}
+
+impl ShowVideo {
+    fn new(path: PathBuf, role: VideoRole, starts: Option<Vec<f32>>, clip_s: f32) -> Self {
+        Self { path, role, starts, clip_s, stills: Vec::new(), tokens: 0, on: false, scan: None, error: None }
+    }
+}
+
+/// The real length of a clip of `duration_s` (unlimited for 0).
+fn clip_length(duration_s: u32) -> f32 {
+    match duration_s {
+        0 => f32::INFINITY,
+        d => lengths::real_seconds(d as f32),
+    }
 }
 
 impl FixState {
@@ -131,6 +271,7 @@ impl FixState {
         self.show_job = false;
         self.compare_with = None;
         self.diff = None;
+        self.show = ShowState::of(source.as_ref());
         self.source = source;
         self.fix_text.clear();
     }
@@ -321,6 +462,23 @@ fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<
     if let Some(triggers) = triggers {
         job.lint_ctx.lora_triggers = triggers;
     }
+    // What "Show Bonsai" has ticked goes along; a picture the request sends already is not sent twice.
+    let sent: Vec<PathBuf> = job.images.iter().filter_map(|i| i.path.clone()).collect();
+    match app.fix.show.shown(&sent) {
+        Ok(shown) => job.shown = shown,
+        Err(why) => {
+            app.toast(ToastKind::Warn, why);
+            return;
+        }
+    }
+    if !job.shown.is_empty() && app.status.props.as_ref().is_some_and(|p| !p.vision) {
+        app.toast(
+            ToastKind::Warn,
+            "Bonsai runs without its vision projector (mmproj) and cannot see pictures: untick them",
+        );
+        return;
+    }
+    let shown = job.shown.len();
     let step = job.focused.is_some().then_some(1);
     let id = app.submit(JobKind::Write(job.clone()));
     let started = app.time;
@@ -337,11 +495,53 @@ fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<
         reasoning: String::new(),
         plan: None,
         step,
-        phase: "Sending...".to_string(),
+        phase: match shown {
+            0 => "Sending...".to_string(),
+            1 => "Sending 1 picture...".to_string(),
+            n => format!("Sending {n} pictures..."),
+        },
         started,
         cancel_requested: false,
     });
     fs.show_job = true;
+}
+
+/// Ask ffmpeg for the stills of the video to show: the request's shots (the Motion page's stills
+/// are reused), or the cuts it finds in a video added here.
+fn scan_shown_video(app: &mut AppState) {
+    if widgets::demo_mode() {
+        return;
+    }
+    let id = app.new_job_id();
+    let Some(v) = app.fix.show.video.as_mut().filter(|v| v.scan.is_none()) else {
+        return;
+    };
+    v.scan = Some(id);
+    v.error = None;
+    let (path, starts) = (v.path.clone(), v.starts.clone());
+    app.send(Command::ScanVideo { id, video: path, starts, threshold: video::DEFAULT_THRESHOLD });
+}
+
+/// The stills of the video to show are made (or could not be). True when the event was that.
+fn shown_video_event(fs: &mut FixState, ev: &Event) -> bool {
+    let Some(v) = fs.show.video.as_mut() else {
+        return false;
+    };
+    match ev {
+        Event::VideoScanned { id, scan } if v.scan == Some(*id) => {
+            v.scan = None;
+            v.stills = video::stills_within(scan, v.clip_s);
+            v.tokens = v.stills.iter().map(|(_, _, s)| gen::image_tokens(s).unwrap_or(IMAGE_TOKENS as u32)).sum();
+            v.starts.get_or_insert_with(|| scan.starts.clone());
+            true
+        }
+        Event::VideoScanFailed { id, error } if v.scan == Some(*id) => {
+            v.scan = None;
+            v.error = Some(error.clone());
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The job for `fix` on version `from`, sent the way the settings say (`fix_method`).
@@ -367,6 +567,9 @@ fn cancel_fix(app: &mut AppState) {
 }
 
 pub fn on_event(app: &mut AppState, ev: &Event) {
+    if shown_video_event(&mut app.fix, ev) {
+        return;
+    }
     let Some(current) = app.fix.job.as_ref().map(|j| j.id) else {
         return;
     };
@@ -437,6 +640,8 @@ struct Actions {
     go: Option<Workspace>,
     /// A fix that adds these LoRAs to this version and takes those out.
     lora_change: Option<(usize, Vec<Lora>, Vec<Lora>)>,
+    /// Make the stills of the video to show.
+    scan_video: bool,
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
@@ -474,7 +679,8 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
                 steps_thinking: &mut c.fix_steps_thinking,
                 max_tokens: &mut c.fix_max_tokens,
             };
-            tools(ui, &mut app.fix, &app.library, settings, blocked.as_deref(), &mut acts)
+            let bonsai = app.status.props.as_ref().map(|p| (p.vision, p.n_ctx));
+            tools(ui, &mut app.fix, &app.library, settings, blocked.as_deref(), bonsai, &mut acts)
         });
     let monospace = app.config.monospace_prompts;
     egui::CentralPanel::default()
@@ -551,6 +757,9 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
     }
     if acts.start_pasted {
         start_pasted(app);
+    }
+    if acts.scan_video {
+        scan_shown_video(app);
     }
     if let Some((from, fix)) = acts.send {
         start_fix(app, from, fix, None);
@@ -1092,12 +1301,14 @@ struct FixSettings<'a> {
     max_tokens: &'a mut u32,
 }
 
+/// `bonsai`: whether the running Bonsai sees pictures, and its context size.
 fn tools(
     ui: &mut Ui,
     fs: &mut FixState,
     library: &Library,
     settings: FixSettings<'_>,
     blocked: Option<&str>,
+    bonsai: Option<(bool, u32)>,
     acts: &mut Actions,
 ) {
     let index = fs.selected.min(fs.versions.len().saturating_sub(1));
@@ -1118,6 +1329,19 @@ fn tools(
             ui.label(RichText::new("Click one to put it into the field below.").small().color(Palette::TEXT_FAINT));
             fix_chips(ui, &library.fixes_for(v.ctx.mode), fs);
         });
+        let title = match fs.show.ticked().0 {
+            0 => "Show Bonsai".to_string(),
+            n => format!("Show Bonsai  ·  {}", write::plural(n, "picture", "pictures")),
+        };
+        // What a fix sends besides the pictures: the instructions and the prompt (twice for one
+        // step: the conversation has the system prompt and the request too), and the answer.
+        let words = v.prompt.split_whitespace().count() as u32;
+        let base = match *settings.method {
+            FixMethod::OneStep => 4_000 + words * 3,
+            FixMethod::TwoSteps => 600 + words * 3 / 2,
+        } + *settings.max_tokens;
+        widgets::panel(ui, "fix-show", &title, true, |ui| show_card(ui, fs, &v.ctx, bonsai, base, acts));
+        let waiting = fs.show.waiting();
         widgets::panel(ui, "fix-own", "Your fix", true, |ui| {
             let field = ui.add(
                 TextEdit::multiline(&mut fs.fix_text)
@@ -1135,6 +1359,8 @@ fn tools(
                 Some("Wait until the fix that runs has finished")
             } else if !has_fix {
                 Some("Pick a fix above or type your own")
+            } else if waiting.is_some() {
+                waiting.as_deref()
             } else {
                 blocked
             };
@@ -1163,6 +1389,154 @@ fn tools(
             }
         });
     });
+}
+
+/// What Bonsai sees with a fix: the request's pictures and its video (one still per shot), and
+/// ones added here; what is ticked goes with every fix. `ctx`: the version's facts (the clip
+/// length for a video added here); `base`: about the tokens a fix needs besides the pictures.
+fn show_card(
+    ui: &mut Ui,
+    fs: &mut FixState,
+    ctx: &LintContext,
+    bonsai: Option<(bool, u32)>,
+    base: u32,
+    acts: &mut Actions,
+) {
+    if bonsai.is_some_and(|(vision, _)| !vision) {
+        let text =
+            format!("{} Bonsai runs without its vision projector (mmproj): it cannot see pictures.", icons::WARN);
+        ui.label(RichText::new(text).small().color(Palette::WARN));
+    }
+    ui.label(
+        RichText::new("Tick what Bonsai should look at: it goes with every fix while ticked.")
+            .small()
+            .color(Palette::TEXT_FAINT),
+    );
+    let show = &mut fs.show;
+    for p in &mut show.pictures {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut p.on, "");
+            ui.add(
+                egui::Image::new(util::file_uri(&p.path))
+                    .fit_to_exact_size(egui::vec2(32.0, 40.0))
+                    .corner_radius(CornerRadius::same(2)),
+            )
+            .on_hover_text(p.path.display().to_string());
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(RichText::new(&p.label).strong()).truncate());
+                ui.add(egui::Label::new(RichText::new(file_name(&p.path)).small().color(Palette::TEXT_DIM)).truncate());
+            });
+        });
+    }
+    if let Some(v) = show.video.as_mut() {
+        ui.horizontal(|ui| {
+            let ticked = ui.checkbox(&mut v.on, "").changed() && v.on;
+            if ticked && v.stills.is_empty() && v.scan.is_none() {
+                v.error = None;
+                acts.scan_video = true;
+            }
+            ui.label(RichText::new(egui_phosphor::regular::FILM_SLATE).size(18.0).color(theme::accent(ui.ctx())));
+            ui.vertical(|ui| {
+                let shots = match v.stills.len() {
+                    0 => String::new(),
+                    n => format!("  ·  {}", write::plural(n, "shot", "shots")),
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(format!("<Video 1>, a still per shot{shots}")).strong()).truncate(),
+                );
+                ui.add(egui::Label::new(RichText::new(file_name(&v.path)).small().color(Palette::TEXT_DIM)).truncate())
+                    .on_hover_text(v.path.display().to_string());
+            });
+        });
+        if v.on {
+            if v.scan.is_some() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(12.0).color(theme::accent(ui.ctx())));
+                    ui.label(RichText::new("ffmpeg is making the stills...").small());
+                });
+            } else if let Some(error) = &v.error {
+                ui.label(RichText::new(format!("{} {error}", icons::WARN)).small().color(Palette::ERR));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (start, end, still)) in v.stills.iter().enumerate() {
+                        let tip = format!(
+                            "Shot {} · {} to {}: its start, middle and end",
+                            i + 1,
+                            lengths::shot_timestamp(*start),
+                            lengths::shot_timestamp(*end)
+                        );
+                        ui.add(
+                            egui::Image::new(util::file_uri(still))
+                                .max_height(34.0)
+                                .max_width(90.0)
+                                .corner_radius(CornerRadius::same(2)),
+                        )
+                        .on_hover_text(tip);
+                    }
+                });
+            }
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        let tip = "Show Bonsai another picture with the fixes (say in the fix what it is)";
+        if ui.small_button(format!("{} Picture...", icons::ADD)).on_hover_text(tip).clicked() {
+            for path in util::pick_images("Pictures to show Bonsai with the fixes") {
+                if !show.pictures.iter().any(|p| p.path == path) {
+                    let label = format!("A picture added for this fix ({})", file_name(&path));
+                    show.pictures.push(ShowPicture { on: true, ..ShowPicture::new(path, label) });
+                }
+            }
+        }
+        let tip = match show.video {
+            Some(_) => "Show another video instead: ffmpeg finds its cuts, one still per shot",
+            None => "Show Bonsai a video: ffmpeg finds its cuts, one still per shot",
+        };
+        if ui.small_button(format!("{} Video...", icons::ADD)).on_hover_text(tip).clicked() {
+            if let Some(path) = video_panel::pick_video(show.video.as_ref().map(|v| v.path.as_path())) {
+                let clip_s = ctx.duration_s.map_or(f32::INFINITY, lengths::real_seconds);
+                show.video = Some(ShowVideo { on: true, ..ShowVideo::new(path, VideoRole::Motion, None, clip_s) });
+                acts.scan_video = true;
+            }
+        }
+    });
+    let (count, tokens) = show.ticked();
+    if count > 0 {
+        let secs = tokens as usize * IMAGE_SECONDS / IMAGE_TOKENS;
+        let mut text = format!(
+            "{} with each fix: about {} tokens and {} more.",
+            write::plural(count, "picture", "pictures"),
+            write::thousands(u64::from(tokens)),
+            widgets::fmt_secs(secs as u64)
+        );
+        let n_ctx = bonsai.map_or(0, |(_, n)| n);
+        let fits = n_ctx == 0 || tokens + base <= n_ctx;
+        if !fits {
+            text.push_str(&format!(
+                " With this Max tokens a fix may not fit Bonsai's context ({} tokens): tick fewer or lower Max tokens.",
+                write::thousands(u64::from(n_ctx))
+            ));
+        }
+        ui.label(RichText::new(text).small().color(if fits { Palette::TEXT_FAINT } else { Palette::WARN }));
+    }
+    let video_on = show.video.as_ref().is_some_and(|v| v.on);
+    let picture_on = show.pictures.iter().any(|p| p.on);
+    if video_on || picture_on {
+        ui.horizontal_wrapped(|ui| {
+            for (on, label, fix) in
+                [(video_on, "Match the video", MATCH_VIDEO), (picture_on, "Match her picture", MATCH_PICTURE)]
+            {
+                if on && ui.button(label).on_hover_text(format!("Put this fix into the field:\n{fix}")).clicked() {
+                    fs.fix_text = fix.to_string();
+                    fs.focus_fix = true;
+                }
+            }
+        });
+    }
+}
+
+/// The file name of `path`.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// The LoRAs whose triggers the version is checked for, each with Remove, and the saved LoRAs to
@@ -1529,6 +1903,82 @@ mod tests {
         assert!(job.focused.is_none());
         assert_eq!((job.params.thinking, job.params.max_tokens), (ThinkingMode::Low, 8000));
         assert_eq!(thinking_hint(FixMethod::TwoSteps, ThinkingMode::High).1, Palette::WARN);
+    }
+
+    #[test]
+    fn a_fix_shows_bonsai_the_pictures_and_video_shots_ticked() {
+        use bh3::request::{RefImage, RefRole, RequestSpec};
+        let dir = std::env::temp_dir().join(format!("bh3-fix-show-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = |name: &str, w: u32, h: u32| {
+            let path = dir.join(name);
+            image::RgbImage::from_pixel(w, h, image::Rgb([90, 90, 90])).save(&path).expect("save");
+            path
+        };
+        let her = file("her.jpg", 640, 960);
+        let stills = [file("s1.jpg", 1024, 512), file("s2.jpg", 1024, 512), file("s3.jpg", 1024, 512)];
+        let spec = RequestSpec {
+            refs: vec![
+                RefImage { role: RefRole::PersonAndPlace, image_path: Some(her.clone()), ..RefImage::default() },
+                RefImage { role: RefRole::Outfit, description: "a red dress".into(), ..RefImage::default() },
+            ],
+            duration_s: 6,
+            video: Some(video::RefVideo {
+                path: Some(dir.join("dance.mp4")),
+                shots: [0.0, 3.036, 7.5].map(|s| video::VideoShot { start_s: s, ..Default::default() }).to_vec(),
+                ..video::RefVideo::default()
+            }),
+            ..RequestSpec::default()
+        };
+        let mut fs = FixState::default();
+        let mut source = SentRequest::default();
+        source.spec = Some(spec);
+        fs.start(PROMPT, ctx(), Some(source), None);
+
+        // Offered: the pictures with a file, and the video; nothing is ticked.
+        assert_eq!(fs.show.pictures.len(), 1);
+        assert_eq!(
+            (fs.show.pictures[0].label.as_str(), fs.show.pictures[0].tokens),
+            ("<Picture 1> (Person + place)", 600)
+        );
+        assert_eq!(fs.show.ticked(), (0, 0));
+        assert_eq!(fs.show.shown(&[]).map(|s| s.len()), Ok(0));
+
+        // The video ticked waits for its stills; then the 6 s clip (real 6.58 s) shows two shots.
+        let v = fs.show.video.as_mut().expect("video");
+        assert_eq!(v.starts.as_deref(), Some(&[0.0, 3.036, 7.5][..]));
+        v.on = true;
+        v.scan = Some(9);
+        assert!(fs.show.waiting().is_some_and(|w| w.contains("ffmpeg")));
+        assert!(fs.show.shown(&[]).is_err());
+        let scan = video::VideoScan {
+            starts: vec![0.0, 3.036, 7.5],
+            strips: stills.to_vec(),
+            info: video::VideoInfo { length_s: 9.98, ..Default::default() },
+            ..Default::default()
+        };
+        assert!(!shown_video_event(&mut fs, &Event::VideoScanned { id: 8, scan: Box::new(scan.clone()) }), "not ours");
+        assert!(shown_video_event(&mut fs, &Event::VideoScanned { id: 9, scan: Box::new(scan) }));
+        fs.show.pictures[0].on = true;
+        assert_eq!(fs.show.ticked(), (3, 600 + 2 * 512));
+        let shown = fs.show.shown(&[]).expect("shown");
+        let labels: Vec<&str> = shown.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels[0], "<Picture 1> (Person + place)");
+        assert!(
+            labels[1].starts_with("<Video 1> shot 1 (00:00.000 to 00:03.036)") && labels[1].contains("someone else")
+        );
+        assert!(labels[2].starts_with("<Video 1> shot 2 (00:03.036 to 00:07.500)"), "{}", labels[2]);
+        // A picture the request sends already is not sent twice.
+        assert_eq!(fs.show.shown(&[her]).map(|s| s.len()), Ok(2));
+
+        // A failed scan says why, and a fix waits until the video is unticked.
+        let v = fs.show.video.as_mut().expect("video");
+        v.scan = Some(10);
+        assert!(shown_video_event(&mut fs, &Event::VideoScanFailed { id: 10, error: "no ffmpeg".into() }));
+        assert!(fs.show.waiting().is_some_and(|w| w.contains("no ffmpeg")));
+        fs.show.video.as_mut().expect("video").on = false;
+        assert_eq!(fs.show.shown(&[]).map(|s| s.len()), Ok(1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

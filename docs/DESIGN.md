@@ -219,6 +219,14 @@ server.
 - Ways in: `open_from_write` (`WriteState::handoff`; a prompt that is already a version selects
   it; Fix from check sends at once), `open_entries` (History's chain via `parent_id`), paste.
   Way out: Use in Write = `WriteState::show_fixed` (Undo-able). Write no longer sends fixes itself.
+- Show Bonsai: `FixState::show` (`ShowState::of(source)`: the request's pictures with a file and
+  its video; added ones). The video's stills come from a `ScanVideo` of Fix's own
+  (`scan_shown_video`, the request's starts so the Motion page's stills are reused; an added video
+  lets ffmpeg find the cuts), `video::stills_within` keeps the clip's shots. `start_fix` puts
+  `ShowState::shown` into `WriteJob::shown` (`writer::Shown`: label + image; pictures the request
+  sends already are skipped). `writer::with_shown` lists them after `SHOWN_LEAD` on the fix's own
+  message, pictures first (`images_first`); `locate_messages` does the same for a two-step fix,
+  whose second request gets none. Labels: `<Picture N> (role)` and `video::still_label`.
 - The prompt view is a read-only `TextEdit` with a layouter (`widgets::prompt_layout`) that
   colours the section names and tags. **Changes**: `diff::word_diff` (words and whitespace,
   common start/end cut, LCS of the rest) between `FixState::compared()` (the chosen version, else

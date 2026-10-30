@@ -1,6 +1,6 @@
 //! The reference video card (`<Video 1>`, r2v): the file, what it gives ([`VideoRole`]), and its
 //! shots - found by ffmpeg (the service's `ScanVideo`), described by Bonsai from one still each,
-//! and editable. Write's Builder and the Nodes workspace's Video node show it: the panel edits the
+//! and editable. The Motion page and the Nodes workspace's Video node show it: the panel edits the
 //! video and returns [`VideoEvent`]s, and the jobs behind a card ([`VideoWork`]) are run by the
 //! functions below for a [`VideoSlot`] (whose video, work and clip length they reach through
 //! `write::video_parts` / `nodes_ws::video_parts`).

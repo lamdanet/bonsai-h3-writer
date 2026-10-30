@@ -84,7 +84,11 @@ it (the other roles, Same person and Camera only, are in a Video node in Nodes).
 7. **Fix** in the Fix workspace: **Fix from check**, the **LoRAs** card (**Add** a saved LoRA or
    **Remove** one - Bonsai rewrites only that LoRA's sentences), or your own words. Use **Two
    steps** with thinking **Off**: about a minute; medium or high thinking ran out of 8,000 tokens
-   on these long prompts.
+   on these long prompts. To let Bonsai **see** what is wrong, tick the video (and her picture) in
+   **Show Bonsai**: each shot goes as one still, labelled with its times, and **Match the video**
+   puts a fix into the field that checks every `[Shot N]` against its still (shot size, angle,
+   camera move, facing, pose, movement). Six stills and her picture add about 4,000 tokens and a
+   minute to each fix.
 
 ## 4. What Bonsai does well and where it slips (tested on a 6-shot clip)
 | Right | Check |
@@ -213,7 +217,8 @@ The target video is a natural live-action look with soft daylight, true colours,
 add *a very full figure with a heavy chest, a narrow waist and wide hips*); no grass, lake or
 bikini; a trigger in every shot.
 Something off: Fix workspace -> Fix from check, or your own fix (*"In [Shot 4] she stands in a
-wide full-body shot."*).
+wide full-body shot."*). A shot that does not match the video: tick the video in **Show Bonsai**
+and send **Match the video**.
 
 **7. ComfyUI:** the motion transfer workflow, Picture 1 = the photo, Motion video = the 24 fps
 copy, duration 11 (or 11.5 - inside the video), 0.2 MP, motion video 0.1 MP, Breastplay 0.4 +

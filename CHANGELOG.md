@@ -10,6 +10,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Fix can show Bonsai the pictures and the video.** A **Show Bonsai** card in the Fix
+  workspace lists the request's pictures and its reference video (and **+ Picture...** /
+  **+ Video...** for others). What is ticked goes with every fix: pictures as they are, the video
+  as one still per shot, each labelled for Bonsai, on the fix's own message (a two-step fix shows
+  them to the step that finds what to change). **Match the video** and **Match her picture** are
+  ready fixes that check the shots against the stills and her definition against her picture; the
+  card says what the pictures cost and warns when a fix may not fit Bonsai's context.
 - **The reference video is the Motion page's only.** Write has no video card any more and never
   sends or checks against the video (an earlier video was sent with a Write request too); a
   prompt written with a video opens on Motion from History, Nodes and Fix. Same person and Camera

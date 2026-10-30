@@ -99,8 +99,9 @@ enum RequestTab {
 pub(super) struct SentRequest {
     mode: Mode,
     text: String,
-    /// The form when it was sent (its ticked pictures go along with fixes, also with own wording).
-    spec: Option<RequestSpec>,
+    /// The form when it was sent (its ticked pictures go along with fixes, also with own wording;
+    /// Fix offers its pictures and video to show Bonsai).
+    pub(super) spec: Option<RequestSpec>,
     /// `text` was built from `spec` (then the form is saved to History with the fixes).
     form_text: bool,
     lint_ctx: LintContext,
@@ -4069,7 +4070,7 @@ fn word_count(text: &str) -> usize {
 }
 
 /// `1 ref` / `2 refs`.
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         format!("1 {one}")
     } else {
@@ -4078,7 +4079,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// `3354` -> `3,354`.
-fn thousands(n: u64) -> String {
+pub(super) fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
