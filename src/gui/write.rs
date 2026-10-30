@@ -231,6 +231,9 @@ struct LastRun {
 pub struct WriteState {
     /// The form was set up (from the draft or the settings) or by `load_entry`.
     initialized: bool,
+    /// The Motion workspace is on screen: the same form shown for a motion prompt from a video
+    /// (only its pictures, video, LoRAs, length, style and notes are sent: [`motion_only`]).
+    motion: bool,
     spec: RequestSpec,
     tab: RequestTab,
     /// Request text; follows `spec.build_text()` until it is edited.
@@ -459,7 +462,16 @@ impl WriteState {
         if self.sends_text() {
             self.text_lint_context()
         } else {
-            self.spec.lint_context()
+            self.form_to_send().lint_context()
+        }
+    }
+
+    /// The form Write sends: all of it, or in the Motion workspace only its motion parts.
+    fn form_to_send(&self) -> RequestSpec {
+        if self.motion {
+            motion_only(&self.spec)
+        } else {
+            self.spec.clone()
         }
     }
 
@@ -929,6 +941,16 @@ fn view_of(app: &AppState) -> View {
     let blanks = if ws.sends_text() { request::template_blanks(&ws.text) } else { Vec::new() };
     let describing = if ws.sends_text() { None } else { ws.describing_ref() };
     let video_busy = !ws.sends_text() && ws.spec.mode == Mode::R2v && ws.video_work.busy();
+    let motion_missing = match ws.motion {
+        false => None,
+        true if !ws.spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty()) => {
+            Some("Add her picture first (step 1)")
+        }
+        true if ws.spec.video.as_ref().and_then(|v| v.path.as_ref()).is_none() => {
+            Some("Add the reference video (step 2)")
+        }
+        true => None,
+    };
     let (can_write, hint) = if empty {
         (
             false,
@@ -940,6 +962,8 @@ fn view_of(app: &AppState) -> View {
         )
     } else if !blanks.is_empty() {
         (false, Some(Hint { text: request::blanks_message(&blanks), color: Palette::WARN, open: None }))
+    } else if let Some(text) = motion_missing {
+        (false, Some(Hint { text: text.to_string(), color: Palette::TEXT_DIM, open: None }))
     } else if let Some(name) = describing {
         (
             false,
@@ -962,8 +986,24 @@ fn view_of(app: &AppState) -> View {
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
+    show_view(app, ctx, false);
+}
+
+/// The Motion workspace: the Write form for a motion prompt from a reference video - her
+/// picture, the video, LoRAs, Write - with no Text tab, templates or Write-only fields.
+pub fn show_motion(app: &mut AppState, ctx: &egui::Context) {
+    show_view(app, ctx, true);
+}
+
+fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
     if !app.write.initialized {
         init(app);
+    }
+    app.write.motion = motion;
+    if motion {
+        // A motion prompt is r2v, and the form (never an edited text) is sent.
+        app.write.set_mode(Mode::R2v);
+        app.write.tab = RequestTab::Builder;
     }
     let mut acts = Actions::default();
     if !app.show_setup {
@@ -987,7 +1027,10 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .default_width(250.0)
         .width_range(200.0..=380.0)
         .frame(side_frame())
-        .show(ctx, |ui| left_panel(ui, &mut app.write, &app.library, &mut app.config, &mut acts));
+        .show(ctx, |ui| match motion {
+            true => motion_left_panel(ui, &mut app.config, &mut acts),
+            false => left_panel(ui, &mut app.write, &app.library, &mut app.config, &mut acts),
+        });
 
     egui::SidePanel::right("write-right")
         .resizable(true)
@@ -1555,12 +1598,13 @@ fn submit(app: &mut AppState) {
                 .map_err(|e| format!("Could not send the pictures: {e:#}"))
         }
     } else {
-        WriteJob::from_spec(&ws.spec, params)
+        let form = ws.form_to_send();
+        WriteJob::from_spec(&form, params)
             .map(|job| {
                 let sent = SentRequest {
                     mode,
                     text: job.request.clone(),
-                    spec: Some(ws.spec.clone()),
+                    spec: Some(form.clone()),
                     form_text: true,
                     lint_ctx: job.lint_ctx.clone(),
                     fixes: Vec::new(),
@@ -1805,17 +1849,22 @@ fn centre(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, act
 }
 
 fn request_area(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
-    let warnings = ws.spec.warnings();
-    request_header(ui, ws, &warnings);
+    let warnings = ws.form_to_send().warnings();
+    if ws.motion {
+        motion_header(ui, ws, &warnings);
+    } else {
+        request_header(ui, ws, &warnings);
+    }
     egui::TopBottomPanel::bottom("write-request-actions")
         .exact_height(ACTION_BAR_H)
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::symmetric(10, 8)))
         .show_inside(ui, |ui| action_bar(ui, ws, view, acts));
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 6, bottom: 0 }))
-        .show_inside(ui, |ui| match ws.tab {
-            RequestTab::Builder => builder(ui, ws, &warnings, view.now, acts),
-            RequestTab::Text => text_tab(ui, ws),
+        .show_inside(ui, |ui| match (ws.motion, ws.tab) {
+            (true, _) => motion_builder(ui, ws, &warnings, view.now, acts),
+            (false, RequestTab::Builder) => builder(ui, ws, &warnings, view.now, acts),
+            (false, RequestTab::Text) => text_tab(ui, ws),
         });
 }
 
@@ -1935,6 +1984,148 @@ fn action_bar(ui: &mut Ui, ws: &WriteState, view: &View, acts: &mut Actions) {
             if words > 0 {
                 ui.label(RichText::new(format!("· {} words", thousands(words as u64))).color(Palette::TEXT_DIM));
             }
+        }
+    });
+}
+
+// --- Motion ----------------------------------------------------------------------------------
+
+/// The parts of the form a motion prompt uses - the pictures, the video, the LoRAs, the length,
+/// the style and the notes. Write's action, place, outfit, other people, camera and dialogue are
+/// not sent from the Motion workspace (hidden fields must not change what is written).
+pub(super) fn motion_only(spec: &RequestSpec) -> RequestSpec {
+    RequestSpec {
+        mode: Mode::R2v,
+        refs: spec.refs.clone(),
+        duration_s: spec.duration_s,
+        style: spec.style,
+        style_custom: spec.style_custom.clone(),
+        notes: spec.notes.clone(),
+        loras: spec.loras.clone(),
+        video: spec.video.clone(),
+        ..RequestSpec::default()
+    }
+}
+
+/// The Write-only fields that hold something (not sent from Motion).
+fn motion_unused(spec: &RequestSpec) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for (name, used) in [
+        ("action", !spec.action.trim().is_empty()),
+        ("place", !spec.place.trim().is_empty()),
+        ("outfit", !spec.outfit.trim().is_empty()),
+        ("other people", !spec.extra_people.trim().is_empty()),
+        ("camera", spec.camera != CameraPreset::Auto),
+        ("dialogue", spec.dialogue.iter().any(|d| !d.words.trim().is_empty())),
+    ] {
+        if used {
+            out.push(name);
+        }
+    }
+    out
+}
+
+fn motion_left_panel(ui: &mut Ui, config: &mut AppConfig, acts: &mut Actions) {
+    ScrollArea::vertical().id_salt("motion-left-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        widgets::panel(ui, "motion-steps", "Motion from a video", true, |ui| {
+            ui.label(
+                RichText::new(
+                    "Her look comes from her picture; the shots, cuts, camera and body movement from another \
+                     person's video.",
+                )
+                .small()
+                .color(Palette::TEXT_DIM),
+            );
+            ui.add_space(4.0);
+            for step in [
+                "1  Her picture - role Person + place also gives the place.",
+                "2  The video - the original file; ffmpeg finds the cuts and Bonsai reads each shot's framing and \
+                 movement (~35 s a shot).",
+                "3  Check the shot texts: low angles, pans and small steps can be wrong.",
+                "4  LoRAs - each shot gets one trigger phrase.",
+                "5  Write prompt (Ctrl+Enter) - about a minute.",
+            ] {
+                bullet(ui, step);
+            }
+            ui.add_space(4.0);
+            if ui.button(format!("{}  Open the guide", icons::BOOK)).clicked() {
+                acts.video.push(VideoEvent::OpenGuide);
+            }
+        });
+        widgets::panel(ui, "motion-settings", "Settings", true, |ui| {
+            let sections = ui.checkbox(&mut config.video_sections, "Write section by section").on_hover_text(
+                "Bonsai writes the subjects, then each shot alone (its notes, cut and LoRA phrase); the app writes \
+                 the summary, the retention lines, the style sentence and the cut times. Off: one request \
+                 (also in Settings > Prompt writing)",
+            );
+            if sections.changed() {
+                acts.save_config = true;
+            }
+            let describe = ui
+                .checkbox(&mut config.auto_describe, "Describe pictures automatically")
+                .on_hover_text("A picture you pick, and the video's shots, are described by Bonsai once");
+            if describe.changed() {
+                acts.auto_describe_changed = true;
+            }
+            ui.add_space(2.0);
+            for tip in [
+                "The video's role, shots, cut times and ffmpeg are on the Reference video card.",
+                "In ComfyUI use the 24 fps copy of the video, trimmed like here.",
+                "The same form as Write: Write's action, dialogue and other fields are not sent from here.",
+            ] {
+                bullet(ui, tip);
+            }
+        });
+    });
+}
+
+fn motion_header(ui: &mut Ui, ws: &WriteState, warnings: &[String]) {
+    let summary = request_summary(&ws.form_to_send());
+    widgets::area_header(ui, "Motion request", |ui| {
+        if !warnings.is_empty() {
+            let text = format!("{} {}", icons::WARN, warnings.len());
+            widgets::badge(ui, &text, Palette::WARN).on_hover_text(warnings.join("\n"));
+        }
+        ui.add(egui::Label::new(RichText::new(summary).color(Palette::TEXT_DIM)).truncate());
+    });
+}
+
+/// Step 1 her picture, step 2 the video, step 3 LoRAs, then notes.
+fn motion_builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f64, acts: &mut Actions) {
+    ScrollArea::vertical().id_salt("motion-builder-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_space(2.0);
+        let unused = motion_unused(&ws.spec);
+        if !unused.is_empty() {
+            icon_line(
+                ui,
+                icons::INFO,
+                Palette::TEXT_DIM,
+                &format!("Not sent from here: the {} typed in Write.", unused.join(", ")),
+            );
+            ui.add_space(4.0);
+        }
+        let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
+        acts.refs.extend(references_panel(ui, &mut ws.spec, &dv));
+        let view = ws.video_work.view(now);
+        let spec = &mut ws.spec;
+        acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view));
+        lora_panel(ui, &mut ws.spec, &ws.saved_loras, &mut ws.lora_delete, acts);
+        widgets::panel(ui, "motion-notes", "Notes", false, |ui| {
+            ui.add(
+                TextEdit::multiline(&mut ws.spec.notes)
+                    .id_salt("motion-notes")
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Anything else for Bonsai, for every shot"),
+            );
+        });
+        if !warnings.is_empty() {
+            let title = format!("Warnings  ·  {}", warnings.len());
+            widgets::panel(ui, "motion-warnings", &title, true, |ui| {
+                for warning in warnings {
+                    icon_line(ui, icons::WARN, Palette::WARN, warning);
+                }
+            });
         }
     });
 }
@@ -4030,6 +4221,24 @@ mod tests {
         ws.tab = RequestTab::Text;
         let ctx = ws.request_lint_context();
         assert_eq!((ctx.duration_s, ctx.ref_count, ctx.first_frame_pinned), (Some(8.0), Some(2), Some(true)));
+    }
+
+    #[test]
+    fn motion_sends_only_its_own_parts() {
+        let mut ws = fresh();
+        ws.spec.action = "two people talk".into();
+        ws.spec.dialogue.push(DialogueLine { speaker: "she".into(), words: "Hi".into() });
+        ws.spec.notes = "soft light".into();
+        ws.spec.loras.push(Lora::new("Wind", vec!["hair blowing in the wind".into()], ""));
+        assert_eq!(motion_unused(&ws.spec), ["action", "dialogue"]);
+        ws.motion = true;
+        let sent = ws.form_to_send();
+        assert!(sent.action.is_empty() && sent.dialogue.is_empty(), "Write-only fields stay home");
+        assert_eq!((sent.notes.as_str(), sent.loras.len(), sent.mode), ("soft light", 1, Mode::R2v));
+        let text = sent.build_text();
+        assert!(!text.contains("two people talk") && !text.contains("Hi"), "{text}");
+        ws.motion = false;
+        assert!(ws.form_to_send().build_text().contains("two people talk"), "Write sends all of it");
     }
 
     #[test]

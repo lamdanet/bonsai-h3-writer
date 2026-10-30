@@ -143,6 +143,17 @@ Turn a request into a prompt.
   the kind it is (a cut-off end is reported as `prompt-cut-off`).
 - The draft is saved: the request you are working on is still there after a restart.
 
+### Motion
+
+A motion prompt from her picture and another person's video, with nothing else on the page:
+**1** her picture (role Person + place also gives the place), **2** the reference video card (role,
+shots, cut times, Describe shots, ffmpeg), **3** LoRAs, notes, and **Write prompt**. No Text tab, no
+templates. The left side has the steps, the guide button and the settings that matter here
+(section by section, describe automatically). It is the same form as Write - the picture, video
+and LoRAs show in both - but only those parts are sent from Motion: an action, dialogue, place,
+outfit or camera typed in Write is not (the page says when there is one). The prompt, its check,
+Copy and Fix are as in Write.
+
 ### Fix
 
 Fix a prompt step by step: every fix becomes a version, so nothing a fix changed is lost.

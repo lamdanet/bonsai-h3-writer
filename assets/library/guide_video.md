@@ -28,7 +28,10 @@ when the request has a reference video, so requests without one do not spend tok
 
 All three are `[reference generation]` with a `<Video 1> (...): weak_reference - ...` retention line.
 
-## 3. Step by step (Write, r2v)
+## 3. Step by step (the Motion workspace)
+The **Motion** workspace (top bar) has only what this needs: her picture, the video card, LoRAs and
+Write - no Text tab or templates. Write's Builder works the same way (r2v).
+
 1. **Picture.** Add reference -> your woman, role **Person** or **Person + place**. Bonsai describes
    her, garment by garment (neckline, buttons, length, shoes, jewellery). **Read the text**: her
    figure (bust, waist, hips) and her outfit are all H3 knows about her body - correct them in

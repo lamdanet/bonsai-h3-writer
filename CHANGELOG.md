@@ -10,6 +10,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Motion workspace.** A page for a motion prompt from her picture and another person's video:
+  the steps, the guide and its settings on the left; her picture, the reference video card, LoRAs
+  and notes; Write; the prompt and its check. No Text tab or templates. It shares Write's form
+  but sends only the pictures, video, LoRAs, length, style and notes.
 - **Motion prompts section by section.** A request with a motion reference video is written in
   parts: Bonsai writes subject_definitions from the picture text alone, then each `[Shot N]` alone
   with its notes, cut and LoRA phrase, then the soundscape; the app writes the summary, the

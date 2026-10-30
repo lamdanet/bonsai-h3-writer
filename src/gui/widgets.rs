@@ -16,6 +16,7 @@ pub mod icons {
     use egui_phosphor::regular as ph;
 
     pub const WRITE: &str = ph::PENCIL_SIMPLE_LINE;
+    pub const MOTION: &str = ph::PERSON_SIMPLE_RUN;
     pub const NODES: &str = ph::GRAPH;
     pub const FIX: &str = ph::BANDAIDS;
     pub const CHAT: &str = ph::CHAT_CIRCLE_DOTS;

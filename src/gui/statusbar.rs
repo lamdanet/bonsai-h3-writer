@@ -339,7 +339,9 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
     }
     let mut parts = vec![Part::Text("Ready".to_string(), Palette::TEXT_DIM)];
     let hints: &[(&str, &str)] = match app.workspace {
-        Workspace::Write => &[("Ctrl+Enter", "Write prompt"), ("Esc", "Cancel"), ("Ctrl+C", "Copy prompt")],
+        Workspace::Write | Workspace::Motion => {
+            &[("Ctrl+Enter", "Write prompt"), ("Esc", "Cancel"), ("Ctrl+C", "Copy prompt")]
+        }
         Workspace::Nodes => {
             &[("Right-click", "Add node"), ("Delete", "Remove selected"), ("Ctrl+Enter", "Write prompt")]
         }

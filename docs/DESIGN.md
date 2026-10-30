@@ -315,6 +315,11 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   frames and exits (`BH3_SETUP=1` shows the setup dialog, `BH3_SETUP=0` hides it).
 
 ### Workspaces
+- **Motion** - a second view of Write's form (`write::show_motion`, `WriteState::motion`): the
+  steps and its settings on the left, her picture, the video card, LoRAs and notes in the request
+  area, Write's prompt and right panels. It forces r2v and the Builder, and sends
+  `write::motion_only` (pictures, video, LoRAs, length, style, notes): the Write-only fields stay
+  home, because hidden fields must not change what is written.
 - **Write** - left: Mode (r2v / f2v), Templates (click fills the text request), Quick tips +
   "Describe pictures automatically". Centre top: **Request** area with tabs *Builder* (References
   list: role, description (auto-described from the picture, with state row: describing + Cancel /

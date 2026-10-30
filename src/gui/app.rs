@@ -24,6 +24,7 @@ const TOASTS_ID: &str = "bh3-toasts";
 pub enum Workspace {
     #[default]
     Write,
+    Motion,
     Nodes,
     Fix,
     History,
@@ -34,9 +35,10 @@ pub enum Workspace {
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 8] {
+    pub fn all() -> [Workspace; 9] {
         [
             Workspace::Write,
+            Workspace::Motion,
             Workspace::Nodes,
             Workspace::Fix,
             Workspace::History,
@@ -49,6 +51,7 @@ impl Workspace {
     pub fn label(&self) -> &'static str {
         match self {
             Workspace::Write => "Write",
+            Workspace::Motion => "Motion",
             Workspace::Nodes => "Nodes",
             Workspace::Fix => "Fix",
             Workspace::Chat => "Chat",
@@ -62,6 +65,7 @@ impl Workspace {
         use super::widgets::icons;
         match self {
             Workspace::Write => icons::WRITE,
+            Workspace::Motion => icons::MOTION,
             Workspace::Nodes => icons::NODES,
             Workspace::Fix => icons::FIX,
             Workspace::Chat => icons::CHAT,
@@ -75,6 +79,7 @@ impl Workspace {
     pub fn subtitle(&self) -> &'static str {
         match self {
             Workspace::Write => "Write an H3 prompt from pictures and a shot",
+            Workspace::Motion => "Her picture + another person's video: a motion prompt",
             Workspace::Nodes => "Build a prompt as a graph of pictures, people and a shot",
             Workspace::Fix => "Fix a prompt: every fix becomes a version",
             Workspace::Chat => "Talk with Bonsai",
@@ -88,6 +93,7 @@ impl Workspace {
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "write" => Some(Workspace::Write),
+            "motion" => Some(Workspace::Motion),
             "nodes" | "node" => Some(Workspace::Nodes),
             "fix" => Some(Workspace::Fix),
             "chat" => Some(Workspace::Chat),
@@ -599,6 +605,7 @@ impl eframe::App for BonsaiApp {
         statusbar::show(&mut self.state, ctx);
         match self.state.workspace {
             Workspace::Write => write::show(&mut self.state, ctx),
+            Workspace::Motion => write::show_motion(&mut self.state, ctx),
             Workspace::Nodes => nodes_ws::show(&mut self.state, ctx),
             Workspace::Fix => fix_ws::show(&mut self.state, ctx),
             Workspace::Chat => chat::show(&mut self.state, ctx),
