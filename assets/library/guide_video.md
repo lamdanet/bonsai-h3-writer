@@ -30,36 +30,43 @@ All three are `[reference generation]` with a `<Video 1> (...): weak_reference -
 
 ## 3. Step by step (Write, r2v)
 1. **Picture.** Add reference -> your woman, role **Person** or **Person + place**. Bonsai describes
-   her. **Read the text**: her figure (bust, waist, hips) and her outfit are all H3 knows about
-   her body - correct them in your own words when Bonsai got them wrong (it once said "slim
-   build" for a very full figure).
+   her, garment by garment (neckline, buttons, length, shoes, jewellery). **Read the text**: her
+   figure (bust, waist, hips) and her outfit are all H3 knows about her body - correct them in
+   your own words when Bonsai got them wrong (it once said "slim build" for a very full figure).
+   With **Person + place** the request asks for the place as its own `<Subject 2>`.
 2. **Video.** Reference video card -> **Add a video** (or drop it on the card) and pick the role.
    ffmpeg finds the cuts in under a second, each shot gets one still of three frames, and the clip
    length is set to the longest that fits the video (11.75 s -> 11 s, real 11.54 s; **Use N s**
-   puts it back). With "Describe pictures automatically" on, Bonsai describes every shot (~10 s
-   each); else press **Describe shots**.
-3. **Check every shot text** - the step that matters most. Bonsai reads the movement well, but:
-   - it calls almost every shot **"medium shot, eye level"**. Write the real framing: *close-up*
-     (head and shoulders), *medium shot* (to the waist or thighs), *wide full-body shot* (head to
-     feet), *rear view*, *low angle* (looking up, sky behind her);
-   - camera moves are hit or miss: check *static, push in, pull back, pan, tracking*;
-   - it may name the video's ground or water ("on grass", "toward the water") - delete it (the
-     prompt leaves it out anyway);
-   - it may describe a head turn when her head is out of frame - write what moves (hips, arms).
+   puts it back). With "Describe pictures automatically" on, Bonsai describes every shot (~35 s
+   each: the framing, then the movement); else press **Describe shots**.
+3. **Check every shot text** - the step that matters most. Each text starts with the framing,
+   which Bonsai picks from fixed choices on big frames of the shot (the middle frame for size,
+   facing and camera height; the start and end frames for a size change), then the movement from
+   the shot's still: *Medium shot from the thighs up, facing the camera, eye level; the camera
+   pulls back to a wide full-body shot. The woman ...* On the test clip 5 of 6 framings were right
+   (before: "medium shot, eye level" for every shot). Check:
+   - a **low angle** (looking up, only sky behind her) can be missed - write it in;
+   - **steady framing** only means the size stays: a pan or tracking shot is not found - write it;
+   - **a small step** may be invented where she stands in place, and a leg cross read as a step;
+   - the video's ground or water ("on grass") - delete it (the prompt leaves it out anyway).
 
-   A good shot text, 1-3 sentences: *Wide full-body shot, eye level, static. The woman stands in
-   place, sways her hips and opens her right arm to the side, then turns toward the camera.*
+   A good shot text, 1-3 sentences: *Wide full-body shot, facing the camera, eye level, steady
+   framing. The woman stands in place, sways her hips and opens her right arm to the side, then
+   turns toward the camera.*
    A cut in the wrong place: change its time, remove it (x), or **Add shot** for one ffmpeg
    missed (two shots of the same brightness can be missed); **Find shots** runs ffmpeg again.
 4. **LoRAs.** Add your saved LoRAs in the LoRAs panel (Breastplay jiggle, Slop bounce ...). With a
-   video, the request asks for a trigger in **every shot** and every trigger at least once; the
-   check reports a missing one as an error.
+   video, the request gives **each shot one trigger phrase, in turn** (shot 1 the first phrase,
+   shot 2 the second ...), so every phrase is used and none piles up in one shot (asked only for
+   "a trigger in every shot", Bonsai left Slop out and wrote one phrase four times into a shot).
+   The check reports a missing trigger as an error.
 5. **Write prompt** (Ctrl+Enter), about 50 s. Write waits while ffmpeg or Bonsai still work on the
    video. The request lists the shots with their cut times and the exact sentences to copy.
-6. **Check panel.** Expect about 98. A good motion prompt has: `[reference generation]`; the
+6. **Check panel.** Expect 98-100. A good motion prompt has: `[reference generation]`; the
    "someone else ... own body size and proportions" sentence in the summary; a `<Video 1>`
-   retention line; one `[Shot N]` per shot opening at the video's cut time; every trigger. 600-730
-   words is common (the guide's target is 350-500): only a hint, nothing is cut.
+   retention line; one `[Shot N]` per shot opening at the video's cut time; every trigger. 530-760
+   words is common (the guide's target is 350-500): only a hint. Do not ask Bonsai to shorten it -
+   in a test it cut only 50 words and dropped `<Subject 1>` from the shots.
 7. **Fix** in the Fix workspace: **Fix from check**, the **LoRAs** card (**Add** a saved LoRA or
    **Remove** one - Bonsai rewrites only that LoRA's sentences), or your own words. Use **Two
    steps** with thinking **Off**: about a minute; medium or high thinking ran out of 8,000 tokens
@@ -68,14 +75,15 @@ All three are `[reference generation]` with a `<Video 1> (...): weak_reference -
 ## 4. What Bonsai does well and where it slips (tested on a 6-shot clip)
 | Right | Check |
 |---|---|
-| all cuts at the frame, the clip length that fits | shot size and camera height of each shot |
-| her look, figure and place from the picture | camera moves (one run caught a pull-back, the next missed it) |
-| the video's woman kept out, word for word | a head turn written for a hidden head |
-| one shot per cut, at its time | the picture's text: figure and outfit |
-| a jiggle trigger in every shot, all triggers used | length over 500 words |
+| all cuts at the frame, the clip length that fits | a low angle (missed in shot 5) |
+| shot size, facing and rear view of 5 of 6 shots | pans and tracking (not found) |
+| the pull-back of shot 2 (start and end size) | an invented small step |
+| her look, outfit and the place as `<Subject 2>` | her figure (one run left it out of `<Subject 1>`) |
+| the video's woman kept out, word for word | length over 500 words |
+| one shot per cut, at its time; each shot its own trigger | |
 
-Measured on the 8 GB laptop: Bonsai starts in ~12 s, the picture ~12 s, six shots ~60 s, the
-prompt ~50 s. Four prompts in a row scored 98.
+Measured on the 8 GB laptop: Bonsai starts in ~12 s, the picture ~15 s, six shots ~3.5 min, the
+prompt ~70 s. Four prompts in a row scored 98, 98, 96 and 100.
 
 ## 5. The checks for a video
 | Code | Means |
@@ -118,64 +126,74 @@ photo of another woman in a white ribbed top and pencil skirt on a campus path. 
 from the photo does exactly the clip's moves, on her own path, with jiggle.
 
 **1. Write workspace, mode r2v.** Add reference -> the photo, role **Person + place** (it shows the
-path too). Bonsai writes (~12 s):
-> a young woman with long straight black hair and fair skin, wearing a white short-sleeved ribbed
-> top and a white pencil skirt, ... her chest very full ..., her waist narrow and hips wide, ...
-> standing on a paved path outdoors with a red brick building and green trees in the background
+path too). Bonsai writes (~15 s):
+> a young woman with long straight black hair and fair skin ... She wears a white short-sleeved
+> ribbed top with a deep V-neckline and a row of small white buttons, the fabric stretched over a
+> very full bust. Below, a tight white midi skirt hugs her wide hips and full thighs ... a thin
+> silver necklace and small earrings. The setting is an outdoor paved walkway beside a building
+> with reddish-brown walls and green shrubs, under soft diffused daylight.
 
-Check the figure and the outfit - add what is missing (here: *white pointed-toe heels*).
+Check the figure and the outfit - add what is missing (here: *white pointed-toe high heels*).
 
 **2. Reference video card -> Add a video** -> the original clip, role **Motion**. In under a second:
 `11.75 s · clips up to 11 s fit it`, six shots at 0, 3.04, 4.60, 6.37, 8.04, 9.81 s, and the clip
-length goes to 11 s. Bonsai describes the six shots (~60 s).
+length goes to 11 s. Bonsai describes the six shots (~3.5 min).
 
 **3. Correct the shot texts.** What Bonsai wrote, and what the clip really shows:
 
-| Shot | Bonsai | Corrected |
+| Shot | Bonsai | Correct it? |
 |---|---|---|
-| 1 | Medium shot, eye level, static. The woman stands in profile ... raises both arms overhead, tilts her head back | Medium shot from the thighs up, three-quarter front, eye level, static. The woman sways and spreads both arms out, then raises them overhead and looks up. |
-| 2 | Medium shot, eye level, static. ... hands behind her head ... crosses one leg over the other | Close shot, both hands behind her head; the camera pulls back fast to a wide full-body shot as she crosses one leg in front of the other. |
-| 3 | ... with a slow push in. She stands in profile, hands on her hips | Medium side view, static. Hands on her stomach, she turns her head and shoulders toward the camera. |
-| 4 | Medium shot ... The woman stands on grass ... raises her right arm outward | Wide full-body shot, eye level, static. She stands in place, sways her hips and opens her right arm to the side. |
-| 5 | Medium shot, eye level, static. ... turns her body to the right | Low-angle shot from waist height looking up at her. She turns her body to the right and looks back down into the camera. |
-| 6 | Medium shot, eye level, static. ... back to the camera | Close rear view at hip height, static. Her back to the camera, she shifts her hips from side to side. |
+| 1 | Medium shot from the thighs up, at a three-quarter angle, eye level, steady framing. The woman ... raises both arms overhead while tilting her head back | right |
+| 2 | Medium shot from the thighs up, facing the camera, eye level; the camera pulls back to a wide full-body shot. ... hands behind her head ... takes one small step to the right | the step is a leg cross: *crosses one leg in front of the other* |
+| 3 | Medium shot from the thighs up, at a three-quarter angle ... both hands resting on her lower belly ... small hip sway | right (the clip is closer to a side view) |
+| 4 | Wide full-body shot, facing the camera, eye level, steady framing. The woman stands in place, her right arm sweeping outward ... | right |
+| 5 | Medium shot from the thighs up, at a three-quarter angle, eye level ... pivots her torso to the right, turning her head to look over her shoulder | the camera is low: *low angle looking up, sky behind her* |
+| 6 | Medium shot from the thighs up, from behind (rear view), eye level, steady framing. ... hips sway gently from side to side | right |
 
 **4. LoRAs panel:** Use **Breastplay jiggle** and **Slop bounce**.
 
 **5. Write prompt.** What Bonsai gets (Text tab), shortened:
 ```text
-Ref 1: <her description> (person and place). Use the place from Ref 1.
+Ref 1: <her description> (person and place). Use the place from Ref 1 as its own subject, "the ... environment in <Picture 1>".
 Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, cuts, camera moves, body movement, timing and body physics. ...
 Write in the summary: "The person in <Video 1> is someone else ... keeps exactly their own body size and proportions."
 Write in retention_analysis: "<Video 1> (shots, cuts, camera moves and movement): weak_reference - ..."
-Video 1 shots (one [Shot N] for each, opening at its cut time; about 70 words per shot, in the place of the pictures):
-Shot 1: Medium shot from the thighs up, three-quarter front ...
-Shot 2 (cut at 00:03.036): Close shot, both hands behind her head; the camera pulls back fast ...
+Video 1 shots (one [Shot N] for each, opening at its cut time; about 70 words per shot, in the place of the pictures, without describing the person's looks or clothes again):
+Shot 1: Medium shot from the thighs up, at a three-quarter angle, eye level, steady framing. The woman ...
+Shot 2 (cut at 00:03.036): Medium shot from the thighs up, facing the camera, eye level; the camera pulls back to a wide full-body shot. ...
 ...
 11 s (real length 11.54 s), 5 cuts as in Video 1. Style: natural live-action look, soft daylight, true colours.
 LoRA "Breastplay jiggle" trigger words, write each one word for word in the description: "causing her breasts to jiggle side to side"; "causing her breasts to bounce up and down". ...
 LoRA "Slop bounce" trigger words, ...: "breasts bounce, shake, jiggle and sway". ...
-Put at least one LoRA trigger phrase into every [Shot N], tied to that shot's movement, and use every trigger phrase at least once.
+Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to the shot's movement: Shot 1 "causing her breasts to jiggle side to side"; Shot 2 "causing her breasts to bounce up and down"; Shot 3 "breasts bounce, shake, jiggle and sway"; Shot 4 "causing her breasts to jiggle side to side"; ...
 ```
-and the video rules after the r2v system prompt. ~50 s later, score 98. The prompt, shortened:
+and the video rules after the r2v system prompt. ~70 s later, score 100 (530 words). The prompt,
+shortened:
 ```text
+subject_definitions:
+<Subject 1> is the woman in <Picture 1>, a young woman with long straight black hair and fair skin, wearing a white short-sleeved ribbed top with a deep V-neckline and a row of small white buttons, a tight white midi skirt, ... a thin silver necklace and small earrings.
+<Subject 2> is the outdoor paved walkway environment in <Picture 1>, beside a building with reddish-brown walls and green shrubs under soft diffused daylight.
+
 summary:
-[reference generation] The person in <Video 1> is someone else and only a reference for the shots, camera, movement and body physics; their face, hair, figure, clothes and place do not appear, and the person from the pictures keeps exactly their own body size and proportions. The target video shows <Subject 1> on a paved path ...
+[reference generation] The person in <Video 1> is someone else and only a reference for the shots, camera, movement and body physics; their face, hair, figure, clothes and place do not appear, and the person from the pictures keeps exactly their own body size and proportions. ...
 
 retention_analysis:
-<Subject 1> (appears in [Shot 1], ... [Shot 6]): fully_preserved - her long straight black hair, ... full chest, narrow waist, wide hips ... are retained in every shot.
+<Subject 1> (appears in [Shot 1], ... [Shot 6]): fully_preserved - ...
+<Subject 2> (appears in [Shot 1], ... [Shot 6]): fully_preserved - ...
 <Video 1> (shots, cuts, camera moves and movement): weak_reference - only the shots, cut times, camera moves, body movement, timing and body physics are kept.
 
 detailed_description:
-The target video is a natural live-action clip ... No subtitles, captions, text, watermarks or logos.
-[Shot 1] A medium shot at eye level frames <Subject 1>, the woman from <Picture 1>, ... she raises both arms overhead, tilts her head back, ... causing her breasts to jiggle side to side. ...
-[Shot 2] At 00:03.036, the camera cuts to ... She shifts her weight, crosses one leg over the other, ... causing her breasts to bounce up and down, ...
+The target video is a natural live-action look with soft daylight, true colours, a 50mm lens and shallow depth of field. No subtitles, captions, text, watermarks or logos.
+[Shot 1] A medium shot from the thighs up, at a three-quarter angle, eye level, steady framing. <Subject 1>, the woman from <Picture 1>, stands in <Subject 2> ... raises both arms overhead while tilting her head back and gazing upward, ... causing her breasts to jiggle side to side.
+[Shot 2] At 00:03.036, the camera cuts to a medium shot from the thighs up, facing the camera, eye level, then the camera pulls back to a wide full-body shot. ... causing her breasts to bounce up and down.
 ...
-[Shot 6] At 00:09.810, the camera cuts to ... She shifts her weight, turning her hips slightly to the right, then back, ... causing her breasts to bounce up and down. ... As she sways, her breasts bounce, shake, jiggle and sway, ...
+[Shot 6] At 00:09.810, the camera cuts to a medium shot from the thighs up, from behind (rear view), eye level, steady framing. ... and as she sways, her breasts bounce, shake, jiggle and sway.
 ```
 
 **6. Before you render, check:** score 90+; the "someone else" sentence; one `[Shot N]` per shot at
-00:03.036, 00:04.605 ...; her figure and outfit; no grass, lake or bikini; a trigger in every shot.
+00:03.036, 00:04.605 ...; her figure and outfit (this run left her figure out of `<Subject 1>`:
+add *a very full figure with a heavy chest, a narrow waist and wide hips*); no grass, lake or
+bikini; a trigger in every shot.
 Something off: Fix workspace -> Fix from check, or your own fix (*"In [Shot 4] she stands in a
 wide full-body shot."*).
 
@@ -215,18 +233,19 @@ overall_soundscape: Quiet outdoor campus ambience with a light breeze in the lea
 non_diegetic_music: N/A
 ```
 
-| | Bonsai (score 98) | Ideal | What to do in the app |
+Bonsai's prompt above, with nothing corrected by hand, against the ideal (the earlier app, before
+the framing questions, the outfit text, the place subject and the LoRA plan, in brackets):
+
+| | Bonsai (score 100) | Ideal | What to do in the app |
 |---|---|---|---|
 | Format, cut times, `[reference generation]`, the "someone else" sentence, the `<Video 1>` line | right | same | nothing |
-| Her look and place | from the photo, but no heels, no buttons, no V neckline; place in one sentence inside Subject 1 | full outfit, place as its own `<Subject 2>` | add the missing outfit to the picture text; role **Person + place** |
-| Her figure | "chest very full ..., waist narrow and hips wide" | the same, plus "keeps exactly their own body size and proportions" in the summary | check the picture text says it |
-| Shot framing | every shot "medium shot at eye level" | close-up / medium / wide full-body / low angle / close rear view per shot | correct the shot texts (step 3) |
-| Camera | static everywhere, a push-in in shot 3 that is not there | the fast pull-back in shot 2, static elsewhere | correct the shot texts |
-| Moves | shot 1 "in profile", shot 3 "hands on her hips" | three-quarter front, hands on her stomach | correct the shot texts |
-| Shot 5 | "turns her body to the right" | low angle against the sky, looks back down into the lens | correct the shot text |
-| Jiggle | a trigger in every shot, Slop once | every shot tied to its own move; Slop twice (shots 4 and 6) | nothing (the check counts them) |
-| Length | 605-733 words | 451 words | nothing: only a hint; or fix "Shorten detailed_description to about 450 words" |
-| Extras | "her chest ... protruding from the open top", music added in one run | neither | edit the picture text; `non_diegetic_music: N/A` if you want none |
+| Her look and place | V neckline, buttons, midi skirt, necklace; the walkway as `<Subject 2>` (before: no outfit details, the place inside Subject 1) | the same plus white heels | add what the photo hides (heels) to the picture text |
+| Her figure | left out of `<Subject 1>` in this run, in the others "very full bust, wide hips and full thighs" | "very full, extremely curvy, soft figure with a heavy chest, a narrow waist and wide hips" | check `<Subject 1>` says it; Fix: *"Add her figure to <Subject 1>: ..."* |
+| Shot framing | right in shots 1-4 and 6 (before: "medium shot at eye level" in all) | close-up / medium / wide full-body / low angle / close rear view per shot | write *low angle* into shot 5's text |
+| Camera | the pull-back of shot 2, steady elsewhere (before: an invented push-in, the pull-back missed) | the same | nothing |
+| Moves | hands on her lower belly, she stands in place in shot 4; a small step in shot 2 | the leg cross in shot 2 | correct shot 2's text |
+| Jiggle | each shot its own phrase, every phrase twice (before: Slop once, one phrase 4 times in a shot) | every shot tied to its own move | nothing |
+| Length | 530 words (other runs up to 760) | 451 words | nothing: only a hint |
 
-In short: with the shot texts and the picture text corrected (steps 1 and 3), Bonsai's prompt is
-close to the ideal; without them it gets the structure right but the camera wrong.
+In short: the app now gets the structure, the framing of most shots, the camera move, the outfit,
+the place and the LoRAs right by itself; check the low angle, small steps and her figure.

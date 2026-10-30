@@ -89,7 +89,9 @@ server.
   text. `RefImage::auto_description` keeps Bonsai's text: while `description` equals it, the text
   is Bonsai's and may be replaced (re-describe, role change); once edited it is the user's and is
   never overwritten (`describe::apply`; a late description is offered instead).
-- Cache: `config_dir()\descriptions\<sha256 of the file bytes>-<role id>.json`
+- Cache: `config_dir()\descriptions\<sha256 of the file bytes>-<role id>-<asked>.json` (`asked`:
+  `describe::asked_tag`, a hash of the system prompt and instruction, so a changed instruction asks
+  again)
   (`{description, model, created}`); a re-describe skips it. A server without a projector
   (`ServerProps::vision` false) fails with `describe::NO_VISION`.
 - GUI: `JobKind::Describe { image, role, use_cache }` runs through the same queue and auto-start as
@@ -123,7 +125,19 @@ server.
   frame (middle of the longest shot) for Recreate. A fresh scan of the test clip: 3.7 s (19
   ffmpeg runs and joining in Rust took 7 s).
 - Stills are described like pictures (`describe` with the new non-picture roles `VideoMotion`,
-  `VideoShot`, `VideoCamera`; same cache by bytes + role). `video::suggested_duration`: the
+  `VideoShot`, `VideoCamera`; same cache by bytes + role), but by `describe::describe_shot` (the
+  service's `describe_shot_job`, the CLI's `describe_picture`): from the strip Bonsai called every
+  shot "medium shot, eye level", so the framing is asked as letters - the 1024 px middle frame
+  alone (`middle_messages`: picture first, no system prompt; only so it saw the test clip's
+  whole-body and low-angle shots) for size, facing and height, and the start, middle and end frames
+  together (768 px, `framing_messages`) for a size change, which is the camera move (alone, each
+  frame flipped between neighbouring sizes). `framing_text` puts the letters in words in front of
+  the movement Bonsai writes from the strip (the strip instructions no longer ask for framing); a
+  camera reference gets the framing only. 5 of 6 shots of the test clip right (a low angle
+  missed), ~35 s per shot.
+- With LoRAs, `video::lora_plan` gives each shot one trigger phrase in turn (`Per shot, put its
+  LoRA phrase ...`, never read back as a LoRA line): asked only for "a trigger in every shot",
+  Bonsai left one LoRA out and wrote another's phrase four times into one shot. `video::suggested_duration`: the
   longest requested length whose real H3 length fits the video (11.75 s -> 11, 11.54 s).
 - ffmpeg: `AppConfig::ffmpeg_path`, `BH3_FFMPEG`, the PATH, WinGet's links, `C:\ffmpeg\bin`,
   Program Files, next to the exe (`video::find_ffmpeg`).

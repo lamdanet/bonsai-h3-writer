@@ -438,9 +438,10 @@ time). It is what the app does when you pick a picture for a reference.
 - The answer is cleaned: quotes, markdown, list marks and lead-ins such as "This image shows" are
   removed, so it starts with the subject ("a young woman in her twenties with ..."). A paragraph
   cut at the token limit loses its unfinished last sentence (a warning says so).
-- **Cache:** `<config folder>\descriptions\<sha256 of the file>-<role>.json`
-  (`{"description", "model", "created"}`). The same picture (same bytes, any file name) and role
-  is answered from it at once, without Bonsai; another role is described again.
+- **Cache:** `<config folder>\descriptions\<sha256 of the file>-<role>-<asked>.json`
+  (`{"description", "model", "created"}`; `asked`: 8 hex digits of the texts Bonsai gets for the
+  role). The same picture (same bytes, any file name) and role is answered from it at once,
+  without Bonsai; another role, or a changed instruction after an update, is described again.
 - A server without a vision projector is exit 1: "this Bonsai has no vision projector (mmproj),
   so it cannot see pictures - describe the picture in words". Bonsai not running and not started:
   exit 3. A missing file or one that is not a picture: exit 2.
@@ -485,8 +486,13 @@ score passes `--threshold` [default 0.3] starts a shot (`select='gt(scene,T)',sh
 11.75 s test clip all five cuts were found at the frame in under half a second, 0.4 found one),
 and shots under 0.5 s join the one before. Each shot becomes **one still of three frames** in time
 order (side by side for a portrait video, stacked for a landscape one) in
-`<config folder>\video_frames\<key>\`; with `--describe` Bonsai describes every still once for
-the role (cached like pictures, ~10-20 s each), and for `recreate` also the person once.
+`<config folder>\video_frames\<key>\`, next to three single frames (start, middle, end, 768 px)
+and the middle frame at 1024 px. With `--describe` Bonsai describes every shot once for the role
+(cached like pictures, ~35 s each): it picks the framing from fixed choices for the middle frame
+(shot size, facing, camera height) and for the three frames (a size change is a pull-back or
+push-in), and the app puts it in words in front of the movement Bonsai writes from the still -
+*"Medium shot from the thighs up, facing the camera, eye level; the camera pulls back to a wide
+full-body shot. The woman ..."*. For `recreate` it also describes the person once.
 
 | Option | Meaning |
 |---|---|
@@ -575,7 +581,10 @@ request) for both. `--thinking` and `--max-tokens` override them for one fix. Me
 LoRAs: `bh3 fix --last --lora "Slop bounce"` adds one, `bh3 fix --last --remove-lora "Slop bounce"`
 takes it out again. Tested on a 6-shot motion prompt (two steps, thinking off, ~60 s each):
 adding both jiggle LoRAs put their triggers into every shot (+58 words, score 98); removing one
-changed one sentence and kept the other LoRA's six triggers. Told to take out a LoRA's "trigger
+changed one sentence and kept the other LoRA's six triggers. For a request with a reference
+video's shots (`--video` or a form with a video), `--lora` on `write` also adds the line that
+gives each shot one trigger phrase in turn (`Per shot, put its LoRA phrase ...: Shot 1 "..."; Shot
+2 "..."`), made again from every trigger of the request. Told to take out a LoRA's "trigger
 words", Bonsai had changed "breasts" to "chest" in every other trigger: the fix now speaks of the
 whole phrase and lists what stays.
 

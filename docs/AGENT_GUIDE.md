@@ -23,7 +23,7 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   picture with every prompt (~1,100 tokens and ~18 s each time) and is rarely better.
 - A **video** whose shots, cuts, camera and movement the clip should follow (r2v, `<Video 1>`):
   `bh3 write --mode r2v --video <file> --video-role motion|recreate|camera --describe ...` - ffmpeg
-  finds its shots and Bonsai describes them (~10-20 s each, cached); the request gets them with
+  finds its shots and Bonsai describes them (framing and movement, ~35 s each, cached); the request gets them with
   their cut times. `motion`: the person comes from the pictures (give a `Ref 1 ... (person)` line)
   and the one in the video never appears; `recreate`: the person in the video is the subject;
   `camera`: only cut times and camera moves. Ask for the clip length `bh3 video <file> --json`

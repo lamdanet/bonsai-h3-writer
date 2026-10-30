@@ -109,7 +109,9 @@ Turn a request into a prompt.
   - **Reference video** (r2v, `<Video 1>`): choose or drop a video and **ffmpeg** finds its shots
     (cut times from the scene changes; the 6 cuts of the test clip at the frame), each shown with
     one still of three frames; the clip length follows the video (an 11.75 s video gives 11 s,
-    real 11.54 s). Bonsai describes every shot from its still - like the pictures, once, cached,
+    real 11.54 s). Bonsai describes every shot - its framing (shot size, facing, camera height and
+    a pull-back or push-in, picked from fixed choices on big frames) and the movement - like the
+    pictures, once, cached,
     *written by Bonsai - edit freely* - and the request lists the shots with their cut times, so
     the prompt has one `[Shot N]` per shot at the video's cut. What the video gives:
     - **Motion** (another person): the pictures give the person; the video gives the shots, cuts,
@@ -617,7 +619,7 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `library\` | your edited versions of the built-in texts (Reset to built-in removes them) |
 | `history\` | one `<id>.json` per written prompt |
 | `chats\` | the saved Chat conversations |
-| `descriptions\` | Bonsai's picture descriptions, one `<sha256>-<role>.json` per picture and role |
+| `descriptions\` | Bonsai's picture descriptions, one `<sha256>-<role>-<asked>.json` per picture, role and instruction |
 | `server.log` | Bonsai's console output when the app starts it |
 
 Set the environment variable `BH3_CONFIG_DIR` to use another folder, for example for a portable

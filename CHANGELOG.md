@@ -10,6 +10,22 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Video shots get their framing right.** Bonsai called every shot of a reference video "medium
+  shot, eye level" and guessed the camera. Now each shot's framing is asked as fixed choices on big
+  frames (shot size, facing, camera height on the middle frame; a size change from the start to the
+  end frame is a pull-back or push-in) and put in front of the movement: *"Medium shot from the
+  thighs up, facing the camera, eye level; the camera pulls back to a wide full-body shot. The
+  woman ..."*. On the 6-shot test clip 5 framings and the pull-back were right (before: 1). A shot
+  takes ~35 s instead of ~10 s.
+- **One LoRA phrase per shot.** With a reference video and LoRAs, the request gives each shot one
+  trigger phrase in turn, so every phrase is used and none piles up (before, Bonsai left a LoRA out
+  and wrote one phrase four times into a shot). `bh3 write --spec-file ... --lora` now adds it for a
+  form with a video too.
+- **The outfit and the place.** Person and Person + place pictures are described garment by
+  garment (neckline, buttons, length, shoes, jewellery), and a Person + place picture asks for the
+  place as its own `<Subject 2>`. A video's shots ask for no repeat of her looks, and the video
+  rules keep each shot to its framing, movement and LoRA phrase. The test prompt: score 100, 530
+  words (before: 98, 600-950 words).
 - **Guides read as pages.** The Library shows the guides formatted - headings, lists, bold,
   tables and code boxes - with a **Read | Edit** switch (Edit: the text as before).
 - **Video rules only with a video.** Bonsai's rules for a reference video moved out of the r2v
@@ -148,6 +164,8 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Changed
 
+- The picture description cache key holds a hash of what Bonsai is asked, so pictures are
+  described again once after an update that changes an instruction.
 - **A new look.** The Blender-style interface is replaced by a modern dark one: an icon sidebar
   with the workspaces (the File, Bonsai, View and Help menus are behind the logo at its top), a top
   bar with the workspace's title and the Bonsai switch, rounded cards for the tool panels, a
