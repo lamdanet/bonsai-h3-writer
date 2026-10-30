@@ -108,6 +108,10 @@ server.
   line `<Video 1> (cut and pacing structure): weak_reference - ...`. `VideoRole::Motion` (another
   person's video: shots, camera, movement, body physics; the person from the pictures),
   `Recreate` (the person in the video is the subject), `Camera` (cut times and camera moves).
+- The video rules for Bonsai are their own library item (`LibraryItem::SystemR2vVideo`,
+  `system_r2v_video.txt`): `Library::system_prompt_for(mode, video)` adds them after the r2v system
+  prompt only when `WriteJob::has_video` (check facts with a video, or a `Video 1:` line), so other
+  requests do not spend ~265 words on them and the common part stays cached.
 - `RequestSpec::video` (r2v only): `RefVideo::request_lines` - the role line, then
   `Shot 1: ...`, `Shot 2 (cut at 00:03.036): ...` for the shots inside the real length - and the
   shot line says `5 cuts as in Video 1`. `video::facts_from_request` reads the lines back, so a

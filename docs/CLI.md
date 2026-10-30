@@ -746,6 +746,7 @@ The texts behind the writer, including your edits from the app's Library workspa
 | `bh3 template <ID>` | one template's text (id or number) | `{"id", "title", "mode", "text"}` |
 | `bh3 fixes [--mode r2v\|f2v]` | the tested follow-up fixes, numbered; with `--mode` only those that suit that mode | `["Make the detailed_description longer ...", ...]` |
 | `bh3 system-prompt <r2v\|f2v>` | the system prompt Bonsai gets | `{"mode", "item", "overridden", "official_guide": null, "text"}` |
+| `bh3 system-prompt r2v --video` | the r2v system prompt with the video rules at its end, as a request with a reference video gets it (without `--video`: as every other r2v request) | `{"mode", "item", "overridden", "official_guide", "text"}` |
 | `bh3 guide <r2v\|f2v\|video>` | the short readable H3 guide; `video` (also `motion`): motion prompts from a reference video, step by step | `{"mode", "item", "overridden", "official_guide", "text"}` |
 
 `overridden` is true when the text is your edited version. Template ids: `1-photo-of-a-person`,

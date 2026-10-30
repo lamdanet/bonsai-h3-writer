@@ -207,7 +207,8 @@ Talk to Bonsai directly, as in its web UI.
 
 ### Library
 
-The texts behind the writer, ready to edit: the r2v and f2v system prompts, the request templates,
+The texts behind the writer, ready to edit: the r2v and f2v system prompts, the r2v video rules
+(added to the r2v system prompt only for a request with a reference video), the request templates,
 the follow-up fixes, the checklist and short readable guides - also **Guide - motion from a video**
 (the book button on the Reference video card opens it): building a motion prompt from a reference
 video step by step, what to check in Bonsai's shot texts, LoRAs and ComfyUI. Save (Ctrl+S), Revert, Reset to

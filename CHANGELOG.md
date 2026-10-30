@@ -10,6 +10,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Video rules only with a video.** Bonsai's rules for a reference video moved out of the r2v
+  system prompt into their own Library item, **System prompt - r2v video rules**; they are added at
+  the end of the system prompt only when the request has a video, so other r2v requests save about
+  265 words. `bh3 system-prompt r2v --video` shows the combined text; the r2v guide's video section
+  moved to **Guide - motion from a video**.
 - **Guide - motion from a video** in the Library (the book button on the Reference video card,
   `bh3 guide video`, MCP `get_guide` `video`): building a motion prompt from a reference video step
   by step - the roles, which file goes where (the original to the app, a 24 fps copy to ComfyUI),
