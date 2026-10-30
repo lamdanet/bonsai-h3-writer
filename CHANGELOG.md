@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Motion always writes section by section.** Its page no longer has the switch (an unticked
+  box had sent a motion prompt to the one-request writer: padded shots, music, no clothes in the
+  shots); Write still follows Settings > Prompt writing > Video prompts. Shot 1 names her clothes
+  in her introduction ("<Subject 1>, the woman from <Picture 1>, dressed in her ..."), a doubled
+  "from <Picture 1>" and a missing closing full stop are fixed, and the soundscape has no
+  footsteps when she stands in place.
 - **Her clothes in every shot.** A motion prompt written section by section names her main
   garments (taken from `<Subject 1>`) in the summary, her retention line and one short sentence
   per shot ("She is dressed in her white ribbed top and white midi skirt."): with the outfit only

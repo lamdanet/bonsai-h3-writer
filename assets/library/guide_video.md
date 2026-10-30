@@ -64,13 +64,13 @@ Write - no Text tab or templates. Write's Builder works the same way (r2v).
    "a trigger in every shot", Bonsai left Slop out and wrote one phrase four times into a shot).
    The check reports a missing trigger as an error.
 5. **Write prompt** (Ctrl+Enter), about 40-60 s. Write waits while ffmpeg or Bonsai still work on
-   the video. A motion request is written **section by section** (Settings > Prompt writing > Video
-   prompts): Bonsai writes subject_definitions from the picture text alone, then each shot alone
+   the video. A motion request is written **section by section** (always from Motion; from Write when
+   Settings > Prompt writing > Video prompts is ticked): Bonsai writes subject_definitions from the picture text alone, then each shot alone
    with its notes, cut and LoRA phrase (the status line shows "Writing shot 3 of 6"), then the
    soundscape; the app writes the summary, the retention lines, the style sentence and the cut
    times. In one request Bonsai dropped her figure from `<Subject 1>` in 3 of 4 prompts and
    repeated her outfit in every shot; section by section kept the figure and stayed near 500
-   words. Untick it to write in one request. Thinking stays off: on, it took over 10 minutes and
+   words. Her clothes are named in her introduction and once in every later shot. Thinking stays off: on, it took over 10 minutes and
    heated the GPU to 88 C.
 6. **Check panel.** Expect 98-100. A good motion prompt has: `[reference generation]`; the
    "someone else ... own body size and proportions" sentence in the summary; a `<Video 1>`

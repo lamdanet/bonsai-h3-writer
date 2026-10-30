@@ -148,8 +148,9 @@ Turn a request into a prompt.
 A motion prompt from her picture and another person's video, with nothing else on the page:
 **1** her picture (role Person + place also gives the place), **2** the reference video card (role,
 shots, cut times, Describe shots, ffmpeg), **3** LoRAs, notes, and **Write prompt**. No Text tab, no
-templates. The left side has the steps, the guide button and the settings that matter here
-(section by section, describe automatically). It is the same form as Write - the picture, video
+templates. The left side has the steps, the guide button and the picture setting (describe
+automatically). Motion always writes section by section (Write follows Settings > Prompt writing >
+Video prompts). It is the same form as Write - the picture, video
 and LoRAs show in both - but only those parts are sent from Motion: an action, dialogue, place,
 outfit or camera typed in Write is not (the page says when there is one). The prompt, its check,
 Copy and Fix are as in Write.

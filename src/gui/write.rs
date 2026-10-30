@@ -1670,8 +1670,9 @@ pub(super) fn followup_job(
 }
 
 fn start_job(app: &mut AppState, mut job: WriteJob, sent: Option<SentRequest>) {
-    // A motion request with a video is written section by section (fixes never are).
-    job.sections = app.config.video_sections;
+    // A motion request with a video is written section by section (fixes never are): always from
+    // the Motion workspace, from Write when the setting says so.
+    job.sections = app.config.video_sections || app.write.motion;
     let id = app.submit(JobKind::Write(job.clone()));
     let now = app.time;
     let ws = &mut app.write;
@@ -2053,14 +2054,11 @@ fn motion_left_panel(ui: &mut Ui, config: &mut AppConfig, acts: &mut Actions) {
             }
         });
         widgets::panel(ui, "motion-settings", "Settings", true, |ui| {
-            let sections = ui.checkbox(&mut config.video_sections, "Write section by section").on_hover_text(
-                "Bonsai writes the subjects, then each shot alone (its notes, cut and LoRA phrase); the app writes \
-                 the summary, the retention lines, the style sentence and the cut times. Off: one request \
-                 (also in Settings > Prompt writing)",
+            bullet(
+                ui,
+                "Written section by section: Bonsai writes her definition, then each shot alone; the app writes the \
+                 summary, the retention lines, her clothes in every shot, the cut times and the style.",
             );
-            if sections.changed() {
-                acts.save_config = true;
-            }
             let describe = ui
                 .checkbox(&mut config.auto_describe, "Describe pictures automatically")
                 .on_hover_text("A picture you pick, and the video's shots, are described by Bonsai once");

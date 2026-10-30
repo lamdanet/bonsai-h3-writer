@@ -449,12 +449,19 @@ fn pronoun(noun: &str) -> &'static str {
     }
 }
 
-/// One short sentence that keeps her clothes on in a shot, after its first sentence (the
-/// framing): "She is dressed in her white ribbed top and white midi skirt." Kept as it is when the
-/// shot already names the outfit.
-pub fn dress_shot(shot: &str, outfit: &str, noun: &str) -> String {
+/// Her clothes in a shot. Where the shot introduces her (`<Subject 1>, the woman from
+/// <Picture 1>,`) they join the introduction: "..., the woman from <Picture 1>, dressed in her
+/// white ribbed top and white midi skirt,"; else one short sentence after the first sentence (the
+/// framing): "She is dressed in her ...". Kept as it is when the shot names the outfit already.
+pub fn dress_shot(shot: &str, outfit: &str, cast: &Cast) -> String {
     if shot.contains(outfit) {
         return shot.to_string();
+    }
+    let noun = cast.noun.as_str();
+    let intro = format!("{}, the {noun} from {},", cast.person, cast.picture);
+    if let Some(at) = shot.find(&intro) {
+        let end = at + intro.len();
+        return format!("{} dressed in {} {outfit},{}", &shot[..end], possessive(noun), &shot[end..]);
     }
     let verb = if pronoun(noun) == "They" { "are" } else { "is" };
     let sentence = format!("{} {verb} dressed in {} {outfit}.", pronoun(noun), possessive(noun));
@@ -526,6 +533,14 @@ pub fn tidy_shot(raw: &str, i: usize, start: f32, cast: &Cast) -> String {
         ) {
             body = re.replace(&body, named.as_str()).into_owned();
         }
+    }
+    // "the woman from <Picture 1>, from <Picture 1>," once.
+    static TWICE: OnceLock<Option<Regex>> = OnceLock::new();
+    if let Some(re) = regex(&TWICE, r"(from <Picture \d+>),?\s+from <Picture \d+>,?") {
+        body = re.replace_all(&body, "$1,").into_owned();
+    }
+    if !body.ends_with(['.', '!', '?', '"']) {
+        body.push('.');
     }
     format!("[Shot {}] {body}", i + 1)
 }
@@ -708,13 +723,17 @@ pub fn write<E>(
             };
         }
         if let Some(o) = &outfit {
-            text = dress_shot(&text, o, &who.noun);
+            text = dress_shot(&text, o, who);
         }
         shots.push(text);
     }
 
     let place_line = subjects.lines().find(|l| l.contains(" environment ")).unwrap_or("the place of the pictures");
-    let sound_user = format!("Place: {place_line}\nThe {} moves in place through {n} short shots.", who.noun);
+    let sound_user = format!(
+        "Place: {place_line}\nThe {} stands in place and moves her arms, hips and body through {n} short shots; she \
+         does not walk, so no footsteps.",
+        who.noun
+    );
     let sound = run(Step::Sound, &[ChatMessage::system(SOUND_SYSTEM), ChatMessage::user(sound_user)], SOUND_TOKENS)?;
     let sound = sound.trim_start_matches("overall_soundscape:").split_whitespace().collect::<Vec<_>>().join(" ");
     let sound = match sound.as_str() {
@@ -835,6 +854,16 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
             tidy_shot("[Shot 2] At 00:03.036, the camera cuts.", 1, 3.036, &c),
             "[Shot 2] At 00:03.036, the camera cuts."
         );
+        // The slips of a written prompt: "from <Picture 1>" twice, no closing full stop.
+        assert_eq!(
+            tidy_shot(
+                "A medium shot. <Subject 1>, the woman from <Picture 1>, from <Picture 1>, lifts her arms",
+                0,
+                0.0,
+                &c
+            ),
+            "[Shot 1] A medium shot. <Subject 1>, the woman from <Picture 1>, lifts her arms."
+        );
 
         let slop = "breasts bounce, shake, jiggle and sway";
         let jiggle = "causing her breasts to jiggle side to side";
@@ -925,14 +954,22 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
 
         let shot = "[Shot 6] At 00:09.810, the camera cuts to a rear view, steady framing. The woman sways.";
         assert_eq!(
-            dress_shot(shot, "white top and skirt", "woman"),
+            dress_shot(shot, "white top and skirt", &c),
             "[Shot 6] At 00:09.810, the camera cuts to a rear view, steady framing. She is dressed in her white top \
              and skirt. The woman sways."
         );
         let named = "[Shot 1] A wide shot of her white top and skirt.";
-        assert_eq!(dress_shot(named, "white top and skirt", "woman"), named, "named already");
+        assert_eq!(dress_shot(named, "white top and skirt", &c), named, "named already");
+        // Where she is introduced, the clothes join the introduction (not "She is ..." before it).
+        let first = "[Shot 1] A medium shot. <Subject 1>, the woman from <Picture 1>, lifts both arms.";
         assert_eq!(
-            dress_shot("[Shot 2] A wide shot", "white top", "man"),
+            dress_shot(first, "white top and skirt", &c),
+            "[Shot 1] A medium shot. <Subject 1>, the woman from <Picture 1>, dressed in her white top and skirt, lifts \
+             both arms."
+        );
+        let man = Cast { noun: "man".into(), ..c.clone() };
+        assert_eq!(
+            dress_shot("[Shot 2] A wide shot", "white top", &man),
             "[Shot 2] A wide shot He is dressed in his white top."
         );
     }
@@ -1004,11 +1041,11 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         assert!(!asked[1].1.contains("Shot 2"), "a shot sees only its own notes");
         let p = &result.content;
         assert!(p.starts_with("subject_definitions:\n<Subject 1> is the woman in <Picture 1>"), "{p}");
-        // Her clothes in every shot, after the framing.
+        // Her clothes in every shot: in shot 1 in her introduction, later after the framing.
         assert!(
             p.contains(
-                "[Shot 1] A medium shot from the thighs up. She is dressed in her white ribbed top and tight white \
-                 midi skirt. <Subject 1>, the woman from <Picture 1>, raises"
+                "[Shot 1] A medium shot from the thighs up. <Subject 1>, the woman from <Picture 1>, dressed in her \
+                 white ribbed top and tight white midi skirt, raises"
             ),
             "{p}"
         );
