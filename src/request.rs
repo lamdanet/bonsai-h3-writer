@@ -38,6 +38,41 @@ pub const IMAGE_TOKENS: usize = 1_100;
 /// Approximate seconds one such picture adds on the RTX 4060 laptop.
 pub const IMAGE_SECONDS: usize = 18;
 
+/// Template blanks still in a request: anything in angle brackets (`<person 1, look, clothes>`,
+/// `<...>`, `<10>`) that is not an H3 label (`<Subject 1>`, `<Picture 2>`, `<Video 1>`) or tag
+/// (`<d>`, `<scenetrans>`, `<cutoff>`). LoRA lines are left out (their hints say `<action>`).
+/// Sent as they are, Bonsai fills them in with a scene of its own (two people on a city street
+/// instead of the woman and the video of the form).
+pub fn template_blanks(text: &str) -> Vec<String> {
+    static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let Some(re) = RE.get_or_init(|| regex::Regex::new(r"<[^<>\n]{1,80}>").ok()).as_ref() else {
+        return Vec::new();
+    };
+    static OK: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let ok =
+        OK.get_or_init(|| regex::Regex::new(r"(?i)^</?(?:(?:subject|picture|video) \d+|d|scenetrans|cutoff)>$").ok());
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines().filter(|l| !l.trim_start().to_ascii_lowercase().starts_with("lora")) {
+        for m in re.find_iter(line) {
+            let blank = m.as_str();
+            if !ok.as_ref().is_some_and(|ok| ok.is_match(blank)) && !out.iter().any(|b| b == blank) {
+                out.push(blank.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// "The request still has template blanks: <a>, <b> - fill them in ..." for `template_blanks`.
+pub fn blanks_message(blanks: &[String]) -> String {
+    let shown: Vec<&str> = blanks.iter().take(3).map(String::as_str).collect();
+    let more = if blanks.len() > 3 { format!(" and {} more", blanks.len() - 3) } else { String::new() };
+    format!(
+        "The request still has template blanks: {}{more} - fill them in (Bonsai would make up a scene for them)",
+        shown.join(", ")
+    )
+}
+
 /// Start of the request line that lists the pictures sent along (see [`RequestSpec::attached_line`]).
 pub const ATTACHED_PREFIX: &str = "Attached pictures, in this order:";
 
@@ -1659,6 +1694,25 @@ Picture 2: the same woman seated at a window table (last frame).\n\
             video: Some(video),
             ..RequestSpec::default()
         }
+    }
+
+    #[test]
+    fn template_blanks_are_found_but_labels_tags_and_lora_hints_are_not() {
+        // The template that was sent by mistake.
+        let template = "Ref 1: <person 1, look, clothes>. Ref 2: <person 2, look, clothes>.\nPlace: <...>. <10> s, \
+                        <2 cuts>: <who does what, who says what (exact words in quotes)>. Style: <...>.";
+        let blanks = template_blanks(template);
+        assert_eq!(blanks.len(), 6, "{blanks:?}");
+        assert_eq!(blanks[0], "<person 1, look, clothes>");
+        assert!(blanks_message(&blanks).starts_with(
+            "The request still has template blanks: <person 1, look, clothes>, <person 2, look, clothes>, <...> and 3 more"
+        ));
+        let filled = "Ref 1: a woman (person and place). Use the place from Ref 1 as its own subject, \"the ... \
+                      environment in <Picture 1>\".\nWrite in the summary: \"The person in <Video 1> is someone else\"\n\
+                      She says <d>[English] Hi.</d>\nLoRA \"Jiggle\" trigger words, write each one word for word in \
+                      the description: \"a\". Write 'The woman <action>, a'.";
+        assert!(template_blanks(filled).is_empty(), "{:?}", template_blanks(filled));
+        assert!(template_blanks(&motion_spec().build_text()).is_empty());
     }
 
     #[test]

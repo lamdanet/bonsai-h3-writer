@@ -2407,6 +2407,10 @@ fn text_job(mode: Mode, text: &str, params: GenParams) -> Result<WriteJob, CliEr
     if text.is_empty() {
         return Err(CliError::usage("the request is empty: describe the pictures, the length and the action"));
     }
+    let blanks = request::template_blanks(text);
+    if !blanks.is_empty() {
+        return Err(CliError::usage(request::blanks_message(&blanks)));
+    }
     let mut job = WriteJob::from_text(mode, text, params);
     job.lint_ctx = request::context_from_text(mode, &job.request);
     Ok(job.with_video_room())

@@ -173,6 +173,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Changed
 
+- **Write sends the tab you see.** An edited Text tab was sent even with the Builder open, so an
+  old template went out instead of the picture and video on screen, and Bonsai made up two people
+  on a city street. Now the Builder sends the form and the Text tab its wording; a request with
+  template blanks (`<person 1, look, clothes>`, `<...>`) is refused in the app, `bh3 write` and MCP.
 - The picture description cache key holds a hash of what Bonsai is asked, so pictures are
   described again once after an update that changes an instruction.
 - **A new look.** The Blender-style interface is replaced by a modern dark one: an icon sidebar

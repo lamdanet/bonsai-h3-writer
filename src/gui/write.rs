@@ -447,9 +447,16 @@ impl WriteState {
         }
     }
 
+    /// Write sends the Text tab's own wording: it was edited and that tab is open. With the
+    /// Builder open the form is sent (an edited template behind the Builder was sent instead of
+    /// the woman and video on screen, and Bonsai made up two people on a city street).
+    fn sends_text(&self) -> bool {
+        self.edited && self.tab == RequestTab::Text
+    }
+
     /// Check facts of the request as it would be sent now.
     fn request_lint_context(&self) -> LintContext {
-        if self.edited {
+        if self.sends_text() {
             self.text_lint_context()
         } else {
             self.spec.lint_context()
@@ -918,9 +925,10 @@ fn view_of(app: &AppState) -> View {
         ),
     };
     let ws = &app.write;
-    let empty = ws.edited && ws.text.trim().is_empty();
-    let describing = if ws.edited { None } else { ws.describing_ref() };
-    let video_busy = !ws.edited && ws.spec.mode == Mode::R2v && ws.video_work.busy();
+    let empty = ws.sends_text() && ws.text.trim().is_empty();
+    let blanks = if ws.sends_text() { request::template_blanks(&ws.text) } else { Vec::new() };
+    let describing = if ws.sends_text() { None } else { ws.describing_ref() };
+    let video_busy = !ws.sends_text() && ws.spec.mode == Mode::R2v && ws.video_work.busy();
     let (can_write, hint) = if empty {
         (
             false,
@@ -930,6 +938,8 @@ fn view_of(app: &AppState) -> View {
                 open: None,
             }),
         )
+    } else if !blanks.is_empty() {
+        (false, Some(Hint { text: request::blanks_message(&blanks), color: Palette::WARN, open: None }))
     } else if let Some(name) = describing {
         (
             false,
@@ -1517,10 +1527,13 @@ fn submit(app: &mut AppState) {
     let params = app.config.writer_params.clone();
     let ws = &app.write;
     let mode = ws.spec.mode;
-    let built = if ws.edited {
+    let built = if ws.sends_text() {
         let text = ws.text.trim();
+        let blanks = request::template_blanks(text);
         if text.is_empty() {
             Err("The request text is empty".to_string())
+        } else if !blanks.is_empty() {
+            Err(request::blanks_message(&blanks))
         } else {
             ws.spec
                 .images()
@@ -1808,7 +1821,7 @@ fn request_area(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Action
 
 fn request_header(ui: &mut Ui, ws: &mut WriteState, warnings: &[String]) {
     // Own wording is sent and checked with what it states, not with the form.
-    let summary = if ws.edited {
+    let summary = if ws.sends_text() {
         format!("{} · own wording", context_line(&ws.text_lint_context()))
     } else {
         request_summary(&ws.spec)
@@ -1982,7 +1995,8 @@ fn edited_banner(ui: &mut Ui, ws: &mut WriteState) {
                 };
                 ui.label(
                     RichText::new(format!(
-                        "{} The Text tab has your own wording: it is sent instead of this form.{pictures}",
+                        "{} The Text tab has your own wording. Write sends this form while the Builder is \
+                         open, and that wording while the Text tab is open.{pictures}",
                         icons::WARN
                     ))
                     .color(Palette::WARN),
@@ -4001,6 +4015,7 @@ mod tests {
         ws.edited = true;
         ws.text_from_form = false;
         ws.text = "she waves, 8 s".into();
+        ws.tab = RequestTab::Text;
         let ctx = ws.request_lint_context();
         assert_eq!((ctx.duration_s, ctx.ref_count), (Some(8.0), None));
 
@@ -4012,8 +4027,27 @@ mod tests {
         ws.sync_text();
         ws.text = ws.text.replace("6 s", "8 s");
         ws.edited = true;
+        ws.tab = RequestTab::Text;
         let ctx = ws.request_lint_context();
         assert_eq!((ctx.duration_s, ctx.ref_count, ctx.first_frame_pinned), (Some(8.0), Some(2), Some(true)));
+    }
+
+    #[test]
+    fn write_sends_the_tab_on_screen() {
+        let mut ws = fresh();
+        ws.use_template(&bh3::library::Template {
+            id: "two-people".into(),
+            title: "Two people".into(),
+            mode: Mode::R2v,
+            text: "Ref 1: <person 1, look, clothes>. <10> s.".into(),
+        });
+        assert!(ws.sends_text(), "the template opens the Text tab");
+        // Back on the Builder with a picture and a video: the form goes, not the old template.
+        ws.tab = RequestTab::Builder;
+        assert!(!ws.sends_text());
+        assert_eq!(ws.request_lint_context(), ws.spec.lint_context());
+        ws.tab = RequestTab::Text;
+        assert!(!request::template_blanks(&ws.text).is_empty(), "Write stays off while blanks are left");
     }
 
     #[test]

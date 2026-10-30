@@ -127,7 +127,9 @@ Turn a request into a prompt.
     Add or remove a cut, change its time, **Find shots** again, **Describe shots**. ffmpeg comes
     from Settings / `ffmpeg_path`, `BH3_FFMPEG` or the PATH (`winget install ffmpeg`; ComfyUI's
     venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to choose it.
-  - *Text*: the request that is sent, editable, with "Rebuild from form" after you edit it.
+  - *Text*: the request text, editable, with "Rebuild from form" after you edit it. **Write sends the tab
+    you see**: the form from the Builder, your own wording from the Text tab. A text that still has
+    template blanks (`<person 1, look, clothes>`, `<...>`) is not sent - Bonsai would make up a scene.
 - **Write prompt** (Ctrl+Enter) and **Cancel** (Esc), with the current step (starting Bonsai,
   loading the model, writing).
 - **Prompt** area: Bonsai's reasoning (collapsible, when thinking is on), the prompt (monospace,
