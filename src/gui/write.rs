@@ -1528,6 +1528,7 @@ fn submit(app: &mut AppState) {
                     let mut job = WriteJob::from_text(mode, text, params);
                     job.lint_ctx = ws.text_lint_context();
                     job.images = images;
+                    let job = job.with_video_room();
                     let sent = SentRequest {
                         mode,
                         text: text.to_string(),

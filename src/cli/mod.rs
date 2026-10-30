@@ -2322,7 +2322,7 @@ fn text_job(mode: Mode, text: &str, params: GenParams) -> Result<WriteJob, CliEr
     }
     let mut job = WriteJob::from_text(mode, text, params);
     job.lint_ctx = request::context_from_text(mode, &job.request);
-    Ok(job)
+    Ok(job.with_video_room())
 }
 
 fn cmd_fix(ctx: &Ctx, args: &FixArgs) -> CliResult {

@@ -1660,7 +1660,11 @@ Picture 2: the same woman seated at a window table (last frame).\n\
         let spec = motion_spec();
         let text = spec.build_text();
         assert!(text.contains("Video 1: motion reference - another person, who never appears"), "{text}");
-        assert!(text.contains("Video 1 shots (one [Shot N] for each, opening at its cut time):\nShot 1: a close"));
+        assert!(text.contains(&format!("\nWrite in the summary: \"{}\"\n", crate::video::EXCLUDED)), "{text}");
+        assert!(text.contains(
+            "Video 1 shots (one [Shot N] for each, opening at its cut time; about 120 words per shot, in the place \
+             of the pictures):\nShot 1: a close"
+        ));
         assert!(text.contains("\nShot 2 (cut at 00:03.040): a close frontal shot"), "{text}");
         assert!(text.contains("\nShot 3 (cut at 00:04.600).\n"), "{text}");
         assert!(text.contains("11 s (real length 11.54 s), 2 cuts as in Video 1."), "{text}");

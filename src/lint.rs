@@ -1389,7 +1389,8 @@ impl<'a> Linter<'a> {
                 self.info("short-shot", msg, None);
             }
         }
-        if let Some(d) = duration {
+        let video_cuts = self.ctx.video.as_ref().is_some_and(|v| v.shot_starts.len() == shots.len());
+        if let (Some(d), false) = (duration, video_cuts) {
             let cuts = shots.len().saturating_sub(1);
             let max = lengths::suggested_max_cuts(d) as usize;
             if cuts > max {

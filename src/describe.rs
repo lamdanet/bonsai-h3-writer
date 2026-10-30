@@ -103,25 +103,31 @@ pub fn instruction(role: RefRole) -> &'static str {
              action, in one paragraph."
         }
         RefRole::VideoMotion => {
-            "The picture holds frames of one shot of a video, in time order (left to right, or top to bottom). \
-             Describe the shot, not the person's looks: start with the framing (close-up, medium or wide shot) and \
-             the camera angle and height, then how the camera moves, then what the person does in order - body \
-             position, steps, turns, arm and hand gestures, head turns, expression changes - and how the body and \
-             hair move. Call the person \"the woman\", \"the man\" or \"the person\"; do not describe the face, hair \
-             colour, body shape, clothing or the place."
+            "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
+             bottom). Write at most 50 words about the shot as one continuous moment, in the present tense, and \
+             never mention frames, panels or the picture. First the shot size (close-up, medium shot, or wide \
+             full-body shot) and the camera height (eye level, low angle from waist height, high angle). Then the \
+             camera: compare the frames - when the person grows, shrinks or the background slides, the camera \
+             pushes in, pulls back, pans or tracks; say which, else static. Then what the person does, in order: \
+             steps toward or away from the camera, turns, arm and hand gestures, head turns. Call her \"the woman\" \
+             (or \"the man\"). Do not describe her face, hair, body shape or clothes, and do not describe the place."
         }
         RefRole::VideoShot => {
-            "The picture holds frames of one shot of a video, in time order (left to right, or top to bottom). \
-             Describe the shot: start with the framing (close-up, medium or wide shot) and the camera angle and \
-             height, then how the camera moves, then what the person does in order (body position, steps, turns, \
-             gestures, head turns, expression), then the place and its light. Call the person \"the woman\", \"the \
-             man\" or \"the person\" and leave out her face and clothing details (they are described elsewhere)."
+            "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
+             bottom). Write at most 60 words about the shot as one continuous moment, in the present tense, and \
+             never mention frames, panels or the picture. First the shot size (close-up, medium shot, or wide \
+             full-body shot) and the camera height. Then the camera: compare the frames - when the person grows, \
+             shrinks or the background slides, the camera pushes in, pulls back, pans or tracks; say which, else \
+             static. Then what the person does, in order, and last the place and its light in a few words. Call her \
+             \"the woman\" (or \"the man\") and leave out her face and clothes (they are described elsewhere)."
         }
         RefRole::VideoCamera => {
-            "The picture holds frames of one shot of a video, in time order (left to right, or top to bottom). \
-             Describe only the camera: the framing (close-up, medium or wide shot), the camera angle and height, and \
-             how the camera moves through the shot (static, pan, tilt, push in, pull out, tracking, handheld). Do \
-             not describe the people, what they do or the place."
+            "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
+             bottom). Write at most 35 words about the camera only, in the present tense, and never mention frames \
+             or the picture: the shot size (close-up, medium shot, or wide full-body shot), the camera height, and \
+             how the camera moves - compare the frames: when the subject grows, shrinks or the background slides, \
+             it pushes in, pulls back, pans or tracks, else static. Do not describe the people, what they do or the \
+             place."
         }
     }
 }
@@ -444,13 +450,14 @@ mod tests {
     #[test]
     fn video_shot_stills_get_their_own_instructions() {
         for &role in RefRole::video_roles() {
-            assert!(instruction(role).contains("frames of one shot of a video, in time order"), "{role}");
+            assert!(instruction(role).contains("frames of ONE shot of a video, in time order"), "{role}");
+            assert!(instruction(role).contains("never mention frames"), "{role}");
             assert_eq!(role.id().parse::<RefRole>().expect("id"), role);
             assert!(!RefRole::all().contains(&role), "{role} is not a picture role");
         }
-        assert!(instruction(RefRole::VideoMotion).contains("not the person's looks"));
+        assert!(instruction(RefRole::VideoMotion).contains("do not describe the place"));
         assert!(instruction(RefRole::VideoShot).contains("the place and its light"));
-        assert!(instruction(RefRole::VideoCamera).contains("Describe only the camera"));
+        assert!(instruction(RefRole::VideoCamera).contains("about the camera only"));
     }
 
     #[test]

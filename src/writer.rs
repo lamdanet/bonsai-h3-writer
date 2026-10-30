@@ -90,8 +90,24 @@ impl WriteJob {
             spec: Some(spec.clone()),
             save_history: true,
             focused: None,
-        })
+        }
+        .with_video_room())
     }
+
+    /// A reference video with several shots gets at least [`tokens_for_video`] new tokens: a
+    /// 6-shot motion prompt was cut off at the default 1,500.
+    pub fn with_video_room(mut self) -> Self {
+        let shots = self.lint_ctx.video.as_ref().map_or(0, |v| v.shot_starts.len());
+        if shots >= 2 {
+            self.params.max_tokens = self.params.max_tokens.max(tokens_for_video(shots));
+        }
+        self
+    }
+}
+
+/// Most new tokens a prompt with a reference video of `shots` shots needs at least.
+pub fn tokens_for_video(shots: usize) -> u32 {
+    (1200 + 200 * shots as u32).min(4096)
 }
 
 impl WriteJob {

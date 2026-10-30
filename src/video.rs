@@ -276,12 +276,11 @@ impl RefVideo {
         let recreate =
             "Recreate Video 1 shot for shot: the same person, place, cuts, camera moves, movement and timing.";
         let mut lines = vec![match self.role {
-            VideoRole::Motion => {
-                "Video 1: motion reference - another person, who never appears in the clip. Copy only \
-                 its shots, cuts, camera moves, body movement, timing and body physics; the person in Video 1, their \
-                 looks, clothes and place are not used."
-                    .to_string()
-            }
+            VideoRole::Motion => format!(
+                "Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, \
+                 cuts, camera moves, body movement, timing and body physics; the person and the place come from the \
+                 pictures, never from Video 1.\nWrite in the summary: \"{EXCLUDED}\""
+            ),
             VideoRole::Recreate => match clean(&self.person) {
                 "" => format!("Video 1: the person and place to recreate. {recreate}"),
                 person => format!("Video 1: the person and place to recreate - {person}. {recreate}"),
@@ -292,7 +291,14 @@ impl RefVideo {
         }];
         let shots = self.shots_within(real_s);
         if !shots.is_empty() {
-            lines.push("Video 1 shots (one [Shot N] for each, opening at its cut time):".to_string());
+            let words = words_per_shot(shots.len());
+            let place = match self.role {
+                VideoRole::Recreate => "",
+                _ => ", in the place of the pictures",
+            };
+            lines.push(format!(
+                "Video 1 shots (one [Shot N] for each, opening at its cut time; about {words} words per shot{place}):"
+            ));
             for (i, shot) in shots.iter().enumerate() {
                 let head = match i {
                     0 => "Shot 1".to_string(),
@@ -307,6 +313,16 @@ impl RefVideo {
         }
         lines
     }
+}
+
+/// The sentence a motion reference's request asks for in the summary, so H3 does not take the
+/// look of the person in the video (the check looks for it: `video-person-not-excluded`).
+pub const EXCLUDED: &str = "The person in <Video 1> is someone else and only a reference for the shots, camera, \
+     movement and body physics; their face, hair, figure, clothes and place do not appear.";
+
+/// Words per `[Shot N]` that keep detailed_description at about 420 words (45-120).
+pub fn words_per_shot(shots: usize) -> usize {
+    (420 / shots.max(1)).clamp(45, 120) / 5 * 5
 }
 
 /// Trimmed, without trailing periods (the lines add their own).
@@ -817,6 +833,7 @@ mod tests {
                     Shot 2 (cut at 00:03.040): she turns.\n";
         let facts = facts_from_request(text).expect("video");
         assert_eq!(facts.role, VideoRole::Motion);
+        assert_eq!((words_per_shot(6), words_per_shot(1), words_per_shot(12)), (70, 120, 45));
         assert_eq!(facts.shot_starts, vec![0.0, 3.04]);
         let recreate = facts_from_request("Video 1: the person and place to recreate.").expect("video");
         assert_eq!((recreate.role, recreate.shot_starts.len()), (VideoRole::Recreate, 0));
