@@ -256,6 +256,7 @@ lead-ins, markdown headings, trailing notes), checks it and saves it to the hist
 | `--image PATH` | a picture for Bonsai's vision input, repeatable, in Ref order. Costs ~1,100 tokens and ~18 s per picture with every prompt on the laptop; describing it once with [`bh3 describe`](#describe) and putting the text into the request is cheaper |
 | `--describe` | with `--spec-file`: Bonsai first describes the form's pictures that have no description (see [describe](#describe)); with `--video` also the video's shots |
 | `--video FILE` | r2v: a reference video (`<Video 1>`): ffmpeg finds its shots and their cut times, which go into the request (a typed one gets the lines of [video](#video) at its end; a spec file's `video` is set); the role comes from `--video-role` [default: `motion`] |
+| `--one-call` | a motion request with a reference video is written **section by section** (setting `video_sections`, on by default): Bonsai writes subject_definitions, then each `[Shot N]` alone with its notes, cut and LoRA phrase, then the soundscape; the app writes the summary, the retention lines, the style sentence, `non_diegetic_music: N/A`, the cut times and the labels' brackets. `--one-call` writes the whole prompt in one request instead. Other roles, dialogue and fixes always use one request |
 
 Write the request like the templates (`bh3 templates`): one line per picture (`Ref 1: ...` for
 r2v, `Picture 1: ...` for f2v), the length and cuts (`6 s, one take: ...`), the action, camera and
@@ -919,6 +920,7 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | `default_duration` | 1-120 | 6 | the app's default clip length |
 | `save_history` | true/false | true | save written prompts |
 | `auto_describe` | true/false | true | the app describes a picture picked for a reference once with Bonsai (see [describe](#describe)) |
+| `video_sections` | true/false | true | a motion request with a reference video is written section by section (see `write --one-call`) |
 | `ffmpeg_path` | a path or `none` | none | ffmpeg.exe that finds a reference video's shots ([video](#video)); none: `BH3_FFMPEG`, the PATH or a usual install folder |
 | `writer.thinking` | off/low/medium/high | off | prompt writing: thinking |
 | `writer.temperature` | 0-2 | 0.4 | prompt writing: temperature |

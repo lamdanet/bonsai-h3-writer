@@ -32,6 +32,7 @@ server.
 | `src/history.rs` | saved prompts (`history\<id>.json`) |
 | `src/writer.rs` | messages, output cleanup, lint, history for one job |
 | `src/describe.rs` | describe a reference picture once with the vision input: request per role, cleanup, cache by sha256 + role |
+| `src/sections.rs` | a motion prompt from a reference video written section by section: the request's parts, one request for the subjects and one per shot, the rest by the app |
 | `src/video.rs` | the reference video (`<Video 1>`): `VideoRole`, `RefVideo` and its shots, its request lines, check facts; ffmpeg: find, probe, cut times, shot stills, `scan` |
 | `src/nodes.rs` | the node builder: node kinds and pins, `compile` of a graph into a request + check facts |
 | `src/lora.rs` | LoRAs and their trigger words: saved list (`loras.json`), request lines, finding a trigger in a prompt |
@@ -153,6 +154,31 @@ server.
   Shot's fourth input (`Pin::Video`), so older canvases keep their wires.
 - CLI `bh3 video`, `write --video`, `--video-role` / `--video-cuts`; MCP `scan_video`,
   `write_prompt` `video`.
+
+## Writing a motion prompt section by section (`sections`)
+- In one request Bonsai has to hold the whole prompt: on the 6-shot test clip it dropped her figure
+  from `<Subject 1>` in 3 of 4 prompts and repeated her outfit in every shot (530-954 words). So
+  for a fresh r2v write with a **motion** reference video (`WriteJob::by_sections`: the job's
+  `sections` flag from the setting `video_sections`, no follow-up, `sections::parse` reads the
+  request) each part gets only what it needs:
+  - `subjects_messages`: the `Ref N:` lines (and pictures sent along) -> subject_definitions;
+  - `shot_messages`: the subject lines, one shot's notes, its cut, its LoRA phrase (the request's
+    plan line, with that LoRA's hint) and `words_per_shot` -> one `[Shot N]`; a missing phrase or
+    one in a broken sentence (`phrase_is_clean`) is asked once more, then `repair_phrase` /
+    `add_phrase`;
+  - one short soundscape request.
+- The app writes the rest: `summary` (`[reference generation]`, `video::EXCLUDED`, who is where in
+  how many shots), `retention` (every subject fully_preserved, `<Video 1>`'s line),
+  `style_sentence` from the request's `Style:`, `non_diegetic_music: N/A`, and `tidy_shot` fixes
+  each shot: one line, `[Shot N] At MM:SS.mmm, ...` at the video's cut, `<Subject 1>, the woman
+  from <Picture 1>` at the first mention, and `fix_labels` puts back the angle brackets (Bonsai
+  wrote "Subject 1" in 3 of 4 test runs).
+- The parts come from the request text, so a form, a typed request, History and MCP all work;
+  other lines (outfit, notes, an action) go to every request as "Also asked". The result is one
+  `ChatResult` (time and tokens of all requests) for `writer::finish`. The service runs it as
+  `write_by_sections` (each request a phase, nothing streamed), the CLI in `run_job`.
+- Measured on the test clip (thinking off): score 98, 517 words, her figure kept, no outfit in the
+  shots, ~40 s. Thinking on took over 10 minutes and heated the GPU to 88 C, so it stays off.
 
 ## Nodes workspace
 - `bh3::nodes` is canvas-free: `NodeKind` (Picture with `Aspect`s per `RefRole`, Person / Place /

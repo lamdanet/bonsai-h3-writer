@@ -106,6 +106,10 @@ Turn a request into a prompt.
     says so and you describe the picture in words. The Write button waits until the pictures are
     described. "Send to Bonsai" (off by default) still sends the picture itself with every prompt,
     at ~1,100 tokens and ~18 s each time.
+  - **Motion prompts section by section** (Settings > Prompt writing > Video prompts, on by
+    default): Bonsai writes the subjects, then each shot alone with its notes, cut and LoRA phrase;
+    the app writes the summary, the retention lines, the style sentence and the cut times. Her
+    figure stays in `<Subject 1>` and the shots do not repeat her outfit.
   - **Reference video** (r2v, `<Video 1>`): choose or drop a video and **ffmpeg** finds its shots
     (cut times from the scene changes; the 6 cuts of the test clip at the frame), each shown with
     one still of three frames; the clip length follows the video (an 11.75 s video gives 11 s,

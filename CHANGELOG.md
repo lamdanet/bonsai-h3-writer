@@ -10,6 +10,15 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Motion prompts section by section.** A request with a motion reference video is written in
+  parts: Bonsai writes subject_definitions from the picture text alone, then each `[Shot N]` alone
+  with its notes, cut and LoRA phrase, then the soundscape; the app writes the summary, the
+  retention lines, the style sentence, `non_diegetic_music` and the cut times, puts the labels'
+  angle brackets back and names the person at the first shot. A shot whose LoRA phrase is missing
+  or in a broken sentence is asked again, then repaired. On the test clip: her figure kept (one
+  request dropped it in 3 of 4 prompts), no outfit repeated in the shots, 517 words, ~40 s.
+  Settings > Prompt writing > Video prompts (on by default), `bh3 write --one-call`, config
+  `video_sections`, MCP `write_prompt` `one_call`.
 - **Video shots get their framing right.** Bonsai called every shot of a reference video "medium
   shot, eye level" and guessed the camera. Now each shot's framing is asked as fixed choices on big
   frames (shot size, facing, camera height on the middle frame; a size change from the start to the
