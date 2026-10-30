@@ -932,7 +932,8 @@ mod tests {
         }
         let together = run(&one);
         let first = "Ref 1: the woman, a young woman with dark eyes; a high black bun; place: a cork-walled hall \
-                     (person and place). Use the place from Ref 1.";
+                     (person and place). Use the place from Ref 1 as its own subject, \"the ... environment in \
+                     <Picture 1>\".";
         assert_eq!(together.text.lines().next(), Some(first));
         assert_eq!(c.pictures, vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")]);
         assert_eq!(c.refs, BTreeMap::from([(1, 1), (2, 2)]));

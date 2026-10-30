@@ -1547,6 +1547,11 @@ fn job_thread(ctx: JobContext, done: Sender<Internal>) {
 fn run_job(ctx: &JobContext) -> Event {
     let id = ctx.id;
     let out = &ctx.out;
+    if let JobKind::Describe { image, role, .. } = &ctx.kind {
+        if crate::request::RefRole::video_roles().contains(role) {
+            return describe_shot_job(ctx, image, *role);
+        }
+    }
     let describe_params = describe::params();
     let mut model = String::new();
     // A focused fix gets its edits in the first request; the job then carries them.
@@ -1655,6 +1660,26 @@ fn describe_request(
     describe::check_vision(&props)?;
     let picture = ImageAttachment::from_file(image)?;
     Ok((describe::messages(picture, role), props.model_name))
+}
+
+/// A describe job for a video shot's still: [`describe::describe_shot`]'s two requests (the
+/// framing, then the action), both streamed; the result is cached like a picture's.
+fn describe_shot_job(ctx: &JobContext, strip: &std::path::Path, role: crate::request::RefRole) -> Event {
+    let id = ctx.id;
+    let model = match ctx.client.props().and_then(|props| describe::check_vision(&props).map(|()| props.model_name)) {
+        Ok(model) => model,
+        Err(e) => return Event::JobFailed { id, error: format!("{e:#}") },
+    };
+    let fail = |e: anyhow::Error| Event::JobFailed { id, error: format!("{e:#}") };
+    match describe::describe_shot(strip, role, &model, |messages, params| stream_request(ctx, messages, params), fail) {
+        Ok(outcome) => {
+            if let Err(e) = DescriptionCache::open().store(&outcome) {
+                eprintln!("describe cache: {e:#}");
+            }
+            Event::DescribeDone { id, outcome: Box::new(outcome) }
+        }
+        Err(event) => event,
+    }
 }
 
 /// Final event of a write job (`job` as it ran: a focused fix carries its edits).

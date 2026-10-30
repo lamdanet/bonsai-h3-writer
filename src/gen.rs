@@ -291,11 +291,14 @@ pub struct ChatMessage {
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
+    /// Send the images before the text (Bonsai answered the framing question better so).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub images_first: bool,
 }
 
 impl ChatMessage {
     pub fn new(role: Role, content: impl Into<String>) -> Self {
-        Self { role, content: content.into(), images: Vec::new() }
+        Self { role, content: content.into(), images: Vec::new(), images_first: false }
     }
     pub fn system(content: impl Into<String>) -> Self {
         Self::new(Role::System, content)
@@ -310,16 +313,24 @@ impl ChatMessage {
         self.images = images;
         self
     }
+    /// The images go before the text.
+    pub fn images_first(mut self) -> Self {
+        self.images_first = true;
+        self
+    }
 
     /// The message as llama-server JSON (text, or text + image parts).
     pub fn to_json(&self) -> Value {
         if self.images.is_empty() {
             json!({ "role": self.role.as_str(), "content": self.content })
         } else {
-            let mut parts = vec![json!({ "type": "text", "text": self.content })];
-            parts.extend(
-                self.images.iter().map(|img| json!({ "type": "image_url", "image_url": { "url": img.data_uri() } })),
-            );
+            let text = json!({ "type": "text", "text": self.content });
+            let images =
+                self.images.iter().map(|img| json!({ "type": "image_url", "image_url": { "url": img.data_uri() } }));
+            let parts: Vec<Value> = match self.images_first {
+                true => images.chain(std::iter::once(text)).collect(),
+                false => std::iter::once(text).chain(images).collect(),
+            };
             json!({ "role": self.role.as_str(), "content": parts })
         }
     }

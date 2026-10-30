@@ -611,7 +611,8 @@ fn video_card(ui: &mut Ui, v: &mut RefVideo, duration_s: &mut u32, view: &VideoV
             !scanning && undescribed && !v.shots.is_empty(),
             egui::Button::new(format!("{} Describe shots", icons::IMAGE)).small(),
         );
-        let tip = "Bonsai looks at each shot without text once (one still of three frames, ~10-20 s each)";
+        let tip =
+            "Bonsai looks at each shot without text once: its framing on big frames, then the movement (~35 s each)";
         if describe.on_hover_text(tip).clicked() {
             events.push(VideoEvent::DescribeAll);
         }

@@ -1150,7 +1150,7 @@ fn tool_write(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError
         let found = (Path::new(path), role, context.duration);
         request = with_video_lines(ctx, mode, &request, found, fill, &RunArgs::default(), &mut session)?;
     }
-    let request = with_lora_lines(&request, &context.loras()?, video.is_some());
+    let request = with_lora_lines(&request, &context.loras()?);
     let mut job = text_job(mode, &request, gen.apply(cfg.writer_params.clone()))?;
     job.lint_ctx = context.apply(job.lint_ctx.clone())?;
     job.save_history = save_history.unwrap_or(cfg.save_history);

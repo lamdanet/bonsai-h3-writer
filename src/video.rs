@@ -17,8 +17,11 @@
 //! cut times (0.3 found all five cuts of the test clip at the frame, 0.4 only one), shots under
 //! [`MIN_SHOT_S`] are merged, and each shot becomes one still of three frames in time order
 //! ([`shot_strip`]) that Bonsai describes like a picture ([`VideoRole::describe_role`]), cached
-//! by the still's bytes. ffmpeg comes from the settings, `BH3_FFMPEG`, the PATH or a usual
-//! install folder ([`find_ffmpeg`]).
+//! by the still's bytes, plus frames for [`crate::describe::describe_shot`]'s framing questions
+//! (Bonsai called every shot of the strip "medium shot, eye level"): the middle of the shot at
+//! 1024 px ([`middle_frame_of`]) for its framing, and three frames at 768 px ([`shot_frames`]:
+//! start, middle, end) for a change of size between start and end - a camera move. ffmpeg comes
+//! from the settings, `BH3_FFMPEG`, the PATH or a usual install folder ([`find_ffmpeg`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -54,6 +57,11 @@ const STRIP_FRAME_WIDTH: u32 = 640;
 const STRIP_GAP: u32 = 8;
 /// Longest side of the frame Bonsai describes the person from (Recreate).
 const PERSON_FRAME_SIDE: u32 = 1024;
+/// Longest side of a shot's start, middle and end frames ([`shot_frames`]).
+const FRAMING_FRAME_SIDE: u32 = 768;
+/// Longest side of a shot's middle frame ([`middle_frame_of`]): only at 1024 Bonsai saw the test
+/// clip's low-angle shot.
+const MIDDLE_FRAME_SIDE: u32 = 1024;
 
 /// What the reference video gives the clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -318,7 +326,8 @@ impl RefVideo {
                 _ => ", in the place of the pictures",
             };
             lines.push(format!(
-                "Video 1 shots (one [Shot N] for each, opening at its cut time; about {words} words per shot{place}):"
+                "Video 1 shots (one [Shot N] for each, opening at its cut time; about {words} words per shot{place}, \
+                 without describing the person's looks or clothes again):"
             ));
             for (i, shot) in shots.iter().enumerate() {
                 let head = match i {
@@ -342,11 +351,25 @@ pub const EXCLUDED: &str = "The person in <Video 1> is someone else and only a r
      movement and body physics; their face, hair, figure, clothes and place do not appear, and the person from the \
      pictures keeps exactly their own body size and proportions.";
 
-/// The request line that asks for a LoRA trigger in every shot of a reference video (a 6-shot
-/// prompt had jiggle in 4 shots, and one run left a LoRA out).
-pub const LORA_EVERY_SHOT: &str =
-    "Put at least one LoRA trigger phrase into every [Shot N], tied to that shot's movement, and use every trigger \
-     phrase at least once.";
+/// Start of the request line that gives every shot of a reference video its LoRA phrase
+/// ([`lora_plan`]). Not `LoRA ...`: the line is never read back as a LoRA's triggers.
+pub const LORA_PLAN_START: &str = "Per shot, put its LoRA phrase";
+
+/// The request line that gives each shot of a reference video one LoRA trigger phrase, in turn,
+/// so every phrase is used (`None` under 2 shots or without triggers): asked only to put "a
+/// trigger in every shot and every trigger once", Bonsai wrote one LoRA's phrase four times into
+/// one shot and left the other LoRA out.
+pub fn lora_plan(triggers: &[String], shots: usize) -> Option<String> {
+    if shots < 2 || triggers.is_empty() {
+        return None;
+    }
+    let each: Vec<String> =
+        (0..shots).map(|i| format!("Shot {} \"{}\"", i + 1, triggers[i % triggers.len()])).collect();
+    Some(format!(
+        "{LORA_PLAN_START} word for word into that [Shot N], once, tied to the shot's movement: {}.",
+        each.join("; ")
+    ))
+}
 
 /// Words per `[Shot N]` that keep detailed_description at about 420 words (45-120).
 pub fn words_per_shot(shots: usize) -> usize {
@@ -593,10 +616,25 @@ fn last_line(log: &str) -> &str {
 /// Run ffmpeg on `video` from `seek` seconds with the video filter `filter`, writing the first
 /// output picture as JPEG to `out`.
 fn picture(ffmpeg: &Path, video: &Path, seek: f32, filter: &str, out: &Path) -> anyhow::Result<()> {
+    pictures(ffmpeg, video, seek, filter, 1, out.as_os_str(), out)
+}
+
+/// Like [`picture`] for `count` pictures written to `pattern` (`...-%d.jpg`); `first` is the
+/// first of them (checked after the run).
+fn pictures(
+    ffmpeg: &Path,
+    video: &Path,
+    seek: f32,
+    filter: &str,
+    count: usize,
+    pattern: &std::ffi::OsStr,
+    out: &Path,
+) -> anyhow::Result<()> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     let seek = format!("{:.3}", seek.max(0.0));
+    let count = count.to_string();
     let args: [&std::ffi::OsStr; 18] = [
         "-hide_banner".as_ref(),
         "-loglevel".as_ref(),
@@ -611,11 +649,11 @@ fn picture(ffmpeg: &Path, video: &Path, seek: f32, filter: &str, out: &Path) -> 
         "-fps_mode".as_ref(),
         "vfr".as_ref(),
         "-frames:v".as_ref(),
-        "1".as_ref(),
+        count.as_ref(),
         "-q:v".as_ref(),
         "3".as_ref(),
         "-y".as_ref(),
-        out.as_os_str(),
+        pattern,
     ];
     let (ok, log) = run_ffmpeg(ffmpeg, &args)?;
     if !ok || !out.is_file() {
@@ -634,6 +672,73 @@ pub fn strip_times(start: f32, end: f32) -> Vec<f32> {
     }
 }
 
+/// The times of a shot's framing frames: its start, middle and end (10%, 50%, 90%: the strip's
+/// 15% and 85% missed the start of a fast pull-back), or its middle for a shot under 0.6 s.
+pub fn framing_times(start: f32, end: f32) -> Vec<f32> {
+    let len = (end - start).max(0.0);
+    if len < 0.6 {
+        vec![start + len / 2.0]
+    } else {
+        [0.1, 0.5, 0.9].iter().map(|f| start + len * f).collect()
+    }
+}
+
+/// The frame numbers of `times` from a shot's `start` (ffmpeg's `n` after seeking there), each
+/// before the video's last frame, without repeats.
+fn frame_numbers(info: &VideoInfo, start: f32, times: &[f32]) -> Vec<u64> {
+    let fps = if info.fps > 0.0 { info.fps } else { 24.0 };
+    let last = ((info.length_s - start) * fps).floor().max(0.0) as u64;
+    let mut numbers: Vec<u64> =
+        times.iter().map(|t| (((t - start) * fps).round() as u64).min(last.saturating_sub(1))).collect();
+    numbers.dedup();
+    numbers
+}
+
+/// `select='eq(n,a)+eq(n,b)'` of frame numbers.
+fn select_filter(numbers: &[u64]) -> String {
+    let select: Vec<String> = numbers.iter().map(|n| format!("eq(n,{n})")).collect();
+    format!("select='{}'", select.join("+"))
+}
+
+/// The framing frames that belong to a shot still (`shot-01-0-3036.jpg` ->
+/// `shot-01-0-3036-1.jpg`, `-2`, `-3`), the ones that exist, in time order.
+pub fn frames_of(strip: &Path) -> Vec<PathBuf> {
+    let Some(stem) = strip.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+        return Vec::new();
+    };
+    (1..=3).map(|i| strip.with_file_name(format!("{stem}-{i}.jpg"))).take_while(|p| p.is_file()).collect()
+}
+
+/// The 1024 px middle frame of a shot still (`shot-01-0-3036.jpg` -> `shot-01-0-3036-m.jpg`),
+/// when it exists.
+pub fn middle_frame_of(strip: &Path) -> Option<PathBuf> {
+    let stem = strip.file_stem()?.to_string_lossy().into_owned();
+    Some(strip.with_file_name(format!("{stem}-m.jpg"))).filter(|p| p.is_file())
+}
+
+/// A shot's framing frames for Bonsai (see [`framing_times`]), each on its own, the longest side
+/// [`FRAMING_FRAME_SIDE`], next to the shot's still `strip` (named as [`frames_of`] finds them) -
+/// one ffmpeg run.
+pub fn shot_frames(
+    ffmpeg: &Path,
+    video: &Path,
+    info: &VideoInfo,
+    start: f32,
+    end: f32,
+    strip: &Path,
+) -> anyhow::Result<()> {
+    let numbers = frame_numbers(info, start, &framing_times(start, end));
+    let scale = match info.portrait() {
+        true => format!("-2:{FRAMING_FRAME_SIDE}"),
+        false => format!("{FRAMING_FRAME_SIDE}:-2"),
+    };
+    let stem = strip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let pattern = strip.with_file_name(format!("{stem}-%d.jpg"));
+    let first = strip.with_file_name(format!("{stem}-1.jpg"));
+    let filter = format!("{},scale={scale}", select_filter(&numbers));
+    pictures(ffmpeg, video, start, &filter, numbers.len(), pattern.as_os_str(), &first)
+}
+
 /// One still of a shot for Bonsai: its frames in time order, side by side (portrait) or stacked
 /// (landscape) on white, written as JPEG to `out` - one ffmpeg run (`select` the frames by number
 /// from the shot's start, `tile` them).
@@ -645,19 +750,12 @@ pub fn shot_strip(
     end: f32,
     out: &Path,
 ) -> anyhow::Result<()> {
-    let fps = if info.fps > 0.0 { info.fps } else { 24.0 };
-    let last = ((info.length_s - start) * fps).floor().max(0.0) as u64;
-    let mut numbers: Vec<u64> = strip_times(start, end)
-        .iter()
-        .map(|t| (((t - start) * fps).round() as u64).min(last.saturating_sub(1)))
-        .collect();
-    numbers.dedup();
-    let select: Vec<String> = numbers.iter().map(|n| format!("eq(n,{n})")).collect();
+    let numbers = frame_numbers(info, start, &strip_times(start, end));
     let (scale, tile) = match info.portrait() {
         true => (format!("-2:{STRIP_FRAME_HEIGHT}"), format!("{}x1", numbers.len())),
         false => (format!("{STRIP_FRAME_WIDTH}:-2"), format!("1x{}", numbers.len())),
     };
-    let filter = format!("select='{}',scale={scale},tile={tile}:padding={STRIP_GAP}:color=white", select.join("+"));
+    let filter = format!("{},scale={scale},tile={tile}:padding={STRIP_GAP}:color=white", select_filter(&numbers));
     picture(ffmpeg, video, start, &filter, out)
 }
 
@@ -683,7 +781,8 @@ pub struct VideoScan {
     pub info: VideoInfo,
     /// Shot starts (the first is 0).
     pub starts: Vec<f32>,
-    /// One still per shot ([`shot_strip`]), in shot order.
+    /// One still per shot ([`shot_strip`]), in shot order (its framing frames are next to it:
+    /// [`frames_of`]).
     pub strips: Vec<PathBuf>,
     /// A frame of the person (the middle of the longest shot), for Recreate.
     pub person_frame: Option<PathBuf>,
@@ -714,6 +813,18 @@ pub fn scan(
         let out = dir.join(format!("shot-{:02}-{}-{}.jpg", i + 1, ms(start), ms(end)));
         if !out.is_file() {
             shot_strip(ffmpeg, video, &info, start, end, &out)?;
+        }
+        if frames_of(&out).is_empty() {
+            shot_frames(ffmpeg, video, &info, start, end, &out)?;
+        }
+        if middle_frame_of(&out).is_none() {
+            let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let middle = out.with_file_name(format!("{stem}-m.jpg"));
+            let scale = match info.portrait() {
+                true => format!("-2:{MIDDLE_FRAME_SIDE}"),
+                false => format!("{MIDDLE_FRAME_SIDE}:-2"),
+            };
+            picture(ffmpeg, video, (start + end) / 2.0, &format!("scale={scale}"), &middle)?;
         }
         strips.push(out);
     }
@@ -848,6 +959,17 @@ mod tests {
         let red = strip.get_pixel(10, 10);
         assert!(red[0] > 200 && red[2] < 60, "shot 1 is red: {red:?}");
         assert!(found.person_frame.as_ref().is_some_and(|p| p.is_file()));
+        // The framing frames: three at 768 px and the middle at 1024 px, each a single frame.
+        for strip in &found.strips {
+            let frames = frames_of(strip);
+            assert_eq!(frames.len(), 3, "{}", strip.display());
+            let start = image::open(&frames[0]).expect("frame").to_rgb8();
+            assert_eq!((start.width(), start.height()), (512, 768), "portrait, 768 high");
+            let middle = middle_frame_of(strip).expect("middle frame");
+            assert_eq!(image::open(&middle).expect("middle").to_rgb8().height(), 1024);
+        }
+        let first_shot = image::open(&frames_of(&found.strips[0])[2]).expect("end of shot 1").to_rgb8();
+        assert!(first_shot.get_pixel(10, 10)[0] > 200, "the end frame of shot 1 is still red");
         // Given starts are used as they are; existing stills are reused.
         let again = scan(&ffmpeg, &clip, Some(&[2.0]), DEFAULT_THRESHOLD, Some(&dir.join("frames"))).expect("again");
         assert_eq!(again.starts, vec![0.0, 2.0]);

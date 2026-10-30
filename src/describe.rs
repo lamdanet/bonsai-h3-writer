@@ -11,9 +11,14 @@
 //!   URI ([`ImageAttachment::from_file`] scales big pictures down to 1024 px).
 //! - [`params`]: thinking off, temperature 0.2, at most [`MAX_TOKENS`] new tokens.
 //! - [`clean_description`] removes quotes, markdown and lead-ins such as "This image shows".
-//! - [`DescriptionCache`]: `config_dir()\descriptions\<sha256 of the file>-<role>.json`, so the
-//!   same picture and role is never described twice (a re-describe skips the cache).
+//! - [`DescriptionCache`]: `config_dir()\descriptions\<sha256 of the file>-<role>-<asked>.json`
+//!   (`asked`: [`asked_tag`] of the texts Bonsai gets), so the same picture and role is never
+//!   described twice with the same instruction (a re-describe skips the cache).
 //! - A server without a vision projector cannot do it: [`check_vision`] gives [`NO_VISION`].
+//! - A reference video's shot ([`describe_shot`]) is up to three requests: the framing of its
+//!   middle frame and the sizes of its start, middle and end frames (letters, [`parse_framing`]
+//!   -> [`framing_text`]: shot size, facing, camera height and a move), then the action from the
+//!   shot's strip.
 //!
 //! The GUI runs it as `service::JobKind::Describe`; the CLI as `bh3 describe`; MCP as
 //! `describe_image`.
@@ -28,8 +33,9 @@ use crate::client::{ChatResult, ServerProps, Timings};
 use crate::gen::{ChatMessage, GenParams, ImageAttachment, ThinkingMode};
 use crate::request::RefRole;
 
-/// Most new tokens of a description (a 40-90 word paragraph is ~60-130 tokens).
-pub const MAX_TOKENS: u32 = 220;
+/// Most new tokens of a description (a 40-90 word paragraph is ~60-130 tokens, a person and place
+/// in up to 120 words ~170).
+pub const MAX_TOKENS: u32 = 260;
 /// Sampling temperature: low, the description should say what is there, not invent.
 pub const TEMPERATURE: f32 = 0.2;
 /// Folder of the cache under the config folder.
@@ -40,8 +46,8 @@ pub const NO_VISION: &str =
 
 /// The system prompt of every describe request (kept byte-identical for llama-server's cache).
 pub const SYSTEM_PROMPT: &str = "You describe one reference picture for a video prompt writer. Answer with ONE \
-compact paragraph of plain text, 40 to 90 words: no markdown, no lists, no headings, no quotes, and no lead-in such \
-as \"This image shows\". Start straight with the subject as a noun phrase, for example \"a woman in her late \
+compact paragraph of plain text, 40 to 90 words unless the instruction gives another length: no markdown, no \
+lists, no headings, no quotes, and no lead-in such as \"This image shows\". Start straight with the subject as a noun phrase, for example \"a woman in her late \
 twenties with ...\" or \"a narrow cobblestone street ...\". Say only what is visible, as concrete visual facts: \
 colours, materials, shapes, light, positions. Never guess names, identities, brands or a story, never judge \
 attractiveness or beauty, and give no advice.";
@@ -51,8 +57,9 @@ pub fn instruction(role: RefRole) -> &'static str {
     match role {
         RefRole::Person | RefRole::SamePerson => {
             "Describe the person: apparent age range, face, hair (colour, length, style), skin tone, the figure as \
-             it looks (how slim or full the bust, waist, hips and thighs are), the clothing with its colours and \
-             materials, accessories, and the pose and expression. Leave out the background."
+             it looks (how slim or full the bust, waist, hips and thighs are), each garment with its cut, length, \
+             neckline, colour, material and details such as buttons, the shoes, jewellery and nails, and the pose \
+             and expression. Leave out the background."
         }
         RefRole::Face => {
             "Describe only the face: apparent age range, face shape, eyes and brows, nose, lips, skin tone, makeup, \
@@ -77,9 +84,10 @@ pub fn instruction(role: RefRole) -> &'static str {
              surfaces, the colours and the mood. Leave out any people."
         }
         RefRole::PersonAndPlace => {
-            "Describe the person (apparent age range, hair, skin tone, the figure as it looks - how slim or full the \
-             bust, waist, hips and thighs are - clothing with colours and materials, pose), then the place around \
-             them (setting, light and time of day, key objects, colours)."
+            "In up to 120 words, describe the person (apparent age range, hair, skin tone, the figure as it looks - \
+             how slim or full the bust, waist, hips and thighs are - each garment with its cut, length, neckline, \
+             colour, material and details such as buttons, the shoes, jewellery and nails, pose), then the place \
+             around them (setting, ground, light and time of day, key objects, colours)."
         }
         RefRole::Outfit => {
             "Describe only the outfit: each garment with its cut, colours, materials and details, plus shoes and \
@@ -105,26 +113,22 @@ pub fn instruction(role: RefRole) -> &'static str {
         }
         RefRole::VideoMotion => {
             "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
-             bottom). Write at most 50 words about the shot as one continuous moment, in the present tense, and \
-             never mention frames, panels or the picture. First the shot size, from how much of the person is in \
-             view: head and shoulders = close-up; down to the waist or thighs = medium shot; head to feet = wide \
-             full-body shot; seen from behind = rear view. Then the camera height: looking up at the person with \
-             mostly open sky behind = low angle; looking down = high angle; else eye level. Then the camera move: \
-             when the person grows, shrinks or the background slides between the frames, the camera pushes in, \
-             pulls back, pans or tracks; else static. Then what the person does, in order: steps, turns, arm and \
-             hand gestures, head turns, hip sways. Call her \"the woman\" (or \"the man\"). Never describe her face, \
-             hair, body shape or clothes, and never name the ground, grass, water, sky or anything else around her."
+             bottom). Write at most 45 words about what the person does across the shot, as one continuous moment \
+             in the present tense, and never mention frames, panels or the picture. Say in order: where the arms \
+             and hands are and how they move, head turns and where she looks, turns of the body, hip sways, steps \
+             (only when the feet clearly move to a new spot, else she stands in place), and her expression. Call \
+             her \"the woman\" (or \"the man\"). Never describe the shot size or the camera (they are found \
+             separately), her face, hair, body shape or clothes, and never name the ground, grass, water, sky or \
+             anything else around her."
         }
         RefRole::VideoShot => {
             "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
-             bottom). Write at most 60 words about the shot as one continuous moment, in the present tense, and \
-             never mention frames, panels or the picture. First the shot size, from how much of the person is in \
-             view: head and shoulders = close-up; down to the waist or thighs = medium shot; head to feet = wide \
-             full-body shot; seen from behind = rear view. Then the camera height (looking up with mostly open sky \
-             behind = low angle) and the camera move: when the person grows, shrinks or the background slides \
-             between the frames, the camera pushes in, pulls back, pans or tracks; else static. Then what the person \
-             does, in order, and last the place and its light in a few words. Call her \"the woman\" (or \"the \
-             man\") and leave out her face and clothes (they are described elsewhere)."
+             bottom). Write at most 55 words about the shot as one continuous moment, in the present tense, and \
+             never mention frames, panels or the picture. First what the person does, in order: arm and hand \
+             movements, head turns and where she looks, turns of the body, hip sways, steps (only when the feet \
+             clearly move to a new spot). Then the place and its light in a few words. Call her \"the woman\" (or \
+             \"the man\"); leave out the shot size and the camera (they are found separately), and her face and \
+             clothes (they are described elsewhere)."
         }
         RefRole::VideoCamera => {
             "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
@@ -165,6 +169,284 @@ pub fn check_vision(props: &ServerProps) -> anyhow::Result<()> {
     } else {
         bail!("{NO_VISION}")
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The framing of a video shot
+// ---------------------------------------------------------------------------------------------
+
+/// The system prompt of the question over a shot's start, middle and end frames.
+pub const FRAMING_SYSTEM_PROMPT: &str = "You look at frames of one video shot and answer exactly in the format \
+asked: one line of letters per frame, no other words.";
+
+/// The question about a shot's middle frame. Sent after the picture and without a system prompt:
+/// so Bonsai called the test clip's head-to-ankles shot whole-body (with a system prompt or the
+/// text first it said thighs), and saw its low-angle shot (only at 1024 px).
+pub const MIDDLE_QUESTION: &str = "Look at the person in this video frame and answer with letters only.
+1. How much of the person is in the frame?
+A head and shoulders
+B down to the waist
+C down to the thighs or knees
+D head to feet, the whole body
+2. Which way does the person face the camera?
+E front
+F three-quarter
+G side
+H back, seen from behind
+3. Where is the camera?
+I below the person, looking up
+J at eye level
+K above the person, looking down
+Answer like: C F J";
+
+/// The answer choices of the framing question: shot size A-D, facing E-H, camera height I-K.
+const FRAMING_CHOICES: &str = "How much of the person is in the picture? A head and shoulders, B down to the \
+waist, C down to the thighs or knees, D head to feet, the whole body.
+Which way does the person face the camera? E front, F three-quarter, G side, H back, seen from behind.
+Where is the camera? I below the person, looking up, J at eye level, K above the person, looking down.";
+
+/// Most new tokens of a framing answer (three lines of `1: C F J`).
+pub const FRAMING_MAX_TOKENS: u32 = 40;
+
+/// How much of the person a frame shows, tightest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ShotSize {
+    CloseUp,
+    Waist,
+    Thighs,
+    Full,
+}
+
+impl ShotSize {
+    fn words(self) -> &'static str {
+        match self {
+            ShotSize::CloseUp => "close-up of the head and shoulders",
+            ShotSize::Waist => "medium close-up from the waist up",
+            ShotSize::Thighs => "medium shot from the thighs up",
+            ShotSize::Full => "wide full-body shot",
+        }
+    }
+}
+
+/// Which way the person faces the camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Facing {
+    Front,
+    ThreeQuarter,
+    Side,
+    Back,
+}
+
+impl Facing {
+    fn words(self) -> &'static str {
+        match self {
+            Facing::Front => "facing the camera",
+            Facing::ThreeQuarter => "at a three-quarter angle",
+            Facing::Side => "in side view",
+            Facing::Back => "from behind (rear view)",
+        }
+    }
+}
+
+/// Where the camera is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Height {
+    Low,
+    Level,
+    High,
+}
+
+impl Height {
+    fn words(self) -> &'static str {
+        match self {
+            Height::Low => "low angle looking up",
+            Height::Level => "eye level",
+            Height::High => "high angle looking down",
+        }
+    }
+}
+
+/// Bonsai's letters for one frame (a missing letter is `None`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameLetters {
+    pub size: Option<ShotSize>,
+    pub facing: Option<Facing>,
+    pub height: Option<Height>,
+}
+
+/// The framing question for `count` frames of one shot.
+pub fn framing_question(count: usize) -> String {
+    let ask = match count {
+        0 | 1 => "The picture is a frame of a video shot. Answer with three letters, like \"1: C F J\".".to_string(),
+        n => format!(
+            "The {n} pictures are frames of ONE shot of a video, in time order (start, middle, end). For each \
+             picture, answer with three letters on its own line, like \"1: C F J\"."
+        ),
+    };
+    format!("{ask}\n{FRAMING_CHOICES}")
+}
+
+/// The request about a shot's middle frame: no system prompt, the picture before
+/// [`MIDDLE_QUESTION`].
+pub fn middle_messages(frame: ImageAttachment) -> Vec<ChatMessage> {
+    vec![ChatMessage::user(MIDDLE_QUESTION).with_images(vec![frame]).images_first()]
+}
+
+/// The request about a shot's start, middle and end frames: its own system prompt, the question
+/// with the frames (Bonsai kept the size letter steadier with all three in one request).
+pub fn framing_messages(frames: Vec<ImageAttachment>) -> Vec<ChatMessage> {
+    vec![
+        ChatMessage::system(FRAMING_SYSTEM_PROMPT),
+        ChatMessage::user(framing_question(frames.len())).with_images(frames),
+    ]
+}
+
+/// Generation settings of the framing question: thinking off, temperature 0, a few tokens.
+pub fn framing_params() -> GenParams {
+    GenParams { temperature: 0.0, max_tokens: FRAMING_MAX_TOKENS, ..params() }
+}
+
+/// The letters of each answer line that has any (`1: C F J`, `C, F, J`): the first size, facing
+/// and height letter of the line.
+pub fn parse_framing(answer: &str) -> Vec<FrameLetters> {
+    answer
+        .lines()
+        .filter_map(|line| {
+            // Only lone capital letters after the line's number: "1: C F J", not the C of "Camera".
+            let line = line.split_once(':').map_or(line, |(_, rest)| rest);
+            let mut f = FrameLetters::default();
+            for word in line.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() == 1) {
+                match word {
+                    "A" => f.size = f.size.or(Some(ShotSize::CloseUp)),
+                    "B" => f.size = f.size.or(Some(ShotSize::Waist)),
+                    "C" => f.size = f.size.or(Some(ShotSize::Thighs)),
+                    "D" => f.size = f.size.or(Some(ShotSize::Full)),
+                    "E" => f.facing = f.facing.or(Some(Facing::Front)),
+                    "F" => f.facing = f.facing.or(Some(Facing::ThreeQuarter)),
+                    "G" => f.facing = f.facing.or(Some(Facing::Side)),
+                    "H" => f.facing = f.facing.or(Some(Facing::Back)),
+                    "I" => f.height = f.height.or(Some(Height::Low)),
+                    "J" => f.height = f.height.or(Some(Height::Level)),
+                    "K" => f.height = f.height.or(Some(Height::High)),
+                    _ => {}
+                }
+            }
+            (f != FrameLetters::default()).then_some(f)
+        })
+        .collect()
+}
+
+/// The answer most frames give (a tie: the middle frame's, else the earliest).
+fn most<T: Copy + PartialEq>(values: &[Option<T>]) -> Option<T> {
+    let given: Vec<T> = values.iter().flatten().copied().collect();
+    let count = |v: T| given.iter().filter(|&&g| g == v).count();
+    let best = given.iter().map(|&v| count(v)).max()?;
+    let middle = values.get(values.len() / 2).copied().flatten().filter(|&m| count(m) == best);
+    middle.or_else(|| given.iter().copied().find(|&v| count(v) == best))
+}
+
+/// The framing of a shot in words, for the front of the shot's line: "medium shot from the
+/// thighs up, facing the camera, eye level; the camera pulls back to a wide full-body shot".
+/// `frames` (start, middle, end) give the move: a size at the end other than at the start (in
+/// tests Bonsai kept the size letter when the person only turned or swayed), and then both
+/// sizes. Else the size is the `middle` frame's; facing and height are the middle frame's, or
+/// what most frames show. `None` without any size.
+pub fn framing_text(middle: Option<FrameLetters>, frames: &[FrameLetters]) -> Option<String> {
+    let sizes: Vec<ShotSize> = frames.iter().filter_map(|f| f.size).collect();
+    let moved = match (sizes.first(), sizes.last()) {
+        (Some(&first), Some(&last)) if first != last => Some((first, last)),
+        _ => None,
+    };
+    let size = match moved {
+        Some((first, _)) => first,
+        None => middle.and_then(|m| m.size).or_else(|| sizes.first().copied())?,
+    };
+    let mut parts = vec![size.words().to_string()];
+    let facings: Vec<Option<Facing>> = frames.iter().map(|f| f.facing).collect();
+    if let Some(facing) = middle.and_then(|m| m.facing).or_else(|| most(&facings)) {
+        parts.push(facing.words().to_string());
+    }
+    let heights: Vec<Option<Height>> = frames.iter().map(|f| f.height).collect();
+    if let Some(height) = middle.and_then(|m| m.height).or_else(|| most(&heights)) {
+        parts.push(height.words().to_string());
+    }
+    let text = parts.join(", ");
+    Some(match moved {
+        Some((first, last)) if last > first => format!("{text}; the camera pulls back to a {}", last.words()),
+        Some((_, last)) => format!("{text}; the camera pushes in to a {}", last.words()),
+        None => format!("{text}, steady framing"),
+    })
+}
+
+/// The shot's text: the framing, then what happens (either may be missing).
+pub fn with_framing(framing: Option<&str>, action: &str) -> String {
+    let action = action.trim();
+    match framing.map(str::trim).filter(|f| !f.is_empty()) {
+        None => action.to_string(),
+        Some(framing) if action.is_empty() => format!("{}.", capitalize(framing)),
+        Some(framing) => format!("{}. {}", capitalize(framing), capitalize(action)),
+    }
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// Describe one shot of a reference video from its still `strip` (a role of
+/// [`RefRole::video_roles`]): the framing of its middle frame ([`crate::video::middle_frame_of`]),
+/// the sizes of its start, middle and end frames ([`crate::video::frames_of`]), then - except for
+/// a camera reference whose framing was found - the role's description of the strip. `ask` sends one request (the app streams it, the CLI
+/// prints it); `fail` turns an error into the caller's.
+pub fn describe_shot<E>(
+    strip: &Path,
+    role: RefRole,
+    model: &str,
+    mut ask: impl FnMut(&[ChatMessage], &GenParams) -> Result<ChatResult, E>,
+    fail: impl Fn(anyhow::Error) -> E,
+) -> Result<Described, E> {
+    let mut elapsed_ms = 0;
+    let mut last: Option<ChatResult> = None;
+    let mut middle = None;
+    if let Some(frame) = crate::video::middle_frame_of(strip) {
+        let image = ImageAttachment::from_file(&frame).map_err(&fail)?;
+        let result = ask(&middle_messages(image), &framing_params())?;
+        elapsed_ms += result.elapsed_ms;
+        middle = parse_framing(&result.content).first().copied();
+        last = Some(result);
+    }
+    let mut sizes = Vec::new();
+    let frames = crate::video::frames_of(strip);
+    if frames.len() > 1 {
+        let images = frames.iter().map(|f| ImageAttachment::from_file(f)).collect::<anyhow::Result<Vec<_>>>();
+        let result = ask(&framing_messages(images.map_err(&fail)?), &framing_params())?;
+        elapsed_ms += result.elapsed_ms;
+        sizes = parse_framing(&result.content);
+        last = Some(result);
+    }
+    let framing = framing_text(middle, &sizes);
+    let action = if framing.is_some() && role == RefRole::VideoCamera {
+        String::new()
+    } else {
+        let image = ImageAttachment::from_file(strip).map_err(&fail)?;
+        let result = ask(&messages(image, role), &params())?;
+        elapsed_ms += result.elapsed_ms;
+        let described = finish(strip, role, &result, model).map_err(&fail)?;
+        last = Some(result);
+        described.description
+    };
+    let last = last.unwrap_or_default();
+    Ok(Described {
+        path: strip.to_path_buf(),
+        role,
+        description: with_framing(framing.as_deref(), &action),
+        model: model.to_string(),
+        created: now_text(),
+        cached: false,
+        elapsed_ms,
+        timings: last.timings,
+        finish_reason: last.finish_reason,
+    })
 }
 
 /// Lead-ins Bonsai may still start with (compared in lower case, longest first per start).
@@ -346,6 +628,19 @@ fn now_text() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
+/// 8 hex digits of the texts Bonsai gets for `role`: the system prompt and the instruction, and
+/// for a video shot also the framing questions.
+pub fn asked_tag(role: RefRole) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(SYSTEM_PROMPT);
+    hasher.update(instruction(role));
+    if RefRole::video_roles().contains(&role) {
+        hasher.update(MIDDLE_QUESTION);
+        hasher.update(framing_question(3));
+    }
+    hasher.finalize().iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
 /// One cache file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -355,7 +650,7 @@ pub struct CacheEntry {
     pub created: String,
 }
 
-/// Descriptions by picture content and role: `<dir>\<sha256 of the file bytes>-<role id>.json`.
+/// Descriptions by picture content and role: `<dir>\<sha256 of the file bytes>-<role id>-<asked>.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DescriptionCache {
     pub dir: PathBuf,
@@ -372,11 +667,12 @@ impl DescriptionCache {
         Self { dir: dir.into() }
     }
 
-    /// The key of a picture's bytes and role: `<sha256 hex>-<role id>`.
+    /// The key of a picture's bytes and role: `<sha256 hex>-<role id>-<asked>`, `asked` from the
+    /// texts Bonsai gets for the role ([`asked_tag`]), so a changed instruction asks again.
     pub fn key(bytes: &[u8], role: RefRole) -> String {
         let digest = Sha256::digest(bytes);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        format!("{hex}-{}", role.id())
+        format!("{hex}-{}-{}", role.id(), asked_tag(role))
     }
 
     /// The key of a picture file (it is read).
@@ -462,10 +758,82 @@ mod tests {
             assert!(!RefRole::all().contains(&role), "{role} is not a picture role");
         }
         assert!(instruction(RefRole::VideoMotion).contains("never name the ground, grass, water, sky"));
-        assert!(instruction(RefRole::VideoMotion).contains("head to feet = wide full-body shot"));
+        // The framing comes from the framing questions, not from the strip.
+        assert!(instruction(RefRole::VideoMotion).contains("Never describe the shot size or the camera"));
+        assert!(instruction(RefRole::VideoShot).contains("leave out the shot size and the camera"));
         assert!(instruction(RefRole::Person).contains("how slim or full the bust, waist, hips and thighs are"));
+        assert!(instruction(RefRole::PersonAndPlace).contains("details such as buttons, the shoes, jewellery"));
         assert!(instruction(RefRole::VideoShot).contains("the place and its light"));
         assert!(instruction(RefRole::VideoCamera).contains("about the camera only"));
+    }
+
+    #[test]
+    fn framing_letters_become_words() {
+        // Bonsai's answers for the test clip's shots.
+        let letters = |text: &str| parse_framing(text);
+        assert_eq!(
+            letters("1: C E J\n2: C E J\n3: D E J"),
+            vec![
+                FrameLetters { size: Some(ShotSize::Thighs), facing: Some(Facing::Front), height: Some(Height::Level) },
+                FrameLetters { size: Some(ShotSize::Thighs), facing: Some(Facing::Front), height: Some(Height::Level) },
+                FrameLetters { size: Some(ShotSize::Full), facing: Some(Facing::Front), height: Some(Height::Level) },
+            ]
+        );
+        assert_eq!(letters("C F I").len(), 1, "the middle frame's answer has no number");
+        assert_eq!(letters("Answer:\nCamera C, F and J").len(), 1, "only lone capitals count");
+        assert!(letters("no idea").is_empty());
+
+        let middle = |text: &str| letters(text).first().copied();
+        // Shot 2: the size grows from the start to the end frame - a pull-back, both sizes named.
+        assert_eq!(
+            framing_text(middle("C E J"), &letters("1: C E J\n2: C E J\n3: D E J")).as_deref(),
+            Some("medium shot from the thighs up, facing the camera, eye level; the camera pulls back to a wide full-body shot")
+        );
+        // Shot 4: the middle frame says whole body, the three frames keep one size - no move.
+        assert_eq!(
+            framing_text(middle("D E J"), &letters("1: C F J\n2: C F J\n3: C F J")).as_deref(),
+            Some("wide full-body shot, facing the camera, eye level, steady framing")
+        );
+        // Shot 5's low angle and shot 6's rear view come from the middle frame.
+        assert_eq!(
+            framing_text(middle("C F I"), &letters("1: C E J\n2: C F J\n3: C G J")).as_deref(),
+            Some("medium shot from the thighs up, at a three-quarter angle, low angle looking up, steady framing")
+        );
+        assert_eq!(
+            framing_text(None, &letters("1: B H J\n2: B H J\n3: A H J")).as_deref(),
+            Some("medium close-up from the waist up, from behind (rear view), eye level; the camera pushes in to a close-up of the head and shoulders")
+        );
+        assert_eq!(framing_text(None, &[]), None);
+        assert_eq!(framing_text(middle("E J"), &[]), None, "no size");
+
+        assert_eq!(
+            with_framing(Some("wide full-body shot"), "the woman sways."),
+            "Wide full-body shot. The woman sways."
+        );
+        assert_eq!(with_framing(Some("wide shot"), ""), "Wide shot.");
+        assert_eq!(with_framing(None, "the woman sways."), "the woman sways.");
+    }
+
+    #[test]
+    fn framing_requests_are_short_and_greedy() {
+        let img = ImageAttachment { path: None, mime: "image/jpeg".into(), base64: "AAAA".into() };
+        let body = crate::gen::build_chat_body(&middle_messages(img.clone()), &framing_params(), true);
+        let parts = body["messages"][0]["content"].as_array().expect("parts");
+        assert_eq!(body["messages"].as_array().map(Vec::len), Some(1), "no system prompt");
+        assert_eq!(parts[0]["type"], "image_url", "the picture first");
+        assert_eq!(parts[1]["text"], MIDDLE_QUESTION);
+        assert_eq!(body["temperature"], 0.0);
+        assert_eq!(body["max_tokens"], FRAMING_MAX_TOKENS);
+
+        let body = crate::gen::build_chat_body(
+            &framing_messages(vec![img.clone(), img.clone(), img]),
+            &framing_params(),
+            true,
+        );
+        assert_eq!(body["messages"][0]["content"], FRAMING_SYSTEM_PROMPT);
+        let parts = body["messages"][1]["content"].as_array().expect("parts");
+        assert!(parts[0]["text"].as_str().is_some_and(|t| t.starts_with("The 3 pictures are frames of ONE shot")));
+        assert_eq!(parts.len(), 4);
     }
 
     #[test]
@@ -561,8 +929,10 @@ mod tests {
         std::fs::write(&copy, b"picture A").expect("copy");
         std::fs::write(&b, b"picture B").expect("b");
         let key = DescriptionCache::key(b"picture A", RefRole::Person);
-        assert_eq!(key.len(), 64 + "-person".len());
-        assert!(key.ends_with("-person"));
+        assert_eq!(key.len(), 64 + "-person-".len() + 8);
+        assert!(key.contains("-person-"));
+        assert!(key.ends_with(&asked_tag(RefRole::Person)));
+        assert_ne!(asked_tag(RefRole::Person), asked_tag(RefRole::PersonAndPlace), "another instruction");
         assert_eq!(DescriptionCache::key_for_file(&a, RefRole::Person).expect("key"), key);
         assert_ne!(DescriptionCache::key(b"picture A", RefRole::Place), key);
 

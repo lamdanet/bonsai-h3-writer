@@ -120,7 +120,7 @@ Examples:
   bh3 video dance.mp4 --role motion --describe --json > video.json
   bh3 video clip.mp4 --role recreate --cuts \"3.04, 4.61, 6.37\" --describe --stop-after
 ffmpeg finds the cuts (a scene change above --threshold), each shot becomes one still of three frames, and with
---describe Bonsai describes every still once (~10-20 s each, cached like pictures). The JSON's \"video\" goes into a
+--describe Bonsai describes every shot once (its framing and movement, ~35 s each, cached like pictures). The JSON's \"video\" goes into a
 request form's \"video\" field (bh3 write --spec-file); bh3 write --video does all of it itself.
 Roles: motion (the person comes from the pictures, the video gives shots, camera, movement and body physics),
 recreate (the person in the video is the subject), camera (only the cut times and camera moves).
@@ -1923,7 +1923,7 @@ fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
             let found = (path.as_path(), role, args.context.duration);
             text = with_video_lines(ctx, mode, &text, found, fill, &args.run, &mut session)?;
         }
-        text_job(mode, &with_lora_lines(&text, &loras, args.video.is_some()), params)?
+        text_job(mode, &with_lora_lines(&text, &loras), params)?
     };
     job.lint_ctx = args.context.apply(job.lint_ctx.clone())?;
     job.save_history = cfg.save_history && !args.prompt.no_history;
@@ -2087,13 +2087,20 @@ fn with_video_lines(
     Ok(format!("{}\n{}", text.trim_end(), v.request_lines(real).join("\n")))
 }
 
-/// A typed request with the lines of `loras`, and with a reference video the line that asks for
-/// a trigger in every shot ([`video::LORA_EVERY_SHOT`]).
-fn with_lora_lines(text: &str, loras: &[Lora], video: bool) -> String {
-    let mut out = lora::with_request_lines(text, loras);
-    if video && loras.iter().any(|l| !l.clean_triggers().is_empty()) {
+/// A typed request with the lines of `loras`; when the request has a reference video's shots
+/// (`--video`, or a form with a video), its LoRA phrase per shot ([`video::lora_plan`]) is made
+/// again from every trigger of the request (also a form's own LoRAs).
+fn with_lora_lines(text: &str, loras: &[Lora]) -> String {
+    if loras.is_empty() {
+        return text.to_string();
+    }
+    let added = lora::with_request_lines(text, loras);
+    let mut out: String =
+        added.lines().filter(|l| !l.trim_start().starts_with(video::LORA_PLAN_START)).collect::<Vec<_>>().join("\n");
+    let shots = video::facts_from_request(&out).map_or(0, |f| f.shot_starts.len());
+    if let Some(plan) = video::lora_plan(&lora::triggers_in_request(&out), shots) {
         out.push('\n');
-        out.push_str(video::LORA_EVERY_SHOT);
+        out.push_str(&plan);
     }
     out
 }
@@ -2259,19 +2266,30 @@ fn describe_picture(
         .props()
         .map_err(|e| CliError::unavailable(format!("cannot read Bonsai's /props: {e:#}")))?;
     describe::check_vision(&props).map_err(|e| CliError::fail(format!("{e:#}")))?;
+    // A video shot is three requests: its framing twice, then the movement.
+    let seconds = if RefRole::video_roles().contains(&role) { 35 } else { request::IMAGE_SECONDS };
     ctx.note(format!(
-        "Bonsai looks at {} as {} (about {} s)...",
+        "Bonsai looks at {} as {} (about {seconds} s)...",
         file_label(&path),
-        role.label().to_ascii_lowercase(),
-        request::IMAGE_SECONDS
+        role.label().to_ascii_lowercase()
     ));
-    let result = ctx.generate(session, &describe::messages(image, role), &describe::params(), run.stream)?;
-    let described = describe::finish(&path, role, &result, &props.model_name)
-        .map_err(|e| CliError::generation(format!("{e:#}")))?;
+    let described = if RefRole::video_roles().contains(&role) {
+        // A video shot: the framing question over its frames, then the action.
+        let fail = |e: anyhow::Error| CliError::generation(format!("{e:#}"));
+        let ask = |messages: &[ChatMessage], params: &GenParams| {
+            let result = ctx.generate(session, messages, params, run.stream)?;
+            ctx.note(timing_line(&result));
+            Ok(result)
+        };
+        describe::describe_shot(&path, role, &props.model_name, ask, fail)?
+    } else {
+        let result = ctx.generate(session, &describe::messages(image, role), &describe::params(), run.stream)?;
+        ctx.note(timing_line(&result));
+        describe::finish(&path, role, &result, &props.model_name).map_err(|e| CliError::generation(format!("{e:#}")))?
+    };
     if let Err(e) = cache.store(&described) {
         ctx.warn(format!("the description could not be cached: {e:#}"));
     }
-    ctx.note(timing_line(&result));
     Ok(described)
 }
 
@@ -4335,6 +4353,27 @@ mod tests {
     #[test]
     fn command_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn lora_flags_give_a_video_request_its_phrase_per_shot() {
+        let request = "Ref 1: a woman (person).\nVideo 1: motion reference - another person.\n\
+                       Video 1 shots (one [Shot N] for each, opening at its cut time):\nShot 1: she waves.\n\
+                       Shot 2 (cut at 00:03.040): she turns.\n11 s, 1 cut as in Video 1.";
+        let wind = Lora::new("Wind", vec!["hair blowing in the wind".into()], "");
+        let rain = Lora::new("Rain", vec!["rain streaks the air".into()], "");
+        // A form with a video and `--lora`: the plan comes although `--video` was not given.
+        let once = with_lora_lines(request, std::slice::from_ref(&wind));
+        assert!(once.ends_with(
+            "tied to the shot's movement: Shot 1 \"hair blowing in the wind\"; Shot 2 \"hair blowing in the wind\"."
+        ));
+        // Another LoRA: the plan is made again from every trigger, never twice.
+        let twice = with_lora_lines(&once, &[rain]);
+        assert_eq!(twice.matches(video::LORA_PLAN_START).count(), 1, "{twice}");
+        assert!(twice.ends_with("Shot 1 \"hair blowing in the wind\"; Shot 2 \"rain streaks the air\"."), "{twice}");
+        // No video shots, or no LoRAs: no plan.
+        assert!(!with_lora_lines("Ref 1: a woman (person). 6 s, one take.", &[wind]).contains(video::LORA_PLAN_START));
+        assert_eq!(with_lora_lines(request, &[]), request);
     }
 
     #[test]

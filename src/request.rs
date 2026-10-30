@@ -468,9 +468,7 @@ impl RequestSpec {
         lines.extend(self.dialogue_lines());
         lines.extend(self.loras.iter().filter_map(lora::request_line));
         let video_shots = self.used_video().map_or(0, |v| v.shots_within(self.real_length()).len());
-        if video_shots >= 2 && self.loras.iter().any(|l| !l.clean_triggers().is_empty()) {
-            lines.push(crate::video::LORA_EVERY_SHOT.to_string());
-        }
+        lines.extend(crate::video::lora_plan(&lora::triggers_of(&self.loras), video_shots));
         let notes = self.notes.trim();
         if !notes.is_empty() {
             lines.push(notes.to_string());
@@ -748,9 +746,13 @@ impl RequestSpec {
                         ("pose".to_string(), Some(format!("Copy only the pose of Ref {n}, not the person in it.")))
                     }
                     RefRole::Place => ("place".to_string(), Some(format!("Use the place from Ref {n}."))),
-                    RefRole::PersonAndPlace => {
-                        ("person and place".to_string(), Some(format!("Use the place from Ref {n}.")))
-                    }
+                    // Its own subject: else the place only shows up in the shot lines.
+                    RefRole::PersonAndPlace => (
+                        "person and place".to_string(),
+                        Some(format!(
+                            "Use the place from Ref {n} as its own subject, \"the ... environment in <Picture {n}>\"."
+                        )),
+                    ),
                     RefRole::Outfit => ("outfit".to_string(), Some(format!("Use the outfit from Ref {n}."))),
                     RefRole::Prop => ("object".to_string(), None),
                     RefRole::Style => ("style only".to_string(), Some(format!("Only copy the look of Ref {n}."))),
@@ -1667,7 +1669,7 @@ Picture 2: the same woman seated at a window table (last frame).\n\
         assert!(text.contains(&format!("\nWrite in the summary: \"{}\"\n", crate::video::EXCLUDED)), "{text}");
         assert!(text.contains(
             "Video 1 shots (one [Shot N] for each, opening at its cut time; about 120 words per shot, in the place \
-             of the pictures):\nShot 1: a close"
+             of the pictures, without describing the person's looks or clothes again):\nShot 1: a close"
         ));
         assert!(text.contains("\nShot 2 (cut at 00:03.040): a close frontal shot"), "{text}");
         assert!(text.contains("\nShot 3 (cut at 00:04.600).\n"), "{text}");
@@ -1687,11 +1689,16 @@ Picture 2: the same woman seated at a window table (last frame).\n\
         let no_refs = RequestSpec { refs: Vec::new(), ..motion_spec() };
         assert_eq!(no_refs.title(), "A close medium shot; the woman");
 
-        // LoRAs with a reference video: a trigger in every shot.
-        assert!(!text.contains(crate::video::LORA_EVERY_SHOT));
+        // LoRAs with a reference video: each shot gets a phrase, in turn.
+        assert!(!text.contains(crate::video::LORA_PLAN_START));
         let wind = Lora::new("Wind", vec!["hair blowing in the wind".into()], "");
-        let with_lora = RequestSpec { loras: vec![wind], ..motion_spec() };
-        assert!(with_lora.build_text().ends_with(crate::video::LORA_EVERY_SHOT), "{}", with_lora.build_text());
+        let rain = Lora::new("Rain", vec!["rain streaks the air".into()], "");
+        let with_lora = RequestSpec { loras: vec![wind, rain], ..motion_spec() };
+        let plan = "Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to the shot's \
+                    movement: Shot 1 \"hair blowing in the wind\"; Shot 2 \"rain streaks the air\"; Shot 3 \"hair \
+                    blowing in the wind\".";
+        assert!(with_lora.build_text().ends_with(plan), "{}", with_lora.build_text());
+        assert_eq!(lora::triggers_in_request(&with_lora.build_text()).len(), 2, "the plan is no LoRA line");
         assert!(text.contains("leave out any ground, grass, water or sky a shot line names"), "{text}");
         assert!(text.contains("keeps exactly their own body size and proportions"), "{text}");
         let retention = format!("\nWrite in retention_analysis: \"{}\"\n", VideoRole::Motion.retention_line());
