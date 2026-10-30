@@ -50,9 +50,9 @@ attractiveness or beauty, and give no advice.";
 pub fn instruction(role: RefRole) -> &'static str {
     match role {
         RefRole::Person | RefRole::SamePerson => {
-            "Describe the person: apparent age range, face, hair (colour, length, style), skin tone, build, the \
-             clothing with its colours and materials, accessories, and the pose and expression. Leave out the \
-             background."
+            "Describe the person: apparent age range, face, hair (colour, length, style), skin tone, the figure as \
+             it looks (how slim or full the bust, waist, hips and thighs are), the clothing with its colours and \
+             materials, accessories, and the pose and expression. Leave out the background."
         }
         RefRole::Face => {
             "Describe only the face: apparent age range, face shape, eyes and brows, nose, lips, skin tone, makeup, \
@@ -77,8 +77,9 @@ pub fn instruction(role: RefRole) -> &'static str {
              surfaces, the colours and the mood. Leave out any people."
         }
         RefRole::PersonAndPlace => {
-            "Describe the person (apparent age range, hair, skin tone, build, clothing with colours and materials, \
-             pose), then the place around them (setting, light and time of day, key objects, colours)."
+            "Describe the person (apparent age range, hair, skin tone, the figure as it looks - how slim or full the \
+             bust, waist, hips and thighs are - clothing with colours and materials, pose), then the place around \
+             them (setting, light and time of day, key objects, colours)."
         }
         RefRole::Outfit => {
             "Describe only the outfit: each garment with its cut, colours, materials and details, plus shoes and \
@@ -105,29 +106,34 @@ pub fn instruction(role: RefRole) -> &'static str {
         RefRole::VideoMotion => {
             "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
              bottom). Write at most 50 words about the shot as one continuous moment, in the present tense, and \
-             never mention frames, panels or the picture. First the shot size (close-up, medium shot, or wide \
-             full-body shot) and the camera height (eye level, low angle from waist height, high angle). Then the \
-             camera: compare the frames - when the person grows, shrinks or the background slides, the camera \
-             pushes in, pulls back, pans or tracks; say which, else static. Then what the person does, in order: \
-             steps toward or away from the camera, turns, arm and hand gestures, head turns. Call her \"the woman\" \
-             (or \"the man\"). Do not describe her face, hair, body shape or clothes, and do not describe the place."
+             never mention frames, panels or the picture. First the shot size, from how much of the person is in \
+             view: head and shoulders = close-up; down to the waist or thighs = medium shot; head to feet = wide \
+             full-body shot; seen from behind = rear view. Then the camera height: looking up at the person with \
+             mostly open sky behind = low angle; looking down = high angle; else eye level. Then the camera move: \
+             when the person grows, shrinks or the background slides between the frames, the camera pushes in, \
+             pulls back, pans or tracks; else static. Then what the person does, in order: steps, turns, arm and \
+             hand gestures, head turns, hip sways. Call her \"the woman\" (or \"the man\"). Never describe her face, \
+             hair, body shape or clothes, and never name the ground, grass, water, sky or anything else around her."
         }
         RefRole::VideoShot => {
             "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
              bottom). Write at most 60 words about the shot as one continuous moment, in the present tense, and \
-             never mention frames, panels or the picture. First the shot size (close-up, medium shot, or wide \
-             full-body shot) and the camera height. Then the camera: compare the frames - when the person grows, \
-             shrinks or the background slides, the camera pushes in, pulls back, pans or tracks; say which, else \
-             static. Then what the person does, in order, and last the place and its light in a few words. Call her \
-             \"the woman\" (or \"the man\") and leave out her face and clothes (they are described elsewhere)."
+             never mention frames, panels or the picture. First the shot size, from how much of the person is in \
+             view: head and shoulders = close-up; down to the waist or thighs = medium shot; head to feet = wide \
+             full-body shot; seen from behind = rear view. Then the camera height (looking up with mostly open sky \
+             behind = low angle) and the camera move: when the person grows, shrinks or the background slides \
+             between the frames, the camera pushes in, pulls back, pans or tracks; else static. Then what the person \
+             does, in order, and last the place and its light in a few words. Call her \"the woman\" (or \"the \
+             man\") and leave out her face and clothes (they are described elsewhere)."
         }
         RefRole::VideoCamera => {
             "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
              bottom). Write at most 35 words about the camera only, in the present tense, and never mention frames \
-             or the picture: the shot size (close-up, medium shot, or wide full-body shot), the camera height, and \
-             how the camera moves - compare the frames: when the subject grows, shrinks or the background slides, \
-             it pushes in, pulls back, pans or tracks, else static. Do not describe the people, what they do or the \
-             place."
+             or the picture: the shot size from how much of the person is in view (head and shoulders = close-up; \
+             down to the waist = medium shot; head to feet = wide full-body shot), the camera height (looking up \
+             with mostly open sky behind = low angle), and the camera move - when the subject grows, shrinks or the \
+             background slides between the frames it pushes in, pulls back, pans or tracks, else static. Do not \
+             describe the people, what they do or the place."
         }
     }
 }
@@ -455,7 +461,9 @@ mod tests {
             assert_eq!(role.id().parse::<RefRole>().expect("id"), role);
             assert!(!RefRole::all().contains(&role), "{role} is not a picture role");
         }
-        assert!(instruction(RefRole::VideoMotion).contains("do not describe the place"));
+        assert!(instruction(RefRole::VideoMotion).contains("never name the ground, grass, water, sky"));
+        assert!(instruction(RefRole::VideoMotion).contains("head to feet = wide full-body shot"));
+        assert!(instruction(RefRole::Person).contains("how slim or full the bust, waist, hips and thighs are"));
         assert!(instruction(RefRole::VideoShot).contains("the place and its light"));
         assert!(instruction(RefRole::VideoCamera).contains("about the camera only"));
     }

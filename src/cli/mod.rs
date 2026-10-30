@@ -1876,7 +1876,7 @@ fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
             let found = (path.as_path(), role, args.context.duration);
             text = with_video_lines(ctx, mode, &text, found, fill, &args.run, &mut session)?;
         }
-        text_job(mode, &lora::with_request_lines(&text, &loras), params)?
+        text_job(mode, &with_lora_lines(&text, &loras, args.video.is_some()), params)?
     };
     job.lint_ctx = args.context.apply(job.lint_ctx.clone())?;
     job.save_history = cfg.save_history && !args.prompt.no_history;
@@ -2038,6 +2038,17 @@ fn with_video_lines(
         }
     }
     Ok(format!("{}\n{}", text.trim_end(), v.request_lines(real).join("\n")))
+}
+
+/// A typed request with the lines of `loras`, and with a reference video the line that asks for
+/// a trigger in every shot ([`video::LORA_EVERY_SHOT`]).
+fn with_lora_lines(text: &str, loras: &[Lora], video: bool) -> String {
+    let mut out = lora::with_request_lines(text, loras);
+    if video && loras.iter().any(|l| !l.clean_triggers().is_empty()) {
+        out.push('\n');
+        out.push_str(video::LORA_EVERY_SHOT);
+    }
+    out
 }
 
 /// `video --json` (and the MCP `scan_video` tool).

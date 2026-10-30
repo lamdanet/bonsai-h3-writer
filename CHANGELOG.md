@@ -29,6 +29,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   against the video's cuts (0.25 s), `<Video 1>` cited, and the person rules of each role.
   `bh3 video`, `bh3 write --video`, `--video-role` / `--video-cuts` check facts, MCP `scan_video`
   and `write_prompt`'s `video`; setting `ffmpeg_path` (else `BH3_FFMPEG` or the PATH).
+  Tested on a 6-shot motion clip: the request spells out the summary's "someone else ... keeps
+  their own body size and proportions" sentence and the `<Video 1>` retention line, leaves the
+  video's ground and water out, and asks for a LoRA trigger in every shot; pictures are described
+  with the figure as it looks (it said "slim build" before). Four runs: score 98, triggers in all
+  six shots. Bonsai still calls every shot "medium shot, eye level": check the shot texts.
 - **Pictures in Write are shown big**: each reference card has a large thumbnail, cropped to fill
   its square, with the role's icon; an empty one says *Add picture*. Pictures can be dropped from
   Explorer onto the References card (onto a card, else into the first empty one, else as new

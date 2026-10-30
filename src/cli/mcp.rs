@@ -1138,14 +1138,15 @@ fn tool_write(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError
     let cfg = ctx.config();
     let mut session = None;
     let mut request = request;
-    if let Some(path) = args.text("video")?.map(str::trim).filter(|p| !p.is_empty()) {
+    let video = args.text("video")?.map(str::trim).filter(|p| !p.is_empty());
+    if let Some(path) = video {
         let role = video_role_arg(args, "video_role")?.unwrap_or_default();
         let describe = args.flag("describe_video")?.unwrap_or(true);
         let fill = VideoFill { describe, use_cache: true, dry_run: false };
         let found = (Path::new(path), role, context.duration);
         request = with_video_lines(ctx, mode, &request, found, fill, &RunArgs::default(), &mut session)?;
     }
-    let request = lora::with_request_lines(&request, &context.loras()?);
+    let request = with_lora_lines(&request, &context.loras()?, video.is_some());
     let mut job = text_job(mode, &request, gen.apply(cfg.writer_params.clone()))?;
     job.lint_ctx = context.apply(job.lint_ctx.clone())?;
     job.save_history = save_history.unwrap_or(cfg.save_history);

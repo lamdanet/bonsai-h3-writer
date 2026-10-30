@@ -110,6 +110,23 @@ impl VideoRole {
         }
     }
 
+    /// `<Video 1>`'s retention line for this role (the official guide's video-structure entry).
+    pub fn retention_line(&self) -> &'static str {
+        match self {
+            VideoRole::Motion => {
+                "<Video 1> (shots, cuts, camera moves and movement): weak_reference - only the shots, cut times, \
+                 camera moves, body movement, timing and body physics are kept."
+            }
+            VideoRole::Recreate => {
+                "<Video 1> (cut and pacing structure): weak_reference - only the cuts, camera moves and timing are \
+                 kept."
+            }
+            VideoRole::Camera => {
+                "<Video 1> (cut and camera structure): weak_reference - only the cut times and camera moves are kept."
+            }
+        }
+    }
+
     /// The role a shot still is described with ([`crate::describe::instruction`]).
     pub fn describe_role(&self) -> RefRole {
         match self {
@@ -278,8 +295,10 @@ impl RefVideo {
         let mut lines = vec![match self.role {
             VideoRole::Motion => format!(
                 "Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, \
-                 cuts, camera moves, body movement, timing and body physics; the person and the place come from the \
-                 pictures, never from Video 1.\nWrite in the summary: \"{EXCLUDED}\""
+                 cuts, camera moves, body movement, timing and body physics. The person and the place come from the \
+                 pictures, never from Video 1: leave out any ground, grass, water or sky a shot line names, and the \
+                 pose in the pictures is not a movement - every movement comes from the shot lines.\nWrite in the \
+                 summary: \"{EXCLUDED}\""
             ),
             VideoRole::Recreate => match clean(&self.person) {
                 "" => format!("Video 1: the person and place to recreate. {recreate}"),
@@ -289,6 +308,8 @@ impl RefVideo {
                  people, action and place come from this request."
                 .to_string(),
         }];
+        // Bonsai left <Video 1>'s retention line out of one prompt in two; it copies a given line.
+        lines.push(format!("Write in retention_analysis: \"{}\"", self.role.retention_line()));
         let shots = self.shots_within(real_s);
         if !shots.is_empty() {
             let words = words_per_shot(shots.len());
@@ -318,7 +339,14 @@ impl RefVideo {
 /// The sentence a motion reference's request asks for in the summary, so H3 does not take the
 /// look of the person in the video (the check looks for it: `video-person-not-excluded`).
 pub const EXCLUDED: &str = "The person in <Video 1> is someone else and only a reference for the shots, camera, \
-     movement and body physics; their face, hair, figure, clothes and place do not appear.";
+     movement and body physics; their face, hair, figure, clothes and place do not appear, and the person from the \
+     pictures keeps exactly their own body size and proportions.";
+
+/// The request line that asks for a LoRA trigger in every shot of a reference video (a 6-shot
+/// prompt had jiggle in 4 shots, and one run left a LoRA out).
+pub const LORA_EVERY_SHOT: &str =
+    "Put at least one LoRA trigger phrase into every [Shot N], tied to that shot's movement, and use every trigger \
+     phrase at least once.";
 
 /// Words per `[Shot N]` that keep detailed_description at about 420 words (45-120).
 pub fn words_per_shot(shots: usize) -> usize {

@@ -467,6 +467,10 @@ impl RequestSpec {
         lines.push(self.shot_line());
         lines.extend(self.dialogue_lines());
         lines.extend(self.loras.iter().filter_map(lora::request_line));
+        let video_shots = self.used_video().map_or(0, |v| v.shots_within(self.real_length()).len());
+        if video_shots >= 2 && self.loras.iter().any(|l| !l.clean_triggers().is_empty()) {
+            lines.push(crate::video::LORA_EVERY_SHOT.to_string());
+        }
         let notes = self.notes.trim();
         if !notes.is_empty() {
             lines.push(notes.to_string());
@@ -1682,6 +1686,22 @@ Picture 2: the same woman seated at a window table (last frame).\n\
         assert_eq!(spec.title(), "A young woman in a white");
         let no_refs = RequestSpec { refs: Vec::new(), ..motion_spec() };
         assert_eq!(no_refs.title(), "A close medium shot; the woman");
+
+        // LoRAs with a reference video: a trigger in every shot.
+        assert!(!text.contains(crate::video::LORA_EVERY_SHOT));
+        let wind = Lora::new("Wind", vec!["hair blowing in the wind".into()], "");
+        let with_lora = RequestSpec { loras: vec![wind], ..motion_spec() };
+        assert!(with_lora.build_text().ends_with(crate::video::LORA_EVERY_SHOT), "{}", with_lora.build_text());
+        assert!(text.contains("leave out any ground, grass, water or sky a shot line names"), "{text}");
+        assert!(text.contains("keeps exactly their own body size and proportions"), "{text}");
+        let retention = format!("\nWrite in retention_analysis: \"{}\"\n", VideoRole::Motion.retention_line());
+        assert!(text.contains(&retention), "{text}");
+        for role in crate::video::VideoRole::all() {
+            let line = role.retention_line();
+            let ctx = LintContext { video: None, ..LintContext::default() };
+            let prompt = format!("retention_analysis:\n{line}");
+            assert!(!lint::lint(&prompt, &ctx).issues.iter().any(|i| i.code == "retention-format"), "{line}");
+        }
 
         // A shorter clip leaves the later shots out.
         let short = RequestSpec { duration_s: 4, ..motion_spec() };
