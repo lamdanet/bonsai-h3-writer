@@ -51,6 +51,10 @@ pub struct WriteJob {
     pub save_history: bool,
     /// A follow-up done as a focused fix (see the module docs).
     pub focused: Option<Focused>,
+    /// Write a motion prompt from a reference video section by section ([`crate::sections`];
+    /// the setting `video_sections`). Only a fresh write whose request [`crate::sections::parse`]
+    /// reads uses it ([`WriteJob::by_sections`]).
+    pub sections: bool,
 }
 
 /// The second request of a focused fix and, once the first has answered, its list of edits.
@@ -75,6 +79,7 @@ impl WriteJob {
             spec: None,
             save_history: true,
             focused: None,
+            sections: false,
         }
     }
 
@@ -90,8 +95,18 @@ impl WriteJob {
             spec: Some(spec.clone()),
             save_history: true,
             focused: None,
+            sections: false,
         }
         .with_video_room())
+    }
+
+    /// The parts of a section-by-section write, when this job is one: [`WriteJob::sections`] on,
+    /// a fresh r2v write (no fix) and a motion request [`crate::sections::parse`] reads.
+    pub fn by_sections(&self) -> Option<crate::sections::Input> {
+        if !self.sections || self.followup.is_some() || self.mode != Mode::R2v {
+            return None;
+        }
+        crate::sections::parse(&self.request)
     }
 
     /// The request has a reference video (its check facts, or a `Video 1:` line): the system
@@ -157,6 +172,7 @@ impl WriteJob {
             spec: entry.spec.clone(),
             save_history: true,
             focused: None,
+            sections: false,
         }
     }
 
@@ -180,6 +196,7 @@ impl WriteJob {
             spec: None,
             save_history: true,
             focused: None,
+            sections: false,
         }
     }
 
@@ -691,7 +708,7 @@ const PROMPT_LINE_STARTS: [&str; 5] =
     ["<Subject", "<Picture", "[Shot", "[reference generation", "[keyframe completion"];
 
 /// The text after a leaked `</think>` (when something follows it).
-fn after_think(text: &str) -> &str {
+pub fn after_think(text: &str) -> &str {
     const CLOSE: &str = "</think>";
     match text.rfind(CLOSE) {
         Some(pos) if !text[pos + CLOSE.len()..].trim().is_empty() => &text[pos + CLOSE.len()..],

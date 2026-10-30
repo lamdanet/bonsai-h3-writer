@@ -1677,6 +1677,7 @@ fn advance(app: &mut AppState) {
         }
     };
     job.save_history = app.config.save_history;
+    job.sections = app.config.video_sections;
     let id = app.submit(JobKind::Write(job));
     let ns = &mut app.nodes;
     let fresh = PromptNode {

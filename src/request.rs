@@ -39,7 +39,7 @@ pub const IMAGE_TOKENS: usize = 1_100;
 pub const IMAGE_SECONDS: usize = 18;
 
 /// Start of the request line that lists the pictures sent along (see [`RequestSpec::attached_line`]).
-const ATTACHED_PREFIX: &str = "Attached pictures, in this order:";
+pub const ATTACHED_PREFIX: &str = "Attached pictures, in this order:";
 
 /// Most pictures a mode can use ([`MAX_R2V_REFS`] / [`MAX_F2V_REFS`]).
 pub fn max_refs(mode: Mode) -> usize {

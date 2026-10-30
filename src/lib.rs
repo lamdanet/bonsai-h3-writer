@@ -20,6 +20,7 @@ pub mod lora;
 pub mod nodes;
 pub mod request;
 pub mod runtime;
+pub mod sections;
 pub mod server;
 pub mod service;
 pub mod video;

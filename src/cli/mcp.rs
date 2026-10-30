@@ -757,8 +757,11 @@ fn tools() -> Vec<Tool> {
                 "video": string("r2v: a reference video file (absolute path) for <Video 1>; its shots are added to \
                                  the request (see scan_video)"),
                 "video_role": video_role("motion"),
-                "describe_video": boolean("With video: Bonsai describes each shot (about 10-20 s each, cached) \
-                                           [default: true]"),
+                "describe_video": boolean("With video: Bonsai describes each shot (its framing and movement, \
+                                           about 35 s each, cached) [default: true]"),
+                "one_call": boolean("A motion request with a video is written section by section (the subjects, \
+                                     then each shot alone; setting video_sections); true writes it in one request \
+                                     [default: false]"),
                 "thinking": thinking(),
                 "temperature": temperature("0.4"),
                 "max_tokens": max_tokens("1500"),
@@ -1154,6 +1157,7 @@ fn tool_write(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError
     let mut job = text_job(mode, &request, gen.apply(cfg.writer_params.clone()))?;
     job.lint_ctx = context.apply(job.lint_ctx.clone())?;
     job.save_history = save_history.unwrap_or(cfg.save_history);
+    job.sections = cfg.video_sections && !args.flag("one_call")?.unwrap_or(false);
     for path in images {
         job.images.push(ImageAttachment::from_file(Path::new(path)).map_err(CliError::from)?);
     }

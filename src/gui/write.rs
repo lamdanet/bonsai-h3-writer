@@ -1612,7 +1612,9 @@ pub(super) fn followup_job(
     job
 }
 
-fn start_job(app: &mut AppState, job: WriteJob, sent: Option<SentRequest>) {
+fn start_job(app: &mut AppState, mut job: WriteJob, sent: Option<SentRequest>) {
+    // A motion request with a video is written section by section (fixes never are).
+    job.sections = app.config.video_sections;
     let id = app.submit(JobKind::Write(job.clone()));
     let now = app.time;
     let ws = &mut app.write;

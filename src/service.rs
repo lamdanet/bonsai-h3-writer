@@ -1552,6 +1552,11 @@ fn run_job(ctx: &JobContext) -> Event {
             return describe_shot_job(ctx, image, *role);
         }
     }
+    if let JobKind::Write(job) = &ctx.kind {
+        if let Some(input) = job.by_sections() {
+            return write_by_sections(ctx, job, &input);
+        }
+    }
     let describe_params = describe::params();
     let mut model = String::new();
     // A focused fix gets its edits in the first request; the job then carries them.
@@ -1660,6 +1665,26 @@ fn describe_request(
     describe::check_vision(&props)?;
     let picture = ImageAttachment::from_file(image)?;
     Ok((describe::messages(picture, role), props.model_name))
+}
+
+/// A write job done section by section ([`crate::sections::write`]): each request is a phase
+/// ("Writing shot 3 of 6"); their text is not streamed (the parts would run together), the whole
+/// prompt comes at the end like any write.
+fn write_by_sections(ctx: &JobContext, job: &WriteJob, input: &crate::sections::Input) -> Event {
+    let id = ctx.id;
+    let ask = |step: crate::sections::Step, messages: &[ChatMessage], params: &GenParams| {
+        ctx.out.send(Event::JobPhase { id, phase: step.label() });
+        match ctx.client.chat_stream(messages, params, &ctx.cancel, &mut |_| {}) {
+            Err(_) if ctx.cancel.load(Ordering::SeqCst) => Err(Event::JobCancelled(id)),
+            Err(e) => Err(Event::JobFailed { id, error: format!("Request to Bonsai failed: {e:#}") }),
+            Ok(result) if result.cancelled => Err(Event::JobCancelled(id)),
+            Ok(result) => Ok(result),
+        }
+    };
+    match crate::sections::write(input, &job.images, &job.params, ask) {
+        Ok(result) => finish_write(id, job, result),
+        Err(event) => event,
+    }
 }
 
 /// A describe job for a video shot's still: [`describe::describe_shot`]'s two requests (the

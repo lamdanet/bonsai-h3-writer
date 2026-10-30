@@ -950,6 +950,18 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
             "Bonsai's vision input describes each picture once (~18 s, saved for next time); prompts are then \
              written from text, without ~1,100 picture tokens each time. Text you type is never replaced.",
         );
+        widgets::prop_row(ui, "Video prompts", |ui| {
+            ui.checkbox(&mut c.video_sections, "Write motion prompts section by section").on_hover_text(
+                "A motion request with a reference video: Bonsai writes the subjects, then each shot alone (its \
+                 notes, cut and LoRA phrase); the app writes the summary, the retention lines, the style sentence \
+                 and the cut times. Off: the whole prompt in one request",
+            );
+        });
+        hint(
+            ui,
+            "Section by section kept her figure in every test and stayed near 500 words; in one request Bonsai \
+             dropped the figure in 3 of 4 prompts and wrote 530-950 words. Fixes are always one prompt.",
+        );
     });
 }
 

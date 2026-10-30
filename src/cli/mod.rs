@@ -45,6 +45,7 @@ use crate::library::{normalize_text, Library, LibraryItem, Template};
 use crate::lint::{self, LintContext, LintIssue, LintReport, Severity};
 use crate::lora::{self, Lora};
 use crate::request::{self, RefRole, RequestSpec};
+use crate::sections;
 use crate::server::{self, BonsaiInstall, ServerManager, ServerState, StartOptions, WaitCancelled};
 use crate::video::{self, RefVideo, VideoRole, VideoScan};
 use crate::writer::{self, WriteJob, WriteOutcome};
@@ -306,6 +307,10 @@ struct WriteArgs {
     /// the request (see `bh3 video`); its role comes from --video-role [default: motion]
     #[arg(long, value_name = "FILE")]
     video: Option<PathBuf>,
+    /// A motion request with a reference video is written section by section (the subjects, then
+    /// each shot alone, the rest by the app; setting video_sections): write it in one request instead
+    #[arg(long)]
+    one_call: bool,
     #[command(flatten)]
     context: ContextArgs,
     #[command(flatten)]
@@ -1927,6 +1932,7 @@ fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
     };
     job.lint_ctx = args.context.apply(job.lint_ctx.clone())?;
     job.save_history = cfg.save_history && !args.prompt.no_history;
+    job.sections = cfg.video_sections && !args.one_call;
     for path in &args.images {
         job.images.push(ImageAttachment::from_file(path).map_err(CliError::from)?);
     }
@@ -2563,6 +2569,14 @@ fn run_prompt_job(
     session: Option<Session>,
 ) -> CliResult {
     if prompt.dry_run {
+        if let Some(input) = job.by_sections() {
+            ctx.note(format!(
+                "Written section by section in {} requests: the subjects, each shot alone, the soundscape (--one-call: \
+                 one request).",
+                input.shots.len() + 2
+            ));
+            return print_dry_run(ctx, job, &sections::subjects_messages(&input, &job.images));
+        }
         // A focused fix: the first request (the second needs its answer).
         let messages = writer::locate_messages(job).unwrap_or_else(|| writer::build_messages(&Library::load(), job));
         return print_dry_run(ctx, job, &messages);
@@ -2663,10 +2677,23 @@ fn run_job(
             job.images.len() * request::IMAGE_SECONDS
         ));
     }
-    let generated = find_edits(ctx, &mut session, &mut job, run.stream).and_then(|()| {
-        let messages = writer::build_messages(&Library::load(), &job);
-        ctx.generate(&mut session, &messages, job.prompt_params(), run.stream)
-    });
+    let generated = match job.by_sections() {
+        Some(input) => {
+            ctx.note(format!(
+                "Writing section by section: the subjects, then {} shot(s) alone, the soundscape (--one-call: one \
+                 request).",
+                input.shots.len()
+            ));
+            sections::write(&input, &job.images, &job.params, |step, messages, params| {
+                ctx.note(format!("{}...", step.label()));
+                ctx.generate(&mut session, messages, params, run.stream)
+            })
+        }
+        None => find_edits(ctx, &mut session, &mut job, run.stream).and_then(|()| {
+            let messages = writer::build_messages(&Library::load(), &job);
+            ctx.generate(&mut session, &messages, job.prompt_params(), run.stream)
+        }),
+    };
     let finished = generated.and_then(|result| {
         // Checked before `finish` so an empty answer is not saved to the history.
         if writer::clean_output(&result.content).trim().is_empty() {
@@ -2728,7 +2755,9 @@ fn print_dry_run(ctx: &Ctx, job: &WriteJob, messages: &[ChatMessage]) -> CliResu
             params: &job.params,
             images: job.images.len(),
             messages: messages.len(),
-            steps: if job.focused.is_some() { 2 } else { 1 },
+            steps: job.by_sections().map_or(if job.focused.is_some() { 2 } else { 1 }, |i| {
+                u8::try_from(i.shots.len() + 2).unwrap_or(u8::MAX)
+            }),
             save_history: job.save_history,
         })?;
     } else {
@@ -3608,7 +3637,7 @@ fn cmd_tokens(ctx: &Ctx, args: &TokensArgs) -> CliResult {
 // ---------------------------------------------------------------------------------------------
 
 /// Settings `config get` / `config set` know, in display order.
-const CONFIG_KEYS: [&str; 41] = [
+const CONFIG_KEYS: [&str; 42] = [
     "bonsai_dir",
     "runtime.model",
     "runtime.mmproj",
@@ -3631,6 +3660,7 @@ const CONFIG_KEYS: [&str; 41] = [
     "default_duration",
     "save_history",
     "auto_describe",
+    "video_sections",
     "ffmpeg_path",
     "writer.thinking",
     "writer.temperature",
@@ -3775,6 +3805,7 @@ fn config_get(cfg: &AppConfig, key: &str) -> Result<(String, ConfigValue), CliEr
         "default_duration" => ConfigValue::Count(cfg.default_duration),
         "save_history" => ConfigValue::Bool(cfg.save_history),
         "auto_describe" => ConfigValue::Bool(cfg.auto_describe),
+        "video_sections" => ConfigValue::Bool(cfg.video_sections),
         "ffmpeg_path" => ConfigValue::Path(cfg.ffmpeg_path.clone()),
         "fix_method" => ConfigValue::Method(cfg.fix_method),
         "fix_thinking" => ConfigValue::Thinking(cfg.fix_thinking),
@@ -3887,6 +3918,7 @@ fn config_set(cfg: &mut AppConfig, key: &str, value: &str) -> Result<String, Cli
         ("default_duration", ConfigValue::Count(n)) => cfg.default_duration = n,
         ("save_history", ConfigValue::Bool(b)) => cfg.save_history = b,
         ("auto_describe", ConfigValue::Bool(b)) => cfg.auto_describe = b,
+        ("video_sections", ConfigValue::Bool(b)) => cfg.video_sections = b,
         ("ffmpeg_path", ConfigValue::Path(p)) => cfg.ffmpeg_path = p,
         ("fix_method", ConfigValue::Method(m)) => cfg.fix_method = m,
         ("fix_thinking", ConfigValue::Thinking(t)) => cfg.fix_thinking = t,
