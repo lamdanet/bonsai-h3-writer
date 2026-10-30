@@ -183,3 +183,50 @@ wide full-body shot."*).
 copy, duration 11 (or 11.5 - inside the video), 0.2 MP, motion video 0.1 MP, Breastplay 0.4 +
 Slop 0.4, the prompt pasted into the prompt node. First test: the same steps with a 3-4 s piece
 of the clip (trim both copies the same) before the whole 11 s.
+
+## 9. The ideal prompt for this example, and what Bonsai's needs
+Written by hand from five frames of every shot and the photo (score 100, 451-word description,
+all checks with the video's cuts and both LoRAs). Use it as the target when you check Bonsai's.
+
+```text
+subject_definitions:
+<Subject 1> is the woman in <Picture 1>, an adult woman in her mid-twenties with long straight black hair worn loose over her shoulders, soft wispy bangs, fair skin and soft pink lips. She has a very full, extremely curvy, soft figure with a heavy chest, a narrow waist and wide hips, and wears a white tightly fitted ribbed-knit midi dress with short sleeves, a deep V neckline above a row of small white buttons, a snug pencil skirt below the knees, white pointed-toe high heels, a thin silver necklace and long white nails with pastel pink accents.
+<Subject 2> is the campus path environment in <Picture 1>, with a grey asphalt path, low concrete curbs, fallen leaves, trimmed green hedges, young trees and a red-brown building with tall windows under soft overcast daylight.
+
+summary:
+[reference generation] The person in <Video 1> is someone else and only a reference for the shots, camera, movement and body physics; their face, hair, figure, clothes and place do not appear, and the person from the pictures keeps exactly their own body size and proportions. The target video shows <Subject 1> posing on the path of <Subject 2> in six shots that follow the cuts, camera and movement of <Video 1>.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1] to [Shot 6]): fully_preserved - her face, loose black hair with bangs, full curvy figure, white ribbed-knit dress with its buttons and V neckline, white heels, necklace and nails are retained.
+<Subject 2> (appears in [Shot 1] to [Shot 6]): fully_preserved - the asphalt path, curbs, hedges, young trees and red-brown building are retained in soft overcast daylight.
+<Video 1> (shots, cuts, camera moves and movement): weak_reference - only the shots, cut times, camera moves, body movement, timing and body physics are kept.
+
+detailed_description:
+The target video is a photorealistic vertical clip in soft overcast daylight with natural colours and gentle depth of field. No subtitles, captions, text, watermarks or logos.
+[Shot 1] A medium shot from the thighs up at a three-quarter front angle, eye level, with a static camera. <Subject 1>, the woman from <Picture 1>, stands on the asphalt path of <Subject 2>, smiling at the camera with her arms low. The woman sways and spreads both arms out to her sides, causing her breasts to jiggle side to side, then lifts both arms high overhead and tilts her head back to look up, causing her breasts to bounce up and down.
+[Shot 2] At 00:03.036, the camera cuts to a close frontal shot of her face and chest. She holds both hands behind her head with her lips parted in a short exclamation, and the camera pulls back quickly to a wide full-body shot of her on the path in her white heels. The woman bends one knee across the other and shifts her weight, causing her breasts to bounce up and down.
+[Shot 3] At 00:04.605, the camera cuts to a medium side view from the thighs up, with a static camera. She stands turned to her right with both hands resting on her stomach, the hedges and the red-brown building behind her. The woman turns her head and shoulders toward the camera, causing her breasts to jiggle side to side.
+[Shot 4] At 00:06.373, the camera cuts to a wide full-body shot at eye level, with a static camera. She stands in place on the path, facing the camera. The woman sways her hips from side to side and opens her right arm out to the side, causing her breasts to jiggle side to side, and as she sways, her breasts bounce, shake, jiggle and sway.
+[Shot 5] At 00:08.041, the camera cuts to a low-angle shot from waist height looking up at her against the pale overcast sky, with a static camera. She starts facing the camera, then the woman turns her body to her right and looks back down into the lens with her lips parted, causing her breasts to jiggle side to side.
+[Shot 6] At 00:09.810, the camera cuts to a close rear view at hip height, framing her from her shoulders to her upper thighs, with a static camera. Her back is to the camera and her long black hair falls down her back. The woman shifts her hips from side to side and turns her upper body slightly to her left, causing her breasts to bounce up and down, while her breasts bounce, shake, jiggle and sway at the edge of the frame.
+
+overall_soundscape: Quiet outdoor campus ambience with a light breeze in the leaves, distant birdsong, the soft rustle of her dress and the click of her heels on the path.
+
+non_diegetic_music: N/A
+```
+
+| | Bonsai (score 98) | Ideal | What to do in the app |
+|---|---|---|---|
+| Format, cut times, `[reference generation]`, the "someone else" sentence, the `<Video 1>` line | right | same | nothing |
+| Her look and place | from the photo, but no heels, no buttons, no V neckline; place in one sentence inside Subject 1 | full outfit, place as its own `<Subject 2>` | add the missing outfit to the picture text; role **Person + place** |
+| Her figure | "chest very full ..., waist narrow and hips wide" | the same, plus "keeps exactly their own body size and proportions" in the summary | check the picture text says it |
+| Shot framing | every shot "medium shot at eye level" | close-up / medium / wide full-body / low angle / close rear view per shot | correct the shot texts (step 3) |
+| Camera | static everywhere, a push-in in shot 3 that is not there | the fast pull-back in shot 2, static elsewhere | correct the shot texts |
+| Moves | shot 1 "in profile", shot 3 "hands on her hips" | three-quarter front, hands on her stomach | correct the shot texts |
+| Shot 5 | "turns her body to the right" | low angle against the sky, looks back down into the lens | correct the shot text |
+| Jiggle | a trigger in every shot, Slop once | every shot tied to its own move; Slop twice (shots 4 and 6) | nothing (the check counts them) |
+| Length | 605-733 words | 451 words | nothing: only a hint; or fix "Shorten detailed_description to about 450 words" |
+| Extras | "her chest ... protruding from the open top", music added in one run | neither | edit the picture text; `non_diegetic_music: N/A` if you want none |
+
+In short: with the shot texts and the picture text corrected (steps 1 and 3), Bonsai's prompt is
+close to the ideal; without them it gets the structure right but the camera wrong.
