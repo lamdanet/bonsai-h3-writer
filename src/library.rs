@@ -23,6 +23,9 @@ use crate::gen::Mode;
 #[serde(rename_all = "snake_case")]
 pub enum LibraryItem {
     SystemR2v,
+    /// The r2v rules for a reference video, added to [`LibraryItem::SystemR2v`] only when a
+    /// request has one ([`Library::system_prompt_for`]).
+    SystemR2vVideo,
     SystemF2v,
     Templates,
     Fixes,
@@ -38,6 +41,7 @@ impl LibraryItem {
     pub fn all() -> &'static [LibraryItem] {
         &[
             LibraryItem::SystemR2v,
+            LibraryItem::SystemR2vVideo,
             LibraryItem::SystemF2v,
             LibraryItem::Templates,
             LibraryItem::Fixes,
@@ -51,6 +55,7 @@ impl LibraryItem {
     pub fn label(&self) -> &'static str {
         match self {
             LibraryItem::SystemR2v => "System prompt - r2v",
+            LibraryItem::SystemR2vVideo => "System prompt - r2v video rules",
             LibraryItem::SystemF2v => "System prompt - f2v",
             LibraryItem::Templates => "Request templates",
             LibraryItem::Fixes => "Follow-up fixes",
@@ -64,6 +69,7 @@ impl LibraryItem {
     pub fn file_name(&self) -> &'static str {
         match self {
             LibraryItem::SystemR2v => "system_r2v.txt",
+            LibraryItem::SystemR2vVideo => "system_r2v_video.txt",
             LibraryItem::SystemF2v => "system_f2v.txt",
             LibraryItem::Templates => "templates.txt",
             LibraryItem::Fixes => "fixes.txt",
@@ -77,6 +83,7 @@ impl LibraryItem {
     pub fn default_text(&self) -> &'static str {
         match self {
             LibraryItem::SystemR2v => include_str!("../assets/library/system_r2v.txt"),
+            LibraryItem::SystemR2vVideo => include_str!("../assets/library/system_r2v_video.txt"),
             LibraryItem::SystemF2v => include_str!("../assets/library/system_f2v.txt"),
             LibraryItem::Templates => include_str!("../assets/library/templates.txt"),
             LibraryItem::Fixes => include_str!("../assets/library/fixes.txt"),
@@ -86,9 +93,9 @@ impl LibraryItem {
             LibraryItem::GuideVideo => include_str!("../assets/library/guide_video.md"),
         }
     }
-    /// True for the two system prompts (sent to Bonsai).
+    /// True for the system prompts and the video rules (sent to Bonsai).
     pub fn is_system_prompt(&self) -> bool {
-        matches!(self, LibraryItem::SystemR2v | LibraryItem::SystemF2v)
+        matches!(self, LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v)
     }
 }
 
@@ -97,6 +104,7 @@ impl LibraryItem {
     pub fn id(&self) -> &'static str {
         match self {
             LibraryItem::SystemR2v => "system-r2v",
+            LibraryItem::SystemR2vVideo => "system-r2v-video",
             LibraryItem::SystemF2v => "system-f2v",
             LibraryItem::Templates => "templates",
             LibraryItem::Fixes => "fixes",
@@ -122,6 +130,10 @@ impl LibraryItem {
             LibraryItem::SystemR2v => {
                 "Sent to Bonsai as the system prompt for r2v (reference images). Keep it unchanged \
                  between requests so llama-server can reuse its prompt cache."
+            }
+            LibraryItem::SystemR2vVideo => {
+                "Added to the end of the r2v system prompt only when the request has a reference video (Video 1): \
+                 the rules for <Video 1>, its shots and the three roles. Requests without a video never send it."
             }
             LibraryItem::SystemF2v => {
                 "Sent to Bonsai as the system prompt for f2v (first frame, optionally first + last \
@@ -274,6 +286,18 @@ impl Library {
         match mode {
             Mode::R2v => self.text(LibraryItem::SystemR2v),
             Mode::F2v => self.text(LibraryItem::SystemF2v),
+        }
+    }
+
+    /// The system prompt of a request: [`Self::system_prompt`], with the video rules
+    /// ([`LibraryItem::SystemR2vVideo`]) after it when an r2v request has a reference video. The
+    /// rules go last, so the common part stays the same text and llama-server keeps it cached.
+    pub fn system_prompt_for(&self, mode: Mode, video: bool) -> String {
+        let base = self.system_prompt(mode);
+        let rules = self.text(LibraryItem::SystemR2vVideo).trim();
+        match (mode, video) {
+            (Mode::R2v, true) if !rules.is_empty() => format!("{}\n\n{rules}", base.trim_end()),
+            _ => base.to_string(),
         }
     }
 

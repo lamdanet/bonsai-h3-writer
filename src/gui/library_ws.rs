@@ -98,7 +98,7 @@ enum PreviewData {
 impl PreviewData {
     fn of(item: LibraryItem, text: &str) -> Self {
         match item {
-            LibraryItem::SystemR2v | LibraryItem::SystemF2v => PreviewData::Prompt,
+            LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => PreviewData::Prompt,
             LibraryItem::Templates => PreviewData::Templates(library::parse_templates(text)),
             LibraryItem::Fixes => PreviewData::Fixes(library::parse_fixes(text)),
             LibraryItem::Checklist => PreviewData::Checklist(library::parse_checklist(text)),
@@ -513,7 +513,7 @@ enum Group {
 impl Group {
     fn of(item: LibraryItem) -> Self {
         match item {
-            LibraryItem::SystemR2v | LibraryItem::SystemF2v => Group::SystemPrompts,
+            LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => Group::SystemPrompts,
             LibraryItem::Templates | LibraryItem::Fixes | LibraryItem::Checklist => Group::Write,
             LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => Group::Guides,
         }
@@ -529,7 +529,7 @@ impl Group {
 
 fn item_icon(item: LibraryItem) -> &'static str {
     match item {
-        LibraryItem::SystemR2v | LibraryItem::SystemF2v => icons::CHAT,
+        LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => icons::CHAT,
         LibraryItem::Templates => icons::NOTE,
         LibraryItem::Fixes => icons::WRENCH,
         LibraryItem::Checklist => icons::CHECK,
@@ -970,6 +970,9 @@ fn about_panel(app: &AppState, ui: &mut Ui, item: LibraryItem, file: &Path, acti
 fn used_by(item: LibraryItem) -> &'static str {
     match item {
         LibraryItem::SystemR2v => "Every r2v request in Write; Chat (H3 r2v)",
+        LibraryItem::SystemR2vVideo => {
+            "Only r2v requests with a reference video (Video 1), after the r2v system prompt"
+        }
         LibraryItem::SystemF2v => "Every f2v request in Write; Chat (H3 f2v)",
         LibraryItem::Templates => "Write > Templates",
         LibraryItem::Fixes => "Write > Fix (follow-up buttons)",
@@ -1144,7 +1147,7 @@ fn outline_preview(ui: &mut Ui, headings: &[(usize, String)], stats: TextStats) 
 
 fn tips_panel(ui: &mut Ui, item: LibraryItem) {
     let specific: &[&str] = match item {
-        LibraryItem::SystemR2v | LibraryItem::SystemF2v => &[
+        LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => &[
             "Change one thing at a time, then test it with a request in Write: the Check panel shows \
              whether the prompt format still holds.",
             "The first request after a change is slower: llama-server reads the new system prompt once, \

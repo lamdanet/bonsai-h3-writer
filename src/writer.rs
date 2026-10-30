@@ -94,6 +94,13 @@ impl WriteJob {
         .with_video_room())
     }
 
+    /// The request has a reference video (its check facts, or a `Video 1:` line): the system
+    /// prompt gets the video rules ([`Library::system_prompt_for`]).
+    pub fn has_video(&self) -> bool {
+        self.mode == Mode::R2v
+            && (self.lint_ctx.video.is_some() || crate::video::facts_from_request(&self.request).is_some())
+    }
+
     /// A reference video with several shots gets at least [`tokens_for_video`] new tokens: a
     /// 6-shot motion prompt was cut off at the default 1,500.
     pub fn with_video_room(mut self) -> Self {
@@ -267,7 +274,7 @@ const EARLIER_FIXES: usize = 4;
 /// before the new fix ([`fix_message`]), so a prompt Bonsai writes again from the start (after a
 /// fix was cut off) keeps them instead of going back to the original request.
 pub fn build_messages(library: &Library, job: &WriteJob) -> Vec<ChatMessage> {
-    let system = ChatMessage::system(library.system_prompt(job.mode));
+    let system = ChatMessage::system(library.system_prompt_for(job.mode, job.has_video()));
     if let (Some(followup), Some(edits)) = (&job.followup, job.focused.as_ref().and_then(|f| f.edits.as_deref())) {
         return vec![system, ChatMessage::user(apply_message(&followup.previous_output, edits))];
     }
@@ -1041,6 +1048,7 @@ mod tests {
     use super::*;
     use crate::client::Timings;
     use crate::gen::Role;
+    use crate::library::LibraryItem;
 
     const CLEAN_R2V: &str = "subject_definitions:
 <Subject 1> is the woman in <Picture 1>, a young woman with long dark-brown hair in a low ponytail, wearing a crisp white blouse.
@@ -1105,6 +1113,33 @@ non_diegetic_music: N/A";
         assert!(heading_re().is_some());
         assert!(label_emphasis_re().is_some());
         assert!(duration_re().is_some());
+    }
+
+    #[test]
+    fn only_a_request_with_a_video_gets_the_video_rules() {
+        let lib = Library::builtin();
+        let rules = lib.text(LibraryItem::SystemR2vVideo).trim().to_string();
+        assert!(rules.starts_with("VIDEO: this request has a reference video"));
+        let plain =
+            WriteJob::from_text(Mode::R2v, "Ref 1: a woman. 6 s, one take: she waves.", GenParams::prompt_writer());
+        assert!(!plain.has_video());
+        assert_eq!(build_messages(&lib, &plain)[0].content, lib.system_prompt(Mode::R2v));
+        assert!(!lib.system_prompt(Mode::R2v).contains("VIDEO:"), "the r2v prompt itself has no video rules");
+
+        let mut spec = RequestSpec { refs: Vec::new(), duration_s: 6, ..RequestSpec::default() };
+        let mut video = crate::video::RefVideo { path: Some("clip.mp4".into()), ..Default::default() };
+        video.set_starts(&[0.0, 3.0]);
+        spec.video = Some(video);
+        let job = WriteJob::from_spec(&spec, GenParams::prompt_writer()).expect("job");
+        assert!(job.has_video());
+        let system = build_messages(&lib, &job)[0].content.clone();
+        assert!(system.starts_with(lib.system_prompt(Mode::R2v).trim_end()), "the common part stays first (cache)");
+        assert!(system.ends_with(&rules));
+        // A typed request with the video lines, and a fix of a video prompt, get them too.
+        let typed = WriteJob::from_text(Mode::R2v, job.request.clone(), GenParams::prompt_writer());
+        assert!(typed.has_video());
+        let f2v = WriteJob::from_text(Mode::F2v, job.request.clone(), GenParams::prompt_writer());
+        assert_eq!(build_messages(&lib, &f2v)[0].content, lib.system_prompt(Mode::F2v));
     }
 
     #[test]

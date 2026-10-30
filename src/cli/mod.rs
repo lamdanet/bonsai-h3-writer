@@ -226,7 +226,7 @@ enum Cmd {
     /// List the tested follow-up fixes
     Fixes(FixesArgs),
     /// Print the system prompt Bonsai gets for a mode
-    SystemPrompt(ModeArgs),
+    SystemPrompt(SystemPromptArgs),
     /// Print a short H3 prompt guide: r2v, f2v, or video (motion prompts from a reference video)
     Guide(GuideArgs),
     /// Saved LoRAs and their trigger words (use them with --lora NAME on write / fix / lint)
@@ -572,6 +572,16 @@ struct ModeArgs {
     /// r2v or f2v
     #[arg(value_enum)]
     mode: ModeArg,
+}
+
+#[derive(Debug, Args)]
+struct SystemPromptArgs {
+    /// r2v or f2v
+    #[arg(value_enum)]
+    mode: ModeArg,
+    /// r2v: with the video rules added at the end, as a request with a reference video gets it
+    #[arg(long)]
+    video: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1430,11 +1440,7 @@ fn dispatch(ctx: &Ctx, command: Cmd) -> CliResult {
         Cmd::Templates(args) => cmd_templates(ctx, &args),
         Cmd::Template(args) => cmd_template(ctx, &args),
         Cmd::Fixes(args) => cmd_fixes(ctx, &args),
-        Cmd::SystemPrompt(args) => {
-            let mode: Mode = args.mode.into();
-            let item = if mode == Mode::R2v { LibraryItem::SystemR2v } else { LibraryItem::SystemF2v };
-            cmd_library_text(ctx, item, mode)
-        }
+        Cmd::SystemPrompt(args) => cmd_system_prompt(ctx, args.mode.into(), args.video),
         Cmd::Guide(args) => match args.topic {
             GuideTopic::Mode(mode) => cmd_library_text(ctx, args.topic.item(), mode),
             GuideTopic::Video => cmd_library_text(ctx, LibraryItem::GuideVideo, Mode::R2v),
@@ -3237,6 +3243,34 @@ struct LibraryTextJson<'a> {
     /// The official MiniMax guide (guides only).
     official_guide: Option<&'static str>,
     text: &'a str,
+}
+
+/// `system-prompt <mode> [--video]`: the system prompt a request gets (r2v with a reference video:
+/// the video rules after it).
+fn cmd_system_prompt(ctx: &Ctx, mode: Mode, video: bool) -> CliResult {
+    if video && mode == Mode::F2v {
+        return Err(CliError::usage("--video is for r2v: f2v has no reference video"));
+    }
+    if !video {
+        let item = if mode == Mode::R2v { LibraryItem::SystemR2v } else { LibraryItem::SystemF2v };
+        return cmd_library_text(ctx, item, mode);
+    }
+    let library = Library::load();
+    let text = library.system_prompt_for(mode, true);
+    if ctx.json {
+        let overridden =
+            library.is_overridden(LibraryItem::SystemR2v) || library.is_overridden(LibraryItem::SystemR2vVideo);
+        print_json(&LibraryTextJson {
+            mode,
+            item: "system-r2v+system-r2v-video",
+            overridden,
+            official_guide: None,
+            text: &text,
+        })?;
+    } else {
+        print_line(&text);
+    }
+    Ok(EXIT_OK)
 }
 
 /// `system-prompt <mode>` and `guide <topic>`: the library text of `item` (a guide with the official

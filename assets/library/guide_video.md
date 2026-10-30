@@ -2,7 +2,9 @@
 
 Make an H3 r2v prompt whose clip follows a video - its shots, cuts, camera moves and body movement -
 with **your** woman from a picture, or with the same woman remade. The video is `<Video 1>` in the
-prompt. This guide is for you to read: Bonsai never sees it (its rules are in the r2v system prompt).
+prompt. This guide is for you to read: Bonsai never sees it. Bonsai's own rules for a video are the
+Library item **System prompt - r2v video rules**: the app adds them to the r2v system prompt only
+when the request has a reference video, so requests without one do not spend tokens on them.
 
 ## 1. What you need
 - **The video.** Give the app the **original** file: it only reads the cut times (in seconds) and
