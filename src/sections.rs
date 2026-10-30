@@ -13,10 +13,14 @@
 //!   retention line, the style sentence, `non_diegetic_music`, the cut times at the shots'
 //!   start, `<Subject 1>, the woman from <Picture 1>` at its first mention, and the labels' angle
 //!   brackets (Bonsai wrote "Subject 1" in 3 of 4 runs);
-//! - her clothes are held in every shot: the app takes her main garments from `<Subject 1>`
-//!   ([`outfit_of`]) and names them in the summary, her retention line and one short sentence per
-//!   shot ([`dress_shot`]) - with the outfit only in `<Subject 1>`, a render with a bikini
-//!   reference video and jiggle LoRAs lost her clothes;
+//! - her clothes, hair and place are held in every shot: the app takes her main garments and her
+//!   hair from `<Subject 1>` ([`outfit_of`], [`hair_of`]) and names them, with where she is
+//!   ([`short_place`]), in one short sentence per shot ([`anchor_shot`]); the garments also go in
+//!   the summary and her retention line - with the outfit only in `<Subject 1>`, a render with a
+//!   bikini reference video and jiggle LoRAs lost her clothes, and without her place and hair a
+//!   shot that looked like the video copied its lake and the other woman's pigtails;
+//! - a `causing ...` LoRA phrase after her expression goes back to the movement
+//!   ([`phrase_off_expression`]);
 //! - each shot holds exactly its own LoRA phrase ([`one_phrase`]): Bonsai also used the other
 //!   phrase its LoRA's hint quotes, and breasts were named nine times in six shots.
 //!
@@ -201,7 +205,8 @@ only that shot as one paragraph, no heading.
 continuous movement (\"then\", \"as\", \"while\").
 - Use the labels you are given. Never describe the person's hair, face, figure or clothes: they are defined elsewhere.
 - The notes come from another person's video: never write the ground, grass, water or sky they name.
-- A LoRA phrase, when given, goes into the sentence of the movement, copied exactly, once.
+- A LoRA phrase, when given, goes into the sentence of the movement, copied exactly, once - never after her \
+expression or gaze.
 - Never write times, \"frame\" or \"Video\".";
 
 /// System prompt of the soundscape request.
@@ -475,7 +480,14 @@ pub fn outfit_of(subjects: &str, cast: &Cast) -> Option<String> {
     let worn = line[at..].split(". ").next().unwrap_or("").trim_end_matches('.');
     let mut items: Vec<String> = Vec::new();
     for part in worn.split(", ") {
-        let part = part.trim().trim_start_matches("and ").trim();
+        // "paired with a tight white midi skirt": the skirt was lost when the cut at " with " left "paired".
+        let mut part = part.trim();
+        while let Some(rest) = ["and ", "paired with ", "together with ", "along with ", "with ", "plus "]
+            .iter()
+            .find_map(|k| part.strip_prefix(k))
+        {
+            part = rest.trim();
+        }
         let cut = [" with ", " that ", " which ", " over ", " ending ", " stretched ", " hugging ", " in "]
             .iter()
             .filter_map(|k| part.find(k))
@@ -500,6 +512,126 @@ pub fn outfit_of(subjects: &str, cast: &Cast) -> Option<String> {
     }
 }
 
+/// Words that end the words of her hair when read backwards ("... twenties with long straight
+/// black hair" -> "long straight black hair").
+const HAIR_STOP: [&str; 14] =
+    ["with", "and", "has", "have", "her", "his", "their", "a", "an", "the", "of", "in", "is", "wears"];
+
+/// Words after "hair" that say how it is worn ("falling past her shoulders", "in a high bun"):
+/// they go along, so a shot does not take the video woman's pigtails.
+const HAIR_WORN: [&str; 10] =
+    ["falling", "hanging", "flowing", "loose", "down", "worn", "tied", "pulled", "in", "swept"];
+
+/// Her hair from the person's subject line, short: "long straight black hair falling past her
+/// shoulders" (at most four words before "hair", and up to six after it that say how it is worn);
+/// `None` when the line names no hair or no word for it.
+pub fn hair_of(subjects: &str, cast: &Cast) -> Option<String> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let line = subjects.lines().find(|l| l.trim_start().starts_with(&cast.person))?;
+    let found = regex(&RE, r"(?i)\bhair\b")?.find(line)?;
+    let mut words: Vec<&str> = Vec::new();
+    for w in line[..found.start()].split_whitespace().rev() {
+        if w.ends_with([',', '.', ';', ':', '>']) || HAIR_STOP.contains(&w.to_ascii_lowercase().as_str()) {
+            break;
+        }
+        words.push(w);
+        if words.len() == 4 {
+            break;
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+    words.reverse();
+    let mut hair = format!("{} hair", words.join(" "));
+    let after = &line[found.end()..];
+    if after.starts_with(' ') && after.split_whitespace().next().is_some_and(|w| HAIR_WORN.contains(&w)) {
+        let mut worn: Vec<&str> = Vec::new();
+        for w in after.split_whitespace().take(6) {
+            if ["with", "and"].contains(&w) {
+                break;
+            }
+            worn.push(w.trim_end_matches([',', '.', ';']));
+            if w.ends_with([',', '.', ';']) {
+                break;
+            }
+        }
+        hair = format!("{hair} {}", worn.join(" "));
+    }
+    Some(hair)
+}
+
+/// What every shot names again, so H3 keeps her and her place and not the person and scene of
+/// the video: in a shot that looked like the video, a render copied the video's lake, grass and
+/// the other woman's pigtails, and with only her top named she lost her skirt.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Anchor {
+    /// Her main garments ([`outfit_of`]).
+    pub outfit: Option<String>,
+    /// Her hair ([`hair_of`]).
+    pub hair: Option<String>,
+    /// Where she is, after shot 1: `<Subject 2>` or [`short_place`].
+    pub place: Option<String>,
+}
+
+/// The place of a person-and-place picture, short, for the shots after the first: "an outdoor
+/// paved path beside a red-brown building ..." -> "the outdoor paved path from <Picture 1>".
+pub fn short_place(setting: &str, picture: &str) -> String {
+    let cut = [",", " with ", " beside ", " under ", " in front of ", " next to ", " near ", " lined ", " surrounded "]
+        .iter()
+        .chain([" behind ", " by ", " and ", " at ", " on "].iter())
+        .filter_map(|k| setting.find(k))
+        .min()
+        .map_or(setting, |i| &setting[..i])
+        .trim();
+    let the = match ["a ", "an ", "the ", "A ", "An ", "The "].iter().find_map(|a| cut.strip_prefix(a)) {
+        Some(rest) => format!("the {rest}"),
+        None => cut.to_string(),
+    };
+    format!("{the} from {picture}")
+}
+
+/// Places one stands on, not in ("on the path", "in the cafe").
+const ON_PLACES: [&str; 26] = [
+    "path",
+    "walkway",
+    "street",
+    "road",
+    "sidewalk",
+    "pavement",
+    "beach",
+    "lawn",
+    "field",
+    "terrace",
+    "balcony",
+    "bridge",
+    "deck",
+    "rooftop",
+    "roof",
+    "stairs",
+    "steps",
+    "pier",
+    "boardwalk",
+    "trail",
+    "track",
+    "platform",
+    "stage",
+    "patio",
+    "porch",
+    "promenade",
+];
+
+/// "on" or "in" for a place of [`Anchor::place`].
+fn place_preposition(place: &str) -> &'static str {
+    let head = place.split(" from ").next().unwrap_or(place);
+    let last = head.split_whitespace().last().unwrap_or("").to_ascii_lowercase();
+    if ON_PLACES.contains(&last.as_str()) {
+        "on"
+    } else {
+        "in"
+    }
+}
+
 fn pronoun(noun: &str) -> &'static str {
     match noun {
         "woman" | "girl" => "She",
@@ -508,22 +640,46 @@ fn pronoun(noun: &str) -> &'static str {
     }
 }
 
-/// Her clothes in a shot. Where the shot introduces her (`<Subject 1>, the woman from
-/// <Picture 1>,`) they join the introduction: "..., the woman from <Picture 1>, dressed in her
-/// white ribbed top and white midi skirt,"; else one short sentence after the first sentence (the
-/// framing): "She is dressed in her ...". Kept as it is when the shot names the outfit already.
-pub fn dress_shot(shot: &str, outfit: &str, cast: &Cast) -> String {
-    if shot.contains(outfit) {
-        return shot.to_string();
-    }
+/// Her clothes, hair and place in a shot ([`Anchor`]). Where the shot introduces her
+/// (`<Subject 1>, the woman from <Picture 1>,`) the clothes and hair join the introduction:
+/// "..., the woman from <Picture 1>, dressed in her white ribbed top and white midi skirt, with her
+/// long black hair,"; else one short sentence after the first sentence (the framing): "She is on
+/// the outdoor paved path from <Picture 1>, dressed in her ..., with her ...". What the shot names
+/// already is left out.
+pub fn anchor_shot(shot: &str, anchor: &Anchor, cast: &Cast) -> String {
     let noun = cast.noun.as_str();
+    let her = possessive(noun);
+    let outfit = anchor.outfit.as_deref().filter(|o| !shot.contains(o));
+    let hair = anchor.hair.as_deref().filter(|h| !shot.contains(h));
     let intro = format!("{}, the {noun} from {},", cast.person, cast.picture);
     if let Some(at) = shot.find(&intro) {
+        let mut add = String::new();
+        if let Some(o) = outfit {
+            add.push_str(&format!(" dressed in {her} {o},"));
+        }
+        if let Some(h) = hair {
+            add.push_str(&format!(" with {her} {h},"));
+        }
         let end = at + intro.len();
-        return format!("{} dressed in {} {outfit},{}", &shot[..end], possessive(noun), &shot[end..]);
+        return format!("{}{add}{}", &shot[..end], &shot[end..]);
+    }
+    let place = anchor.place.as_deref().filter(|p| !shot.contains(p));
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(p) = place {
+        parts.push(format!("{} {p}", place_preposition(p)));
+    }
+    if let Some(o) = outfit {
+        parts.push(format!("dressed in {her} {o}"));
     }
     let verb = if pronoun(noun) == "They" { "are" } else { "is" };
-    let sentence = format!("{} {verb} dressed in {} {outfit}.", pronoun(noun), possessive(noun));
+    let sentence = match (parts.is_empty(), hair) {
+        (true, None) => return shot.to_string(),
+        (true, Some(h)) => format!("{} {} {her} {h}.", pronoun(noun), if verb == "are" { "have" } else { "has" }),
+        (false, h) => {
+            parts.extend(h.map(|h| format!("with {her} {h}")));
+            format!("{} {verb} {}.", pronoun(noun), parts.join(", "))
+        }
+    };
     let body_at = shot.find("] ").map_or(0, |i| i + 2);
     match shot[body_at..].find(". ") {
         Some(end) => {
@@ -649,6 +805,55 @@ fn add_phrase(shot: &str, phrase: &str, noun: &str) -> String {
     format!("{shot}{end} {sentence}")
 }
 
+/// Words of her face rather than her body: a LoRA phrase after them is tied to no movement.
+const FACE_WORDS: [&str; 4] = ["expression", "gaze", "smile", "smiling"];
+
+/// Word stems of a body movement (a sentence with one can carry a LoRA phrase).
+const MOVE_WORDS: [&str; 30] = [
+    "sway", "shift", "turn", "rais", "rise", "lift", "sweep", "step", "cross", "tilt", "bend", "swing", "drop", "pop",
+    "roll", "arch", "twist", "lean", "move", "extend", "lower", "spread", "bounce", "shake", "walk", "spin", "stretch",
+    "hold", "push", "pull",
+];
+
+fn has_any(text: &str, words: &[&str]) -> bool {
+    let lower = text.to_ascii_lowercase();
+    words.iter().any(|w| lower.contains(w))
+}
+
+/// A `, causing ...` phrase that Bonsai put after her expression ("..., and her expression stays
+/// relaxed, causing her breasts to jiggle side to side") goes back to the movement: before the
+/// expression clause when a movement comes first in the sentence ("Her hips shift, causing ...,
+/// and her expression stays relaxed."), else to the end of the sentence before.
+pub fn phrase_off_expression(text: &str, phrase: &str) -> String {
+    let clause = format!(", {phrase}");
+    let Some(at) = text.find(&clause) else { return text.to_string() };
+    let body_at = text.find("] ").map_or(0, |i| i + 2);
+    let start = text[..at].rfind(". ").map_or(body_at, |i| i + 2).max(body_at);
+    let sentence = &text[start..at];
+    let lower = sentence.to_ascii_lowercase();
+    let Some(face) = FACE_WORDS.iter().filter_map(|w| lower.find(w)).min() else { return text.to_string() };
+    if has_any(&sentence[face..], &MOVE_WORDS) {
+        return text.to_string(); // "she smiles and sways, causing ...": tied to a movement
+    }
+    // The clause about her face starts at the last comma before its word.
+    let rest = format!("{}{}", &text[..at], &text[at + clause.len()..]);
+    if let Some(comma) = sentence[..face].rfind(", ").map(|i| start + i) {
+        if has_any(&text[start..comma], &MOVE_WORDS) {
+            return format!("{}{clause}{}", &rest[..comma], &rest[comma..]);
+        }
+    }
+    // The sentence is about her face: the phrase ends the sentence before, if that one moves.
+    let previous_end = start.checked_sub(2).filter(|e| *e > body_at && text[*e..].starts_with('.'));
+    if let Some(end) = previous_end {
+        let previous_start = text[..end].rfind(". ").map_or(body_at, |i| i + 2).max(body_at);
+        let first_sentence = previous_start == body_at;
+        if !first_sentence && has_any(&text[previous_start..end], &MOVE_WORDS) {
+            return format!("{}{clause}{}", &rest[..end], &rest[end..]);
+        }
+    }
+    text.to_string()
+}
+
 /// The style sentence ("The target video is ..."), from the request's `Style:` words.
 pub fn style_sentence(style: &str) -> String {
     let look = match style.trim().trim_end_matches('.') {
@@ -768,6 +973,15 @@ pub fn write<E>(
     if let (Some(c), Some(_)) = (&cast, &outfit) {
         subjects = with_clothes_kept(&subjects, c);
     }
+    let anchor = Anchor {
+        outfit: outfit.clone(),
+        hair: cast.as_ref().and_then(|c| hair_of(&subjects, c)),
+        place: match (&who.place, &who.setting) {
+            (Some(label), _) => Some(label.clone()),
+            (None, Some(setting)) => Some(short_place(setting, &who.picture)),
+            (None, None) => None,
+        },
+    };
     let triggers = all_triggers(input);
 
     // Each shot alone; a missing phrase or a broken sentence is asked once more.
@@ -790,9 +1004,12 @@ pub fn write<E>(
                 true => repair_phrase(&text, p, &who.noun),
                 false => add_phrase(&text, p, &who.noun),
             };
+            if p.starts_with("causing") {
+                text = phrase_off_expression(&text, p);
+            }
         }
-        if let Some(o) = &outfit {
-            text = dress_shot(&text, o, who);
+        if cast.is_some() {
+            text = anchor_shot(&text, &anchor, who);
         }
         shots.push(text);
     }
@@ -1026,27 +1243,102 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         assert_eq!(outfit_of(blouse, &c).as_deref(), Some("crisp white blouse, black pencil skirt and black heels"));
         assert_eq!(outfit_of("<Subject 1> is the woman in <Picture 1>, young.", &c), None);
 
+        // The line of the render whose skirt was never named again: "..., paired with a ... skirt".
+        let paired = "<Subject 1> is the woman in <Picture 1>, a young woman in her early twenties with a pale, \
+                      smooth face, soft features, and long straight black hair falling past her shoulders with blunt \
+                      bangs across her forehead. She has a full bust with very large, heavy breasts, a narrow waist, \
+                      wide hips, and thick thighs, and wears a fitted white short-sleeve top with a deep V-neckline \
+                      and a row of small white buttons down the front, paired with a tight white midi skirt that hugs \
+                      her hips and thighs, a thin silver necklace with a small pendant, small pearl earrings, and long \
+                      white nails with pink accents.";
+        assert_eq!(outfit_of(paired, &c).as_deref(), Some("fitted white short-sleeve top and tight white midi skirt"));
+        assert_eq!(hair_of(paired, &c).as_deref(), Some("long straight black hair falling past her shoulders"));
+        let bun = "<Subject 1> is the woman in <Picture 1>, young, with dark brown hair in a high bun and a fringe.";
+        assert_eq!(hair_of(bun, &c).as_deref(), Some("dark brown hair in a high bun"));
+        assert_eq!(hair_of(subjects, &c).as_deref(), Some("long straight black hair"));
+        assert_eq!(hair_of(blouse, &c), None);
+
+        let only = |outfit: &str| Anchor { outfit: Some(outfit.to_string()), ..Anchor::default() };
         let shot = "[Shot 6] At 00:09.810, the camera cuts to a rear view, steady framing. The woman sways.";
         assert_eq!(
-            dress_shot(shot, "white top and skirt", &c),
+            anchor_shot(shot, &only("white top and skirt"), &c),
             "[Shot 6] At 00:09.810, the camera cuts to a rear view, steady framing. She is dressed in her white top \
              and skirt. The woman sways."
         );
         let named = "[Shot 1] A wide shot of her white top and skirt.";
-        assert_eq!(dress_shot(named, "white top and skirt", &c), named, "named already");
-        // Where she is introduced, the clothes join the introduction (not "She is ..." before it).
+        assert_eq!(anchor_shot(named, &only("white top and skirt"), &c), named, "named already");
+        // Where she is introduced, the clothes and hair join the introduction (not "She is ..." before it).
+        let all = Anchor {
+            outfit: Some("white top and skirt".into()),
+            hair: Some("long black hair".into()),
+            place: Some(short_place("an outdoor paved path beside a red-brown building", "<Picture 1>")),
+        };
         let first = "[Shot 1] A medium shot. <Subject 1>, the woman from <Picture 1>, lifts both arms.";
         assert_eq!(
-            dress_shot(first, "white top and skirt", &c),
-            "[Shot 1] A medium shot. <Subject 1>, the woman from <Picture 1>, dressed in her white top and skirt, lifts \
-             both arms."
+            anchor_shot(first, &all, &c),
+            "[Shot 1] A medium shot. <Subject 1>, the woman from <Picture 1>, dressed in her white top and skirt, with \
+             her long black hair, lifts both arms."
         );
+        // Later shots say where she is too, so a shot like the video's does not take its place.
+        assert_eq!(
+            anchor_shot(shot, &all, &c),
+            "[Shot 6] At 00:09.810, the camera cuts to a rear view, steady framing. She is on the outdoor paved path \
+             from <Picture 1>, dressed in her white top and skirt, with her long black hair. The woman sways."
+        );
+        let cafe =
+            Anchor { place: Some("<Subject 2>".into()), hair: Some("short red hair".into()), ..Anchor::default() };
+        assert!(anchor_shot(shot, &cafe, &c).contains("She is in <Subject 2>, with her short red hair. The woman"));
+        let hair = Anchor { hair: Some("short red hair".into()), ..Anchor::default() };
+        assert!(anchor_shot(shot, &hair, &c).contains("She has her short red hair."));
         let man = Cast { noun: "man".into(), ..c.clone() };
         assert_eq!(c.setting, None);
         assert_eq!(
-            dress_shot("[Shot 2] A wide shot", "white top", &man),
+            anchor_shot("[Shot 2] A wide shot", &only("white top"), &man),
             "[Shot 2] A wide shot He is dressed in his white top."
         );
+        assert_eq!(short_place("A quiet cafe with tall windows", "<Picture 2>"), "the quiet cafe from <Picture 2>");
+        assert_eq!(short_place("a sunny beach", "<Picture 1>"), "the sunny beach from <Picture 1>");
+    }
+
+    #[test]
+    fn a_phrase_after_her_expression_goes_back_to_the_movement() {
+        let jiggle = "causing her breasts to jiggle side to side";
+        // Shots 1, 4 and 5 of the prompt whose phrases followed her expression.
+        let one = format!(
+            "[Shot 1] A medium shot, steady framing. The woman lifts both arms overhead. Her hips shift subtly, and her \
+             expression stays soft and relaxed, {jiggle}."
+        );
+        assert_eq!(
+            phrase_off_expression(&one, jiggle),
+            format!(
+                "[Shot 1] A medium shot, steady framing. The woman lifts both arms overhead. Her hips shift subtly, \
+                 {jiggle}, and her expression stays soft and relaxed."
+            )
+        );
+        let four = format!(
+            "[Shot 4] At 00:06.373, the camera cuts to a wide shot. The woman sways her hips. Her right arm rises, then \
+             lowers back down. She keeps a neutral, calm expression, {jiggle}."
+        );
+        assert_eq!(
+            phrase_off_expression(&four, jiggle),
+            format!(
+                "[Shot 4] At 00:06.373, the camera cuts to a wide shot. The woman sways her hips. Her right arm rises, \
+                 then lowers back down, {jiggle}. She keeps a neutral, calm expression."
+            )
+        );
+        let five = format!(
+            "[Shot 5] At 00:08.041, the camera cuts to a low angle. The woman turns her body to the right as her right \
+             hand drops toward her thigh, her expression staying open and relaxed, {jiggle}."
+        );
+        assert!(phrase_off_expression(&five, jiggle)
+            .ends_with(&format!("drops toward her thigh, {jiggle}, her expression staying open and relaxed.")));
+        // Tied to a movement already, or nothing to move it to: as it is.
+        let fine = format!("[Shot 2] A wide shot. The woman sways her hips, {jiggle}.");
+        assert_eq!(phrase_off_expression(&fine, jiggle), fine);
+        let smile = format!("[Shot 2] A wide shot. She smiles and sways, {jiggle}.");
+        assert_eq!(phrase_off_expression(&smile, jiggle), smile);
+        let alone = format!("[Shot 3] A close shot. Her expression stays calm, {jiggle}.");
+        assert_eq!(phrase_off_expression(&alone, jiggle), alone, "the framing sentence takes no phrase");
     }
 
     #[test]
@@ -1166,8 +1458,8 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         // Still broken after the second answer: the words around the phrase are repaired.
         assert!(
             p.contains(
-                "[Shot 2] At 00:03.036, the camera cuts to a wide shot. She is dressed in her white ribbed top and \
-                 tight white midi skirt. Her breasts bounce, shake, jiggle and sway."
+                "[Shot 2] At 00:03.036, the camera cuts to a wide shot. She is in <Subject 2>, dressed in her white \
+                 ribbed top and tight white midi skirt. Her breasts bounce, shake, jiggle and sway."
             ),
             "{p}"
         );
