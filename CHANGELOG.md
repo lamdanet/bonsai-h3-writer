@@ -15,8 +15,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   bangs, skin, eyes and lips, the figure, each garment (a dress, or a top and a skirt) with its
   knit, fit, sleeves, neckline, buttons and length, **the shoes or "feet not visible"**, the shapes
   of the jewellery and the nail colours (70-120 words; 150 with the place). The subject_definitions
-  request gets the same form and one example line, and her line ends "Preserve her exact identity,
-  face, hairstyle and body proportions; she wears this exact outfit, fully dressed, in every shot."
+  request gets the same form and one example line, and her line ends with her clothes by name, as
+  in the prompts written from the photo: "Preserve her exact identity, face, hairstyle, body
+  proportions, white ribbed knit top and white fitted pencil skirt." The outfit reader keeps a
+  garment with words after it ("pencil skirt to mid-calf") and drops "separate"; her hair keeps
+  "long, straight, black" and the whole "worn loose down the back over the shoulders"; the summary
+  says "on" a path; the soundscape has no creaking trees.
   On the Motion page, a picture without her feet asks for her shoes in Notes (a render without
   shoes in the prompt took the video woman's bare feet). Describe her picture again (↻) to use it.
 - **Motion prompts hold her place, hair and clothes in every shot.** A render copied the video's

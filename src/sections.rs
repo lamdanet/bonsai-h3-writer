@@ -219,7 +219,9 @@ expression or gaze.
 
 /// System prompt of the soundscape request.
 pub const SOUND_SYSTEM: &str = "You write the overall_soundscape of a video prompt: 1-3 sentences of ambience and \
-physical sounds, no dialogue, no music, no labels. Output only the sentences.";
+physical sounds, no dialogue, no music, no labels. Only plain, likely sounds of the place (wind, leaves, birds, \
+distant traffic or voices) and her clothes as she moves - no creaking trees or humming walls. Output only the \
+sentences.";
 
 /// New tokens of each request (with thinking on, the job's own limit is added for the reasoning).
 const SUBJECTS_TOKENS: u32 = 400;
@@ -305,20 +307,20 @@ fn lower_article(text: &str) -> String {
     text.to_string()
 }
 
-/// The person's subject line ends with a plain sentence that she stays herself and keeps her
-/// clothes on (once): "Preserve her exact identity, face, hairstyle and body proportions; she
-/// wears this exact outfit, fully dressed, in every shot."
-pub fn with_clothes_kept(subjects: &str, cast: &Cast) -> String {
-    let kept = format!(
-        "Preserve {her} exact identity, face, hairstyle and body proportions; {she} wears this exact outfit, fully \
-         dressed, in every shot.",
-        her = possessive(&cast.noun),
-        she = pronoun(&cast.noun).to_ascii_lowercase()
-    );
+/// The person's subject line ends with what H3 keeps of her, her clothes by name (once), as in
+/// the prompts written from the photo: "Preserve her exact identity, face, hairstyle, body
+/// proportions, white ribbed knit top and white fitted pencil skirt." Without garments: "...,
+/// hairstyle and body proportions."
+pub fn with_preserve(subjects: &str, cast: &Cast, outfit: Option<&str>) -> String {
+    let her = possessive(&cast.noun);
+    let kept = match outfit {
+        Some(o) => format!("Preserve {her} exact identity, face, hairstyle, body proportions, {o}."),
+        None => format!("Preserve {her} exact identity, face, hairstyle and body proportions."),
+    };
     subjects
         .lines()
         .map(|l| {
-            if l.trim_start().starts_with(&cast.person) && !l.contains("in every shot") {
+            if l.trim_start().starts_with(&cast.person) && !l.contains("Preserve ") {
                 let l = l.trim_end();
                 let end = if l.ends_with(['.', '!', '?']) { "" } else { "." };
                 format!("{l}{end} {kept}")
@@ -508,11 +510,20 @@ pub fn outfit_of(subjects: &str, cast: &Cast) -> Option<String> {
             .min()
             .map_or(part, |i| &part[..i]);
         for item in cut.split(" and ") {
-            let item = item.trim();
-            let item = ["a ", "an ", "the ", "her ", "his "].iter().find_map(|a| item.strip_prefix(a)).unwrap_or(item);
-            let last = item.split_whitespace().last().unwrap_or("").to_ascii_lowercase();
-            if GARMENTS.contains(&last.as_str()) && items.len() < 3 {
-                items.push(item.to_string());
+            // The words up to its garment word: "white fitted pencil skirt to mid-calf" lost the
+            // skirt when only a last word counted; "separate" and "a pair of" say nothing.
+            let words: Vec<&str> = item
+                .split_whitespace()
+                .filter(|w| {
+                    !["a", "an", "the", "her", "his", "separate", "pair", "of"]
+                        .contains(&w.to_ascii_lowercase().as_str())
+                })
+                .collect();
+            let garment = words
+                .iter()
+                .position(|w| GARMENTS.contains(&w.trim_end_matches([',', '.', ';']).to_ascii_lowercase().as_str()));
+            if let (Some(at), true) = (garment, items.len() < 3) {
+                items.push(words[..=at].join(" ").trim_end_matches([',', '.', ';']).to_string());
             }
         }
     }
@@ -536,19 +547,56 @@ const HAIR_STOP: [&str; 14] =
 const HAIR_WORN: [&str; 10] =
     ["falling", "hanging", "flowing", "loose", "down", "worn", "tied", "pulled", "in", "swept"];
 
-/// Her hair from the person's subject line, short: "long straight black hair falling past her
-/// shoulders" (at most four words before "hair", and up to six after it that say how it is worn);
-/// `None` when the line names no hair or no word for it.
+/// Hair words that may stand before "hair" with a comma ("long, straight, black hair"); any other
+/// word with a comma ends the hair ("fair skin, long black hair").
+const HAIR_ADJECTIVES: [&str; 24] = [
+    "long",
+    "short",
+    "straight",
+    "wavy",
+    "curly",
+    "black",
+    "brown",
+    "blonde",
+    "blond",
+    "red",
+    "dark",
+    "light",
+    "glossy",
+    "shiny",
+    "silky",
+    "sleek",
+    "thick",
+    "fine",
+    "layered",
+    "jet-black",
+    "auburn",
+    "grey",
+    "platinum",
+    "shoulder-length",
+];
+
+/// Words a cut-off "how it is worn" must not end on ("worn loose down the back over").
+const DANGLING: [&str; 21] = [
+    "over", "the", "a", "an", "her", "his", "to", "of", "at", "on", "past", "toward", "towards", "behind", "across",
+    "around", "below", "above", "under", "into", "from",
+];
+
+/// Her hair from the person's subject line, short: "long straight black hair worn loose down her
+/// back over her shoulders" (at most four words before "hair", and up to ten after it that say how
+/// it is worn, up to a comma, "and" or "with"); `None` when the line names no hair or no word for it.
 pub fn hair_of(subjects: &str, cast: &Cast) -> Option<String> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
     let line = subjects.lines().find(|l| l.trim_start().starts_with(&cast.person))?;
     let found = regex(&RE, r"(?i)\bhair\b")?.find(line)?;
     let mut words: Vec<&str> = Vec::new();
     for w in line[..found.start()].split_whitespace().rev() {
-        if w.ends_with([',', '.', ';', ':', '>']) || HAIR_STOP.contains(&w.to_ascii_lowercase().as_str()) {
+        let bare = w.trim_end_matches(',').to_ascii_lowercase();
+        let comma_ok = !w.ends_with(',') || HAIR_ADJECTIVES.contains(&bare.as_str());
+        if !comma_ok || w.ends_with(['.', ';', ':', '>']) || HAIR_STOP.contains(&bare.as_str()) {
             break;
         }
-        words.push(w);
+        words.push(w.trim_end_matches(','));
         if words.len() == 4 {
             break;
         }
@@ -561,7 +609,7 @@ pub fn hair_of(subjects: &str, cast: &Cast) -> Option<String> {
     let after = &line[found.end()..];
     if after.starts_with(' ') && after.split_whitespace().next().is_some_and(|w| HAIR_WORN.contains(&w)) {
         let mut worn: Vec<&str> = Vec::new();
-        for w in after.split_whitespace().take(6) {
+        for w in after.split_whitespace().take(10) {
             if ["with", "and"].contains(&w) {
                 break;
             }
@@ -570,7 +618,12 @@ pub fn hair_of(subjects: &str, cast: &Cast) -> Option<String> {
                 break;
             }
         }
-        hair = format!("{hair} {}", worn.join(" "));
+        while worn.last().is_some_and(|w| DANGLING.contains(w)) {
+            worn.pop();
+        }
+        if !worn.is_empty() {
+            hair = format!("{hair} {}", worn.join(" "));
+        }
     }
     Some(hair)
 }
@@ -915,7 +968,7 @@ pub fn summary(cast: Option<&Cast>, shots: usize, outfit: Option<&str>) -> Strin
     };
     let place = match cast.map(|c| (&c.place, &c.setting)) {
         Some((Some(label), _)) => format!(" in {label}"),
-        Some((None, Some(setting))) => format!(" in {setting},"),
+        Some((None, Some(setting))) => format!(" {} {setting},", place_preposition(&short_place(setting, ""))),
         _ => String::new(),
     };
     let shots = match shots {
@@ -984,8 +1037,8 @@ pub fn write<E>(
     };
     let who = cast.as_ref().unwrap_or(&fallback_cast);
     let outfit = cast.as_ref().and_then(|c| outfit_of(&subjects, c));
-    if let (Some(c), Some(_)) = (&cast, &outfit) {
-        subjects = with_clothes_kept(&subjects, c);
+    if let Some(c) = &cast {
+        subjects = with_preserve(&subjects, c, outfit.as_deref());
     }
     let anchor = Anchor {
         outfit: outfit.clone(),
@@ -1272,6 +1325,30 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         assert_eq!(hair_of(subjects, &c).as_deref(), Some("long straight black hair"));
         assert_eq!(hair_of(blouse, &c), None);
 
+        // The line of the first write with the new description: "a separate ... skirt to mid-calf"
+        // and "long, straight, black hair worn loose down the back over the shoulders".
+        let newer = "<Subject 1> is the woman in <Picture 1>, a 25-year-old adult woman with long, straight, black \
+                     hair worn loose down the back over the shoulders and straight bangs across the forehead, fair \
+                     skin, dark brown eyes, pale pink lips, small white stud earrings and a thin silver chain necklace \
+                     with a small round pendant. She has a slim waist and narrow hips with a very full bust and thick \
+                     thighs, and wears a separate white short-sleeved ribbed knit top with a deep V neckline and \
+                     small buttons, paired with a separate white fitted pencil skirt to mid-calf.";
+        assert_eq!(
+            outfit_of(newer, &c).as_deref(),
+            Some("white short-sleeved ribbed knit top and white fitted pencil skirt")
+        );
+        assert_eq!(
+            hair_of(newer, &c).as_deref(),
+            Some("long straight black hair worn loose down the back over the shoulders")
+        );
+        // Cut after ten words, it does not end on "toward the".
+        let cut = "<Subject 1> is the woman in <Picture 1>, with fair skin, long black hair hanging loose down her \
+                   back past her hips toward the back of her thighs.";
+        assert_eq!(hair_of(cut, &c).as_deref(), Some("long black hair hanging loose down her back past her hips"));
+        let skin = "<Subject 1> is the woman in <Picture 1>, fair skin, long black hair, a white dress and a pair of \
+                    white sneakers.";
+        assert_eq!(hair_of(skin, &c).as_deref(), Some("long black hair"), "a comma after skin ends it");
+
         let only = |outfit: &str| Anchor { outfit: Some(outfit.to_string()), ..Anchor::default() };
         let shot = "[Shot 6] At 00:09.810, the camera cuts to a rear view, steady framing. The woman sways.";
         assert_eq!(
@@ -1369,20 +1446,25 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         let subjects = fix_labels(answer).lines().next().unwrap_or_default().to_string();
         let c = Cast { setting: place_of(answer), ..cast(&subjects).expect("a person") };
         assert_eq!(c.place, None, "no place subject");
-        let kept = with_clothes_kept(&subjects, &c);
+        // Her line ends with what is kept, her clothes by name (as in the prompts written from the photo).
+        let outfit = outfit_of(&subjects, &c);
+        assert_eq!(outfit.as_deref(), Some("white ribbed top and white midi skirt"));
+        let kept = with_preserve(&subjects, &c, outfit.as_deref());
         assert!(
             kept.ends_with(
-                "white midi skirt. Preserve her exact identity, face, hairstyle and body proportions; she wears this \
-                 exact outfit, fully dressed, in every shot."
+                "white midi skirt. Preserve her exact identity, face, hairstyle, body proportions, white ribbed top and \
+                 white midi skirt."
             ),
             "{kept}"
         );
-        assert_eq!(with_clothes_kept(&kept, &c), kept, "once");
+        assert_eq!(with_preserve(&kept, &c, outfit.as_deref()), kept, "once");
+        assert!(with_preserve(&subjects, &c, None)
+            .ends_with("Preserve her exact identity, face, hairstyle and body proportions."));
 
         let s = summary(Some(&c), 6, Some("white ribbed top and white midi skirt"));
         assert!(
             s.ends_with(
-                "The target video shows <Subject 1>, dressed in her white ribbed top and white midi skirt, moving in an \
+                "The target video shows <Subject 1>, dressed in her white ribbed top and white midi skirt, moving on an \
                  outdoor paved path beside a reddish-brown building under soft daylight, in 6 shots that follow the \
                  cuts, camera and movement of <Video 1>."
             ),
