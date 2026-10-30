@@ -29,6 +29,8 @@ pub enum LibraryItem {
     Checklist,
     GuideR2v,
     GuideF2v,
+    /// How to build a motion prompt from a reference video (reading only).
+    GuideVideo,
 }
 
 impl LibraryItem {
@@ -42,6 +44,7 @@ impl LibraryItem {
             LibraryItem::Checklist,
             LibraryItem::GuideR2v,
             LibraryItem::GuideF2v,
+            LibraryItem::GuideVideo,
         ]
     }
     /// UI label.
@@ -54,6 +57,7 @@ impl LibraryItem {
             LibraryItem::Checklist => "Checklist",
             LibraryItem::GuideR2v => "Guide - r2v (images)",
             LibraryItem::GuideF2v => "Guide - f2v (first frame)",
+            LibraryItem::GuideVideo => "Guide - motion from a video",
         }
     }
     /// File name of the built-in asset and of the override file.
@@ -66,6 +70,7 @@ impl LibraryItem {
             LibraryItem::Checklist => "checklist.txt",
             LibraryItem::GuideR2v => "guide_r2v.md",
             LibraryItem::GuideF2v => "guide_f2v.md",
+            LibraryItem::GuideVideo => "guide_video.md",
         }
     }
     /// Built-in text.
@@ -78,6 +83,7 @@ impl LibraryItem {
             LibraryItem::Checklist => include_str!("../assets/library/checklist.txt"),
             LibraryItem::GuideR2v => include_str!("../assets/library/guide_r2v.md"),
             LibraryItem::GuideF2v => include_str!("../assets/library/guide_f2v.md"),
+            LibraryItem::GuideVideo => include_str!("../assets/library/guide_video.md"),
         }
     }
     /// True for the two system prompts (sent to Bonsai).
@@ -97,6 +103,7 @@ impl LibraryItem {
             LibraryItem::Checklist => "checklist",
             LibraryItem::GuideR2v => "guide-r2v",
             LibraryItem::GuideF2v => "guide-f2v",
+            LibraryItem::GuideVideo => "guide-video",
         }
     }
 
@@ -136,6 +143,10 @@ impl LibraryItem {
             }
             LibraryItem::GuideR2v => "Readable short guide for r2v prompts (not sent to Bonsai).",
             LibraryItem::GuideF2v => "Readable short guide for f2v prompts (not sent to Bonsai).",
+            LibraryItem::GuideVideo => {
+                "How to build a motion prompt from a reference video, step by step: the roles, what to check in \
+                 Bonsai's shot texts, LoRAs, the checks and ComfyUI (not sent to Bonsai)."
+            }
         }
     }
 }

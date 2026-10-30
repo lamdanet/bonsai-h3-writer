@@ -72,6 +72,8 @@ pub enum VideoEvent {
     RoleChanged(VideoRole),
     ChooseFfmpeg,
     DismissError,
+    /// Open the guide (Library > Guide - motion from a video).
+    OpenGuide,
 }
 
 /// What the card shows about the work behind it ([`VideoWork::view`]).
@@ -253,6 +255,10 @@ pub fn apply_events(app: &mut AppState, slot: VideoSlot, events: Vec<VideoEvent>
                     p.work.error = None;
                     p.work.no_ffmpeg = false;
                 }
+            }
+            VideoEvent::OpenGuide => {
+                app.library_ws.selected = bh3::library::LibraryItem::GuideVideo;
+                app.workspace = super::app::Workspace::Library;
             }
         }
     }
@@ -486,6 +492,7 @@ fn empty_card(ui: &mut Ui, events: &mut Vec<VideoEvent>) {
                 .small()
                 .color(Palette::TEXT_DIM),
         );
+        guide_button(ui, events);
     });
 }
 
@@ -501,6 +508,7 @@ fn video_card(ui: &mut Ui, v: &mut RefVideo, duration_s: &mut u32, view: &VideoV
             if widgets::icon_button(ui, icons::TRASH, "Remove the reference video").clicked() {
                 events.push(VideoEvent::Remove);
             }
+            guide_button(ui, events);
             if ui.small_button("Change...").on_hover_text("Choose another video").clicked() {
                 if let Some(path) = pick_video(v.path.as_deref()) {
                     events.push(VideoEvent::Picked(path));
@@ -611,6 +619,15 @@ fn video_card(ui: &mut Ui, v: &mut RefVideo, duration_s: &mut u32, view: &VideoV
             events.push(VideoEvent::CancelDescribes);
         }
     });
+}
+
+/// The book button that opens the guide to motion prompts from a video.
+fn guide_button(ui: &mut Ui, events: &mut Vec<VideoEvent>) {
+    let tip = "How to build a motion prompt from a video: the roles, what to check in the shot texts, LoRAs, \
+               ComfyUI (Library > Guide - motion from a video)";
+    if widgets::icon_button(ui, icons::BOOK, tip).clicked() {
+        events.push(VideoEvent::OpenGuide);
+    }
 }
 
 /// One shot: its number and start, the still, the text and its describe state. Returns true

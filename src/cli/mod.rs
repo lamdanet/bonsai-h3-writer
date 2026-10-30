@@ -227,8 +227,8 @@ enum Cmd {
     Fixes(FixesArgs),
     /// Print the system prompt Bonsai gets for a mode
     SystemPrompt(ModeArgs),
-    /// Print the short H3 prompt guide of a mode
-    Guide(ModeArgs),
+    /// Print a short H3 prompt guide: r2v, f2v, or video (motion prompts from a reference video)
+    Guide(GuideArgs),
     /// Saved LoRAs and their trigger words (use them with --lora NAME on write / fix / lint)
     #[command(subcommand)]
     Loras(loras::LorasCmd),
@@ -572,6 +572,40 @@ struct ModeArgs {
     /// r2v or f2v
     #[arg(value_enum)]
     mode: ModeArg,
+}
+
+#[derive(Debug, Args)]
+struct GuideArgs {
+    /// r2v, f2v, or video (how to build a motion prompt from a reference video)
+    #[arg(value_name = "TOPIC", value_parser = parse_guide)]
+    topic: GuideTopic,
+}
+
+/// What `bh3 guide` (and MCP `get_guide`) prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuideTopic {
+    Mode(Mode),
+    Video,
+}
+
+impl GuideTopic {
+    fn item(self) -> LibraryItem {
+        match self {
+            GuideTopic::Mode(Mode::R2v) => LibraryItem::GuideR2v,
+            GuideTopic::Mode(Mode::F2v) => LibraryItem::GuideF2v,
+            GuideTopic::Video => LibraryItem::GuideVideo,
+        }
+    }
+}
+
+/// `video` (also `motion`), else a mode with the `--mode` aliases.
+fn parse_guide(text: &str) -> Result<GuideTopic, String> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "video" | "motion" | "video-ref" | "reference-video" => Ok(GuideTopic::Video),
+        other => <ModeArg as ValueEnum>::from_str(other, true)
+            .map(|mode| GuideTopic::Mode(mode.into()))
+            .map_err(|_| format!("'{text}': use r2v, f2v or video")),
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -1396,8 +1430,15 @@ fn dispatch(ctx: &Ctx, command: Cmd) -> CliResult {
         Cmd::Templates(args) => cmd_templates(ctx, &args),
         Cmd::Template(args) => cmd_template(ctx, &args),
         Cmd::Fixes(args) => cmd_fixes(ctx, &args),
-        Cmd::SystemPrompt(args) => cmd_library_text(ctx, args.mode.into(), false),
-        Cmd::Guide(args) => cmd_library_text(ctx, args.mode.into(), true),
+        Cmd::SystemPrompt(args) => {
+            let mode: Mode = args.mode.into();
+            let item = if mode == Mode::R2v { LibraryItem::SystemR2v } else { LibraryItem::SystemF2v };
+            cmd_library_text(ctx, item, mode)
+        }
+        Cmd::Guide(args) => match args.topic {
+            GuideTopic::Mode(mode) => cmd_library_text(ctx, args.topic.item(), mode),
+            GuideTopic::Video => cmd_library_text(ctx, LibraryItem::GuideVideo, Mode::R2v),
+        },
         Cmd::History(cmd) => cmd_history(ctx, &cmd),
         Cmd::Lengths(args) => cmd_lengths(ctx, &args),
         Cmd::Tokens(args) => cmd_tokens(ctx, &args),
@@ -3198,21 +3239,16 @@ struct LibraryTextJson<'a> {
     text: &'a str,
 }
 
-/// `system-prompt <mode>` and `guide <mode>`.
-fn cmd_library_text(ctx: &Ctx, mode: Mode, guide: bool) -> CliResult {
+/// `system-prompt <mode>` and `guide <topic>`: the library text of `item` (a guide with the official
+/// MiniMax guide's link in its JSON).
+fn cmd_library_text(ctx: &Ctx, item: LibraryItem, mode: Mode) -> CliResult {
     let library = Library::load();
-    let item = match (guide, mode) {
-        (false, Mode::R2v) => LibraryItem::SystemR2v,
-        (false, Mode::F2v) => LibraryItem::SystemF2v,
-        (true, Mode::R2v) => LibraryItem::GuideR2v,
-        (true, Mode::F2v) => LibraryItem::GuideF2v,
-    };
     let text = library.text(item);
     if ctx.json {
-        let official_guide = match (guide, mode) {
-            (false, _) => None,
-            (true, Mode::R2v) => Some(crate::GUIDE_REF_URL),
-            (true, Mode::F2v) => Some(crate::GUIDE_BASE_URL),
+        let official_guide = match item {
+            LibraryItem::GuideR2v | LibraryItem::GuideVideo => Some(crate::GUIDE_REF_URL),
+            LibraryItem::GuideF2v => Some(crate::GUIDE_BASE_URL),
+            _ => None,
         };
         print_json(&LibraryTextJson {
             mode,
@@ -4372,6 +4408,20 @@ mod tests {
             &request::context_from_text(Mode::R2v, "Ref 1: a woman. Ref 2: a cafe. 6 s."),
         );
         assert_eq!((filled.duration_s, filled.ref_count, filled.first_frame_pinned), (Some(8.0), Some(2), Some(false)));
+    }
+
+    #[test]
+    fn guide_topics() {
+        assert_eq!(parse_guide("Video"), Ok(GuideTopic::Video));
+        assert_eq!(parse_guide("motion"), Ok(GuideTopic::Video));
+        assert_eq!(parse_guide("fl2va"), Ok(GuideTopic::Mode(Mode::F2v)));
+        assert_eq!(parse_guide("r2v").map(GuideTopic::item), Ok(LibraryItem::GuideR2v));
+        assert!(parse_guide("dance").is_err());
+        assert_eq!(LibraryItem::from_id("guide_video.md"), Some(LibraryItem::GuideVideo));
+        let guide = Library::builtin().text(LibraryItem::GuideVideo).to_string();
+        for part in ["## 3. Step by step", "Check every shot text", "24 fps copy", "video-cut-time"] {
+            assert!(guide.contains(part), "{part}");
+        }
     }
 
     #[test]

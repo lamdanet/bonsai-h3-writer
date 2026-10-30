@@ -102,7 +102,9 @@ impl PreviewData {
             LibraryItem::Templates => PreviewData::Templates(library::parse_templates(text)),
             LibraryItem::Fixes => PreviewData::Fixes(library::parse_fixes(text)),
             LibraryItem::Checklist => PreviewData::Checklist(library::parse_checklist(text)),
-            LibraryItem::GuideR2v | LibraryItem::GuideF2v => PreviewData::Outline(outline(text)),
+            LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => {
+                PreviewData::Outline(outline(text))
+            }
         }
     }
 }
@@ -513,7 +515,7 @@ impl Group {
         match item {
             LibraryItem::SystemR2v | LibraryItem::SystemF2v => Group::SystemPrompts,
             LibraryItem::Templates | LibraryItem::Fixes | LibraryItem::Checklist => Group::Write,
-            LibraryItem::GuideR2v | LibraryItem::GuideF2v => Group::Guides,
+            LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => Group::Guides,
         }
     }
     fn title(self) -> &'static str {
@@ -531,7 +533,7 @@ fn item_icon(item: LibraryItem) -> &'static str {
         LibraryItem::Templates => icons::NOTE,
         LibraryItem::Fixes => icons::WRENCH,
         LibraryItem::Checklist => icons::CHECK,
-        LibraryItem::GuideR2v | LibraryItem::GuideF2v => icons::BOOK,
+        LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => icons::BOOK,
     }
 }
 
@@ -972,7 +974,7 @@ fn used_by(item: LibraryItem) -> &'static str {
         LibraryItem::Templates => "Write > Templates",
         LibraryItem::Fixes => "Write > Fix (follow-up buttons)",
         LibraryItem::Checklist => "Write > Checklist",
-        LibraryItem::GuideR2v | LibraryItem::GuideF2v => "Reading only - not sent to Bonsai",
+        LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => "Reading only - not sent to Bonsai",
     }
 }
 
@@ -1161,7 +1163,7 @@ fn tips_panel(ui: &mut Ui, item: LibraryItem) {
             "\"[ ]\" starts an item; indented lines continue it.",
             "Any other line names the section of the items below it.",
         ],
-        LibraryItem::GuideR2v | LibraryItem::GuideF2v => &[
+        LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => &[
             "Markdown: lines starting with # are headings (see the outline above).",
             "Guides are for you to read - Bonsai never sees them.",
         ],

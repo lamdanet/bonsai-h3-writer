@@ -916,8 +916,12 @@ fn tools() -> Vec<Tool> {
             name: "get_guide",
             title: "H3 prompt guide",
             description: "The short H3 prompt guide of a mode as the writer uses it, with the link to the official \
-                          MiniMax guide.",
-            properties: json!({ "mode": mode("r2v (reference pictures) or f2v (first frame)") }),
+                          MiniMax guide; mode video gives the guide to motion prompts from a reference video (roles, \
+                          what to check in the shot texts, LoRAs, the checks, ComfyUI).",
+            properties: json!({ "mode": choice(
+                &["r2v", "f2v", "video"],
+                "r2v (reference pictures), f2v (first frame) or video (motion prompts from a reference video)"
+            ) }),
             required: &["mode"],
             read_only: true,
             destructive: false,
@@ -1355,11 +1359,15 @@ fn tool_length(_ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliErr
 }
 
 fn tool_guide(_ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
-    let mode = mode_arg(args, "mode")?.unwrap_or_default();
-    let (item, url) = match mode {
-        Mode::R2v => (LibraryItem::GuideR2v, crate::GUIDE_REF_URL),
-        Mode::F2v => (LibraryItem::GuideF2v, crate::GUIDE_BASE_URL),
+    let topic = match args.text("mode")? {
+        None => GuideTopic::Mode(Mode::R2v),
+        Some(text) => parse_guide(text).map_err(|_| args.bad("mode", "\"r2v\", \"f2v\" or \"video\""))?,
     };
+    let (item, mode) = match topic {
+        GuideTopic::Mode(mode) => (topic.item(), mode),
+        GuideTopic::Video => (LibraryItem::GuideVideo, Mode::R2v),
+    };
+    let url = if mode == Mode::F2v { crate::GUIDE_BASE_URL } else { crate::GUIDE_REF_URL };
     let library = Library::load();
     let guide = library.text(item);
     let data = json!({ "mode": mode, "text": guide, "official_guide": url, "overridden": library.is_overridden(item) });
@@ -1700,6 +1708,13 @@ mod tests {
         assert_eq!((&result["isError"], &result["structuredContent"]["ok"]), (&json!(false), &json!(true)), "{lint}");
         assert_eq!(result["structuredContent"]["context"]["duration_s"], 3.0);
         assert!(result["content"][0]["text"].as_str().unwrap().contains("OK: no errors."));
+
+        let guide = call("get_guide", json!({ "mode": "video" }));
+        let text = guide["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("# Motion prompts from a reference video"), "{guide}");
+        assert!(text.contains("VIDEO_PROMPT_WRITING_GUIDE_ref_en.md"));
+        let bad = call("get_guide", json!({ "mode": "dance" }));
+        assert_eq!(bad["result"]["isError"], true);
 
         let length = call("clip_length", json!({ "seconds": 6 }));
         assert_eq!(length["result"]["structuredContent"]["real_text"], "6.58");
