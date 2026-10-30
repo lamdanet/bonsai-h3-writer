@@ -74,7 +74,11 @@ it (the other roles, Same person and Camera only, are in a Video node in Nodes).
    soundscape; the app writes the summary, the retention lines, the style sentence and the cut
    times. In one request Bonsai dropped her figure from `<Subject 1>` in 3 of 4 prompts and
    repeated her outfit in every shot; section by section kept the figure and stayed near 500
-   words. Her clothes are named in her introduction and once in every later shot. Thinking stays off: on, it took over 10 minutes and
+   words. Her clothes and hair are named in her introduction, and every later shot says where she
+   is, her clothes and her hair once ("She is on the grey asphalt path from <Picture 1>, dressed in
+   her ..., with her long straight black hair falling past her shoulders."): without them a render
+   took the video's lake and the other woman's pigtails in a shot that looked like the video. Write
+   waits until her picture gives the place. Thinking stays off: on, it took over 10 minutes and
    heated the GPU to 88 C.
 6. **Check panel.** Expect 98-100. A good motion prompt has: `[reference generation]`; the
    "someone else ... own body size and proportions" sentence in the summary; a `<Video 1>`
@@ -131,7 +135,12 @@ prompt ~70 s. Four prompts in a row scored 98, 98, 96 and 100.
   25 % slower and the cuts land late. Size it down: 512x768 for a 2:3 clip.
 - **The same part of the video** in the app and in ComfyUI: trim both the same way (the workflow's
   "Start in the motion video" and slice), or the cut times no longer match.
-- **Duration:** the app's clip length, or up to the video's own length - the shots stay inside it.
+- **Duration and video = the "In ComfyUI:" line of the Motion page.** The prompt has a `[Shot N]`
+  only for the shots inside its length: an 11.5 s render with the 6-shot video from a 9 s prompt
+  (5 shots, from the 9.98 s trim) had 2 s with no words, and H3 copied the video's lake and
+  pigtails there. Want the longer clip: load that video in the app and write the prompt again.
+- **The video's place shows up:** the prompt must name her place in every shot ("She is on the ...
+  path from <Picture 1>"); Motion writes it once her picture is Person + place.
 - **8 GB laptop:** motion video at 0.1 MP for a 10+ s clip, output 0.2 MP; fans on Max, one render
   at a time.
 - **LoRAs:** both jiggle LoRAs at 0.4 together, one alone at 1.0. A LoRA you switch off in

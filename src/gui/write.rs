@@ -962,6 +962,10 @@ fn view_of(app: &AppState) -> View {
         true if !ws.spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty()) => {
             Some("Add her picture first (step 1)")
         }
+        // Without a place in the prompt, H3 took the video's lake and grass in a render.
+        true if motion_without_place(&ws.spec).is_some() => {
+            Some("Her picture gives no place yet: click \"Use Person + place\" under it (step 1)")
+        }
         true if ws.spec.video.as_ref().and_then(|v| v.path.as_ref()).is_none() => {
             Some("Add the reference video (step 2)")
         }
@@ -2032,6 +2036,22 @@ pub(super) fn motion_only(spec: &RequestSpec) -> RequestSpec {
     }
 }
 
+/// What ComfyUI must get for the prompt to fit: the clip length, the motion video and the
+/// pictures (`None` without a video).
+fn comfy_settings(spec: &RequestSpec) -> Option<String> {
+    let video = spec.used_video()?.path.as_ref()?;
+    let mut parts = vec![
+        format!("duration {} (real {} s)", spec.duration_s, lengths::format_real(spec.duration_s as f32)),
+        format!("motion video {} (or its 24 fps copy)", file_name(video)),
+    ];
+    for (i, r) in spec.refs.iter().enumerate().take(request::max_refs(spec.mode)) {
+        if let Some(path) = &r.image_path {
+            parts.push(format!("Picture {} {}", i + 1, file_name(path)));
+        }
+    }
+    Some(parts.join(" · "))
+}
+
 /// A picture gives the place: a place picture, or her picture as "Person + place".
 fn has_place(refs: &[RefImage]) -> bool {
     refs.iter().any(|r| matches!(r.role, RefRole::Place | RefRole::PersonAndPlace))
@@ -2157,7 +2177,7 @@ fn motion_steps(ui: &mut Ui, ws: &WriteState, acts: &mut Actions) {
     let described = video.map_or(0, |v| v.shots.iter().filter(|s| !s.description.trim().is_empty()).count());
     let loras = spec.loras.iter().filter(|l| !l.clean_triggers().is_empty()).count();
     let steps = [
-        ("1 Her picture".to_string(), picture),
+        ("1 Her picture + place".to_string(), picture && motion_without_place(spec).is_none()),
         (
             match shots {
                 0 => "2 Video".to_string(),
@@ -2196,7 +2216,16 @@ fn motion_builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f6
     ScrollArea::vertical().id_salt("motion-builder-scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(2.0);
         motion_steps(ui, ws, acts);
-        ui.add_space(6.0);
+        ui.add_space(4.0);
+        if let Some(settings) = comfy_settings(&ws.spec) {
+            let tip = "The prompt has one [Shot N] for each of the video's shots inside this length. A longer \
+                       duration or another video leaves shots without words, and H3 copies the video's place and \
+                       person there (an 11.5 s render with a 6-shot video did, from a 9 s prompt).";
+            ui.scope(|ui| icon_line(ui, icons::INFO, Palette::TEXT_DIM, &format!("In ComfyUI: {settings}")))
+                .response
+                .on_hover_text(tip);
+        }
+        ui.add_space(4.0);
         let unused = motion_unused(&ws.spec);
         if !unused.is_empty() {
             icon_line(
@@ -4403,6 +4432,12 @@ mod tests {
         ws.motion = true;
         assert_eq!(ws.form_to_send().video.as_ref().map(|v| v.shots.len()), Some(2));
         assert_eq!(ws.request_lint_context().video.map(|v| v.shot_starts.len()), Some(2));
+        // What ComfyUI must get for the prompt to fit.
+        ws.spec.refs[0].image_path = Some("her.jpg".into());
+        assert_eq!(
+            comfy_settings(&ws.spec).as_deref(),
+            Some("duration 6 (real 6.58 s) · motion video dance.mp4 (or its 24 fps copy) · Picture 1 her.jpg")
+        );
 
         // A prompt written from a request with the video opens on the Motion page, others on Write.
         let mut entry = HistoryEntry::new(Mode::R2v, "request", "prompt");

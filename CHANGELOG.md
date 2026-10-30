@@ -10,6 +10,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Motion prompts hold her place, hair and clothes in every shot.** A render copied the video's
+  lake, grass and the other woman's pigtails in a shot that looked like the video, and lost her
+  skirt: the prompt named no place (her picture was "Person"), her hair only in `<Subject 1>`, and
+  only her top as her clothes. Now every shot after the first says "She is on the grey asphalt path
+  from <Picture 1>, dressed in her ... top and ... skirt, with her long straight black hair falling
+  past her shoulders." (shot 1 has the clothes and hair in her introduction); the Motion page's
+  Write waits until her picture gives the place (**Use Person + place**); the outfit reader keeps
+  "paired with a ... skirt"; a LoRA phrase after her expression moves back to the movement.
+- **"In ComfyUI:" on the Motion page** - the duration, motion video and pictures the prompt is
+  written for: an 11.5 s render with a 6-shot video from a 9 s, 5-shot prompt had a last shot with
+  no words, and H3 copied the video there.
 - **Fix can show Bonsai the pictures and the video.** A **Show Bonsai** card in the Fix
   workspace lists the request's pictures and its reference video (and **+ Picture...** /
   **+ Video...** for others). What is ticked goes with every fix: pictures as they are, the video

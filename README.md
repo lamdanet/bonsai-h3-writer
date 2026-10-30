@@ -134,6 +134,12 @@ form as Write otherwise - the picture and LoRAs show in both - but only those pa
 Motion: an action, dialogue, place, outfit or camera typed in Write is not (the page says when
 there is one). The prompt, its check, Copy and Fix are as in Write.
 
+- **Her place is required**: the video's place is never used, so Write waits until her picture
+  gives one (Person + place, or a place picture); a picture still set to Person shows **Use Person
+  + place**. A prompt without a place let H3 copy the video's lake and grass.
+- **In ComfyUI:** the line under the steps names the duration, the motion video and the pictures
+  the prompt is written for. Render with exactly these: a longer duration or a video with more
+  shots leaves shots without words, and H3 copies the video there.
 - **Reference video** (`<Video 1>`): choose or drop a video and **ffmpeg** finds its shots (cut
   times from the scene changes; the 6 cuts of the test clip at the frame), each shown with one
   still of three frames beside its text; the clip length follows the video (an 11.75 s video gives
@@ -149,7 +155,11 @@ there is one). The prompt, its check, Copy and Fix are as in Write.
   choose it.
 - **Section by section**, always: Bonsai writes the subjects, then each shot alone with its notes,
   cut and LoRA phrase; the app writes the summary, the retention lines, the style sentence and the
-  cut times. Her figure and outfit stay in `<Subject 1>`, and every shot names her clothes once.
+  cut times. Her figure and outfit stay in `<Subject 1>`, and every shot names where she is, her
+  clothes and her hair once ("She is on the grey asphalt path from <Picture 1>, dressed in her ...,
+  with her long straight black hair falling past her shoulders.") - without them a shot that looked
+  like the video took its place and the other woman's pigtails. A LoRA phrase Bonsai put after her
+  expression moves back to the movement.
 - The video's other roles are in a **Video** node (Nodes) and `bh3 write --video-role`: **Same
   person** (the person in the video is the subject, described once; the clip remakes the video
   shot for shot) and **Camera only** (the cut times and camera moves; the action is yours). There,
