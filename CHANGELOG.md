@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Add or remove a LoRA with a fix.** The Fix workspace has a **LoRAs** card (the version's
+  LoRAs with Remove, your saved LoRAs to Add); `bh3 fix --lora NAME` / `--remove-lora NAME` and
+  MCP `fix_prompt` `loras` / `remove_loras` do the same, also without a fix text. A removal asks
+  Bonsai to rewrite only the sentence with the LoRA's exact phrase and lists the triggers that
+  stay, and the new version is no longer checked for it (before, the check kept asking for the
+  removed trigger and Fix from check put it back).
 - **A reference video for motion prompts (`<Video 1>`, r2v).** Write's Builder has a
   **Reference video** card and Nodes a **Video** node: ffmpeg finds the video's shots (scene
   changes; all 5 cuts of the test clip at the frame, in under half a second), each shot becomes a

@@ -210,6 +210,12 @@ server.
 - Request: one `lora::request_line` per LoRA before the notes; `lora::triggers_in_request` reads
   such lines back, so typed requests and edited text keep their triggers. Both system prompts
   have one rule: copy each quoted phrase exactly into the description.
+- A fix adds or removes LoRAs: `lora::change_lines` (removal lines - the exact phrase, only its
+  sentence - then a keep line with the triggers that stay, then the request lines of the added
+  ones) and `lora::changed_triggers` for the new version's `lora_triggers` (CLI `fix --lora` /
+  `--remove-lora`, MCP `loras` / `remove_loras`, the Fix workspace's LoRAs card via
+  `start_fix(.., Some(triggers))`). Told to take out a LoRA's "trigger words", Bonsai changed
+  "breasts" in every other trigger; phrase + keep line: one sentence changed.
 - Check: `LintContext::lora_triggers` (saved with the history entry, kept when a fix flips the
   mode); `lora::find_trigger` matches word for word with any whitespace between words and word
   boundaries at the ends -> `lora-trigger-missing` (error) / `lora-trigger-altered` (case or

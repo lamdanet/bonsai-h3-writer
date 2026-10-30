@@ -151,6 +151,10 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   changed: removed words struck through in red, added ones in green, against the version it was
   made from or any other you pick; **Copy** and **Use in Write** (shows
   it in Write with the request and fixes behind it; Undo there brings yours back).
+- **LoRAs of vN** (right): the LoRAs whose trigger words the version is checked for, each with
+  **Remove**, and your saved LoRAs to **Add**. Either sends a fix: Bonsai puts the triggers into
+  the shots, tied to their movement, or rewrites only the sentences with the removed LoRA's
+  phrase and keeps the others word for word; the new version is checked for the new set.
 - **Right**: the version's check with **Fix from check**, the library's fixes as buttons and a
   field for your own, **One step | Two steps** with the thinking for it (see [Why thinking is off
   by default](#why-thinking-is-off-by-default)); **Fix vN** (Ctrl+Enter in the field) makes a new

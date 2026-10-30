@@ -533,7 +533,7 @@ ComfyUI: H3 reads every frame of the video as 1/24 s - give it a 24 fps copy, si
 ## fix
 
 ```text
-bh3 fix (--id ID | --last | --file FILE | --stdin [--mode r2v|f2v]) (--fix TEXT | --from-lint) [options]
+bh3 fix (--id ID | --last | --file FILE | --stdin [--mode r2v|f2v]) (--fix TEXT | --from-lint | --lora NAME | --remove-lora NAME) [options]
 ```
 
 Sends a follow-up fix for a saved prompt: Bonsai gets the same system prompt, the entry's request,
@@ -569,6 +569,15 @@ request) for both. `--thinking` and `--max-tokens` override them for one fix. Me
 | `--fix TEXT` | what to change. Tested texts: `bh3 fixes` (fill their `<...>` parts) |
 | `--from-lint` | check the saved prompt again and send its errors and warnings as the fix ("Fix these problems and keep everything else the same: - ..."). Exit 1 when the check finds nothing to fix |
 | `--two-steps` / `--one-step` | how to send the fix [default: the `fix_method` setting, two steps] |
+| `--lora NAME` | add a saved LoRA, repeatable (alone, or with `--fix` / `--from-lint`): its `LoRA ... trigger words ...` line goes into the fix and the new prompt is checked for its triggers |
+| `--remove-lora NAME` | take a LoRA out, repeatable (alone or with the others): a saved LoRA's name or one trigger phrase. The fix asks Bonsai to find the exact phrase and rewrite only the sentence that holds it, and names the triggers of the LoRAs that stay word for word; the new prompt is no longer checked for the removed ones |
+
+LoRAs: `bh3 fix --last --lora "Slop bounce"` adds one, `bh3 fix --last --remove-lora "Slop bounce"`
+takes it out again. Tested on a 6-shot motion prompt (two steps, thinking off, ~60 s each):
+adding both jiggle LoRAs put their triggers into every shot (+58 words, score 98); removing one
+changed one sentence and kept the other LoRA's six triggers. Told to take out a LoRA's "trigger
+words", Bonsai had changed "breasts" to "chest" in every other trigger: the fix now speaks of the
+whole phrase and lists what stays.
 
 The check facts are the ones the entry was checked with (saved with it; for older entries its
 form, or its request read as in `write`); `--duration`, `--refs`, `--pinned` and `--last-frame`
