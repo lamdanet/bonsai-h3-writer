@@ -673,7 +673,7 @@ impl<'a> Linter<'a> {
             }
         }
         self.single_take(shots.len(), &[summary, desc]);
-        self.video(defs, &shots);
+        self.video(defs, retention, &shots);
         self.sound_and_music(sections);
         self.trailing_text(sections);
         self.dialogue();
@@ -901,7 +901,7 @@ impl<'a> Linter<'a> {
 
     /// The reference video of the context: `<Video 1>` only and cited, one shot per shot of the
     /// video at its cut time, and the person rules of its role.
-    fn video(&mut self, defs: Option<&Section>, shots: &[ShotInfo]) {
+    fn video(&mut self, defs: Option<&Section>, retention: Option<&Section>, shots: &[ShotInfo]) {
         let Some(facts) = self.ctx.video.as_ref() else { return };
         let (text, re) = (self.text, self.re);
         let cited = numbered_matches(&re.video, text);
@@ -961,6 +961,12 @@ impl<'a> Linter<'a> {
         }
         match facts.role {
             VideoRole::Motion | VideoRole::Camera => {
+                let has_line = retention
+                    .is_some_and(|r| numbered_matches(&re.video_line, self.body(r)).iter().any(|&(_, n)| n == 1));
+                if let (Some(r), false) = (retention, has_line) {
+                    let msg = "<Video 1> gives the shots, cuts, camera and movement but has no retention_analysis line:                                \"<Video 1> (shots, cuts, camera moves and movement): weak_reference - only ... are kept.\"";
+                    self.warn("missing-retention", msg, Some(r.header));
+                }
                 if let Some(&(offset, _)) = from_video.iter().find(|(_, person)| *person) {
                     let msg = "a person is defined from <Video 1>, but the person in the video is someone else \
                                (motion / camera reference): take her look from the pictures (\"<Subject 1> is the \
@@ -2121,6 +2127,18 @@ mod tests {
         // Only <Video 1> exists, and it must be cited.
         let second = good.replace("only the shots, cuts", "only the shots of <Video 2>, cuts");
         assert_eq!(severity_of(&lint(&second, &ctx), "video-out-of-range"), Some(Severity::Error));
+        let no_line = good.replace(
+            "
+<Video 1> (shots, cuts, camera moves and movement): weak_reference - only the shots, cuts and movement are kept.",
+            "",
+        );
+        assert_ne!(no_line, good);
+        assert_eq!(severity_of(&lint(&no_line, &ctx), "missing-retention"), Some(Severity::Warning));
+        let recreate_ctx = video_ctx(VideoRole::Recreate, &[0.0, 3.04]);
+        assert!(!has(
+            &lint(&no_line.replace("woman in <Picture 1>", "woman in <Video 1>"), &recreate_ctx),
+            "missing-retention"
+        ));
         let uncited = r2v_with(
             MOTION_DEFS,
             "summary:\n[reference generation] The target video shows <Subject 1>; the woman in the reference is a different person.",
