@@ -40,7 +40,7 @@ server.
 | `src/cli/mod.rs` | `bh3` CLI (clap): commands, `--json` reports, exit codes; `src/bin/bh3.rs` only calls it |
 | `src/cli/models.rs` | `bh3 models ...` / `bh3 runtime ...` |
 | `src/gui/nodes_ws.rs` | Nodes workspace: the canvas, Properties, Run (describe, then write into the Prompt node) |
-| `src/gui/video_panel.rs` | the Reference video card (Write's Builder, a Video node's Properties) and its jobs (`VideoWork` per `VideoSlot`) |
+| `src/gui/video_panel.rs` | the Reference video card (the Motion page, a Video node's Properties) and its jobs (`VideoWork` per `VideoSlot`) |
 | `src/cli/loras.rs` | `bh3 loras ...` |
 | `src/cli/mcp.rs` | `bh3 mcp`: MCP server (JSON-RPC over stdin/stdout) whose tools run the CLI's code paths (docs/MCP.md) |
 | `src/main.rs`, `src/gui/*` | desktop app (bin `bonsai-h3-writer`) |
@@ -319,7 +319,10 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   steps and its settings on the left, her picture, the video card, LoRAs and notes in the request
   area, Write's prompt and right panels. It forces r2v and the Builder, and sends
   `write::motion_only` (pictures, video, LoRAs, length, style, notes): the Write-only fields stay
-  home, because hidden fields must not change what is written.
+  home, because hidden fields must not change what is written. The video is Motion's own: Write
+  has no video card and `WriteState::form_to_send` leaves it out (also of the Text tab's text and
+  the check), and `WriteState::page` opens work written with a video on Motion (History, Nodes and
+  Fix's "Open in Write" / "Use in Write").
 - **Write** - left: Mode (r2v / f2v), Templates (click fills the text request), Quick tips +
   "Describe pictures automatically". Centre top: **Request** area with tabs *Builder* (References
   list: role, description (auto-described from the picture, with state row: describing + Cancel /

@@ -954,7 +954,8 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
             ui.checkbox(&mut c.video_sections, "Write motion prompts section by section").on_hover_text(
                 "A motion request with a reference video: Bonsai writes the subjects, then each shot alone (its \
                  notes, cut and LoRA phrase); the app writes the summary, the retention lines, the style sentence \
-                 and the cut times. Off: the whole prompt in one request",
+                 and the cut times. Off: the whole prompt in one request. The Motion page always writes \
+                 section by section; this is for Nodes, a typed request, bh3 and MCP",
             );
         });
         hint(

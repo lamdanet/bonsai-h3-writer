@@ -106,27 +106,7 @@ Turn a request into a prompt.
     says so and you describe the picture in words. The Write button waits until the pictures are
     described. "Send to Bonsai" (off by default) still sends the picture itself with every prompt,
     at ~1,100 tokens and ~18 s each time.
-  - **Motion prompts section by section** (Settings > Prompt writing > Video prompts, on by
-    default): Bonsai writes the subjects, then each shot alone with its notes, cut and LoRA phrase;
-    the app writes the summary, the retention lines, the style sentence and the cut times. Her
-    figure stays in `<Subject 1>` and the shots do not repeat her outfit.
-  - **Reference video** (r2v, `<Video 1>`): choose or drop a video and **ffmpeg** finds its shots
-    (cut times from the scene changes; the 6 cuts of the test clip at the frame), each shown with
-    one still of three frames; the clip length follows the video (an 11.75 s video gives 11 s,
-    real 11.54 s). Bonsai describes every shot - its framing (shot size, facing, camera height and
-    a pull-back or push-in, picked from fixed choices on big frames) and the movement - like the
-    pictures, once, cached,
-    *written by Bonsai - edit freely* - and the request lists the shots with their cut times, so
-    the prompt has one `[Shot N]` per shot at the video's cut. What the video gives:
-    - **Motion** (another person): the pictures give the person; the video gives the shots, cuts,
-      camera, movement and body physics, and the person in it never appears (the check warns when
-      the prompt does not say so, or takes her look from the video).
-    - **Same person**: the person in the video is the subject (Bonsai describes her once); the clip
-      remakes the video shot for shot.
-    - **Camera only**: the cut times and camera moves; the action is yours.
-    Add or remove a cut, change its time, **Find shots** again, **Describe shots**. ffmpeg comes
-    from Settings / `ffmpeg_path`, `BH3_FFMPEG` or the PATH (`winget install ffmpeg`; ComfyUI's
-    venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to choose it.
+  - No reference video: that is the **Motion** page's (below). Write neither shows nor sends it.
   - *Text*: the request text, editable, with "Rebuild from form" after you edit it. **Write sends the tab
     you see**: the form from the Builder, your own wording from the Text tab. A text that still has
     template blanks (`<person 1, look, clothes>`, `<...>`) is not sent - Bonsai would make up a scene.
@@ -146,14 +126,35 @@ Turn a request into a prompt.
 ### Motion
 
 A motion prompt from her picture and another person's video, with nothing else on the page:
-**1** her picture (role Person + place also gives the place), **2** the reference video card (role,
-shots, cut times, Describe shots, ffmpeg), **3** LoRAs, notes, and **Write prompt**. No Text tab, no
-templates. The left side has the steps, the guide button and the picture setting (describe
-automatically). Motion always writes section by section (Write follows Settings > Prompt writing >
-Video prompts). It is the same form as Write - the picture, video
-and LoRAs show in both - but only those parts are sent from Motion: an action, dialogue, place,
-outfit or camera typed in Write is not (the page says when there is one). The prompt, its check,
-Copy and Fix are as in Write.
+**1** her picture (a new picture is Person + place, so it also gives the place), **2** the
+reference video card (shots, cut times, Describe shots, ffmpeg), **3** LoRAs, notes, and **Write
+prompt**. No Text tab, no templates. The reference video is only here: Write neither shows nor
+sends it, and a prompt written with a video opens here from History, Nodes and Fix. It is the same
+form as Write otherwise - the picture and LoRAs show in both - but only those parts are sent from
+Motion: an action, dialogue, place, outfit or camera typed in Write is not (the page says when
+there is one). The prompt, its check, Copy and Fix are as in Write.
+
+- **Reference video** (`<Video 1>`): choose or drop a video and **ffmpeg** finds its shots (cut
+  times from the scene changes; the 6 cuts of the test clip at the frame), each shown with one
+  still of three frames beside its text; the clip length follows the video (an 11.75 s video gives
+  11 s, real 11.54 s). Bonsai describes every shot - its framing (shot size, facing, camera height
+  and a pull-back or push-in, picked from fixed choices on big frames) and the movement - like the
+  pictures, once, cached, *written by Bonsai - edit freely* - and the request lists the shots with
+  their cut times, so the prompt has one `[Shot N]` per shot at the video's cut. The pictures give
+  the person; the video gives the shots, cuts, camera, movement and body physics, and the person in
+  it never appears (the check warns when the prompt does not say so, or takes her look from the
+  video). Add or remove a cut, change its time, **Find shots** again, **Describe shots**. ffmpeg
+  comes from Settings / `ffmpeg_path`, `BH3_FFMPEG` or the PATH (`winget install ffmpeg`;
+  ComfyUI's venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to
+  choose it.
+- **Section by section**, always: Bonsai writes the subjects, then each shot alone with its notes,
+  cut and LoRA phrase; the app writes the summary, the retention lines, the style sentence and the
+  cut times. Her figure and outfit stay in `<Subject 1>`, and every shot names her clothes once.
+- The video's other roles are in a **Video** node (Nodes) and `bh3 write --video-role`: **Same
+  person** (the person in the video is the subject, described once; the clip remakes the video
+  shot for shot) and **Camera only** (the cut times and camera moves; the action is yours). There,
+  Settings > Prompt writing > Video prompts decides whether a motion request is written section by
+  section.
 
 ### Fix
 

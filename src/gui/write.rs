@@ -4,6 +4,10 @@
 //! Write button) above the **Prompt** area (reasoning, the prompt, Copy / Save .txt). Right
 //! panel: Bonsai, Generation, Check, Fix, Checklist, Last run.
 //!
+//! The Motion workspace is a second view of the same form for a motion prompt from a reference
+//! video. The video is its own: Write neither shows nor sends it ([`WriteState::form_to_send`]),
+//! and work with a video opens there ([`WriteState::page`]).
+//!
 //! A job streams into the Prompt area (read-only while it runs); a failed or cancelled job puts
 //! the previous prompt back. A pasted prompt, also a cut-off one, is checked as the kind it is.
 //! Fixing happens in the Fix workspace (`fix_ws`): the Fix card and Fix from check hand the prompt
@@ -353,6 +357,16 @@ impl WriteState {
         self.job.is_some()
     }
 
+    /// The page the prompt on screen belongs on: Motion when it was written from a request with
+    /// a reference video (only the Motion page shows and sends the video), else Write.
+    pub(super) fn page(&self) -> Workspace {
+        let spec = self.last_sent.as_ref().and_then(|s| s.spec.as_ref());
+        match spec.and_then(|s| s.used_video()).is_some_and(|v| v.path.is_some()) {
+            true => Workspace::Motion,
+            false => Workspace::Write,
+        }
+    }
+
     /// Show a version from the Fix workspace: its prompt, checked against `ctx`, written from
     /// `sent` (with the fixes behind it), History id `history_id`. The prompt on screen can come
     /// back with Undo.
@@ -414,7 +428,7 @@ impl WriteState {
     fn sync_text(&mut self) {
         if !self.edited {
             self.text_from_form = true;
-            let built = self.spec.build_text();
+            let built = self.form_to_send().build_text();
             if built != self.text {
                 self.text = built;
             }
@@ -425,7 +439,7 @@ impl WriteState {
         self.edited = false;
         self.text_from_form = true;
         self.text_ctx = None;
-        self.text = self.spec.build_text();
+        self.text = self.form_to_send().build_text();
     }
 
     fn use_template(&mut self, template: &Template) {
@@ -442,7 +456,7 @@ impl WriteState {
         let mode = self.spec.mode;
         let stated = request::context_from_text(mode, &self.text);
         if self.text_from_form {
-            request::fill_missing(stated, &self.spec.lint_context())
+            request::fill_missing(stated, &self.form_to_send().lint_context())
         } else if let Some(entry_ctx) = self.text_ctx.as_ref().filter(|c| c.mode == mode) {
             request::fill_missing(stated, entry_ctx)
         } else {
@@ -466,12 +480,13 @@ impl WriteState {
         }
     }
 
-    /// The form Write sends: all of it, or in the Motion workspace only its motion parts.
+    /// The form Write sends: all of it but the reference video (the Motion page's own), or in
+    /// the Motion workspace only its motion parts.
     fn form_to_send(&self) -> RequestSpec {
         if self.motion {
             motion_only(&self.spec)
         } else {
-            self.spec.clone()
+            RequestSpec { video: None, ..self.spec.clone() }
         }
     }
 
@@ -940,7 +955,7 @@ fn view_of(app: &AppState) -> View {
     let empty = ws.sends_text() && ws.text.trim().is_empty();
     let blanks = if ws.sends_text() { request::template_blanks(&ws.text) } else { Vec::new() };
     let describing = if ws.sends_text() { None } else { ws.describing_ref() };
-    let video_busy = !ws.sends_text() && ws.spec.mode == Mode::R2v && ws.video_work.busy();
+    let video_busy = ws.motion && ws.video_work.busy();
     let motion_missing = match ws.motion {
         false => None,
         true if !ws.spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty()) => {
@@ -1010,7 +1025,7 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
         read_shortcuts(app, ctx, &mut acts);
     }
     app.write.sync_text();
-    if app.write.spec.mode == Mode::R2v {
+    if motion {
         video_panel::ask_stills(app, VideoSlot::Write);
     }
     // The Undo offer counts from when it is first seen.
@@ -1311,7 +1326,7 @@ pub fn init(app: &mut AppState) {
     let ws = &mut app.write;
     ws.initialized = true;
     ws.spec = default_spec(app.config.last_mode, app.config.default_duration);
-    ws.text = ws.spec.build_text();
+    ws.text = ws.form_to_send().build_text();
     ws.text_from_form = true;
     match LoraList::load_from(&lora::list_path()) {
         Ok(list) => ws.saved_loras = list,
@@ -1591,7 +1606,7 @@ fn submit(app: &mut AppState) {
                     let sent = SentRequest {
                         mode,
                         text: text.to_string(),
-                        spec: Some(ws.spec.clone()),
+                        spec: Some(ws.form_to_send()),
                         form_text: false,
                         lint_ctx: job.lint_ctx.clone(),
                         fixes: Vec::new(),
@@ -1674,7 +1689,7 @@ pub(super) fn followup_job(
 
 fn start_job(app: &mut AppState, mut job: WriteJob, sent: Option<SentRequest>) {
     // A motion request with a video is written section by section (fixes never are): always from
-    // the Motion workspace, from Write when the setting says so.
+    // the Motion workspace, a typed request from Write when the setting says so.
     job.sections = app.config.video_sections || app.write.motion;
     let id = app.submit(JobKind::Write(job.clone()));
     let now = app.time;
@@ -1853,7 +1868,7 @@ fn centre(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, act
 }
 
 fn request_area(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
-    let warnings = ws.spec.warnings();
+    let warnings = ws.form_to_send().warnings();
     request_header(ui, ws, &warnings);
     egui::TopBottomPanel::bottom("write-request-actions")
         .exact_height(ACTION_BAR_H)
@@ -1872,7 +1887,7 @@ fn request_header(ui: &mut Ui, ws: &mut WriteState, warnings: &[String]) {
     let summary = if ws.sends_text() {
         format!("{} · own wording", context_line(&ws.text_lint_context()))
     } else {
-        request_summary(&ws.spec)
+        request_summary(&ws.form_to_send())
     };
     let text_label = if ws.edited { "Text*" } else { "Text" };
     widgets::area_header(ui, "Request", |ui| {
@@ -2236,12 +2251,7 @@ fn builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f64, acts
         }
         let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
         acts.refs.extend(references_panel(ui, &mut ws.spec, &dv, false));
-        if ws.spec.mode == Mode::R2v {
-            let view = ws.video_work.view(now);
-            let spec = &mut ws.spec;
-            acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view, false));
-        }
-        shot_panel(ui, &mut ws.spec);
+        shot_panel(ui, &mut ws.spec, false);
         look_panel(ui, &mut ws.spec);
         dialogue_panel(ui, &mut ws.spec);
         lora_panel(ui, &mut ws.spec, &ws.saved_loras, &mut ws.lora_delete, acts);
@@ -2832,11 +2842,14 @@ pub(super) fn role_icon(role: RefRole) -> &'static str {
     }
 }
 
-pub(super) fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec) {
-    let video_shots = spec.used_video().map(|v| v.shots.len()).filter(|n| *n > 0);
-    let video_action = spec.used_video().is_some_and(|v| v.role.gives_action()) && video_shots.is_some();
+/// Duration, cuts and action. `with_video`: the spec's reference video decides the cuts (Nodes);
+/// Write leaves the video to the Motion page.
+pub(super) fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec, with_video: bool) {
+    let video = spec.used_video().filter(|_| with_video);
+    let video_shots = video.map(|v| v.shots.len()).filter(|n| *n > 0);
+    let video_action = video.is_some_and(|v| v.role.gives_action()) && video_shots.is_some();
     let mut durations = lengths::DURATIONS.to_vec();
-    if let Some(fits) = spec.used_video().and_then(|v| v.length_s).map(vid::suggested_duration) {
+    if let Some(fits) = video.and_then(|v| v.length_s).map(vid::suggested_duration) {
         durations.push(fits);
         durations.sort_unstable();
         durations.dedup();
@@ -4364,6 +4377,41 @@ mod tests {
         assert!(!text.contains("two people talk") && !text.contains("Hi"), "{text}");
         ws.motion = false;
         assert!(ws.form_to_send().build_text().contains("two people talk"), "Write sends all of it");
+    }
+
+    #[test]
+    fn the_video_is_the_motion_pages_own() {
+        let mut ws = fresh();
+        ws.spec.action = "she walks to the window".into();
+        ws.spec.video = Some(vid::RefVideo {
+            path: Some("dance.mp4".into()),
+            length_s: Some(9.98),
+            shots: vec![
+                vid::VideoShot { start_s: 0.0, description: "she sways".into(), ..vid::VideoShot::default() },
+                vid::VideoShot { start_s: 3.04, description: "she turns".into(), ..vid::VideoShot::default() },
+            ],
+            ..vid::RefVideo::default()
+        });
+        ws.sync_text();
+        // Write neither sends nor checks against the video, and its text has none of it.
+        assert!(ws.form_to_send().video.is_none());
+        assert!(!ws.text.contains("Video 1") && ws.text.contains("she walks to the window"), "{}", ws.text);
+        assert!(ws.request_lint_context().video.is_none());
+        assert!(!request_summary(&ws.form_to_send()).contains("Video 1"));
+        // The Motion page sends it.
+        ws.motion = true;
+        assert_eq!(ws.form_to_send().video.as_ref().map(|v| v.shots.len()), Some(2));
+        assert_eq!(ws.request_lint_context().video.map(|v| v.shot_starts.len()), Some(2));
+
+        // A prompt written from a request with the video opens on the Motion page, others on Write.
+        let mut entry = HistoryEntry::new(Mode::R2v, "request", "prompt");
+        entry.spec = Some(motion_only(&ws.spec));
+        let mut opened = fresh();
+        opened.load_entry(&entry);
+        assert_eq!(opened.page(), Workspace::Motion);
+        entry.spec = Some(RequestSpec { video: None, ..ws.spec.clone() });
+        opened.load_entry(&entry);
+        assert_eq!(opened.page(), Workspace::Write);
     }
 
     #[test]

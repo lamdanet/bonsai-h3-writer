@@ -347,7 +347,7 @@ fn open_in_write(app: &mut AppState, id: &str) {
         return;
     };
     app.write.load_entry(&entry);
-    app.workspace = Workspace::Write;
+    app.workspace = app.write.page();
 }
 
 /// The entry and the fixes before it (its parents that History still has) become the versions of

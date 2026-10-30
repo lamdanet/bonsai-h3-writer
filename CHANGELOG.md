@@ -10,6 +10,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **The reference video is the Motion page's only.** Write has no video card any more and never
+  sends or checks against the video (an earlier video was sent with a Write request too); a
+  prompt written with a video opens on Motion from History, Nodes and Fix. Same person and Camera
+  only stay in a Video node (Nodes) and `bh3 write --video-role`.
 - **Her picture brings the place.** On the Motion page a new picture is "Person + place" (the
   video's place is never used, and a Person description leaves the background out, so the clip
   had no place); a picture still set to Person shows "No place yet" with a **Use Person + place**

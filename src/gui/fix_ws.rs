@@ -571,8 +571,8 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
             let v = &app.fix.versions[i];
             let sent = app.fix.sent_of(i);
             app.write.show_fixed(&v.prompt, v.ctx.clone(), sent, v.history_id.clone());
-            app.workspace = Workspace::Write;
-            app.toast(ToastKind::Info, format!("v{} is in Write", i + 1));
+            app.workspace = app.write.page();
+            app.toast(ToastKind::Info, format!("v{} is in {}", i + 1, app.workspace.label()));
         }
     }
     if acts.start_over && app.fix.job.is_none() {

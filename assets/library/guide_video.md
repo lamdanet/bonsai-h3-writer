@@ -30,7 +30,8 @@ All three are `[reference generation]` with a `<Video 1> (...): weak_reference -
 
 ## 3. Step by step (the Motion workspace)
 The **Motion** workspace (top bar) has only what this needs: her picture, the video card, LoRAs and
-Write - no Text tab or templates. Write's Builder works the same way (r2v).
+Write - no Text tab or templates. The video is only there: Write has no video card and never sends
+it (the other roles, Same person and Camera only, are in a Video node in Nodes).
 
 1. **Picture.** Add reference -> your woman, role **Person** or **Person + place**. Bonsai describes
    her, garment by garment (neckline, buttons, length, shoes, jewellery). **Read the text**: her
@@ -40,7 +41,7 @@ Write - no Text tab or templates. Write's Builder works the same way (r2v).
    so the place comes from her picture); a Person picture shows "No place yet" with a **Use Person +
    place** button. With **Person + place** she is the one subject, `<Subject 1>`, which ends "She wears this exact
    outfit, fully dressed, in every shot."; the place is told in the summary and the shots.
-2. **Video.** Reference video card -> **Add a video** (or drop it on the card) and pick the role.
+2. **Video.** Reference video card -> **Add a video** (or drop it on the card).
    ffmpeg finds the cuts in under a second, each shot gets one still of three frames, and the clip
    length is set to the longest that fits the video (11.75 s -> 11 s, real 11.54 s; **Use N s**
    puts it back). With "Describe pictures automatically" on, Bonsai describes every shot (~35 s
@@ -67,7 +68,7 @@ Write - no Text tab or templates. Write's Builder works the same way (r2v).
    "a trigger in every shot", Bonsai left Slop out and wrote one phrase four times into a shot).
    The check reports a missing trigger as an error.
 5. **Write prompt** (Ctrl+Enter), about 40-60 s. Write waits while ffmpeg or Bonsai still work on
-   the video. A motion request is written **section by section** (always from Motion; from Write when
+   the video. A motion request is written **section by section** (always from Motion; from Nodes when
    Settings > Prompt writing > Video prompts is ticked): Bonsai writes subject_definitions from the picture text alone, then each shot alone
    with its notes, cut and LoRA phrase (the status line shows "Writing shot 3 of 6"), then the
    soundscape; the app writes the summary, the retention lines, the style sentence and the cut

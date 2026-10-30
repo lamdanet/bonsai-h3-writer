@@ -1251,7 +1251,7 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
                     .small()
                     .color(Palette::TEXT_DIM),
             );
-            write::shot_panel(ui, &mut s.spec);
+            write::shot_panel(ui, &mut s.spec, true);
             write::look_panel(ui, &mut s.spec);
             write::dialogue_panel(ui, &mut s.spec);
         }
@@ -1567,7 +1567,7 @@ fn open_in_write(app: &mut AppState, node: NodeId) {
         entry
     });
     app.write.load_entry(&entry);
-    app.workspace = Workspace::Write;
+    app.workspace = app.write.page();
 }
 
 // ---------------------------------------------------------------------------------------------
