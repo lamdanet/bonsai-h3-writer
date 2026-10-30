@@ -837,6 +837,36 @@ pub fn scan(
     Ok(VideoScan { video: video.to_path_buf(), info, starts, strips, person_frame: Some(person) })
 }
 
+/// The shots of a scan that start inside a clip of `real_s` seconds (as
+/// [`RefVideo::shots_within`]), each as (start, end, still).
+pub fn stills_within(scan: &VideoScan, real_s: f32) -> Vec<(f32, f32, PathBuf)> {
+    let n = scan.starts.iter().take_while(|s| **s < real_s - 0.05).count().max(scan.starts.len().min(1));
+    (0..n.min(scan.strips.len()))
+        .map(|i| {
+            let end = scan.starts.get(i + 1).copied().unwrap_or(scan.info.length_s);
+            (scan.starts[i], end, scan.strips[i].clone())
+        })
+        .collect()
+}
+
+/// What a shot still shown to Bonsai is (a fix that looks at the video): `<Video 1>` shot `n` with
+/// its times and frames and, unless the video is a recreation, that the person in it is someone
+/// else - only the framing and movement count.
+pub fn still_label(role: VideoRole, n: usize, start: f32, end: f32) -> String {
+    let who = match role {
+        VideoRole::Recreate => "",
+        VideoRole::Motion | VideoRole::Camera => {
+            " The person in it is someone else: only the framing, camera, pose and movement count, never their \
+             looks, clothes or place."
+        }
+    };
+    format!(
+        "<Video 1> shot {n} ({} to {}): frames of the shot from its start, middle and end, in time order.{who}",
+        crate::lengths::shot_timestamp(start),
+        crate::lengths::shot_timestamp(end)
+    )
+}
+
 fn ms(seconds: f32) -> u64 {
     (seconds.max(0.0) * 1000.0).round() as u64
 }
@@ -903,6 +933,26 @@ mod tests {
         assert!(lengths::real_seconds(11.0) <= 11.75);
         assert_eq!(suggested_duration(6.6), 6);
         assert_eq!(suggested_duration(1.0), 3);
+    }
+
+    #[test]
+    fn stills_shown_to_a_fix_are_the_clips_shots_with_their_times() {
+        let scan = VideoScan {
+            starts: vec![0.0, 3.036, 9.81],
+            strips: ["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec(),
+            info: VideoInfo { length_s: 11.75, ..VideoInfo::default() },
+            ..VideoScan::default()
+        };
+        // A 9 s clip (real 9.42 s) has the first two shots; the second ends at the third's start.
+        let stills = stills_within(&scan, lengths::real_seconds(9.0));
+        assert_eq!(stills, vec![(0.0, 3.036, PathBuf::from("a.jpg")), (3.036, 9.81, PathBuf::from("b.jpg"))]);
+        assert_eq!(stills_within(&scan, f32::INFINITY).last().map(|s| s.1), Some(11.75));
+        assert_eq!(stills_within(&scan, 0.0).len(), 1, "always the first shot");
+
+        let motion = still_label(VideoRole::Motion, 2, 3.036, 4.605);
+        assert!(motion.starts_with("<Video 1> shot 2 (00:03.036 to 00:04.605): frames"), "{motion}");
+        assert!(motion.contains("someone else"));
+        assert!(!still_label(VideoRole::Recreate, 1, 0.0, 3.0).contains("someone else"));
     }
 
     #[test]

@@ -258,6 +258,15 @@ impl ImageAttachment {
     }
 }
 
+/// About how many vision tokens a picture file costs as [`ImageAttachment::from_file`] sends it
+/// (scaled to [`MAX_IMAGE_SIDE`], one token per 32x32 px); `None` when its size cannot be read.
+pub fn image_tokens(path: &Path) -> Option<u32> {
+    let (width, height) = image::image_dimensions(path).ok()?;
+    let scale = (MAX_IMAGE_SIDE as f32 / width.max(height).max(1) as f32).min(1.0);
+    let tiles = |side: u32| ((side as f32 * scale) / 32.0).ceil().max(1.0) as u32;
+    Some(tiles(width) * tiles(height))
+}
+
 /// `bytes` scaled down to [`MAX_IMAGE_SIDE`] as (mime, encoded bytes); `None` when the picture is
 /// small enough (only its header is read) or cannot be decoded or encoded.
 fn scaled_down(bytes: &[u8]) -> Option<(&'static str, Vec<u8>)> {
@@ -417,6 +426,10 @@ mod tests {
         std::fs::write(&broken, b"not a picture").expect("write");
         let img = ImageAttachment::from_file(&broken).expect("broken");
         assert_eq!((img.mime.as_str(), img.base64.as_str()), ("image/webp", "bm90IGEgcGljdHVyZQ=="));
+        // Their cost in vision tokens, as sent: 1024x512 -> 32x16, 800x600 -> 25x19.
+        assert_eq!(image_tokens(&wide), Some(512));
+        assert_eq!(image_tokens(&small), Some(475));
+        assert_eq!(image_tokens(&broken), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

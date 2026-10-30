@@ -55,6 +55,19 @@ pub struct WriteJob {
     /// the setting `video_sections`). Only a fresh write whose request [`crate::sections::parse`]
     /// reads uses it ([`WriteJob::by_sections`]).
     pub sections: bool,
+    /// Pictures shown with a fix ([`Shown`]): on the fix's own message, before the list of what
+    /// they are ([`with_shown`]), so the earlier turns (and llama-server's cache of them) stay the
+    /// same. A focused fix shows them to its first request, which finds what to change.
+    pub shown: Vec<Shown>,
+}
+
+/// A picture shown to Bonsai with a fix (the Fix workspace's "Show Bonsai"): her picture, or a
+/// still of one shot of the reference video.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    /// What it is, e.g. `<Picture 1> (Person + place)` or [`crate::video::still_label`].
+    pub label: String,
+    pub image: ImageAttachment,
 }
 
 /// The second request of a focused fix and, once the first has answered, its list of edits.
@@ -80,6 +93,7 @@ impl WriteJob {
             save_history: true,
             focused: None,
             sections: false,
+            shown: Vec::new(),
         }
     }
 
@@ -96,6 +110,7 @@ impl WriteJob {
             save_history: true,
             focused: None,
             sections: false,
+            shown: Vec::new(),
         }
         .with_video_room())
     }
@@ -173,6 +188,7 @@ impl WriteJob {
             save_history: true,
             focused: None,
             sections: false,
+            shown: Vec::new(),
         }
     }
 
@@ -197,11 +213,13 @@ impl WriteJob {
             save_history: true,
             focused: None,
             sections: false,
+            shown: Vec::new(),
         }
     }
 
     /// This follow-up as a focused fix: the edits are found with `params`, the prompt is written
-    /// with `apply_params`. No pictures go along (the prompt says everything).
+    /// with `apply_params`. The request's pictures do not go along (the prompt says everything);
+    /// pictures shown with the fix ([`WriteJob::shown`]) go to the first request.
     pub fn focused(mut self, apply_params: GenParams) -> Self {
         if self.followup.is_some() {
             self.images.clear();
@@ -304,10 +322,33 @@ pub fn build_messages(library: &Library, job: &WriteJob) -> Vec<ChatMessage> {
                 system,
                 ChatMessage::user(original).with_images(job.images.clone()),
                 ChatMessage::assistant(followup.previous_output.as_str()),
-                ChatMessage::user(fix_message(&earlier, fix)),
+                shown_message(fix_message(&earlier, fix), &job.shown),
             ]
         }
     }
+}
+
+/// Said after the pictures shown with a fix, before the list of what they are.
+pub const SHOWN_LEAD: &str = "The pictures above go with this fix, in this order - look at them for it; where the \
+     prompt says something they do not show, they are right:";
+
+/// `text` after the list of the pictures shown with it ([`SHOWN_LEAD`]), or `text` alone.
+pub fn with_shown(text: &str, shown: &[Shown]) -> String {
+    if shown.is_empty() {
+        return text.to_string();
+    }
+    let list: Vec<String> = shown.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.label.trim())).collect();
+    format!("{SHOWN_LEAD}\n{}\n\n{text}", list.join("\n"))
+}
+
+/// A user message of `text` with the pictures shown with it, the pictures first (Bonsai read
+/// pictures better before the question).
+fn shown_message(text: String, shown: &[Shown]) -> ChatMessage {
+    if shown.is_empty() {
+        return ChatMessage::user(text);
+    }
+    let images = shown.iter().map(|s| s.image.clone()).collect();
+    ChatMessage::user(with_shown(&text, shown)).with_images(images).images_first()
 }
 
 /// Said after every fix: change everything the fix touches, not only the words it names.
@@ -381,7 +422,7 @@ pub fn locate_messages(job: &WriteJob) -> Option<Vec<ChatMessage>> {
             problems.join("\n")
         ));
     }
-    Some(vec![ChatMessage::system(LOCATE_SYSTEM), ChatMessage::user(text)])
+    Some(vec![ChatMessage::system(LOCATE_SYSTEM), shown_message(text, &job.shown)])
 }
 
 /// The second request's message of a focused fix: the prompt and the edits to make in it.
@@ -1762,6 +1803,45 @@ non_diegetic_music: N/A";
             build_history_entry(&job, &chat_result(CLEAN_R2V), CLEAN_R2V, &job.lint_ctx, &report(Mode::R2v, 9, 0));
         assert_eq!(saved.fix_text(), Some("Change the man into a boy."));
         assert_eq!(saved.original_request(), "Ref 1: a man in his forties with a thick black beard.");
+    }
+
+    #[test]
+    fn pictures_shown_with_a_fix_go_on_its_own_message() {
+        let image = |name: &str| ImageAttachment {
+            path: Some(PathBuf::from(name)),
+            mime: "image/jpeg".into(),
+            base64: "AAAA".into(),
+        };
+        let shown = vec![
+            Shown { label: "<Picture 1> (Person + place)".into(), image: image("her.jpg") },
+            Shown { label: "<Video 1> shot 1 (00:00.000 to 00:03.036)".into(), image: image("shot-01.jpg") },
+        ];
+        let entry = HistoryEntry::new(Mode::R2v, "Ref 1: a woman in white.", CLEAN_R2V);
+        let mut job = WriteJob::followup_of(&entry, "Match the video.", GenParams::prompt_writer());
+        job.shown = shown.clone();
+
+        // One step: the earlier turns stay as they were; the fix has the pictures first, then
+        // what they are, then the fix.
+        let lib = Library::builtin();
+        let messages = build_messages(&lib, &job);
+        assert!(messages[1].images.is_empty() && messages[2].images.is_empty());
+        let fix = &messages[3];
+        assert_eq!((fix.images.len(), fix.images_first), (2, true));
+        assert!(fix.content.starts_with(SHOWN_LEAD), "{}", fix.content);
+        assert!(fix.content.contains("\n1. <Picture 1> (Person + place)\n2. <Video 1> shot 1"));
+        assert!(fix.content.contains("\n\nMatch the video.\n\n"), "{}", fix.content);
+
+        // Two steps: the request that finds the edits sees them; the one that writes does not.
+        let mut job = job.focused(GenParams::prompt_writer());
+        assert_eq!(job.shown, shown, "kept by a focused fix");
+        let find = locate_messages(&job).expect("step 1");
+        assert_eq!(find[1].images.len(), 2);
+        assert!(find[1].content.starts_with(SHOWN_LEAD) && find[1].content.contains("Change: Match the video."));
+        assert!(job.set_edits("1. detailed_description: \"eye level\" -> \"low angle\""));
+        assert!(build_messages(&lib, &job).iter().all(|m| m.images.is_empty()));
+
+        // Without pictures nothing changes.
+        assert_eq!(with_shown("Fix it.", &[]), "Fix it.");
     }
 
     #[test]
