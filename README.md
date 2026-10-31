@@ -109,7 +109,15 @@ Turn a request into a prompt, laid out like Motion.
     the text is still Bonsai's. Text you typed is never overwritten: such a card has a **Describe
     with Bonsai** button, and a description that arrives after you typed is offered ("Use it")
     instead. Descriptions are saved by picture and role (`descriptions\` in the config folder),
-    so the same picture is never described twice. Without a vision projector (mmproj) the card
+    so the same picture is never described twice.
+  - **Describe settings per picture** (Write and Motion): the sliders button in front of
+    Re-describe / Describe with Bonsai sets the card's **Thinking** (Off, Low, Medium, High),
+    **Temperature** and **Max tokens** (auto: 340, plus the thinking room) for Bonsai's
+    description, with Reset and **Describe again with these**. Off and
+    0.2 are the default and the tested setting (~18 s); thinking gives Bonsai 3,000-8,000 more
+    tokens to reason first, takes 1-3 minutes a picture and runs the GPU hot. The button shows
+    the settings when they are not the default ("Thinking low · 0.50"); they are saved with the
+    picture, and each setting keeps its own saved description. Without a vision projector (mmproj) the card
     says so and you describe the picture in words. The Write button waits until the pictures are
     described. "Send to Bonsai" (off by default) still sends the picture itself with every prompt,
     at ~1,100 tokens and ~18 s each time.
@@ -171,7 +179,9 @@ opens on (first in the sidebar; afterwards the page used last).
   their cut times, so the prompt has one `[Shot N]` per shot at the video's cut. The pictures give
   the person; the video gives the shots, cuts, camera, movement and body physics, and the person in
   it never appears (the check warns when the prompt does not say so, or takes her look from the
-  video). Add or remove a cut, change its time, **Find shots** again, **Describe shots**. ffmpeg
+  video). Add or remove a cut, change its time, **Find shots** again, **Describe shots**; the
+  sliders button next to it sets the thinking, temperature and max tokens of the shot descriptions (as for a
+  picture; describe again redoes only Bonsai's own shot texts, never yours). ffmpeg
   comes from Settings / `ffmpeg_path`, `BH3_FFMPEG` or the PATH (`winget install ffmpeg`;
   ComfyUI's venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to
   choose it.

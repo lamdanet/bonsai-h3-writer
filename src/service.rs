@@ -83,9 +83,10 @@ pub enum JobKind {
     Write(WriteJob),
     /// Free chat: full message list (system prompt included by the caller when wanted).
     Chat { messages: Vec<ChatMessage>, params: GenParams },
-    /// Describe one picture for its role with Bonsai's vision input ([`crate::describe`]);
-    /// `use_cache` answers a picture + role described before from the cache (false = re-describe).
-    Describe { image: std::path::PathBuf, role: crate::request::RefRole, use_cache: bool },
+    /// Describe one picture for its role with Bonsai's vision input ([`crate::describe`]), with
+    /// `look` (thinking and temperature); `use_cache` answers a picture + role + look described
+    /// before from the cache (false = re-describe).
+    Describe { image: std::path::PathBuf, role: crate::request::RefRole, use_cache: bool, look: describe::Look },
 }
 
 /// UI -> service.
@@ -1038,9 +1039,9 @@ impl Service {
 
     fn submit(&mut self, id: JobId, kind: JobKind) {
         self.out.send(Event::JobQueued(id));
-        if let JobKind::Describe { image, role, use_cache: true } = &kind {
+        if let JobKind::Describe { image, role, use_cache: true, look } = &kind {
             // Described before: no request, no server needed.
-            if let Some(outcome) = DescriptionCache::open().lookup(image, *role) {
+            if let Some(outcome) = DescriptionCache::open().lookup(image, *role, *look) {
                 self.out.send(Event::DescribeDone { id, outcome: Box::new(outcome) });
                 return;
             }
@@ -1547,9 +1548,9 @@ fn job_thread(ctx: JobContext, done: Sender<Internal>) {
 fn run_job(ctx: &JobContext) -> Event {
     let id = ctx.id;
     let out = &ctx.out;
-    if let JobKind::Describe { image, role, .. } = &ctx.kind {
+    if let JobKind::Describe { image, role, look, .. } = &ctx.kind {
         if crate::request::RefRole::video_roles().contains(role) {
-            return describe_shot_job(ctx, image, *role);
+            return describe_shot_job(ctx, image, *role, *look);
         }
     }
     if let JobKind::Write(job) = &ctx.kind {
@@ -1557,7 +1558,10 @@ fn run_job(ctx: &JobContext) -> Event {
             return write_by_sections(ctx, job, &input);
         }
     }
-    let describe_params = describe::params();
+    let describe_params = match &ctx.kind {
+        JobKind::Describe { look, .. } => look.params(),
+        _ => describe::params(),
+    };
     let mut model = String::new();
     // A focused fix gets its edits in the first request; the job then carries them.
     let mut write_job = match &ctx.kind {
@@ -1689,16 +1693,22 @@ fn write_by_sections(ctx: &JobContext, job: &WriteJob, input: &crate::sections::
 
 /// A describe job for a video shot's still: [`describe::describe_shot`]'s two requests (the
 /// framing, then the action), both streamed; the result is cached like a picture's.
-fn describe_shot_job(ctx: &JobContext, strip: &std::path::Path, role: crate::request::RefRole) -> Event {
+fn describe_shot_job(
+    ctx: &JobContext,
+    strip: &std::path::Path,
+    role: crate::request::RefRole,
+    look: describe::Look,
+) -> Event {
     let id = ctx.id;
     let model = match ctx.client.props().and_then(|props| describe::check_vision(&props).map(|()| props.model_name)) {
         Ok(model) => model,
         Err(e) => return Event::JobFailed { id, error: format!("{e:#}") },
     };
     let fail = |e: anyhow::Error| Event::JobFailed { id, error: format!("{e:#}") };
-    match describe::describe_shot(strip, role, &model, |messages, params| stream_request(ctx, messages, params), fail) {
+    let ask = |messages: &[ChatMessage], params: &GenParams| stream_request(ctx, messages, params);
+    match describe::describe_shot(strip, role, look, &model, ask, fail) {
         Ok(outcome) => {
-            if let Err(e) = DescriptionCache::open().store(&outcome) {
+            if let Err(e) = DescriptionCache::open().store(&outcome, look) {
                 eprintln!("describe cache: {e:#}");
             }
             Event::DescribeDone { id, outcome: Box::new(outcome) }
@@ -1722,9 +1732,9 @@ fn finish_job(id: JobId, kind: &JobKind, result: ChatResult, model: &str) -> Eve
     match kind {
         JobKind::Write(job) => finish_write(id, job, result),
         JobKind::Chat { .. } => Event::ChatDone { id, result: Box::new(result) },
-        JobKind::Describe { image, role, .. } => match describe::finish(image, *role, &result, model) {
+        JobKind::Describe { image, role, look, .. } => match describe::finish(image, *role, &result, model) {
             Ok(outcome) => {
-                if let Err(e) = DescriptionCache::open().store(&outcome) {
+                if let Err(e) = DescriptionCache::open().store(&outcome, *look) {
                     eprintln!("describe cache: {e:#}");
                 }
                 Event::DescribeDone { id, outcome: Box::new(outcome) }
@@ -2099,8 +2109,12 @@ mod tests {
         svc.send(Command::CountTokens { id: 5, text: "ignored: the server is not ready".into() });
         svc.send(Command::Submit { id: 1, kind: chat_job("hi", 8) });
         // A re-describe (no cache) queues like any job.
-        let describe =
-            JobKind::Describe { image: "missing.png".into(), role: crate::request::RefRole::Place, use_cache: false };
+        let describe = JobKind::Describe {
+            image: "missing.png".into(),
+            role: crate::request::RefRole::Place,
+            use_cache: false,
+            look: describe::Look::default(),
+        };
         svc.send(Command::Submit { id: 2, kind: describe });
         let failed = ev.wait_for(Duration::from_secs(15), |e| matches!(e, Event::JobFailed { id: 1, .. }));
         assert_eq!(failed, Some(Event::JobFailed { id: 1, error: NO_INSTALL.to_string() }), "{:#?}", ev.job_events());

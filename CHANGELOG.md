@@ -10,6 +10,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Thinking and temperature per picture describe** (Write and Motion). A sliders button on each
+  picture card, and on the reference video card for its shots, sets Bonsai's Thinking (Off, Low,
+  Medium, High), Temperature and Max tokens (auto by default) when it describes the picture, with Reset and "Describe again with
+  these" (a video redoes only Bonsai's own shot texts). Off / 0.2 stays the default; thinking gets
+  3,000-8,000 more tokens and says so when it used them all. Saved with the picture; each setting
+  has its own cached description (`describe::Look`). `bh3 describe` takes `--thinking`,
+  `--temperature` and `--max-tokens`.
 - **Chat takes videos and text files, like Bonsai's web UI.** Attach (or drop) a text file and it
   shows as a chip with its lines and words while Bonsai gets its text; a paste of 2,500 characters
   or more (a whole prompt) becomes a "Pasted text" chip instead of filling the message box. A video

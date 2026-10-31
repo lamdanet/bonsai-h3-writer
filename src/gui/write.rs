@@ -1364,6 +1364,7 @@ fn start_describe(app: &mut AppState, index: usize, fresh: bool) {
     let Some(r) = ws.spec.refs.get(index) else { return };
     let Some(path) = r.image_path.clone() else { return };
     let role = r.role;
+    let look = r.describe_look;
     if ws.describe_job_of(r).is_some() {
         return;
     }
@@ -1379,7 +1380,7 @@ fn start_describe(app: &mut AppState, index: usize, fresh: bool) {
         return;
     }
     ws.describe_notes.remove(&key);
-    let id = app.submit(JobKind::Describe { image: path.clone(), role, use_cache: !fresh });
+    let id = app.submit(JobKind::Describe { image: path.clone(), role, use_cache: !fresh, look });
     let job =
         DescribeJob { id, path, role, replaces, started: app.time, phase: String::new(), cancel_requested: false };
     app.write.describes.push(job);
@@ -1605,6 +1606,7 @@ fn load_demo(app: &mut AppState) {
                 image_path: None,
                 send_image: false,
                 auto_description: None,
+                describe_look: Default::default(),
             },
             RefImage {
                 role: RefRole::Place,
@@ -1614,6 +1616,7 @@ fn load_demo(app: &mut AppState) {
                 image_path: None,
                 send_image: false,
                 auto_description: None,
+                describe_look: Default::default(),
             },
         ],
         duration_s: 6,
@@ -2617,13 +2620,26 @@ fn role_combo(ui: &mut Ui, mode: Mode, index: usize, r: &mut RefImage, pinned: &
 
 /// Under a card's description, for a card with a picture: describing (spinner, time, Cancel),
 /// "written by Bonsai" with Re-describe, an error or an offered description, or "Describe with
-/// Bonsai" when the text is the user's own (or empty).
-fn describe_row(ui: &mut Ui, index: usize, r: &RefImage, dv: &DescribeView<'_>) -> Option<RefEvent> {
+/// Bonsai" when the text is the user's own (or empty); first the picture's describe settings
+/// (thinking and temperature, [`widgets::describe_look_menu`]).
+fn describe_row(ui: &mut Ui, index: usize, r: &mut RefImage, dv: &DescribeView<'_>) -> Option<RefEvent> {
     r.image_path.as_ref()?;
     let mut event = None;
     let small = |text: &str, color: Color32| RichText::new(text).small().color(color);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
+        let running = dv.job(r).is_some();
+        let again_tip = if r.may_auto_describe() {
+            "Bonsai describes the picture with these settings (one made with them before comes from the cache)"
+        } else {
+            "Replaces your text with Bonsai's description made with these settings"
+        };
+        let what = format!("picture {}", index + 1);
+        let menu = widgets::describe_look_menu(ui, ("ref-look", index), &mut r.describe_look, &what, !running, again_tip);
+        if menu.redescribe {
+            // A setting described before comes from the cache; Re-describe forces a new one.
+            event = Some(RefEvent::Describe { index, fresh: false });
+        }
         if let Some(job) = dv.job(r) {
             ui.add(egui::Spinner::new().size(12.0).color(theme::accent(ui.ctx())));
             ui.label(small(&job.status_text(dv.now), Palette::TEXT));
@@ -2655,7 +2671,11 @@ fn describe_row(ui: &mut Ui, index: usize, r: &RefImage, dv: &DescribeView<'_>) 
                 ui.add(egui::Label::new(small(&label, Palette::INFO)).truncate()).on_hover_text(text);
             }
             None if r.description_is_auto() => {
-                let tip = "Re-describe: Bonsai looks at the picture again (~18 s; the saved description is skipped)";
+                let tip = if r.describe_look.thinking == ThinkingMode::Off {
+                    "Re-describe: Bonsai looks at the picture again (~18 s; the saved description is skipped)"
+                } else {
+                    "Re-describe: Bonsai looks at the picture again, thinking first (1-3 min; the saved description is skipped)"
+                };
                 if widgets::icon_button(ui, icons::RESTART, tip).clicked() {
                     event = Some(RefEvent::Describe { index, fresh: true });
                 }

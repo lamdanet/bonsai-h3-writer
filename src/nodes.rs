@@ -865,7 +865,7 @@ impl<'g> Builder<'g, '_> {
                 NodeKind::Picture(p) => p.path.clone(),
                 _ => None,
             };
-            refs.push(RefImage { role, description, image_path: path, send_image: false, auto_description: None });
+            refs.push(RefImage { role, description, image_path: path, ..RefImage::default() });
         }
         self.pictures = pictures;
         (refs, hints)

@@ -419,7 +419,7 @@ JSON (`--json`): the fields of the written result, the mode and what the run did
 ## describe
 
 ```text
-bh3 describe <IMAGE> [--role ROLE] [--no-cache] [options]
+bh3 describe <IMAGE> [--role ROLE] [--no-cache] [--thinking LEVEL] [--temperature T] [--max-tokens N] [options]
 ```
 
 Bonsai looks at one picture with its vision input (the server needs its `*mmproj*.gguf`) and
@@ -433,10 +433,15 @@ time). It is what the app does when you pick a picture for a reference.
 | `IMAGE` | the picture: png, jpg, webp, gif or bmp (bigger than 1024 px: scaled down before sending) |
 | `--role ROLE` | what the picture gives the video, and so what is described [default: `person`]: `person` / `same-person` (age range, face, hair, skin, build, clothing with colours and materials, accessories, pose), `face` (only the face: age range, eyes, lips, skin, makeup, expression), `hair` (only the hairstyle), `body` (only the build), `pose` (only the body position, limbs, head and gaze; not who it is), `place` (setting, light, time of day, key objects, colours, mood; no people), `person-and-place`, `outfit` (the garments only), `prop` (the object only), `style` (colour grade, light, lens and film look; not the content), `first-frame` / `last-frame` / `keyframe` (exactly what the frame shows: who, pose, framing, camera angle, setting), `storyboard`. Also accepted: `background`, `object`, `look`, `identity`, `figure`, `first`, `last`, and `_` instead of `-` |
 | `--no-cache` | ask Bonsai again even when this picture and role were described before |
+| `--thinking LEVEL` | `off` (default), `low`, `medium` or `high`: Bonsai reasons before it describes, with 3,000 / 5,000 / 8,000 more tokens for it; much slower and the GPU runs hot |
+| `--temperature T` | 0-2 [default: 0.2] |
+| `--max-tokens N` | most new tokens, thinking included, 64-16384 [default: 340, plus the thinking room] |
 | `--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy` | as for `write` |
 
-- Settings of the request: thinking off, temperature 0.2, at most 220 new tokens; a fixed system
-  prompt (cached by llama-server), the role's instruction and the picture.
+- Settings of the request: thinking off, temperature 0.2, at most 340 new tokens (plus the
+  thinking room with `--thinking`); a fixed system prompt (cached by llama-server), the role's
+  instruction and the picture. A description made with other thinking or temperature is cached
+  apart from the default one.
 - The answer is cleaned: quotes, markdown, list marks and lead-ins such as "This image shows" are
   removed, so it starts with the subject ("a young woman in her twenties with ..."). A paragraph
   cut at the token limit loses its unfinished last sentence (a warning says so).

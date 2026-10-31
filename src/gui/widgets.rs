@@ -50,6 +50,7 @@ pub mod icons {
     pub const FILE_TEXT: &str = ph::FILE_TEXT;
     pub const FILM_STRIP: &str = ph::FILM_STRIP;
     pub const PAPERCLIP: &str = ph::PAPERCLIP;
+    pub const TUNE: &str = ph::SLIDERS_HORIZONTAL;
     pub const THINK: &str = ph::LIGHTBULB;
     pub const SEARCH: &str = ph::MAGNIFYING_GLASS;
     pub const NOTE: &str = ph::NOTE_PENCIL;
@@ -458,6 +459,141 @@ pub fn short_model_name(name: &str, max_chars: usize) -> String {
     let start: String = chars[..head].iter().collect();
     let end: String = chars[chars.len() - tail..].iter().collect();
     format!("{start}…{end}")
+}
+
+/// What the describe settings menu asked for.
+#[derive(Default)]
+pub struct LookMenu {
+    /// The thinking or temperature changed (save the draft).
+    pub changed: bool,
+    /// "Describe again with these".
+    pub redescribe: bool,
+}
+
+/// The describe settings of a picture (or a video's shots): a small button that opens Thinking
+/// and Temperature for Bonsai's description, Reset and "Describe again with these". The button
+/// shows the settings when they are not the default. `what` names the subject ("picture 2"),
+/// `again_tip` says what "Describe again with these" does with the text; `id_salt` keeps the menus
+/// of several cards apart (egui keeps one menu state per id).
+pub fn describe_look_menu(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    look: &mut bh3::describe::Look,
+    what: &str,
+    can_redescribe: bool,
+    again_tip: &str,
+) -> LookMenu {
+    ui.push_id(id_salt, |ui| look_menu(ui, look, what, can_redescribe, again_tip)).inner
+}
+
+fn look_menu(
+    ui: &mut Ui,
+    look: &mut bh3::describe::Look,
+    what: &str,
+    can_redescribe: bool,
+    again_tip: &str,
+) -> LookMenu {
+    use bh3::gen::ThinkingMode;
+    let mut out = LookMenu::default();
+    let label = look.label();
+    let text = if label.is_empty() {
+        RichText::new(icons::TUNE).size(13.0)
+    } else {
+        RichText::new(format!("{} {label}", icons::TUNE)).small().color(theme::accent(ui.ctx()))
+    };
+    let menu = ui.menu_button(text, |ui| {
+        ui.set_width(270.0);
+        ui.label(RichText::new(format!("How Bonsai looks at {what}")).strong());
+        ui.add_space(2.0);
+        ui.label(RichText::new("Thinking").color(Palette::TEXT_DIM));
+        let options = ThinkingMode::all().map(|m| (m, m.label()));
+        out.changed |= enum_buttons(ui, &mut look.thinking, &options);
+        let (hint, color) = match look.thinking {
+            ThinkingMode::Off => {
+                ("Off: no reasoning, the tested setting (~18 s a picture).".to_string(), Palette::TEXT_DIM)
+            }
+            mode => (
+                format!(
+                    "{}: Bonsai reasons first (up to {} more tokens). A picture can take 1-3 minutes and the GPU runs \
+                     hot.",
+                    mode.label(),
+                    bh3::describe::thinking_room(mode)
+                ),
+                Palette::WARN,
+            ),
+        };
+        ui.label(RichText::new(hint).small().color(color));
+        ui.add_space(4.0);
+        prop_row(ui, "Temperature", |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 54.0).max(60.0);
+            let slider = egui::Slider::new(&mut look.temperature, 0.0..=1.5).step_by(0.05).fixed_decimals(2);
+            let resp = ui.add(slider).on_hover_text("0.2 (default): the same facts every time; higher: freer wording");
+            out.changed |= resp.changed();
+        });
+        let auto = look.auto_max_tokens();
+        prop_row(ui, "Max tokens", |ui| {
+            let mut value = look.max_tokens();
+            let (lo, hi) = (*bh3::describe::LOOK_TOKENS.start(), *bh3::describe::LOOK_TOKENS.end());
+            let drag = egui::DragValue::new(&mut value).range(lo..=hi).speed(16.0);
+            let resp =
+                ui.add_sized([90.0, 20.0], drag).on_hover_text("Most new tokens of the description, thinking included");
+            if resp.changed() {
+                // The automatic limit typed by hand stays automatic.
+                look.max_tokens = (value != auto).then_some(value);
+                out.changed = true;
+            }
+            if look.max_tokens.is_some() {
+                let back = ui.small_button(format!("Auto ({auto})")).on_hover_text(format!(
+                    "{} tokens for the description{}",
+                    bh3::describe::MAX_TOKENS,
+                    if look.thinking == ThinkingMode::Off { "" } else { " and room for the thinking" }
+                ));
+                if back.clicked() {
+                    look.max_tokens = None;
+                    out.changed = true;
+                }
+            } else {
+                ui.label(RichText::new("auto").small().color(Palette::TEXT_FAINT));
+            }
+        });
+        if look.thinking != ThinkingMode::Off && look.max_tokens() < auto {
+            let text = format!("{} Thinking may use all {} tokens before it writes.", icons::WARN, look.max_tokens());
+            ui.label(RichText::new(text).small().color(Palette::WARN));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let default = look.is_default();
+            let reset = ui
+                .add_enabled(!default, egui::Button::new("Reset"))
+                .on_hover_text("Thinking off, temperature 0.2, tokens auto")
+                .on_disabled_hover_text("These are the default settings");
+            if reset.clicked() {
+                *look = bh3::describe::Look::default();
+                out.changed = true;
+            }
+            let again = ui
+                .add_enabled(can_redescribe, egui::Button::new(format!("{} Describe again with these", icons::RESTART)))
+                .on_hover_text(again_tip)
+                .on_disabled_hover_text("Add a picture first, or wait for the describe that runs");
+            if again.clicked() {
+                out.redescribe = true;
+                ui.close_menu();
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Saved with it. Each setting keeps its own description: one made before comes back at once (Re-describe asks Bonsai again).",
+            )
+                .small()
+                .color(Palette::TEXT_FAINT),
+        );
+    });
+    menu.response.on_hover_text(if label.is_empty() {
+        format!("Describe settings of {what}: thinking off, temperature 0.2, tokens auto")
+    } else {
+        format!("Describe settings of {what}: {label}")
+    });
+    out
 }
 
 #[cfg(test)]

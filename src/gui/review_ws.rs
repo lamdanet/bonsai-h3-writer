@@ -364,8 +364,12 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
         Event::VideoScanned { id, scan } if app.review.scan == Some(*id) => {
             app.review.scan = None;
             for (i, strip) in scan.strips.iter().enumerate() {
-                let job =
-                    app.submit(JobKind::Describe { image: strip.clone(), role: RefRole::VideoCamera, use_cache: true });
+                let job = app.submit(JobKind::Describe {
+                    image: strip.clone(),
+                    role: RefRole::VideoCamera,
+                    use_cache: true,
+                    look: Default::default(),
+                });
                 if let Some(check) = app.review.checks.get_mut(i) {
                     *check = ShotCheck { job: Some(job), ..ShotCheck::default() };
                 }

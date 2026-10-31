@@ -9,7 +9,9 @@
 //! - [`messages`] builds the request: a fixed system prompt (byte-identical every time, so
 //!   llama-server keeps it cached), the role's instruction and the picture as an `image_url` data
 //!   URI ([`ImageAttachment::from_file`] scales big pictures down to 1024 px).
-//! - [`params`]: thinking off, temperature 0.2, at most [`MAX_TOKENS`] new tokens.
+//! - [`params`]: thinking off, temperature 0.2, at most [`MAX_TOKENS`] new tokens. A picture (or a
+//!   reference video) may have its own [`Look`]: thinking and temperature, with room for the
+//!   thinking ([`Look::params`]); a look other than the default is cached apart ([`Look::tag`]).
 //! - [`clean_description`] removes quotes, markdown and lead-ins such as "This image shows".
 //! - [`DescriptionCache`]: `config_dir()\descriptions\<sha256 of the file>-<role>-<asked>.json`
 //!   (`asked`: [`asked_tag`] of the texts Bonsai gets), so the same picture and role is never
@@ -155,6 +157,93 @@ pub fn instruction(role: RefRole) -> &'static str {
              background slides between the frames it pushes in, pulls back, pans or tracks, else static. Do not \
              describe the people, what they do or the place."
         }
+    }
+}
+
+/// How Bonsai looks at a picture: its thinking, temperature and token limit (the rest of
+/// [`params`] is fixed). The default is [`params`]'s: thinking off, temperature [`TEMPERATURE`],
+/// [`MAX_TOKENS`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub thinking: ThinkingMode,
+    pub temperature: f32,
+    /// Most new tokens, thinking included; `None`: [`Look::auto_max_tokens`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { thinking: ThinkingMode::Off, temperature: TEMPERATURE, max_tokens: None }
+    }
+}
+
+/// The range of a look's own token limit.
+pub const LOOK_TOKENS: std::ops::RangeInclusive<u32> = 64..=16_384;
+
+impl Look {
+    /// Thinking off, temperature [`TEMPERATURE`] and the automatic token limit (a limit equal to
+    /// it counts as automatic).
+    pub fn is_default(&self) -> bool {
+        self.thinking == ThinkingMode::Off && self.temperature == TEMPERATURE && self.own_max_tokens().is_none()
+    }
+
+    /// The token limit when it differs from [`Look::auto_max_tokens`].
+    pub fn own_max_tokens(&self) -> Option<u32> {
+        self.max_tokens.map(|_| self.max_tokens()).filter(|n| *n != self.auto_max_tokens())
+    }
+
+    /// The token limit without one of its own: [`MAX_TOKENS`] and room for the thinking before
+    /// the description ([`thinking_room`]).
+    pub fn auto_max_tokens(&self) -> u32 {
+        MAX_TOKENS + thinking_room(self.thinking)
+    }
+
+    /// The token limit of the request.
+    pub fn max_tokens(&self) -> u32 {
+        self.max_tokens.map_or_else(|| self.auto_max_tokens(), |n| n.clamp(*LOOK_TOKENS.start(), *LOOK_TOKENS.end()))
+    }
+
+    /// The request's settings: [`params`] with this thinking, temperature and token limit.
+    pub fn params(&self) -> GenParams {
+        GenParams { thinking: self.thinking, temperature: self.temperature, max_tokens: self.max_tokens(), ..params() }
+    }
+
+    /// The part of a cache key that tells this look apart: empty for the default (so descriptions
+    /// cached before looks existed still count), else `-low-t0.50` (`-m800` with its own limit).
+    pub fn tag(&self) -> String {
+        if self.is_default() {
+            return String::new();
+        }
+        let limit = self.own_max_tokens().map(|n| format!("-m{n}")).unwrap_or_default();
+        format!("-{}-t{:.2}{limit}", self.thinking.as_str(), self.temperature)
+    }
+
+    /// "Thinking low · 0.50 · 4000 tokens" (empty for the default).
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.thinking != ThinkingMode::Off {
+            parts.push(format!("Thinking {}", self.thinking.as_str()));
+        }
+        if self.temperature != TEMPERATURE {
+            let temperature = format!("{:.2}", self.temperature);
+            parts.push(if parts.is_empty() { format!("Temperature {temperature}") } else { temperature });
+        }
+        if let Some(n) = self.own_max_tokens() {
+            parts.push(format!("{n} tokens"));
+        }
+        parts.join(" · ")
+    }
+}
+
+/// New tokens a describe may think before it writes (a thinking Fix plan used 5,000 at Low).
+pub fn thinking_room(thinking: ThinkingMode) -> u32 {
+    match thinking {
+        ThinkingMode::Off => 0,
+        ThinkingMode::Low => 3_000,
+        ThinkingMode::Medium => 5_000,
+        ThinkingMode::High => 8_000,
     }
 }
 
@@ -412,11 +501,13 @@ fn capitalize(text: &str) -> String {
 /// Describe one shot of a reference video from its still `strip` (a role of
 /// [`RefRole::video_roles`]): the framing of its middle frame ([`crate::video::middle_frame_of`]),
 /// the sizes of its start, middle and end frames ([`crate::video::frames_of`]), then - except for
-/// a camera reference whose framing was found - the role's description of the strip. `ask` sends one request (the app streams it, the CLI
+/// a camera reference whose framing was found - the role's description of the strip, with `look`
+/// (the framing questions keep [`framing_params`]: their answer is a few letters). `ask` sends one request (the app streams it, the CLI
 /// prints it); `fail` turns an error into the caller's.
 pub fn describe_shot<E>(
     strip: &Path,
     role: RefRole,
+    look: Look,
     model: &str,
     mut ask: impl FnMut(&[ChatMessage], &GenParams) -> Result<ChatResult, E>,
     fail: impl Fn(anyhow::Error) -> E,
@@ -445,7 +536,7 @@ pub fn describe_shot<E>(
         String::new()
     } else {
         let image = ImageAttachment::from_file(strip).map_err(&fail)?;
-        let result = ask(&messages(image, role), &params())?;
+        let result = ask(&messages(image, role), &look.params())?;
         elapsed_ms += result.elapsed_ms;
         let described = finish(strip, role, &result, model).map_err(&fail)?;
         last = Some(result);
@@ -620,6 +711,12 @@ pub fn finish(path: &Path, role: RefRole, result: &ChatResult, model: &str) -> a
     if result.finish_reason == "length" {
         description = without_cut_sentence(&description).to_string();
     }
+    if description.is_empty() && result.finish_reason == "length" && !result.reasoning.trim().is_empty() {
+        bail!(
+            "Bonsai's thinking used every token before it described {}: lower its Thinking or raise its Max tokens, then try again",
+            path.display()
+        );
+    }
     if description.is_empty() {
         bail!(
             "Bonsai gave no description of {} (finish reason: {}) - try again or describe it in words",
@@ -683,18 +780,19 @@ impl DescriptionCache {
         Self { dir: dir.into() }
     }
 
-    /// The key of a picture's bytes and role: `<sha256 hex>-<role id>-<asked>`, `asked` from the
-    /// texts Bonsai gets for the role ([`asked_tag`]), so a changed instruction asks again.
-    pub fn key(bytes: &[u8], role: RefRole) -> String {
+    /// The key of a picture's bytes, role and look: `<sha256 hex>-<role id>-<asked><look>`,
+    /// `asked` from the texts Bonsai gets for the role ([`asked_tag`]), so a changed instruction
+    /// asks again, and [`Look::tag`] (empty for the default look).
+    pub fn key(bytes: &[u8], role: RefRole, look: Look) -> String {
         let digest = Sha256::digest(bytes);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        format!("{hex}-{}-{}", role.id(), asked_tag(role))
+        format!("{hex}-{}-{}{}", role.id(), asked_tag(role), look.tag())
     }
 
     /// The key of a picture file (it is read).
-    pub fn key_for_file(path: &Path, role: RefRole) -> anyhow::Result<String> {
+    pub fn key_for_file(path: &Path, role: RefRole, look: Look) -> anyhow::Result<String> {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        Ok(Self::key(&bytes, role))
+        Ok(Self::key(&bytes, role, look))
     }
 
     fn file(&self, key: &str) -> PathBuf {
@@ -718,9 +816,9 @@ impl DescriptionCache {
         std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
     }
 
-    /// The cached description of a picture file and role, as a [`Described`].
-    pub fn lookup(&self, path: &Path, role: RefRole) -> Option<Described> {
-        let key = Self::key_for_file(path, role).ok()?;
+    /// The cached description of a picture file, role and look, as a [`Described`].
+    pub fn lookup(&self, path: &Path, role: RefRole, look: Look) -> Option<Described> {
+        let key = Self::key_for_file(path, role, look).ok()?;
         let entry = self.get(&key)?;
         Some(Described {
             path: path.to_path_buf(),
@@ -735,9 +833,10 @@ impl DescriptionCache {
         })
     }
 
-    /// Remember a new description of a picture file (a failure only means it is asked again).
-    pub fn store(&self, described: &Described) -> anyhow::Result<()> {
-        let key = Self::key_for_file(&described.path, described.role)?;
+    /// Remember a new description of a picture file, written with `look` (a failure only means it
+    /// is asked again).
+    pub fn store(&self, described: &Described, look: Look) -> anyhow::Result<()> {
+        let key = Self::key_for_file(&described.path, described.role, look)?;
         let entry = CacheEntry {
             description: described.description.clone(),
             model: described.model.clone(),
@@ -952,15 +1051,15 @@ mod tests {
         std::fs::write(&a, b"picture A").expect("a");
         std::fs::write(&copy, b"picture A").expect("copy");
         std::fs::write(&b, b"picture B").expect("b");
-        let key = DescriptionCache::key(b"picture A", RefRole::Person);
+        let key = DescriptionCache::key(b"picture A", RefRole::Person, Look::default());
         assert_eq!(key.len(), 64 + "-person-".len() + 8);
         assert!(key.contains("-person-"));
         assert!(key.ends_with(&asked_tag(RefRole::Person)));
         assert_ne!(asked_tag(RefRole::Person), asked_tag(RefRole::PersonAndPlace), "another instruction");
-        assert_eq!(DescriptionCache::key_for_file(&a, RefRole::Person).expect("key"), key);
-        assert_ne!(DescriptionCache::key(b"picture A", RefRole::Place), key);
+        assert_eq!(DescriptionCache::key_for_file(&a, RefRole::Person, Look::default()).expect("key"), key);
+        assert_ne!(DescriptionCache::key(b"picture A", RefRole::Place, Look::default()), key);
 
-        assert!(cache.lookup(&a, RefRole::Person).is_none(), "miss before");
+        assert!(cache.lookup(&a, RefRole::Person, Look::default()).is_none(), "miss before");
         let described = Described {
             path: a.clone(),
             role: RefRole::Person,
@@ -969,21 +1068,69 @@ mod tests {
             created: "2026-10-28 12:00:00".into(),
             ..Described::default()
         };
-        cache.store(&described).expect("store");
-        let hit = cache.lookup(&copy, RefRole::Person).expect("same bytes, other file: hit");
+        cache.store(&described, Look::default()).expect("store");
+        let thinking = Look { thinking: ThinkingMode::Low, temperature: 0.5, max_tokens: None };
+        assert!(cache.lookup(&a, RefRole::Person, thinking).is_none(), "another look: miss");
+        cache
+            .store(&Described { description: "a woman, thought through".into(), ..described.clone() }, thinking)
+            .expect("store the other look");
+        let other = cache.lookup(&a, RefRole::Person, thinking).expect("its own entry");
+        assert_eq!(other.description, "a woman, thought through");
+        let hit = cache.lookup(&copy, RefRole::Person, Look::default()).expect("same bytes, other file: hit");
         assert_eq!((hit.description.as_str(), hit.model.as_str(), hit.cached), ("a woman", "bonsai.gguf", true));
         assert_eq!(hit.path, copy);
-        assert!(cache.lookup(&a, RefRole::Place).is_none(), "other role: miss");
-        assert!(cache.lookup(&b, RefRole::Person).is_none(), "other picture: miss");
-        assert!(cache.lookup(&dir.join("missing.png"), RefRole::Person).is_none());
+        assert!(cache.lookup(&a, RefRole::Place, Look::default()).is_none(), "other role: miss");
+        assert!(cache.lookup(&b, RefRole::Person, Look::default()).is_none(), "other picture: miss");
+        assert!(cache.lookup(&dir.join("missing.png"), RefRole::Person, Look::default()).is_none());
         let file = cache.dir.join(format!("{key}.json"));
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).expect("file")).expect("json");
         assert_eq!(saved["description"], "a woman");
         assert_eq!(saved["created"], "2026-10-28 12:00:00");
         std::fs::write(&file, "not json").expect("break it");
-        assert!(cache.lookup(&a, RefRole::Person).is_none(), "a broken file is a miss");
+        assert!(cache.lookup(&a, RefRole::Person, Look::default()).is_none(), "a broken file is a miss");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_look_gives_thinking_room_and_its_own_cache_key() {
+        let default = Look::default();
+        assert!(default.is_default() && default.tag().is_empty() && default.label().is_empty());
+        assert_eq!(default.params(), params(), "the default look is today's describe");
+        let low = Look { thinking: ThinkingMode::Low, temperature: 0.5, max_tokens: None };
+        assert_eq!(low.tag(), "-low-t0.50");
+        assert_eq!(low.label(), "Thinking low · 0.50");
+        let p = low.params();
+        assert_eq!((p.thinking, p.temperature, p.max_tokens), (ThinkingMode::Low, 0.5, MAX_TOKENS + 3_000));
+        assert_eq!((p.top_p, p.top_k), (params().top_p, params().top_k), "the rest stays");
+        let warm = Look { temperature: 0.6, ..Look::default() };
+        assert_eq!((warm.label().as_str(), warm.params().max_tokens), ("Temperature 0.60", MAX_TOKENS));
+        let short = Look { max_tokens: Some(800), ..Look::default() };
+        assert_eq!((short.label().as_str(), short.params().max_tokens), ("800 tokens", 800));
+        assert_eq!(short.tag(), "-off-t0.20-m800");
+        let huge = Look { thinking: ThinkingMode::High, max_tokens: Some(1_000_000), ..Look::default() };
+        assert_eq!(huge.params().max_tokens, *LOOK_TOKENS.end(), "clamped");
+        assert_eq!(huge.label(), "Thinking high · 16384 tokens");
+        let same = Look { max_tokens: Some(MAX_TOKENS), ..Look::default() };
+        assert!(same.is_default() && same.tag().is_empty() && same.label().is_empty(), "the auto limit by hand");
+        let parsed: Look = serde_json::from_str(r#"{"thinking":"low","temperature":0.5}"#).unwrap();
+        assert_eq!(parsed, low, "a look saved before the token limit");
+        assert_ne!(
+            DescriptionCache::key(b"x", RefRole::Person, low),
+            DescriptionCache::key(b"x", RefRole::Person, default)
+        );
+    }
+
+    #[test]
+    fn thinking_that_used_every_token_says_so() {
+        let result = ChatResult {
+            content: String::new(),
+            reasoning: "Let me look at the hair...".into(),
+            finish_reason: "length".into(),
+            ..ChatResult::default()
+        };
+        let error = finish(Path::new("her.png"), RefRole::Person, &result, "bonsai").unwrap_err().to_string();
+        assert!(error.contains("thinking used every token"), "{error}");
     }
 
     #[test]

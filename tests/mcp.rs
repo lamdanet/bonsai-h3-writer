@@ -248,7 +248,11 @@ fn mcp_tools_without_bonsai() {
     assert_eq!(bad_role["structuredContent"]["kind"], "usage", "{bad_role}");
     let picture = server.dir.join("cafe.png");
     std::fs::write(&picture, b"not really a png").unwrap();
-    let key = bh3::describe::DescriptionCache::key(b"not really a png", bh3::request::RefRole::Place);
+    let key = bh3::describe::DescriptionCache::key(
+        b"not really a png",
+        bh3::request::RefRole::Place,
+        bh3::describe::Look::default(),
+    );
     let cache = server.dir.join("descriptions");
     std::fs::create_dir_all(&cache).unwrap();
     let saved = json!({ "description": "an empty cafe with tall windows", "model": "m.gguf", "created": "2026-10-28 12:00:00" });

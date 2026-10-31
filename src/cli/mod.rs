@@ -336,6 +336,16 @@ struct DescribeArgs {
     /// Ask Bonsai again even when this picture and role were described before
     #[arg(long)]
     no_cache: bool,
+    /// Bonsai's thinking while it looks [default: off]; on gives it up to 3,000-8,000 more tokens
+    /// and takes much longer
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    thinking: Option<ThinkingArg>,
+    /// Temperature of the description, 0-2 [default: 0.2]
+    #[arg(long, value_name = "T", value_parser = parse_temperature)]
+    temperature: Option<f32>,
+    /// Most new tokens, thinking included, 64-16384 [default: 340, plus 3,000-8,000 with --thinking]
+    #[arg(long, value_name = "N", value_parser = parse_describe_tokens)]
+    max_tokens: Option<u32>,
     #[command(flatten)]
     run: RunArgs,
 }
@@ -926,6 +936,14 @@ fn parse_video_role(text: &str) -> Result<VideoRole, String> {
 
 fn parse_threshold(text: &str) -> Result<f32, String> {
     parse_number(text, 0.05f32, 0.95)
+}
+
+fn parse_describe_tokens(text: &str) -> Result<u32, String> {
+    let range = describe::LOOK_TOKENS;
+    match text.trim().parse::<u32>() {
+        Ok(n) if range.contains(&n) => Ok(n),
+        _ => Err(format!("use a whole number from {} to {}", range.start(), range.end())),
+    }
 }
 
 fn parse_temperature(text: &str) -> Result<f32, String> {
@@ -1992,7 +2010,7 @@ fn describe_refs(
             Mode::F2v => format!("Picture {}", i + 1),
         };
         let described = if dry_run {
-            match cache.lookup(&path, r.role) {
+            match cache.lookup(&path, r.role, r.describe_look) {
                 Some(hit) => hit,
                 None => {
                     ctx.note(format!("{name}: not described yet (--dry-run does not ask Bonsai)."));
@@ -2000,7 +2018,7 @@ fn describe_refs(
                 }
             }
         } else {
-            describe_picture(ctx, &path, r.role, true, run, session)
+            describe_picture(ctx, &path, r.role, r.describe_look, true, run, session)
                 .map_err(|e| CliError { message: format!("{name}: {}", e.message), ..e })?
         };
         ctx.note(format!("{name}: {}", described.description));
@@ -2072,7 +2090,7 @@ fn fill_video(
     for (shot, still, role) in todo {
         let name = shot.map_or_else(|| "Video 1 person".to_string(), |i| format!("Video 1 shot {}", i + 1));
         let described = if fill.dry_run {
-            match cache.lookup(&still, role) {
+            match cache.lookup(&still, role, v.describe_look) {
                 Some(hit) => hit,
                 None => {
                     ctx.note(format!("{name}: not described yet (--dry-run does not ask Bonsai)."));
@@ -2080,7 +2098,7 @@ fn fill_video(
                 }
             }
         } else {
-            describe_picture(ctx, &still, role, fill.use_cache, run, session)
+            describe_picture(ctx, &still, role, v.describe_look, fill.use_cache, run, session)
                 .map_err(|e| CliError { message: format!("{name}: {}", e.message), ..e })?
         };
         ctx.note(format!("{name}: {}", described.description));
@@ -2270,12 +2288,13 @@ fn check_picture(path: &Path) -> Result<PathBuf, CliError> {
     Ok(absolute(path))
 }
 
-/// Describe one picture for `role`: from the cache (with `use_cache`), else by Bonsai (made ready
-/// when needed and kept in `session`); a new description is cached.
+/// Describe one picture for `role` with `look`: from the cache (with `use_cache`), else by Bonsai
+/// (made ready when needed and kept in `session`); a new description is cached.
 fn describe_picture(
     ctx: &Ctx,
     path: &Path,
     role: RefRole,
+    look: describe::Look,
     use_cache: bool,
     run: &RunArgs,
     session: &mut Option<Session>,
@@ -2283,7 +2302,7 @@ fn describe_picture(
     let path = check_picture(path)?;
     let cache = DescriptionCache::open();
     if use_cache {
-        if let Some(hit) = cache.lookup(&path, role) {
+        if let Some(hit) = cache.lookup(&path, role, look) {
             ctx.note(format!(
                 "{} ({}) was described before: from the cache (--no-cache asks Bonsai again).",
                 file_label(&path),
@@ -2305,6 +2324,7 @@ fn describe_picture(
     describe::check_vision(&props).map_err(|e| CliError::fail(format!("{e:#}")))?;
     // A video shot is three requests: its framing twice, then the movement.
     let seconds = if RefRole::video_roles().contains(&role) { 35 } else { request::IMAGE_SECONDS };
+    let seconds = if look.thinking == ThinkingMode::Off { seconds.to_string() } else { format!("{seconds}+") };
     ctx.note(format!(
         "Bonsai looks at {} as {} (about {seconds} s)...",
         file_label(&path),
@@ -2318,13 +2338,13 @@ fn describe_picture(
             ctx.note(timing_line(&result));
             Ok(result)
         };
-        describe::describe_shot(&path, role, &props.model_name, ask, fail)?
+        describe::describe_shot(&path, role, look, &props.model_name, ask, fail)?
     } else {
-        let result = ctx.generate(session, &describe::messages(image, role), &describe::params(), run.stream)?;
+        let result = ctx.generate(session, &describe::messages(image, role), &look.params(), run.stream)?;
         ctx.note(timing_line(&result));
         describe::finish(&path, role, &result, &props.model_name).map_err(|e| CliError::generation(format!("{e:#}")))?
     };
-    if let Err(e) = cache.store(&described) {
+    if let Err(e) = cache.store(&described, look) {
         ctx.warn(format!("the description could not be cached: {e:#}"));
     }
     Ok(described)
@@ -2392,11 +2412,12 @@ fn run_describe(
     ctx: &Ctx,
     path: &Path,
     role: RefRole,
+    look: describe::Look,
     use_cache: bool,
     run: &RunArgs,
 ) -> Result<DescribeRun, CliError> {
     let mut session = None;
-    let described = describe_picture(ctx, path, role, use_cache, run, &mut session);
+    let described = describe_picture(ctx, path, role, look, use_cache, run, &mut session);
     let mut warnings = Vec::new();
     let stopped = match session.as_mut() {
         Some(s) => ctx.end_session(s, run.stop_after, &mut warnings),
@@ -2419,7 +2440,15 @@ fn run_describe(
 }
 
 fn cmd_describe(ctx: &Ctx, args: &DescribeArgs) -> CliResult {
-    let done = run_describe(ctx, &args.image, args.role, !args.no_cache, &args.run)?;
+    let mut look = describe::Look::default();
+    if let Some(thinking) = args.thinking {
+        look.thinking = thinking.into();
+    }
+    if let Some(temperature) = args.temperature {
+        look.temperature = temperature;
+    }
+    look.max_tokens = args.max_tokens;
+    let done = run_describe(ctx, &args.image, args.role, look, !args.no_cache, &args.run)?;
     if ctx.json {
         print_json(&done.json())?;
     } else {

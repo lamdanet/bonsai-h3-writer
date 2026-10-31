@@ -226,6 +226,10 @@ pub struct RefVideo {
     pub person_auto: Option<String>,
     /// The shots in order, the first at 0.
     pub shots: Vec<VideoShot>,
+    /// How Bonsai looks at the shots (and the person) when it describes them: thinking and
+    /// temperature of the description (default: off, 0.2).
+    #[serde(skip_serializing_if = "crate::describe::Look::is_default")]
+    pub describe_look: crate::describe::Look,
 }
 
 impl RefVideo {

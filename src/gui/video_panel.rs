@@ -62,6 +62,9 @@ pub enum VideoEvent {
     FindShots,
     /// Bonsai describes the shots without text (and the person of a recreation).
     DescribeAll,
+    /// The describe settings asked to describe again: the shots (and person) with Bonsai's text or
+    /// none (text the user wrote is kept).
+    Redescribe,
     /// Describe one shot or the person; `fresh` skips the saved description.
     Describe {
         target: VideoTarget,
@@ -136,6 +139,8 @@ pub struct ScanJob {
     pub for_run: bool,
     /// Only the stills of known shots (a video from a draft): the prompt does not wait for it.
     pub stills_only: bool,
+    /// Made the stills for "Describe again with these" ([`redescribe`] runs when it is done).
+    pub redescribe: bool,
     pub started: f64,
 }
 
@@ -239,6 +244,7 @@ pub fn apply_events(app: &mut AppState, slot: VideoSlot, events: Vec<VideoEvent>
             }
             VideoEvent::FindShots => start_scan(app, slot, None, (auto, false, false)),
             VideoEvent::DescribeAll => describe_all(app, slot, false, false),
+            VideoEvent::Redescribe => redescribe(app, slot, false),
             VideoEvent::Describe { target, fresh } => describe_target(app, slot, target, fresh, false),
             VideoEvent::CancelDescribes => cancel_describes(app, slot),
             VideoEvent::RoleChanged(_) => {
@@ -296,7 +302,8 @@ fn start_scan(app: &mut AppState, slot: VideoSlot, starts: Option<Vec<f32>>, the
     let Some(video) = p.video.as_ref().and_then(|v| v.path.clone()) else { return };
     let (describe_after, new_video, for_run) = then;
     let stills_only = starts.is_some() && !describe_after && !new_video && !for_run;
-    p.work.scan = Some(ScanJob { id, describe_after, new_video, for_run, stills_only, started: now });
+    p.work.scan =
+        Some(ScanJob { id, describe_after, new_video, for_run, stills_only, redescribe: false, started: now });
     p.work.error = None;
     app.send(Command::ScanVideo { id, video, starts, threshold: video::DEFAULT_THRESHOLD });
 }
@@ -311,6 +318,44 @@ pub fn ask_stills(app: &mut AppState, slot: VideoSlot) {
         p.work.stills_asked = true;
         let starts = p.video.as_ref().map(RefVideo::starts);
         start_scan(app, slot, starts, (false, false, false));
+    }
+}
+
+/// "Describe again with these" (the video's describe settings): the shots whose text is Bonsai's or
+/// empty, and the person of a recreation likewise - text the user wrote is kept. A setting
+/// described before comes from the cache. Missing stills (a shot time changed) are made first, in
+/// one scan, and then it runs again (`after_scan`: skip what still has none, no second scan).
+fn redescribe(app: &mut AppState, slot: VideoSlot, after_scan: bool) {
+    let Some(p) = parts(app, slot) else { return };
+    let Some(v) = p.video.as_ref() else { return };
+    let recreate = v.role == VideoRole::Recreate;
+    let mut redo: Vec<VideoTarget> = v
+        .shots
+        .iter()
+        .filter(|s| s.is_auto() || s.description.trim().is_empty())
+        .map(|s| VideoTarget::Shot(start_ms(s.start_s)))
+        .collect();
+    if recreate && v.person_may_auto_describe() {
+        redo.push(VideoTarget::Person);
+    }
+    let has_still = |t: &VideoTarget| match t {
+        VideoTarget::Shot(ms) => p.work.still(*ms).is_some(),
+        VideoTarget::Person => p.work.person_frame.is_some(),
+    };
+    let missing = !redo.iter().all(has_still);
+    if missing && !after_scan {
+        let starts = v.starts();
+        start_scan(app, slot, Some(starts), (false, false, false));
+        if let Some(job) = parts(app, slot).and_then(|p| p.work.scan.as_mut()) {
+            job.redescribe = true;
+            // The card shows the scan and waits for it (not a quiet stills-only scan).
+            job.stills_only = false;
+        }
+        return;
+    }
+    redo.retain(has_still);
+    for target in redo {
+        describe_target(app, slot, target, false, false);
     }
 }
 
@@ -370,7 +415,8 @@ fn describe_target(app: &mut AppState, slot: VideoSlot, target: VideoTarget, fre
         p.work.error = Some(capitalize(describe::NO_VISION));
         return;
     }
-    let id = app.submit(JobKind::Describe { image: still, role, use_cache: !fresh });
+    let look = v.describe_look;
+    let id = app.submit(JobKind::Describe { image: still, role, use_cache: !fresh, look });
     if let Some(p) = parts(app, slot) {
         p.work.describes.push(DescribeJob { id, target, replaces, started: now, cancel_requested: false, for_run });
     }
@@ -419,6 +465,9 @@ pub fn on_event(app: &mut AppState, slot: VideoSlot, ev: &Event) -> bool {
             }
             if job.describe_after {
                 describe_all(app, slot, false, job.for_run);
+            }
+            if job.redescribe {
+                redescribe(app, slot, true);
             }
         }
         Event::VideoScanFailed { error, .. } => {
@@ -650,6 +699,14 @@ fn video_card(
         }
         if !view.describing.is_empty() && ui.small_button("Cancel").on_hover_text("Stop describing").clicked() {
             events.push(VideoEvent::CancelDescribes);
+        }
+        let can_redo = !scanning && view.describing.is_empty() && !v.shots.is_empty();
+        let tip = "Bonsai describes the shots with these settings (those made with them before come from the cache); \
+                   shot texts you wrote yourself are kept";
+        if widgets::describe_look_menu(ui, "video-look", &mut v.describe_look, "the video's shots", can_redo, tip)
+            .redescribe
+        {
+            events.push(VideoEvent::Redescribe);
         }
     });
 }

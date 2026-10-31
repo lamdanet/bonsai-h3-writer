@@ -993,7 +993,11 @@ stderr:
     assert_eq!(run.json()["kind"], "unavailable");
 
     // Described before (same bytes and role): from the cache, no Bonsai.
-    let key = bh3::describe::DescriptionCache::key(b"cafe picture bytes", bh3::request::RefRole::Place);
+    let key = bh3::describe::DescriptionCache::key(
+        b"cafe picture bytes",
+        bh3::request::RefRole::Place,
+        bh3::describe::Look::default(),
+    );
     let cache = dir.path().join("descriptions");
     std::fs::create_dir_all(&cache).unwrap();
     let saved = json!({ "description": "an empty sunlit cafe with tall windows", "model": "m.gguf", "created": "2026-10-28 12:00:00" });

@@ -2143,7 +2143,7 @@ fn start_describe(app: &mut AppState, node: NodeId, role: RefRole, fresh: bool, 
     }
     ns.notes.remove(&(node, role));
     ns.failed.remove(&node);
-    let id = app.submit(JobKind::Describe { image: path.clone(), role, use_cache: !fresh });
+    let id = app.submit(JobKind::Describe { image: path.clone(), role, use_cache: !fresh, look: Default::default() });
     app.nodes.describes.push(NodeDescribe {
         id,
         node,

@@ -259,6 +259,10 @@ pub struct RefImage {
     /// user edits it, it is the user's and is never overwritten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_description: Option<String>,
+    /// How Bonsai looks at the picture when it describes it: thinking and temperature (default:
+    /// off, 0.2).
+    #[serde(default, skip_serializing_if = "crate::describe::Look::is_default")]
+    pub describe_look: crate::describe::Look,
 }
 
 impl RefImage {

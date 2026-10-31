@@ -1202,7 +1202,7 @@ fn tool_describe(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliEr
     };
     let use_cache = !args.flag("no_cache")?.unwrap_or(false);
     ctx.auto_start = args.flag("auto_start")?;
-    let done = run_describe(ctx, &path, role, use_cache, &RunArgs::default())?;
+    let done = run_describe(ctx, &path, role, crate::describe::Look::default(), use_cache, &RunArgs::default())?;
     let warnings: Vec<String> = done.warnings.iter().map(|w| tool_text(w)).collect();
     let mut text = done.described.description.clone();
     for warning in &warnings {
