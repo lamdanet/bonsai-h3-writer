@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use bh3::describe;
 use bh3::gen::Mode;
 use bh3::history::HistoryEntry;
-use bh3::lora::{Lora, LoraList};
+use bh3::lora::Lora;
 use bh3::nodes::{
     self, Compiled, Graph, GraphNode, NodeKind, PictureNode, Pin, PromptNode, ShotNode, SubjectNode, VideoNode, Wire,
 };
@@ -39,6 +39,7 @@ use egui_snarl::ui::{
 use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId, Snarl};
 
 use super::app::{AppState, ToastKind, Workspace};
+use super::lora_panel;
 use super::theme::{self, Palette};
 use super::util;
 use super::video_panel::{self, VideoEvent, VideoSlot, VideoWork};
@@ -63,7 +64,7 @@ const ADD_KINDS: [(&str, &str); 9] = [
     ("Place", "Where it happens: takes a picture's place"),
     ("Object", "A thing in the clip: takes a picture's object"),
     ("Style", "The look only: takes a picture's style"),
-    ("LoRA", "A LoRA's trigger words, asked for word for word"),
+    ("LoRA", "A LoRA loaded in ComfyUI: only its trigger phrases that fit go into the prompt"),
     ("Video", "A reference video (<Video 1>): its shots, cuts, camera and movement go into the Shot"),
     ("Shot", "Length, cuts, action, camera and look: the people and places go into it"),
     ("Prompt", "The output: Run writes the prompt of the Shot wired into it and shows it here"),
@@ -98,7 +99,8 @@ pub struct NodesState {
     /// The canvas JSON last written.
     saved: String,
     last_save: f64,
-    saved_loras: LoraList,
+    /// The LoRAs to pick from (ComfyUI's files and the saved ones, the LoRAs card's list).
+    lora_choices: Vec<Lora>,
     /// The jobs behind each Video node's card.
     video_work: HashMap<NodeId, VideoWork>,
 }
@@ -231,7 +233,7 @@ fn ensure_loaded(app: &mut AppState) {
     }
     app.nodes.loaded = true;
     app.nodes.last_save = app.time;
-    app.nodes.saved_loras = LoraList::load();
+
     if widgets::demo_mode() {
         app.nodes.snarl = starter();
         return;
@@ -413,7 +415,7 @@ struct Viewer<'a> {
     failed: &'a HashSet<NodeId>,
     /// The Prompt node being written, with its phase.
     writing: Option<(NodeId, String)>,
-    saved_loras: &'a LoraList,
+    lora_choices: &'a [Lora],
     now: f64,
     acts: Vec<Act>,
     /// Each node's rect this frame: on screen and in the graph.
@@ -616,6 +618,7 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
         snarl: &mut Snarl<NodeKind>,
     ) {
         let writing = self.writing.as_ref().filter(|(id, _)| *id == node).map(|(_, phase)| phase.clone());
+        let video = wired_video(snarl, node);
         match &mut snarl[node] {
             NodeKind::Picture(p) => {
                 ui.vertical(|ui| {
@@ -625,13 +628,13 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
                     ui.label(RichText::new(short(&p.file_name(), 22)).small().color(Palette::TEXT_DIM));
                 });
             }
-            NodeKind::Lora(l) => lora_widgets(ui, node, l, self.saved_loras, scale),
+            NodeKind::Lora(l) => lora_widgets(ui, node, l, self.lora_choices, scale),
             NodeKind::Video(v) => {
                 if let Some(event) = video_widgets(ui, v, scale) {
                     self.acts.push(Act::Video(node, vec![event]));
                 }
             }
-            NodeKind::Shot(s) => shot_widgets(ui, node, s, scale),
+            NodeKind::Shot(s) => shot_widgets(ui, node, s, video.as_ref(), scale),
             NodeKind::Prompt(p) => {
                 if let Some(act) = prompt_widgets(ui, node, p, writing.as_deref(), scale) {
                     self.acts.push(act);
@@ -689,7 +692,7 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
                 ui.separator();
             }
             NodeKind::Prompt(p) if !p.prompt.trim().is_empty() => {
-                if ui.button("Open in Write").clicked() {
+                if ui.button(format!("Open in {}", open_page(p))).clicked() {
                     self.acts.push(Act::OpenInWrite(node));
                     ui.close_menu();
                 }
@@ -804,17 +807,55 @@ fn video_widgets(ui: &mut Ui, v: &VideoNode, scale: f32) -> Option<VideoEvent> {
     event
 }
 
-/// The Shot's widgets: length, cuts, action, camera, look (the rest is in Properties).
-fn shot_widgets(ui: &mut Ui, node: NodeId, s: &mut ShotNode, scale: f32) {
+/// The video wired into a Shot's Video input (`None` for other nodes).
+fn wired_video(snarl: &Snarl<NodeKind>, node: NodeId) -> Option<bh3::video::RefVideo> {
+    if !matches!(snarl.get_node(node), Some(NodeKind::Shot(_))) {
+        return None;
+    }
+    let remote = snarl.in_pin(egui_snarl::InPinId { node, input: 3 }).remotes.first().map(|r| r.node)?;
+    match snarl.get_node(remote) {
+        Some(NodeKind::Video(VideoNode { video: Some(v) })) => Some(v.clone()),
+        _ => None,
+    }
+}
+
+/// The Shot's widgets: length, cuts, action, camera, look (the rest is in Properties). With a
+/// video wired in, its shots are the cuts and the length that fits it is offered.
+fn shot_widgets(ui: &mut Ui, node: NodeId, s: &mut ShotNode, video: Option<&bh3::video::RefVideo>, scale: f32) {
     let spec = &mut s.spec;
     let width = 230.0 * scale;
     ui.vertical(|ui| {
         ui.set_min_width(width);
         ui.horizontal(|ui| {
             ui.label("Length");
-            ui.add(egui::DragValue::new(&mut spec.duration_s).range(1..=20).suffix(" s"));
+            let mut lengths: Vec<u32> = bh3::lengths::DURATIONS.to_vec();
+            if let Some(fits) = video.and_then(|v| v.length_s).map(bh3::video::suggested_duration) {
+                lengths.push(fits);
+            }
+            if !lengths.contains(&spec.duration_s) && spec.duration_s > 0 {
+                lengths.push(spec.duration_s);
+            }
+            lengths.sort_unstable();
+            lengths.dedup();
+            egui::ComboBox::from_id_salt(("node-length", node.0))
+                .width(64.0 * scale)
+                .selected_text(format!("{} s", spec.duration_s))
+                .show_ui(ui, |ui| {
+                    for d in lengths {
+                        ui.selectable_value(&mut spec.duration_s, d, format!("{d} s"));
+                    }
+                });
             ui.label("Cuts");
-            ui.add(egui::DragValue::new(&mut spec.cuts).range(0..=8));
+            match video.map(|v| v.shots.len()).filter(|n| *n > 0) {
+                Some(shots) => {
+                    ui.label(RichText::new(format!("{} as in Video 1", shots - 1)).small().color(Palette::TEXT_DIM))
+                        .on_hover_text("The video's shots are the cuts");
+                }
+                None => {
+                    let most = bh3::lengths::suggested_max_cuts(spec.duration_s as f32) + 1;
+                    ui.add(egui::DragValue::new(&mut spec.cuts).range(0..=most));
+                }
+            }
         });
         ui.add(
             TextEdit::multiline(&mut spec.action)
@@ -842,31 +883,43 @@ fn shot_widgets(ui: &mut Ui, node: NodeId, s: &mut ShotNode, scale: f32) {
     });
 }
 
-/// The LoRA node's widgets: a saved LoRA to use, and how many triggers it has.
-fn lora_widgets(ui: &mut Ui, node: NodeId, l: &mut Lora, saved: &LoraList, scale: f32) {
+/// The page a Prompt node's prompt opens on: Motion when it was written with a video.
+fn open_page(p: &PromptNode) -> &'static str {
+    let video = p.spec.as_ref().and_then(|s| s.used_video()).is_some_and(|v| v.path.is_some());
+    if video {
+        "Motion"
+    } else {
+        "Write"
+    }
+}
+
+/// The LoRA node's widgets: a LoRA from ComfyUI's list (the LoRAs card's), and what it has.
+fn lora_widgets(ui: &mut Ui, node: NodeId, l: &mut Lora, choices: &[Lora], scale: f32) {
     ui.vertical(|ui| {
         ui.set_min_width(170.0 * scale);
-        let selected = if l.name.trim().is_empty() { "choose a saved LoRA".to_string() } else { l.label().to_string() };
-        egui::ComboBox::from_id_salt(("node-lora", node.0)).width(170.0 * scale).selected_text(selected).show_ui(
-            ui,
-            |ui| {
-                if saved.loras.is_empty() {
-                    ui.label("No saved LoRAs yet (Write > LoRAs, or type one in Properties)");
-                }
-                for s in &saved.loras {
-                    if ui.selectable_label(l.is_named(&s.name), s.label()).clicked() {
-                        *l = s.clone();
-                    }
-                }
-            },
-        );
-        let (text, color) = match l.clean_triggers().len() {
-            0 => ("no trigger words".to_string(), Palette::WARN),
-            1 => ("1 trigger".to_string(), Palette::TEXT_DIM),
-            n => (format!("{n} triggers"), Palette::TEXT_DIM),
-        };
-        ui.label(RichText::new(text).small().color(color));
+        let selected = if l.name.trim().is_empty() { "choose a LoRA".to_string() } else { l.label().to_string() };
+        egui::ComboBox::from_id_salt(("node-lora", node.0))
+            .width(170.0 * scale)
+            .selected_text(selected)
+            .show_ui(ui, |ui| lora_list(ui, l, choices));
+        if !l.name.trim().is_empty() {
+            let (text, color) = lora_panel::state_line(l);
+            ui.label(RichText::new(text).small().color(color));
+        }
     });
+}
+
+/// The LoRAs to pick from: ComfyUI's files and the saved ones.
+fn lora_list(ui: &mut Ui, l: &mut Lora, choices: &[Lora]) {
+    if choices.is_empty() {
+        ui.label("No LoRA found in ComfyUI's folders (Settings > lora_dirs adds one)");
+    }
+    for c in choices {
+        let same = (!c.file.is_empty() && c.file == l.file) || l.is_named(&c.name);
+        if ui.selectable_label(same, c.label()).clicked() {
+            *l = c.clone();
+        }
+    }
 }
 
 /// The Prompt node: the run's status, the prompt with its score, Copy and Open in Write.
@@ -914,7 +967,7 @@ fn prompt_widgets(ui: &mut Ui, node: NodeId, p: &PromptNode, writing: Option<&st
                 ui.ctx().copy_text(p.prompt.clone());
             }
             let open = ui
-                .add_enabled(ready, egui::Button::new(format!("{} Open in Write", icons::WRITE)))
+                .add_enabled(ready, egui::Button::new(format!("{} Open in {}", icons::WRITE, open_page(p))))
                 .on_hover_text("Check and fix it in Write");
             if open.clicked() {
                 act = Some(Act::OpenInWrite(node));
@@ -973,6 +1026,18 @@ fn short(text: &str, max: usize) -> String {
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     ensure_loaded(app);
+    // The LoRA nodes pick from the LoRAs card's list (ComfyUI's files and the saved LoRAs).
+    let hints: Vec<PathBuf> = app
+        .nodes
+        .snarl
+        .node_ids()
+        .filter_map(|(_, k)| match k {
+            NodeKind::Picture(p) => p.path.clone(),
+            _ => None,
+        })
+        .collect();
+    super::lora_panel::prepare(app, &hints);
+    app.nodes.lora_choices = super::lora_panel::choices(&app.loras);
     let videos: Vec<NodeId> =
         app.nodes.snarl.node_ids().filter(|(_, k)| matches!(k, NodeKind::Video(_))).map(|(id, _)| id).collect();
     for node in videos {
@@ -991,7 +1056,13 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .resizable(false)
         .exact_width(132.0)
         .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::symmetric(6, 6)))
-        .show(ctx, |ui| left_panel(ui, &mut acts));
+        .show(ctx, |ui| {
+            // It scrolls: at 720p "How it works" was cut off.
+            ScrollArea::vertical()
+                .id_salt("nodes-left-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| left_panel(ui, &mut acts));
+        });
 
     egui::SidePanel::right("nodes-right")
         .resizable(true)
@@ -1026,7 +1097,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             running: &running,
             failed: &ns.failed,
             writing,
-            saved_loras: &ns.saved_loras,
+            lora_choices: &ns.lora_choices,
             now: app.time,
             acts: Vec::new(),
             rects: Vec::new(),
@@ -1045,6 +1116,14 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     }
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter)) {
         acts.push(Act::Run);
+    }
+    // Esc stops a run (not while typing: there it leaves the field).
+    if !typing
+        && app.esc_free
+        && app.nodes.run.is_some()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+    {
+        acts.push(Act::Cancel);
     }
     if !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Period)) {
         acts.push(Act::Fit);
@@ -1119,7 +1198,17 @@ pub fn wheel_zoom(app: &mut AppState, ctx: &egui::Context, raw: &mut egui::RawIn
         egui::Event::PointerMoved(pos) => Some(*pos),
         _ => None,
     });
-    if !moved.or_else(|| ctx.pointer_latest_pos()).is_some_and(|pos| rect.contains(pos)) {
+    let pointer = moved.or_else(|| ctx.pointer_latest_pos());
+    if !pointer.is_some_and(|pos| rect.contains(pos)) {
+        return;
+    }
+    // Over a Prompt node the wheel scrolls its text instead of zooming.
+    let over_prompt = pointer.is_some_and(|pos| {
+        app.nodes.node_rects.iter().any(|(id, screen, _)| {
+            screen.contains(pos) && matches!(app.nodes.snarl.get_node(*id), Some(NodeKind::Prompt(_)))
+        })
+    });
+    if over_prompt {
         return;
     }
     zoom_wheel_events(&mut raw.events);
@@ -1244,6 +1333,7 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
         video_properties(ui, ns, node, now, acts);
         return;
     }
+    let video = wired_video(&ns.snarl, node);
     let Some(kind) = ns.snarl.get_node_mut(node) else { return };
     let title = format!("Properties  ·  {}", kind.title());
     widgets::panel(ui, "nodes-properties", &title, true, |ui| match kind {
@@ -1251,7 +1341,7 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
             let wired: Vec<RefRole> = wired.iter().filter(|(id, _)| *id == node.0).map(|(_, r)| *r).collect();
             picture_properties(ui, node, p, &wired, &ns.describes, &mut ns.notes, now, acts);
         }
-        NodeKind::Lora(l) => lora_properties(ui, l, &ns.saved_loras),
+        NodeKind::Lora(l) => lora_properties(ui, l, &ns.lora_choices),
         NodeKind::Video(_) => {}
         NodeKind::Shot(s) => {
             ui.label(
@@ -1259,7 +1349,10 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
                     .small()
                     .color(Palette::TEXT_DIM),
             );
+            // The wired video for the panel (cuts as in Video 1, the length that fits), not kept.
+            s.spec.video = video.clone();
             write::shot_panel(ui, &mut s.spec, true);
+            s.spec.video = None;
             write::look_panel(ui, &mut s.spec);
             write::dialogue_panel(ui, &mut s.spec);
         }
@@ -1271,7 +1364,7 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
                 widgets::code_view(ui, "nodes-prompt-text", &mut text, 14, false);
                 ui.horizontal(|ui| {
                     widgets::copy_button(ui, &p.prompt, "Copy prompt");
-                    if ui.button(format!("{} Open in Write", icons::WRITE)).clicked() {
+                    if ui.button(format!("{} Open in {}", icons::WRITE, open_page(p))).clicked() {
                         acts.push(Act::OpenInWrite(node));
                     }
                 });
@@ -1440,19 +1533,22 @@ fn picture_properties(
     }
 }
 
-fn lora_properties(ui: &mut Ui, l: &mut Lora, saved: &LoraList) {
-    if !saved.loras.is_empty() {
-        egui::ComboBox::from_id_salt("nodes-lora-saved")
-            .selected_text("Use a saved LoRA...")
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                for s in &saved.loras {
-                    if ui.selectable_label(false, s.label()).clicked() {
-                        *l = s.clone();
-                    }
-                }
-            });
-    }
+fn lora_properties(ui: &mut Ui, l: &mut Lora, choices: &[Lora]) {
+    egui::ComboBox::from_id_salt("nodes-lora-saved")
+        .selected_text(if l.name.trim().is_empty() { "Choose a LoRA..." } else { l.label() })
+        .width(ui.available_width())
+        .show_ui(ui, |ui| lora_list(ui, l, choices));
+    let (text, color) = lora_panel::state_line(l);
+    ui.label(RichText::new(text).small().color(color));
+    ui.label(
+        RichText::new(
+            "Of its trigger phrases only those that fit the movement go in. Find triggers in a pasted description \
+             with the LoRAs card's Edit (Write or Motion).",
+        )
+        .small()
+        .color(Palette::TEXT_FAINT),
+    );
+    ui.checkbox(&mut l.needs_no_triggers, "Needs no trigger words (a speed or quality LoRA)");
     widgets::prop_row(ui, "Name", |ui| ui.add(TextEdit::singleline(&mut l.name).desired_width(f32::INFINITY)));
     ui.label(RichText::new("Trigger words (exactly as the LoRA expects them)").small().color(Palette::TEXT_DIM));
     let mut remove = None;
@@ -1532,13 +1628,16 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Vec<Act>, selected: &[No
     cancel_stale(app);
 }
 
-/// A new node to the right of the selected one, else to the right of all nodes.
+/// A new node to the right of the selected one, else in the middle of what the canvas shows (to
+/// the right of all nodes when nothing is drawn yet).
 fn add_node(app: &mut AppState, index: usize, selected: &[NodeId]) {
+    let centre = canvas_centre(&app.nodes);
     let snarl = &mut app.nodes.snarl;
     let anchor = selected.first().and_then(|id| snarl.get_node_info(*id)).map(|n| n.pos);
-    let pos = match anchor {
-        Some(pos) => pos + egui::vec2(340.0, 0.0),
-        None => {
+    let pos = match (anchor, centre) {
+        (Some(pos), _) => pos + egui::vec2(340.0, 0.0),
+        (None, Some(centre)) => centre - egui::vec2(100.0, 60.0),
+        (None, None) => {
             let right =
                 snarl.nodes_pos().map(|(pos, _)| pos.x).fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))));
             let top = snarl.nodes_pos().map(|(pos, _)| pos.y).fold(f32::INFINITY, f32::min);
@@ -1546,6 +1645,14 @@ fn add_node(app: &mut AppState, index: usize, selected: &[NodeId]) {
         }
     };
     snarl.insert_node(pos, new_node(index));
+}
+
+/// The middle of the canvas in graph coordinates (from a drawn node's screen and graph rects).
+fn canvas_centre(ns: &NodesState) -> Option<Pos2> {
+    let canvas = ns.canvas_rect?;
+    let (_, screen, graph) = ns.node_rects.iter().find(|(_, s, g)| s.width() > 1.0 && g.width() > 1.0)?;
+    let scale = screen.width() / graph.width();
+    Some(graph.min + (canvas.center() - screen.min) / scale)
 }
 
 /// Choose the picture of a node (its old descriptions go; Run describes the new one).

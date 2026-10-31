@@ -313,6 +313,14 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Fixed
 
+- **Nodes**, after an audit:
+  - **Run:** it starts Bonsai on its click when Bonsai is off (before, every job failed), and it uses the section writer. It finds the shots of a video that has none, and only the run's own video errors stop it.
+  - **Two people:** a person given only hair or build is that picture's person, and with several people every picture says whose it is.
+  - **LoRA node:** it picks from the LoRAs card's list (ComfyUI's files). A LoRA that needs no triggers is kept, and an empty LoRA node is said.
+  - **Shot node:** Length and Cuts follow a wired video.
+  - **Open in Motion / Write:** the button names the page it opens, and Motion keeps the Write-only parts as notes.
+  - **Warnings:** a motion video without a place warns, and the "not described yet" warnings are one line.
+  - **Smaller fixes:** the mouse wheel scrolls a Prompt node's text, new nodes appear in view, Esc cancels a run, and the left panel scrolls.
 - **Write's one-take prompts are written part by part**, like Motion's: her subject line with the
   "Preserve her exact identity, ..." sentence, one take of ~320-420 words that tells the action
   from start to end without her looks again, every chosen LoRA phrase in it, and a summary that ends

@@ -342,9 +342,12 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
         Workspace::Write | Workspace::Motion => {
             &[("Ctrl+Enter", "Write prompt"), ("Esc", "Cancel"), ("Ctrl+C", "Copy prompt")]
         }
-        Workspace::Nodes => {
-            &[("Right-click", "Add node"), ("Delete", "Remove selected"), ("Ctrl+Enter", "Write prompt")]
-        }
+        Workspace::Nodes => &[
+            ("Right-click", "Add node"),
+            ("Delete", "Remove selected"),
+            ("Ctrl+Enter", "Run"),
+            ("Esc", "Cancel the run"),
+        ],
         Workspace::Fix => &[("Ctrl+Enter", "Send the fix"), ("Esc", "Cancel")],
         Workspace::Camera => &[("Drag", "Turn the view"), ("Scroll", "Zoom"), ("Double-click", "Reset")],
         Workspace::Review => &[("Space", "Play / pause"), ("Left / Right", "One frame"), ("Enter", "Add the note")],

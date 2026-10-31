@@ -178,6 +178,26 @@ fn lora_of(row: &Row) -> Lora {
     l
 }
 
+/// Every LoRA the card offers (ComfyUI's files with their saved triggers, and saved LoRAs without
+/// a file), as a form would use it - for the Nodes LoRA node's picker.
+pub fn choices(lib: &LoraLibrary) -> Vec<Lora> {
+    rows(lib, &[]).iter().map(lora_of).collect()
+}
+
+/// A LoRA's state in one line: what it puts in (or that it needs nothing, or has no usable trigger).
+pub fn state_line(l: &Lora) -> (String, egui::Color32) {
+    let usable = l.clean_triggers().into_iter().filter(|t| lora_words::usable(t)).count();
+    if l.needs_no_triggers {
+        ("needs no trigger words".to_string(), Palette::TEXT_DIM)
+    } else if usable > 0 {
+        (plural_phrases(usable), Palette::TEXT_DIM)
+    } else if !l.clean_triggers().is_empty() {
+        ("its trigger is a whole description: Edit it on Write or Motion".to_string(), Palette::WARN)
+    } else {
+        ("no trigger words yet: paste its description (LoRAs card, Edit)".to_string(), Palette::WARN)
+    }
+}
+
 /// What each LoRA of `form` puts into the prompt, in the order of `form.loras`: which triggers
 /// and, with a reference video, in which shots.
 pub fn uses_of(form: &RequestSpec) -> Vec<String> {

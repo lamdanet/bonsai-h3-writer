@@ -1121,13 +1121,45 @@ pub(super) fn open_entry(app: &mut AppState, entry: &bh3::history::HistoryEntry)
     if motion {
         on_motion(app, |app| {
             app.write.load_entry(entry);
+            let kept = motion_notes(&app.write.spec);
             app.write.spec = motion_only(&app.write.spec);
+            app.write.spec.notes = kept;
         });
         app.workspace = Workspace::Motion;
     } else {
         app.write.load_entry(entry);
         app.workspace = Workspace::Write;
     }
+}
+
+/// The notes a form keeps on Motion: its notes, and the Write-only parts Motion has no field for
+/// (action, camera, place, outfit, other people), so opening a Nodes or Write form there loses nothing.
+fn motion_notes(spec: &RequestSpec) -> String {
+    let camera = match spec.camera {
+        CameraPreset::Auto => String::new(),
+        CameraPreset::Custom => spec.camera_custom.trim().to_string(),
+        preset => preset.words().to_string(),
+    };
+    let parts = [
+        ("Also", spec.action.trim().to_string()),
+        ("Camera", camera),
+        ("Place", spec.place.trim().to_string()),
+        ("Outfit", spec.outfit.trim().to_string()),
+        ("Other people", spec.extra_people.trim().to_string()),
+    ];
+    let mut lines: Vec<String> = Vec::new();
+    if !spec.notes.trim().is_empty() {
+        lines.push(spec.notes.trim().to_string());
+    }
+    for (label, text) in parts {
+        if !text.is_empty() && !spec.notes.contains(&text) {
+            lines.push(format!("{label}: {}", text.trim_end_matches('.')));
+        }
+    }
+    lines.join(
+        "
+",
+    )
 }
 
 /// The prompt Fix takes: the one on the page shown last (Write or Motion), with that page.
