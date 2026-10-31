@@ -171,19 +171,23 @@ fn top_bar(
 ) {
     let missing = page_missing(ws);
     let missing = missing.as_deref();
-    let busy = ws.job.is_some() || ws.write_when_ready;
+    let busy = ws.job.is_some() || ws.write_when_ready || ws.plan.busy();
     let run = run_kind(ws, config, status);
     let one = if ws.motion { "the prompts" } else { "the prompt" };
+    // Write's tools take room: in a narrow window its steps get a row of their own.
+    let own_row = !ws.motion && ui.available_width() < 1380.0;
     ui.horizontal(|ui| {
         let button_w = 236.0;
-        let tools_w = if ws.motion { 0.0 } else { 330.0 };
+        let tools_w = if ws.motion { 0.0 } else { 440.0 };
         let chips_w = (ui.available_width() - button_w - tools_w - 12.0).max(120.0);
-        ui.allocate_ui_with_layout(egui::vec2(chips_w, 30.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.horizontal_wrapped(|ui| match ws.motion {
-                true => step_chips(ui, ws, view),
-                false => write_chips(ui, ws, view),
+        if !own_row {
+            ui.allocate_ui_with_layout(egui::vec2(chips_w, 30.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.horizontal_wrapped(|ui| match ws.motion {
+                    true => step_chips(ui, ws, view),
+                    false => write_chips(ui, ws, view),
+                });
             });
-        });
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.allocate_ui(egui::vec2(button_w, 34.0), |ui| {
                 if busy {
@@ -200,11 +204,16 @@ fn top_bar(
                     }
                 } else {
                     let write = format!("Write {one}");
-                    let label = match run {
-                        Run::StartAndWrite => "Start Bonsai and write",
-                        Run::DescribeAndWrite => "Describe and write",
-                        Run::Write => write.as_str(),
-                        Run::WriteAgain => "Write again",
+                    let plans = !ws.motion && !ws.plan.ready();
+                    let label = match (run, plans) {
+                        (_, false) if !ws.motion => "Write with this plan",
+                        (Run::StartAndWrite, true) => "Start Bonsai and plan",
+                        (Run::StartAndWrite, false) => "Start Bonsai and write",
+                        (Run::DescribeAndWrite, true) => "Describe and plan",
+                        (Run::DescribeAndWrite, false) => "Describe and write",
+                        (_, true) => "Plan the clip",
+                        (Run::Write, false) => write.as_str(),
+                        (Run::WriteAgain, false) => "Write again",
                     };
                     let enabled = missing.is_none() && (view.can_run || run == Run::StartAndWrite);
                     let tip = match run {
@@ -219,7 +228,11 @@ fn top_bar(
                         _ if ws.motion => {
                             "Write the prompt with the video, without it and one clip per shot (Ctrl+Enter)"
                         }
-                        _ => "Write the H3 prompt with Bonsai (Ctrl+Enter)",
+                        _ if plans => {
+                            "Bonsai first says what it understood, works your action out into options and suggests a \
+                             camera; you choose or change them, then it writes (Ctrl+Enter)"
+                        }
+                        _ => "Write the H3 prompt with this plan's action and camera (Ctrl+Enter)",
                     };
                     let why = missing.map_or_else(
                         || view.hint.as_ref().map_or_else(String::new, |h| h.text.clone()),
@@ -235,11 +248,20 @@ fn top_bar(
                 }
             });
             if !ws.motion {
+                ui.add_space(4.0);
+                let now = ui.add_enabled(!busy && missing.is_none(), egui::Button::new("Write now"));
+                if now.on_hover_text("Skip the plan: write the prompt from the form as it is").clicked() {
+                    acts.write_now = true;
+                }
                 ui.add_space(6.0);
                 write_tools(ui, ws, config, library, acts);
             }
         });
     });
+    if own_row {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| write_chips(ui, ws, view));
+    }
     // What is going on, or what is missing, in one line.
     // With Bonsai stopped, what the GPU holds is other programs' (per-process numbers are often
     // missing on Windows).
@@ -257,6 +279,11 @@ fn top_bar(
         ))
     } else if ws.write_when_ready && ws.job.is_none() {
         Some((pipeline_status(ws, view.now), Palette::TEXT_DIM))
+    } else if ws.plan.busy() {
+        Some((
+            "Bonsai is planning the clip: what it understood, options for the action and the camera".to_string(),
+            Palette::TEXT_DIM,
+        ))
     } else if let Some(job) = &ws.job {
         Some((job.status_text(view.now), Palette::TEXT_DIM))
     } else if let Some(text) = missing {
@@ -367,7 +394,7 @@ fn step_chips(ui: &mut Ui, ws: &WriteState, view: &View) {
             .fill(Palette::WIDGET.gamma_multiply(0.6))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::symmetric(10, 4))
-            .show(ui, |ui| ui.label(RichText::new(format!("{icon}  {text}")).color(color)));
+            .show(ui, |ui| ui.add(egui::Label::new(RichText::new(format!("{icon}  {text}")).color(color)).extend()));
     }
 }
 
@@ -451,7 +478,11 @@ pub(super) fn run_pipeline(app: &mut AppState) {
         return;
     }
     app.write.write_when_ready = false;
-    submit(app);
+    match app.write.goal {
+        Goal::Write => submit(app),
+        Goal::Plan => plan_ui::ask(app, false),
+        Goal::Revise => plan_ui::ask(app, true),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1037,6 +1068,15 @@ fn write_chips(ui: &mut Ui, ws: &WriteState, view: &View) {
             if own || !ws.spec.action.trim().is_empty() { Step::Done } else { Step::Todo },
         ),
         (
+            if ws.plan.ready() { "Plan: choose".to_string() } else { "Plan".to_string() },
+            match (ws.plan.busy(), ws.plan.ready()) {
+                (true, _) => Step::Running,
+                (_, true) => Step::Warn,
+                _ if ws.lint.is_some() || ws.job.is_some() => Step::Done,
+                _ => Step::Todo,
+            },
+        ),
+        (
             match (&ws.job, &ws.lint) {
                 (Some(job), _) => format!("Prompt: {}", job.status_text(view.now).to_lowercase()),
                 (None, Some(report)) => format!("Prompt · score {}", report.score),
@@ -1069,7 +1109,7 @@ fn chips(ui: &mut Ui, steps: &[(String, Step)]) {
             .fill(Palette::WIDGET.gamma_multiply(0.6))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::symmetric(10, 4))
-            .show(ui, |ui| ui.label(RichText::new(format!("{icon}  {text}")).color(color)));
+            .show(ui, |ui| ui.add(egui::Label::new(RichText::new(format!("{icon}  {text}")).color(color)).extend()));
     }
 }
 
@@ -1175,10 +1215,12 @@ fn write_outputs(
     acts: &mut Actions,
 ) {
     prompt_header(ui, ws, view, acts);
+    // The plan has the room while it is shown (the check is the old prompt's).
+    let planning = ws.plan.visible && !view.running;
     egui::TopBottomPanel::bottom("write-output-foot")
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 10, right: 6, top: 4, bottom: 6 }))
         .show_separator_line(true)
-        .show_inside(ui, |ui| {
+        .show_animated_inside(ui, !planning, |ui| {
             foot(ui, ws, view, acts);
             let mut right = RightPanel { ws: &mut *ws, config: &mut *config, library, acts: &mut *acts };
             ScrollArea::vertical()
@@ -1189,6 +1231,18 @@ fn write_outputs(
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 6, bottom: 4 }))
         .show_inside(ui, |ui| {
+            if ws.plan.visible && !view.running {
+                plan_ui::view(ui, ws, view.now, acts);
+                return;
+            }
+            if ws.plan.has_plan() && !view.running {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("The clip was planned with Bonsai.").small().color(Palette::TEXT_DIM));
+                    if ui.small_button("Show the plan").clicked() {
+                        acts.show_plan = true;
+                    }
+                });
+            }
             if config.show_reasoning && !ws.reasoning.trim().is_empty() {
                 reasoning_section(ui, ws, view.running);
             }

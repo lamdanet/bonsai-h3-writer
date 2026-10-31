@@ -63,8 +63,10 @@ use super::widgets::{self, icons};
 
 /// Thumbnail size of a reference picture.
 mod motion_page;
+mod plan_ui;
 
 use motion_page::{FormsCache, MotionTab};
+use plan_ui::{Goal, PlanState};
 
 const THUMB: f32 = 104.0;
 /// Box around one reference (an inset darker than the card it sits in).
@@ -299,6 +301,10 @@ pub struct WriteState {
     write_when_ready: bool,
     /// That run already asked Bonsai to describe the shots (once).
     pipeline_described: bool,
+    /// What that run ends with: the prompt, or (Write) a plan first.
+    goal: Goal,
+    /// Write's plan of the clip ([`plan_ui`]).
+    plan: PlanState,
 }
 
 /// The Motion page's other forms of the prompt ([`variants`]): without the video, and one
@@ -938,6 +944,12 @@ struct Actions {
     /// Motion's main button: describe what is missing, then write; or stop that.
     start_pipeline: bool,
     stop_pipeline: bool,
+    /// Write: skip the plan and write at once.
+    write_now: bool,
+    /// Write: use the plan shown / plan again.
+    use_plan: bool,
+    revise_plan: bool,
+    show_plan: bool,
 }
 
 /// A reference card event that needs the service (handled in `apply_actions`).
@@ -1190,6 +1202,9 @@ pub fn on_event(app: &mut AppState, ev: &bh3::service::Event) {
 }
 
 fn on_page_event(app: &mut AppState, ev: &bh3::service::Event) {
+    if plan_ui::on_event(&mut app.write, ev) {
+        return;
+    }
     if describe_event(app, ev) || video_panel::on_event(app, VideoSlot::Write, ev) {
         update_activity(app);
         return;
@@ -1482,6 +1497,8 @@ fn init_page(app: &mut AppState) {
             _ => MotionTab::WithVideo,
         };
         ws.forms.by_shot = std::env::var("BH3_MOTION_TAB").as_deref() == Ok("shots");
+    } else {
+        plan_ui::demo(ws);
     }
     ws.draft.saved = serde_json::to_string_pretty(&ws.snapshot()).unwrap_or_default();
     ws.draft.path = Some(path);
@@ -1612,7 +1629,7 @@ fn load_demo(app: &mut AppState) {
 /// `AppState::esc_free`), Ctrl+S save .txt, Ctrl+Shift+C copy the prompt (Ctrl+C too when
 /// nothing is being edited).
 fn read_shortcuts(app: &AppState, ctx: &egui::Context, acts: &mut Actions) {
-    let esc_cancels = (app.write.job.is_some() || app.write.write_when_ready) && app.esc_free;
+    let esc_cancels = (app.write.job.is_some() || app.write.write_when_ready || app.write.plan.busy()) && app.esc_free;
     let nothing_focused = ctx.memory(|m| m.focused().is_none());
     let label_selected = egui::text_selection::LabelSelectionState::load(ctx).has_selection();
     ctx.input_mut(|i| {
@@ -1641,6 +1658,9 @@ fn read_shortcuts(app: &AppState, ctx: &egui::Context, acts: &mut Actions) {
 fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, view: &View) {
     if acts.cancel {
         cancel_job(app);
+        if let Some(id) = app.write.plan.job_id() {
+            app.cancel(id);
+        }
         if app.write.write_when_ready {
             acts.stop_pipeline = true;
         }
@@ -1670,7 +1690,28 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
             Some(text) => app.toast(ToastKind::Warn, text),
         }
     }
-    if acts.start_pipeline && !view.running {
+    if acts.show_plan {
+        app.write.plan.visible = true;
+    }
+    if acts.revise_plan && !view.running {
+        app.write.goal = Goal::Revise;
+        motion_page::start(app);
+    }
+    if acts.use_plan && !view.running {
+        plan_ui::use_plan(&mut app.write);
+        app.write.goal = Goal::Write;
+        motion_page::start(app);
+    }
+    if (acts.start_pipeline || acts.write_now) && !view.running && !app.write.plan.busy() {
+        // Write plans first (the main button), unless "Write now" or a plan is shown to write from.
+        app.write.goal = if app.write.motion || acts.write_now {
+            Goal::Write
+        } else if app.write.plan.ready() {
+            plan_ui::use_plan(&mut app.write);
+            Goal::Write
+        } else {
+            Goal::Plan
+        };
         motion_page::start(app);
     }
     if acts.submit && !view.running {

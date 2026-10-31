@@ -21,6 +21,7 @@ pub mod lora;
 pub mod lora_scan;
 pub mod lora_words;
 pub mod nodes;
+pub mod plan;
 pub mod request;
 pub mod runtime;
 pub mod sections;
