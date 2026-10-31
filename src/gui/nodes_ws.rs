@@ -1180,6 +1180,13 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             comfy::paste(&mut app.nodes, &text, at);
         }
     }
+    // Ctrl+A selects every node.
+    if !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A)) {
+        if let Some(id) = app.nodes.canvas_id {
+            let all: Vec<NodeId> = app.nodes.snarl.node_ids().map(|(id, _)| id).collect();
+            Snarl::<NodeKind>::set_selected_nodes_at(CANVAS, id, ctx, all);
+        }
+    }
     if !typing && !selected.is_empty() && ctx.input(|i| i.key_pressed(Key::Delete)) {
         acts.push(Act::Remove(selected.clone()));
     }
