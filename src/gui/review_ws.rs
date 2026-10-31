@@ -243,7 +243,7 @@ fn last_review() -> Option<PathBuf> {
         .flatten()
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
-    saved.sort_by(|a, b| b.0.cmp(&a.0));
+    saved.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
     saved.into_iter().find_map(|(_, path)| {
         let review: Saved = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
         review.render.is_file().then_some(review.render)
@@ -254,7 +254,10 @@ fn last_review() -> Option<PathBuf> {
 /// holds one of `hints` (her picture, the motion video), searched two folders deep.
 fn newest_render(hints: &[PathBuf]) -> Option<PathBuf> {
     let output = hints.iter().find_map(|h| {
-        h.ancestors().find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("input")))?.parent().map(|p| p.join("output"))
+        h.ancestors()
+            .find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("input")))?
+            .parent()
+            .map(|p| p.join("output"))
     })?;
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     let mut dirs = vec![(output, 0)];

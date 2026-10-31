@@ -159,7 +159,9 @@ fn is_keyword(word: &str) -> bool {
     !w.contains(char::is_whitespace)
         && w.chars().count() >= 3
         && w.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-        && (w.chars().filter(|c| c.is_uppercase()).count() >= 3 || w.contains('_') || w.chars().any(|c| c.is_ascii_digit()))
+        && (w.chars().filter(|c| c.is_uppercase()).count() >= 3
+            || w.contains('_')
+            || w.chars().any(|c| c.is_ascii_digit()))
 }
 
 /// Sentences of a text: split at `.`, `!`, `?` (also without a space after them, "breasts.The")
@@ -228,12 +230,14 @@ pub fn expand_slashes(phrase: &str) -> Vec<String> {
     if runs_to_end {
         let left: Vec<&str> = before.iter().copied().chain(std::iter::once(choices[0])).collect();
         let keep = left.len() - span.min(left.len() - 1);
-        let right: Vec<&str> = left[..keep].iter().copied().chain(std::iter::once(choices[1])).chain(after.iter().copied()).collect();
+        let right: Vec<&str> =
+            left[..keep].iter().copied().chain(std::iter::once(choices[1])).chain(after.iter().copied()).collect();
         outs.push(left.join(" "));
         outs.push(right.join(" "));
     } else {
         for choice in &choices {
-            let words: Vec<&str> = before.iter().copied().chain(std::iter::once(*choice)).chain(after.iter().copied()).collect();
+            let words: Vec<&str> =
+                before.iter().copied().chain(std::iter::once(*choice)).chain(after.iter().copied()).collect();
             outs.push(words.join(" "));
         }
     }
@@ -271,7 +275,9 @@ fn is_phrase(text: &str) -> bool {
 /// paragraph.
 pub fn usable(trigger: &str) -> bool {
     let t = trigger.trim();
-    !t.is_empty() && !t.contains(['<', '>', '/', '[', ']', '{', '}']) && t.split_whitespace().count() <= MAX_TRIGGER_WORDS
+    !t.is_empty()
+        && !t.contains(['<', '>', '/', '[', ']', '{', '}'])
+        && t.split_whitespace().count() <= MAX_TRIGGER_WORDS
 }
 
 /// The triggers of `lora` that are not [`usable`], e.g. a pasted template sentence.
@@ -299,10 +305,7 @@ Rules:
 pub fn ask_messages(name: &str, description: &str) -> Vec<ChatMessage> {
     let name = name.trim();
     let about = if name.is_empty() { String::new() } else { format!("LoRA: {name}\n") };
-    vec![
-        ChatMessage::system(ASK_SYSTEM),
-        ChatMessage::user(format!("{about}Description:\n{}", description.trim())),
-    ]
+    vec![ChatMessage::system(ASK_SYSTEM), ChatMessage::user(format!("{about}Description:\n{}", description.trim()))]
 }
 
 /// Bonsai's answer to [`ask_messages`]: the triggers (only phrases whose words are all in
@@ -356,22 +359,47 @@ const MOVES: &[(&str, &[&str])] = &[
     (
         "up-down",
         &[
-            "bounc", "jump", "hop", "step", "walk", "run", "squat", "bob", "rais", "lift", "rise", "rising", "bend", "dip",
-            "drop", "stomp", "march", "skip", "leap", "lower", "crouch", "climb", "stood", "kneeling down",
+            "bounc",
+            "jump",
+            "hop",
+            "step",
+            "walk",
+            "run",
+            "squat",
+            "bob",
+            "rais",
+            "lift",
+            "rise",
+            "rising",
+            "bend",
+            "dip",
+            "drop",
+            "stomp",
+            "march",
+            "skip",
+            "leap",
+            "lower",
+            "crouch",
+            "climb",
+            "stood",
+            "kneeling down",
         ],
     ),
     (
         "hands",
-        &["grab", "squeez", "hold", "cup", "press", "touch", "slap", "pinch", "rub", "caress", "fondl", "strok", "massag"],
+        &[
+            "grab", "squeez", "hold", "cup", "press", "touch", "slap", "pinch", "rub", "caress", "fondl", "strok",
+            "massag",
+        ],
     ),
     ("hips", &["twerk", "hip", "butt", "rear", "arch", "thrust", "grind"]),
 ];
 
 /// Words that say nothing about the movement.
 const PLAIN: &[&str] = &[
-    "a", "an", "the", "her", "his", "she", "he", "woman", "man", "girl", "and", "or", "to", "of", "with", "while", "as",
-    "causing", "in", "on", "at", "is", "are", "be", "it", "its", "their", "they", "breast", "breasts", "chest", "body",
-    "side", "sides", "up", "down", "into", "from", "over",
+    "a", "an", "the", "her", "his", "she", "he", "woman", "man", "girl", "and", "or", "to", "of", "with", "while",
+    "as", "causing", "in", "on", "at", "is", "are", "be", "it", "its", "their", "they", "breast", "breasts", "chest",
+    "body", "side", "sides", "up", "down", "into", "from", "over",
 ];
 
 /// Phrases of a kind of movement that its single words miss ("side" alone is "at her sides").
@@ -384,7 +412,8 @@ fn moves_of(text: &str) -> Vec<(usize, usize)> {
     let lower = text.to_lowercase();
     let mut out = Vec::new();
     for (k, (_, starts)) in MOVES.iter().enumerate() {
-        let phrases: usize = MOVE_PHRASES.iter().filter(|(pk, _)| *pk == k).map(|(_, p)| lower.matches(p).count()).sum();
+        let phrases: usize =
+            MOVE_PHRASES.iter().filter(|(pk, _)| *pk == k).map(|(_, p)| lower.matches(p).count()).sum();
         let n = phrases
             + words
                 .iter()
@@ -526,16 +555,21 @@ mod tests {
 
     #[test]
     fn trigger_lines_and_headings_are_read() {
-        let page = "Massive physics LoRA for H3.\n\nTrigger Words\nBBWBOUNCE\nbreasts bounce, shake, jiggle and sway\n\n\
+        let page =
+            "Massive physics LoRA for H3.\n\nTrigger Words\nBBWBOUNCE\nbreasts bounce, shake, jiggle and sway\n\n\
                     Use strength 0.8.";
         assert_eq!(from_description(page), vec!["BBWBOUNCE", "breasts bounce, shake, jiggle and sway"]);
         let line = "Trigger words: \"her hips sway\"; \"she twerks\"";
         assert_eq!(from_description(line), vec!["her hips sway", "she twerks"]);
-        assert_eq!(from_description("activation text: BBWBOUNCE, bouncing breasts"), vec!["BBWBOUNCE", "bouncing breasts"]);
+        assert_eq!(
+            from_description("activation text: BBWBOUNCE, bouncing breasts"),
+            vec!["BBWBOUNCE", "bouncing breasts"]
+        );
         // A comma list inside one phrase stays one trigger.
-        assert_eq!(from_description("Trigger: breasts bounce, shake, jiggle and sway"), vec![
-            "breasts bounce, shake, jiggle and sway"
-        ]);
+        assert_eq!(
+            from_description("Trigger: breasts bounce, shake, jiggle and sway"),
+            vec!["breasts bounce, shake, jiggle and sway"]
+        );
     }
 
     #[test]
@@ -558,10 +592,14 @@ mod tests {
     #[test]
     fn bonsai_answers_keep_only_phrases_from_the_description() {
         let desc = "Use: The woman <action>, causing her breasts to jiggle side to side/bounce up and down.";
-        let answer = "TRIGGER: causing her breasts to jiggle side to side\nTRIGGER: causing her breasts to bounce up and down\n\
+        let answer =
+            "TRIGGER: causing her breasts to jiggle side to side\nTRIGGER: causing her breasts to bounce up and down\n\
                       TRIGGER: her breasts wobble wildly\nHINT: jiggle for sways, bounce for steps";
         let (triggers, hint) = parse_answer(answer, desc);
-        assert_eq!(triggers, vec!["causing her breasts to jiggle side to side", "causing her breasts to bounce up and down"]);
+        assert_eq!(
+            triggers,
+            vec!["causing her breasts to jiggle side to side", "causing her breasts to bounce up and down"]
+        );
         assert_eq!(hint, "jiggle for sways, bounce for steps");
         assert_eq!(parse_answer("NONE", desc), (Vec::new(), String::new()));
     }

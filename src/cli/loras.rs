@@ -233,11 +233,15 @@ fn loras_found(ctx: &Ctx) -> CliResult {
             (_, _, false) => format!("found in {}: {}", r.file_triggers_from, quoted(&r.file_triggers)),
             _ => "no trigger words yet: paste its description (bh3 loras triggers)".to_string(),
         };
-        lines.push(format!("{name}
-    {state}"));
+        lines.push(format!(
+            "{name}
+    {state}"
+        ));
     }
-    print_line(&lines.join("
-"));
+    print_line(&lines.join(
+        "
+",
+    ));
     Ok(EXIT_OK)
 }
 
@@ -262,8 +266,10 @@ fn loras_triggers(ctx: &Ctx, args: &TriggersArgs) -> CliResult {
     } else if found.is_empty() {
         print_line("No trigger words found in the text");
     } else {
-        print_line(&found.join("
-"));
+        print_line(&found.join(
+            "
+",
+        ));
     }
     Ok(EXIT_OK)
 }

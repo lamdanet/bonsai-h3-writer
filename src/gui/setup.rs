@@ -416,8 +416,10 @@ fn header(ui: &mut Ui) {
                     ui.add_space(1.0);
                     ui.label(RichText::new("Welcome to Bonsai H3 Writer").size(18.0).strong().color(Palette::TEXT));
                     ui.label(
-                        RichText::new("Writes prompts for MiniMax H3 videos in ComfyUI with Bonsai, an AI that runs on this PC")
-                            .color(Palette::TEXT_DIM),
+                        RichText::new(
+                            "Writes prompts for MiniMax H3 videos in ComfyUI with Bonsai, an AI that runs on this PC",
+                        )
+                        .color(Palette::TEXT_DIM),
                     );
                 });
             });

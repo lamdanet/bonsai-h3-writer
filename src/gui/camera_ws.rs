@@ -287,7 +287,11 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         app.camera.length_s = page_length(app, page);
     }
     let (shots, _) = app.camera.shots();
-    let length = app.camera.length_s.filter(|l| shots.last().is_none_or(|s| *l > s.start_s)).unwrap_or_else(|| clip_length(&shots));
+    let length = app
+        .camera
+        .length_s
+        .filter(|l| shots.last().is_none_or(|s| *l > s.start_s))
+        .unwrap_or_else(|| clip_length(&shots));
     if let Some((since, from)) = app.camera.playing {
         let t = from + (app.time - since) as f32;
         if t >= length {
@@ -385,7 +389,9 @@ fn left_panel(ui: &mut Ui, cs: &mut CameraState, length: f32, acts: &mut Actions
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(format!("Shot {}", i + 1)).strong().color(shot_color(ui, i)));
-                            ui.label(RichText::new(lengths::shot_timestamp(shot.start_s)).small().color(Palette::TEXT_FAINT));
+                            ui.label(
+                                RichText::new(lengths::shot_timestamp(shot.start_s)).small().color(Palette::TEXT_FAINT),
+                            );
                         });
                         ui.label(RichText::new(spec.summary()).small().color(Palette::TEXT_DIM));
                     })

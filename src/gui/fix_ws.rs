@@ -840,8 +840,10 @@ fn welcome(ui: &mut Ui, fs: &mut FixState, from_page: Option<Workspace>, acts: &
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.label(RichText::new(format!("From {page}")).font(theme::semibold(14.0)).color(Palette::TEXT));
                 ui.label(
-                    RichText::new(format!("The prompt on the {page} page, with the request and pictures it came from."))
-                        .color(Palette::TEXT_DIM),
+                    RichText::new(format!(
+                        "The prompt on the {page} page, with the request and pictures it came from."
+                    ))
+                    .color(Palette::TEXT_DIM),
                 );
                 ui.add_space(6.0);
                 let button = egui::Button::new(format!("{} Take the prompt from {page}", icons::WRITE))

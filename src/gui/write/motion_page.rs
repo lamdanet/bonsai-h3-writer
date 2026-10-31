@@ -125,7 +125,14 @@ fn shot_counts(ws: &WriteState) -> (usize, usize) {
     (shots.iter().filter(|s| !s.description.trim().is_empty()).count(), shots.len())
 }
 
-fn top_bar(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, status: &StatusSnapshot, view: &View, acts: &mut Actions) {
+fn top_bar(
+    ui: &mut Ui,
+    ws: &mut WriteState,
+    config: &AppConfig,
+    status: &StatusSnapshot,
+    view: &View,
+    acts: &mut Actions,
+) {
     let missing = motion_missing(&ws.spec);
     let busy = ws.job.is_some() || ws.write_when_ready;
     let run = run_kind(ws, config, status);
@@ -138,10 +145,14 @@ fn top_bar(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, status: &Status
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.allocate_ui(egui::vec2(button_w, 34.0), |ui| {
                 if busy {
-                    let cancel = egui::Button::new(format!("{} Cancel (Esc)", icons::STOP))
-                        .min_size(egui::vec2(button_w, 34.0));
+                    let cancel =
+                        egui::Button::new(format!("{} Cancel (Esc)", icons::STOP)).min_size(egui::vec2(button_w, 34.0));
                     let cancelling = ws.job.as_ref().is_some_and(|j| j.cancel_requested);
-                    if ui.add_enabled(!cancelling, cancel).on_hover_text("Stop: nothing more is described or written").clicked() {
+                    if ui
+                        .add_enabled(!cancelling, cancel)
+                        .on_hover_text("Stop: nothing more is described or written")
+                        .clicked()
+                    {
                         acts.cancel = true;
                         acts.stop_pipeline = true;
                     }
@@ -168,7 +179,11 @@ fn top_bar(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, status: &Status
                         || view.hint.as_ref().map_or_else(String::new, |h| h.text.clone()),
                         str::to_string,
                     );
-                    if widgets::primary_button(ui, label, enabled).on_hover_text(tip).on_disabled_hover_text(why).clicked() {
+                    if widgets::primary_button(ui, label, enabled)
+                        .on_hover_text(tip)
+                        .on_disabled_hover_text(why)
+                        .clicked()
+                    {
                         acts.start_pipeline = true;
                     }
                 }
@@ -199,7 +214,10 @@ fn top_bar(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, status: &Status
     } else if let Some(undo) = &ws.undo {
         Some((undo.message.clone(), Palette::INFO))
     } else {
-        view.hint.as_ref().filter(|h| h.color != Palette::WARN || run != Run::StartAndWrite).map(|h| (h.text.clone(), h.color))
+        view.hint
+            .as_ref()
+            .filter(|h| h.color != Palette::WARN || run != Run::StartAndWrite)
+            .map(|h| (h.text.clone(), h.color))
     };
     if let Some((text, color)) = line {
         ui.horizontal(|ui| {
@@ -316,7 +334,10 @@ fn pipeline_status(ws: &WriteState, now: f64) -> String {
         let (done, all) = shot_counts(ws);
         let left = all.saturating_sub(done);
         let secs = left as u64 * 35;
-        return format!("Describing the shots: {done}/{all} done, about {} left, then it writes", widgets::fmt_secs(secs));
+        return format!(
+            "Describing the shots: {done}/{all} done, about {} left, then it writes",
+            widgets::fmt_secs(secs)
+        );
     }
     let _ = now;
     "Waiting for Bonsai...".to_string()
@@ -543,7 +564,8 @@ fn tab_tools(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) 
         MotionTab::Clips => (None, None),
     };
     if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
-        let copy = ui.button(format!("{} Copy", icons::COPY)).on_hover_text("Copy this prompt for ComfyUI (Ctrl+Shift+C)");
+        let copy =
+            ui.button(format!("{} Copy", icons::COPY)).on_hover_text("Copy this prompt for ComfyUI (Ctrl+Shift+C)");
         if copy.clicked() {
             let what = match ws.forms.tab {
                 MotionTab::WithoutVideo => "The prompt without the video",
@@ -554,7 +576,9 @@ fn tab_tools(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) 
         if let Some(report) = report.as_ref().filter(|_| idle) {
             widgets::badge(ui, &format!("score {}", report.score), score_color(report)).on_hover_text(report.summary());
         }
-        ui.label(RichText::new(format!("{} words", thousands(word_count(&text) as u64))).small().color(Palette::TEXT_DIM));
+        ui.label(
+            RichText::new(format!("{} words", thousands(word_count(&text) as u64))).small().color(Palette::TEXT_DIM),
+        );
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let menu = ui.add_enabled_ui(has_prompt && idle, |ui| {
@@ -591,7 +615,8 @@ fn tab_tools(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) 
 /// How the prompt was written (the section writer's log), folded.
 fn steps_section(ui: &mut Ui, ws: &WriteState, running: bool) {
     let steps = ws.reasoning.matches(", ").count() + 1;
-    let title = if running { "How it is being written".to_string() } else { format!("How it was written · {steps} steps") };
+    let title =
+        if running { "How it is being written".to_string() } else { format!("How it was written · {steps} steps") };
     egui::CollapsingHeader::new(RichText::new(title).small().color(Palette::TEXT_DIM))
         .id_salt("motion-steps-log")
         .default_open(false)
@@ -603,8 +628,12 @@ fn steps_section(ui: &mut Ui, ws: &WriteState, running: bool) {
 }
 
 fn without_tab(ui: &mut Ui, ws: &WriteState, config: &AppConfig, view: &View) {
-    let Some((text, report)) = ws.forms.cache.as_ref().and_then(|c| c.without.as_ref()).filter(|_| !view.running) else {
-        empty_note(ui, "Once the prompt is written, it also comes without the video: the same shots for a picture-only render.");
+    let Some((text, report)) = ws.forms.cache.as_ref().and_then(|c| c.without.as_ref()).filter(|_| !view.running)
+    else {
+        empty_note(
+            ui,
+            "Once the prompt is written, it also comes without the video: the same shots for a picture-only render.",
+        );
         return;
     };
     ui.label(
@@ -699,7 +728,8 @@ fn foot(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
             ui.label(RichText::new("In ComfyUI").font(theme::semibold(13.0)).color(Palette::TEXT));
             for (label, value, copy) in rows {
                 ui.label(RichText::new(label).small().color(Palette::TEXT_DIM));
-                let resp = ui.add(egui::Label::new(RichText::new(&value).small().color(Palette::TEXT)).sense(Sense::click()));
+                let resp =
+                    ui.add(egui::Label::new(RichText::new(&value).small().color(Palette::TEXT)).sense(Sense::click()));
                 if resp.on_hover_text(format!("Click to copy \"{copy}\"")).clicked() {
                     acts.copy_form = Some((label.to_string(), copy));
                 }
@@ -748,14 +778,26 @@ fn foot(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
             });
             ui.horizontal(|ui| {
                 if let Some(fix) = writer::fix_from_report(report) {
-                    if ui.button(format!("{} Fix from check", icons::FIX)).on_hover_text("Fix the errors and warnings in the Fix workspace").clicked() {
+                    if ui
+                        .button(format!("{} Fix from check", icons::FIX))
+                        .on_hover_text("Fix the errors and warnings in the Fix workspace")
+                        .clicked()
+                    {
                         acts.open_fix = Some(Some(fix));
                     }
                 }
-                if ui.button(format!("{} Fix...", icons::FIX)).on_hover_text("Open the prompt in the Fix workspace: every fix becomes a version").clicked() {
+                if ui
+                    .button(format!("{} Fix...", icons::FIX))
+                    .on_hover_text("Open the prompt in the Fix workspace: every fix becomes a version")
+                    .clicked()
+                {
                     acts.open_fix = Some(None);
                 }
-                if ui.small_button(format!("{} Stop Bonsai", icons::POWER)).on_hover_text("Free the graphics memory for ComfyUI").clicked() {
+                if ui
+                    .small_button(format!("{} Stop Bonsai", icons::POWER))
+                    .on_hover_text("Free the graphics memory for ComfyUI")
+                    .clicked()
+                {
                     acts.stop_server = true;
                 }
             });
@@ -785,8 +827,17 @@ pub(super) fn comfy_rows(spec: &RequestSpec) -> Option<Vec<(&'static str, String
     rows.push(("motion video", format!("{}{facts}", file_name(video)), file_name(video)));
     for (i, r) in spec.refs.iter().enumerate().take(request::max_refs(spec.mode)) {
         if let Some(path) = &r.image_path {
-            const LABELS: [&str; 9] =
-                ["Picture 1", "Picture 2", "Picture 3", "Picture 4", "Picture 5", "Picture 6", "Picture 7", "Picture 8", "Picture 9"];
+            const LABELS: [&str; 9] = [
+                "Picture 1",
+                "Picture 2",
+                "Picture 3",
+                "Picture 4",
+                "Picture 5",
+                "Picture 6",
+                "Picture 7",
+                "Picture 8",
+                "Picture 9",
+            ];
             rows.push((LABELS[i.min(8)], file_name(path), file_name(path)));
         }
     }
@@ -812,13 +863,10 @@ fn refresh_forms(ws: &mut WriteState, running: bool) {
         ws.forms.cache = Some(FormsCache { key, without: None, clips: Vec::new() });
         return;
     };
-    let without = variants::uses_video(&ws.prompt)
-        .then(|| variants::without_video(&ws.prompt))
-        .flatten()
-        .map(|text| {
-            let report = lint::lint(&text, &LintContext { video: None, ..ctx.clone() });
-            (text, report)
-        });
+    let without = variants::uses_video(&ws.prompt).then(|| variants::without_video(&ws.prompt)).flatten().map(|text| {
+        let report = lint::lint(&text, &LintContext { video: None, ..ctx.clone() });
+        (text, report)
+    });
     let real = ctx.duration_s.map_or(f32::INFINITY, lengths::real_seconds);
     let cctx = LintContext { video: None, duration_s: Some(clip_s as f32), ..ctx.clone() };
     let clips = variants::single_takes(&ws.prompt, clip_s, &ctx.lora_triggers)

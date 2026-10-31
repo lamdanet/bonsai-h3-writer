@@ -801,7 +801,8 @@ fn kind(entry: &HistoryEntry) -> &'static str {
 fn shown_title(entry: &HistoryEntry) -> String {
     let stem = |p: &std::path::Path| p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let Some(spec) = entry.spec.as_ref().filter(|_| is_motion(entry)) else { return entry.title.clone() };
-    let picture = spec.refs.iter().find_map(|r| r.image_path.as_deref()).map(stem).unwrap_or_else(|| "her picture".into());
+    let picture =
+        spec.refs.iter().find_map(|r| r.image_path.as_deref()).map(stem).unwrap_or_else(|| "her picture".into());
     let video = spec.video.as_ref().and_then(|v| v.path.as_deref()).map(stem).unwrap_or_default();
     let shots = spec.video.as_ref().map_or(0, |v| v.shots.len());
     let fix = if entry.parent_id.is_some() { "Fix: " } else { "" };

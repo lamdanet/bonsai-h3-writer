@@ -69,7 +69,10 @@ pub enum LoraEvent {
     Delete(String),
     Rescan,
     /// Ask Bonsai for the triggers in this description (Bonsai is started when it is stopped).
-    Ask { name: String, description: String },
+    Ask {
+        name: String,
+        description: String,
+    },
 }
 
 impl LoraLibrary {
@@ -228,7 +231,14 @@ pub fn prepare(app: &mut AppState, hints: &[PathBuf]) {
 
 /// The card. `used` is the form's LoRAs (ticked rows), `uses` what each puts into the prompt
 /// ([`uses_of`]), `id` keeps the two pages' cards apart.
-pub fn card(ui: &mut Ui, lib: &mut LoraLibrary, used: &mut Vec<Lora>, uses: &[String], id: &str, events: &mut Vec<LoraEvent>) {
+pub fn card(
+    ui: &mut Ui,
+    lib: &mut LoraLibrary,
+    used: &mut Vec<Lora>,
+    uses: &[String],
+    id: &str,
+    events: &mut Vec<LoraEvent>,
+) {
     let title = match used.len() {
         0 => "LoRAs".to_string(),
         n => format!("LoRAs  ·  {n} in use"),
@@ -240,9 +250,8 @@ pub fn card(ui: &mut Ui, lib: &mut LoraLibrary, used: &mut Vec<Lora>, uses: &[St
                 (0, 0) => "No ComfyUI LoRA folder found".to_string(),
                 (n, _) => format!("{} in ComfyUI", widgets_plural(n, "LoRA", "LoRAs")),
             };
-            ui.label(RichText::new(found).small().color(Palette::TEXT_DIM)).on_hover_text(
-                lib.dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join("\n"),
-            );
+            ui.label(RichText::new(found).small().color(Palette::TEXT_DIM))
+                .on_hover_text(lib.dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join("\n"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::icon_button(ui, icons::RESTART, "Look for LoRA files again").clicked() {
                     events.push(LoraEvent::Rescan);
@@ -261,7 +270,11 @@ pub fn card(ui: &mut Ui, lib: &mut LoraLibrary, used: &mut Vec<Lora>, uses: &[St
         let filter = lib.filter.trim().to_lowercase();
         let mut shown: Vec<&Row> = all
             .iter()
-            .filter(|r| filter.is_empty() || r.name.to_lowercase().contains(&filter) || r.file.as_ref().is_some_and(|f| f.to_lowercase().contains(&filter)))
+            .filter(|r| {
+                filter.is_empty()
+                    || r.name.to_lowercase().contains(&filter)
+                    || r.file.as_ref().is_some_and(|f| f.to_lowercase().contains(&filter))
+            })
             .collect();
         // The ones in use first.
         shown.sort_by_key(|r| !used.iter().any(|l| same(r, l)));
@@ -271,9 +284,11 @@ pub fn card(ui: &mut Ui, lib: &mut LoraLibrary, used: &mut Vec<Lora>, uses: &[St
         }
         if all.is_empty() {
             ui.label(
-                RichText::new("Put LoRA files in ComfyUI's models\\loras folder, or add a folder in Settings > Prompt writing.")
-                    .small()
-                    .color(Palette::TEXT_DIM),
+                RichText::new(
+                    "Put LoRA files in ComfyUI's models\\loras folder, or add a folder in Settings > Prompt writing.",
+                )
+                .small()
+                .color(Palette::TEXT_DIM),
             );
         }
         ui.label(
@@ -291,7 +306,15 @@ fn widgets_plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn row_ui(ui: &mut Ui, lib: &mut LoraLibrary, used: &mut Vec<Lora>, uses: &[String], row: &Row, id: &str, events: &mut Vec<LoraEvent>) {
+fn row_ui(
+    ui: &mut Ui,
+    lib: &mut LoraLibrary,
+    used: &mut Vec<Lora>,
+    uses: &[String],
+    row: &Row,
+    id: &str,
+    events: &mut Vec<LoraEvent>,
+) {
     let index = used.iter().position(|l| same(row, l));
     let current = index.map(|i| used[i].clone()).unwrap_or_else(|| lora_of(row));
     let usable = current.clean_triggers().into_iter().filter(|t| lora_words::usable(t)).count();
@@ -336,7 +359,11 @@ fn row_ui(ui: &mut Ui, lib: &mut LoraLibrary, used: &mut Vec<Lora>, uses: &[Stri
         let text = if summary.is_empty() { format!("{usable} trigger phrases") } else { summary };
         (text, Palette::OK)
     } else if usable > 0 {
-        let source = if row.saved.is_none() && !row.file_source.is_empty() { format!(" (from {})", row.file_source) } else { String::new() };
+        let source = if row.saved.is_none() && !row.file_source.is_empty() {
+            format!(" (from {})", row.file_source)
+        } else {
+            String::new()
+        };
         (format!("{}{source}", plural_phrases(usable)), Palette::TEXT_DIM)
     } else if !unusable.is_empty() {
         ("its trigger is a whole description: Edit to split it into phrases".to_string(), Palette::WARN)
@@ -350,7 +377,10 @@ fn row_ui(ui: &mut Ui, lib: &mut LoraLibrary, used: &mut Vec<Lora>, uses: &[Stri
     if !unusable.is_empty() && usable > 0 {
         ui.horizontal(|ui| {
             ui.add_space(26.0);
-            let text = format!("{} can not go in word for word: Edit to split it", plural(unusable.len(), "trigger", "triggers"));
+            let text = format!(
+                "{} can not go in word for word: Edit to split it",
+                plural(unusable.len(), "trigger", "triggers")
+            );
             ui.label(RichText::new(text).small().color(Palette::WARN));
         });
     }
@@ -383,7 +413,14 @@ fn open_editor(lib: &mut LoraLibrary, row: &Row, current: &Lora) {
     });
 }
 
-fn editor_ui(ui: &mut Ui, lib: &mut LoraLibrary, used: &mut [Lora], index: Option<usize>, id: &str, events: &mut Vec<LoraEvent>) {
+fn editor_ui(
+    ui: &mut Ui,
+    lib: &mut LoraLibrary,
+    used: &mut [Lora],
+    index: Option<usize>,
+    id: &str,
+    events: &mut Vec<LoraEvent>,
+) {
     let Some(ed) = lib.editor.as_mut() else { return };
     egui::Frame::new()
         .fill(Palette::INPUT.gamma_multiply(0.5))
@@ -562,7 +599,12 @@ pub fn apply(app: &mut AppState, events: Vec<LoraEvent>, hints: &[PathBuf]) {
                 if stopped && !app.config.auto_start && app.status.install_ok {
                     app.send(Command::StartServer);
                 }
-                let params = GenParams { thinking: ThinkingMode::Off, temperature: 0.2, max_tokens: 600, ..GenParams::default() };
+                let params = GenParams {
+                    thinking: ThinkingMode::Off,
+                    temperature: 0.2,
+                    max_tokens: 600,
+                    ..GenParams::default()
+                };
                 let messages: Vec<ChatMessage> = lora_words::ask_messages(&name, &description);
                 let id = app.submit(JobKind::Chat { messages, params });
                 if let Some(ed) = app.loras.editor.as_mut() {
@@ -584,7 +626,10 @@ fn save(app: &mut AppState, mut l: Lora) {
         return;
     }
     if l.triggers.is_empty() && !l.needs_no_triggers {
-        app.toast(ToastKind::Warn, format!("Add the trigger phrases of \"{}\" (or tick \"needs no trigger words\")", l.name));
+        app.toast(
+            ToastKind::Warn,
+            format!("Add the trigger phrases of \"{}\" (or tick \"needs no trigger words\")", l.name),
+        );
         return;
     }
     if let Some(err) = &app.loras.error {
@@ -634,13 +679,20 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
             ed.asking = None;
             let (triggers, hint) = lora_words::parse_answer(&result.content, &ed.draft.description);
             let have: Vec<String> = ed.triggers.lines().map(lora::clean_trigger).collect();
-            let new: Vec<(String, bool)> = triggers.into_iter().filter(|t| !have.contains(t)).map(|t| (t, true)).collect();
+            let new: Vec<(String, bool)> =
+                triggers.into_iter().filter(|t| !have.contains(t)).map(|t| (t, true)).collect();
             if ed.draft.hint.trim().is_empty() && !hint.is_empty() {
                 ed.draft.hint = hint;
             }
             ed.note = Some(match new.len() {
                 0 => ("Bonsai found no new trigger phrases in the description".to_string(), Palette::TEXT_DIM),
-                n => (format!("Bonsai found {}: untick the ones you do not want, then Add", plural(n, "phrase", "phrases")), Palette::OK),
+                n => (
+                    format!(
+                        "Bonsai found {}: untick the ones you do not want, then Add",
+                        plural(n, "phrase", "phrases")
+                    ),
+                    Palette::OK,
+                ),
             });
             for f in new {
                 if !ed.found.iter().any(|(p, _)| *p == f.0) {

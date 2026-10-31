@@ -1008,7 +1008,8 @@ fn view_of(app: &AppState) -> View {
         _ => (
             true,
             Some(Hint {
-                text: "Bonsai is off: the button starts it (~7.7 GB of graphics memory: close ComfyUI first)".to_string(),
+                text: "Bonsai is off: the button starts it (~7.7 GB of graphics memory: close ComfyUI first)"
+                    .to_string(),
                 color: Palette::TEXT_DIM,
                 open: None,
             }),
@@ -1207,10 +1208,9 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
             right.show(ui);
         });
 
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1))).show(
-        ctx,
-        |ui| centre(ui, &mut app.write, &mut app.loras, &app.config, &view, &mut acts),
-    );
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1)))
+        .show(ctx, |ui| centre(ui, &mut app.write, &mut app.loras, &app.config, &view, &mut acts));
 
     apply_actions(app, ctx, acts, &view);
 }
@@ -2134,7 +2134,14 @@ fn bullet(ui: &mut Ui, text: &str) {
 // Centre: Request + Prompt areas
 // ---------------------------------------------------------------------------------------------
 
-fn centre(ui: &mut Ui, ws: &mut WriteState, loras: &mut LoraLibrary, config: &AppConfig, view: &View, acts: &mut Actions) {
+fn centre(
+    ui: &mut Ui,
+    ws: &mut WriteState,
+    loras: &mut LoraLibrary,
+    config: &AppConfig,
+    view: &View,
+    acts: &mut Actions,
+) {
     let total_h = ui.available_height();
     let max_h = (total_h - 150.0).max(201.0);
     egui::TopBottomPanel::top("write-request-area")
@@ -2314,7 +2321,6 @@ pub(super) fn motion_only(spec: &RequestSpec) -> RequestSpec {
     }
 }
 
-
 /// A picture gives the place: a place picture, or her picture as "Person + place".
 fn has_place(refs: &[RefImage]) -> bool {
     refs.iter().any(|r| matches!(r.role, RefRole::Place | RefRole::PersonAndPlace))
@@ -2412,15 +2418,16 @@ fn place_notice(ui: &mut Ui, r: &mut RefImage, index: usize) -> Option<RefEvent>
     event
 }
 
-
-
-
-
-
-
 // --- Builder ---------------------------------------------------------------------------------
 
-fn builder(ui: &mut Ui, ws: &mut WriteState, loras: &mut LoraLibrary, warnings: &[String], now: f64, acts: &mut Actions) {
+fn builder(
+    ui: &mut Ui,
+    ws: &mut WriteState,
+    loras: &mut LoraLibrary,
+    warnings: &[String],
+    now: f64,
+    acts: &mut Actions,
+) {
     ScrollArea::vertical().id_salt("write-builder-scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(2.0);
         if ws.edited {
@@ -4429,11 +4436,10 @@ mod tests {
         ws.spec.refs[0].image_path = Some("her.jpg".into());
         let rows: Vec<String> =
             motion_page::comfy_rows(&ws.spec).unwrap().into_iter().map(|(l, v, _)| format!("{l}: {v}")).collect();
-        assert_eq!(rows, vec![
-            "duration: 6 (renders 6.58 s)",
-            "motion video: dance.mp4 (9.98 s, 2 shots)",
-            "Picture 1: her.jpg"
-        ]);
+        assert_eq!(
+            rows,
+            vec!["duration: 6 (renders 6.58 s)", "motion video: dance.mp4 (9.98 s, 2 shots)", "Picture 1: her.jpg"]
+        );
 
         // A prompt written from a request with the video opens on the Motion page, others on Write.
         let mut entry = HistoryEntry::new(Mode::R2v, "request", "prompt");

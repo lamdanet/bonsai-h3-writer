@@ -2377,7 +2377,10 @@ mod tests {
         assert_eq!(severity_of(&with_words(700), "description-long"), Some(Severity::Info));
         // Six shots of a reference video need their words: 700 is no fault there, 900 is.
         let six = LintContext {
-            video: Some(crate::video::VideoFacts { shot_starts: vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0], ..Default::default() }),
+            video: Some(crate::video::VideoFacts {
+                shot_starts: vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0],
+                ..Default::default()
+            }),
             ..ctx.clone()
         };
         let long_with_video = |n: usize| {
