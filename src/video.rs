@@ -837,6 +837,178 @@ pub fn scan(
     Ok(VideoScan { video: video.to_path_buf(), info, starts, strips, person_frame: Some(person) })
 }
 
+/// What ComfyUI saved in a render's metadata: the prompt text it was made from and the files it
+/// read (Load Image's picture, Load Video's motion video), when the workflow had them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RenderInfo {
+    pub prompt: Option<String>,
+    pub picture: Option<String>,
+    pub video: Option<String>,
+    pub seed: Option<u64>,
+}
+
+/// Read a render's [`RenderInfo`] with ffmpeg (`-f ffmetadata`).
+pub fn render_info(ffmpeg: &Path, video: &Path) -> anyhow::Result<RenderInfo> {
+    let out = hidden(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(video)
+        .args(["-f", "ffmetadata", "-"])
+        .output()
+        .with_context(|| format!("starting ffmpeg ({})", ffmpeg.display()))?;
+    if !out.status.success() {
+        bail!("ffmpeg could not read {}: {}", video.display(), last_line(&String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(parse_render_info(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// The `key=value` fields of an ffmetadata dump ('=', ';', '#', '\' and newlines escaped with '\').
+fn ffmetadata_fields(text: &str) -> Vec<(String, String)> {
+    let body = text.strip_prefix(";FFMETADATA1").unwrap_or(text);
+    let (mut fields, mut key, mut value, mut in_value) = (Vec::new(), String::new(), String::new(), false);
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    if in_value {
+                        value.push(next)
+                    } else {
+                        key.push(next)
+                    }
+                }
+            }
+            '=' if !in_value => in_value = true,
+            '\n' => {
+                if !key.trim().is_empty() {
+                    fields.push((std::mem::take(&mut key).trim().to_string(), std::mem::take(&mut value)));
+                }
+                key.clear();
+                value.clear();
+                in_value = false;
+            }
+            c if in_value => value.push(c),
+            c => key.push(c),
+        }
+    }
+    if !key.trim().is_empty() {
+        fields.push((key.trim().to_string(), value));
+    }
+    fields
+}
+
+/// [`RenderInfo`] from an ffmetadata dump: ComfyUI's `prompt` field is the API workflow as JSON;
+/// the prompt text is the longest string input that starts with `subject_definitions` (or an f2v
+/// first line), the picture and video are the inputs of Load Image / Load Video nodes.
+pub fn parse_render_info(text: &str) -> RenderInfo {
+    let mut info = RenderInfo::default();
+    static NAN: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some((_, json)) = ffmetadata_fields(text).into_iter().find(|(k, _)| k == "prompt") else { return info };
+    // Python writes NaN and Infinity, which JSON has not ("is_changed": [NaN]).
+    let json = match NAN.get_or_init(|| Regex::new(r"([\[,:]\s*)-?(?:NaN|Infinity)\b").ok()).as_ref() {
+        Some(re) => re.replace_all(&json, "${1}null").into_owned(),
+        None => json,
+    };
+    let Ok(serde_json::Value::Object(nodes)) = serde_json::from_str::<serde_json::Value>(&json) else { return info };
+    for node in nodes.values() {
+        let class = node.get("class_type").and_then(|c| c.as_str()).unwrap_or("");
+        let Some(inputs) = node.get("inputs").and_then(|i| i.as_object()) else { continue };
+        for value in inputs.values().filter_map(|v| v.as_str()) {
+            let t = value.trim_start();
+            let is_prompt = t.starts_with("subject_definitions")
+                || t.starts_with("integrated_multimodal_description")
+                || t.starts_with("I2VA")
+                || t.starts_with("FL2VA");
+            if is_prompt && info.prompt.as_ref().is_none_or(|p| p.len() < value.len()) {
+                info.prompt = Some(value.trim().to_string());
+            }
+        }
+        let text_of = |key: &str| inputs.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        match class {
+            "LoadImage" => info.picture = info.picture.take().or_else(|| text_of("image")),
+            "LoadVideo" | "VHS_LoadVideo" => {
+                info.video = info.video.take().or_else(|| text_of("file").or_else(|| text_of("video")))
+            }
+            c if c.starts_with("KSampler") => {
+                info.seed =
+                    info.seed.or_else(|| inputs.get("seed").or(inputs.get("noise_seed")).and_then(|v| v.as_u64()))
+            }
+            _ => {}
+        }
+    }
+    info
+}
+
+/// A file ComfyUI read from its input folder, found from a render in its output folder: the
+/// `input` folder next to the `output` folder above `render`.
+pub fn comfy_input_file(render: &Path, name: &str) -> Option<PathBuf> {
+    let output = render.ancestors().find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("output")))?;
+    Some(output.parent()?.join("input").join(name)).filter(|p| p.is_file())
+}
+
+/// A video decoded into small frames for a player: `count` JPEGs `f00001.jpg`... in `dir`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayFrames {
+    pub dir: PathBuf,
+    pub count: usize,
+    pub fps: f32,
+    pub length_s: f32,
+}
+
+impl PlayFrames {
+    /// Frame `i` (0-based).
+    pub fn frame(&self, i: usize) -> PathBuf {
+        self.dir.join(format!("f{:05}.jpg", i.min(self.count.saturating_sub(1)) + 1))
+    }
+
+    /// The frame shown at `seconds`.
+    pub fn index_at(&self, seconds: f32) -> usize {
+        ((seconds.max(0.0) * self.fps).floor() as usize).min(self.count.saturating_sub(1))
+    }
+}
+
+/// Decode `video` into JPEG frames `height` px high, once ([`frames_dir`]`\play-<height>`; a
+/// finished folder has `done.txt` and is reused).
+pub fn playback_frames(ffmpeg: &Path, video: &Path, height: u32) -> anyhow::Result<PlayFrames> {
+    let dir = frames_dir(video).join(format!("play-{height}"));
+    let done = dir.join("done.txt");
+    let info = probe(ffmpeg, video)?;
+    let count_in = |dir: &Path| {
+        std::fs::read_dir(dir).map_or(0, |d| {
+            d.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().ends_with(".jpg")).count()
+        })
+    };
+    if !done.is_file() {
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let pattern = dir.join("f%05d.jpg");
+        let filter = format!("scale=-2:{height}");
+        let args: [&std::ffi::OsStr; 11] = [
+            "-hide_banner".as_ref(),
+            "-loglevel".as_ref(),
+            "error".as_ref(),
+            "-i".as_ref(),
+            video.as_os_str(),
+            "-vf".as_ref(),
+            filter.as_ref(),
+            "-q:v".as_ref(),
+            "5".as_ref(),
+            "-y".as_ref(),
+            pattern.as_os_str(),
+        ];
+        let (ok, log) = run_ffmpeg(ffmpeg, &args)?;
+        if !ok {
+            bail!("ffmpeg could not decode {}: {}", video.display(), last_line(&log));
+        }
+        std::fs::write(&done, format!("{}\n", count_in(&dir)))
+            .with_context(|| format!("writing {}", done.display()))?;
+    }
+    let count = count_in(&dir);
+    if count == 0 {
+        bail!("ffmpeg made no frames of {}", video.display());
+    }
+    let fps = if info.fps > 0.0 { info.fps } else { 24.0 };
+    Ok(PlayFrames { dir, count, fps, length_s: info.length_s.max(count as f32 / fps) })
+}
+
 /// The shots of a scan that start inside a clip of `real_s` seconds (as
 /// [`RefVideo::shots_within`]), each as (start, end, still).
 pub fn stills_within(scan: &VideoScan, real_s: f32) -> Vec<(f32, f32, PathBuf)> {
@@ -933,6 +1105,36 @@ mod tests {
         assert!(lengths::real_seconds(11.0) <= 11.75);
         assert_eq!(suggested_duration(6.6), 6);
         assert_eq!(suggested_duration(1.0), 3);
+    }
+
+    #[test]
+    fn a_renders_prompt_and_inputs_are_read_from_its_metadata() {
+        // ffmetadata escapes '\', '=' and newlines; ComfyUI's API workflow is the `prompt` field.
+        let dump = r#";FFMETADATA1
+major_brand=isom
+prompt={"92": {"inputs": {"filename_prefix": "video/x"}, "class_type": "SaveVideo"}, "138": {"inputs": {"value": "subject_definitions:\\n<Subject 1> is the woman\\n\\nsummary:\\nx\=y"}, "class_type": "PrimitiveStringMultiline"}, "187": {"inputs": {"image": "her.jpg"}, "class_type": "LoadImage"}, "501": {"inputs": {"file": "dance (24fps).mp4"}, "class_type": "LoadVideo"}, "161": {"inputs": {"seed": 42, "model": ["1", 0]}, "class_type": "KSampler", "is_changed": [NaN]}}
+encoder=Lavf61
+"#;
+        let info = parse_render_info(dump);
+        assert_eq!(info.prompt.as_deref(), Some("subject_definitions:\n<Subject 1> is the woman\n\nsummary:\nx=y"));
+        assert_eq!(info.picture.as_deref(), Some("her.jpg"));
+        assert_eq!(info.video.as_deref(), Some("dance (24fps).mp4"));
+        assert_eq!(info.seed, Some(42));
+        assert_eq!(parse_render_info(";FFMETADATA1\nencoder=x\n"), RenderInfo::default());
+
+        // The motion video is in the input folder next to the output folder.
+        let root = std::env::temp_dir().join(format!("bh3-comfy-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("output").join("video")).unwrap();
+        std::fs::create_dir_all(root.join("input")).unwrap();
+        std::fs::write(root.join("input").join("dance.mp4"), b"x").unwrap();
+        let render = root.join("output").join("video").join("r.mp4");
+        assert_eq!(comfy_input_file(&render, "dance.mp4"), Some(root.join("input").join("dance.mp4")));
+        assert_eq!(comfy_input_file(&render, "missing.mp4"), None);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let frames = PlayFrames { dir: PathBuf::from("d"), count: 277, fps: 24.0, length_s: 11.54 };
+        assert_eq!((frames.index_at(0.0), frames.index_at(4.605), frames.index_at(99.0)), (0, 110, 276));
+        assert_eq!(frames.frame(0), PathBuf::from("d").join("f00001.jpg"));
     }
 
     #[test]

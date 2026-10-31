@@ -174,6 +174,26 @@ there is one). The prompt, its check, Copy and Fix are as in Write.
   Settings > Prompt writing > Video prompts decides whether a motion request is written section by
   section.
 
+### Review
+
+A render beside its reference video, shot by shot.
+
+- **Open a render** (or drop it): ComfyUI saved the prompt it was made from and the files it read
+  in the video, so the prompt fills in and the motion video is found in ComfyUI's `input` folder
+  next to `output`. Either can be picked or pasted too (or *Take the Motion page's prompt*).
+- **Player**: ffmpeg decodes both videos into small frames once; the reference follows the
+  render's time. The timeline shows the prompt's shots and your notes - click or drag to seek;
+  Space plays and pauses, Left / Right step one frame.
+- **Shots** (right): the camera each `[Shot N]` asks for (shot size, facing, height, move).
+  **Check shots with Bonsai** makes a still of every shot of the render at the prompt's cut times
+  and Bonsai reads its framing (about 15 s a shot, cached); each shot then says what differs
+  ("wider: full body instead of thighs up", "faces side instead of from behind", "eye level
+  instead of low angle"). Bonsai needs the GPU: close ComfyUI first.
+- **Notes**: type what is wrong at the frame on screen (Enter adds it at that time). **Send to
+  Fix** turns the notes and the camera findings into one fix of the prompt in the Fix workspace.
+  The review (notes, prompt, reference, findings) is kept per render (`reviews` in the config
+  folder) and comes back when the render is opened again.
+
 ### Fix
 
 Fix a prompt step by step: every fix becomes a version, so nothing a fix changed is lost.

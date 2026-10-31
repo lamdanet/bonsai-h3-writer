@@ -379,6 +379,11 @@ impl WriteState {
         })
     }
 
+    /// The prompt on screen.
+    pub(super) fn prompt_text(&self) -> &str {
+        &self.prompt
+    }
+
     /// A job is writing a prompt here.
     pub(super) fn is_busy(&self) -> bool {
         self.job.is_some()

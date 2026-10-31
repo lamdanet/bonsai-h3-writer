@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Review workspace.** Open a render: the prompt and the motion video come from ComfyUI's
+  metadata in the video (the motion video from the `input` folder next to `output`). A player
+  with the reference video in step beside it, a timeline with the prompt's shots and notes, Space
+  / Left / Right. **Check shots with Bonsai** reads every shot's framing in the render and says
+  what differs from the camera its `[Shot N]` asks for (`bh3::camera`: shot size, facing, height,
+  move). Notes at a frame are kept per render and go to Fix with the findings as one fix.
 - **Prompt forms on the Motion page.** The written motion prompt also comes **without the video**
   (for a picture-only r2v render: the same shots and cut times, the video's sentences and
   retention line gone) and as **one single-take clip per cut** of equal length (3-8 s, default 5:

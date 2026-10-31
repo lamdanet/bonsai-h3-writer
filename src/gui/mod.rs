@@ -10,6 +10,7 @@ pub mod library_ws;
 pub mod markdown;
 pub mod models_ws;
 pub mod nodes_ws;
+pub mod review_ws;
 pub mod server_ws;
 pub mod settings;
 pub mod setup;

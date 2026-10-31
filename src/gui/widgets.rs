@@ -17,6 +17,10 @@ pub mod icons {
 
     pub const WRITE: &str = ph::PENCIL_SIMPLE_LINE;
     pub const MOTION: &str = ph::PERSON_SIMPLE_RUN;
+    pub const REVIEW: &str = ph::MONITOR_PLAY;
+    pub const SKIP_BACK: &str = ph::SKIP_BACK;
+    pub const SKIP_FORWARD: &str = ph::SKIP_FORWARD;
+    pub const LEFT: &str = ph::CARET_LEFT;
     pub const NODES: &str = ph::GRAPH;
     pub const FIX: &str = ph::BANDAIDS;
     pub const CHAT: &str = ph::CHAT_CIRCLE_DOTS;

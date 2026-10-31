@@ -5,6 +5,7 @@
 //! process (start, stop, idle auto-stop). Shared by the desktop app (`bonsai-h3-writer`)
 //! and the command line tool (`bh3`).
 
+pub mod camera;
 pub mod cli;
 pub mod client;
 pub mod config;

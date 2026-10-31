@@ -430,6 +430,27 @@ pub fn open_entries(app: &mut AppState, chain: &[HistoryEntry]) {
     fs.selected = fs.versions.len() - 1;
 }
 
+/// A prompt from elsewhere (the Review workspace) becomes v1, checked as the kind it is, with
+/// `fix` in the field to read and send.
+pub fn open_prompt(app: &mut AppState, prompt: &str, fix: String) {
+    app.workspace = Workspace::Fix;
+    if app.fix.job.is_some() {
+        app.toast(ToastKind::Warn, "A fix is still being written: wait for it or cancel it first");
+        return;
+    }
+    let mode = lint::detect_mode(prompt).unwrap_or(app.config.last_mode);
+    let selected = app.fix.find(prompt);
+    match selected {
+        Some(i) => {
+            app.fix.selected = i;
+            app.fix.show_job = false;
+        }
+        None => app.fix.start(prompt, LintContext { mode, ..LintContext::default() }, None, None),
+    }
+    app.fix.fix_text = fix;
+    app.fix.focus_fix = true;
+}
+
 /// The pasted prompt becomes v1, checked as the kind it is.
 fn start_pasted(app: &mut AppState) {
     let text = app.fix.paste.trim().to_string();

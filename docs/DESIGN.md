@@ -321,6 +321,8 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   own keyboard zoom is turned off; the app's zoom is saved as `ui_scale`, 0.75-2.0).
 - Screenshot check: `BH3_SCREENSHOT=out.png BH3_WORKSPACE=write cargo run` saves a PNG after ~45
   frames and exits (`BH3_SETUP=1` shows the setup dialog, `BH3_SETUP=0` hides it).
+  `BH3_REVIEW=render.mp4` opens a render in the Review workspace at start (with
+  `BH3_SCREENSHOT_FRAMES=260`, so its frames are decoded first).
 
 ### Workspaces
 - **Motion** - a second view of Write's form (`write::show_motion`, `WriteState::motion`): the

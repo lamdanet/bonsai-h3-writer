@@ -428,7 +428,7 @@ struct FormsArgs {
     #[arg(long, value_name = "SECONDS", default_value_t = 5, value_parser = clap::value_parser!(u32).range(3..=10))]
     clip_seconds: u32,
     /// Write the set into this new folder: 1 - with video.txt, 2 - without video.txt,
-    /// 3 - one clip per cutt N - S s.txt and README.txt
+    /// 3 - one clip per cut\cut N - S s.txt and README.txt
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
     /// The clip length the prompt is written for (for the README)

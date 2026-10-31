@@ -13,7 +13,8 @@ use eframe::egui::{self, Align, Color32, Key, Layout, RichText};
 use super::theme::{self, Palette};
 use super::widgets::{self, icons};
 use super::{
-    chat, fix_ws, history_ws, library_ws, models_ws, nodes_ws, server_ws, settings, setup, statusbar, topbar, write,
+    chat, fix_ws, history_ws, library_ws, models_ws, nodes_ws, review_ws, server_ws, settings, setup, statusbar,
+    topbar, write,
 };
 
 /// Area id of the toasts (a foreground layer that does not take Esc).
@@ -25,6 +26,7 @@ pub enum Workspace {
     #[default]
     Write,
     Motion,
+    Review,
     Nodes,
     Fix,
     History,
@@ -35,10 +37,11 @@ pub enum Workspace {
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 9] {
+    pub fn all() -> [Workspace; 10] {
         [
             Workspace::Write,
             Workspace::Motion,
+            Workspace::Review,
             Workspace::Nodes,
             Workspace::Fix,
             Workspace::History,
@@ -52,6 +55,7 @@ impl Workspace {
         match self {
             Workspace::Write => "Write",
             Workspace::Motion => "Motion",
+            Workspace::Review => "Review",
             Workspace::Nodes => "Nodes",
             Workspace::Fix => "Fix",
             Workspace::Chat => "Chat",
@@ -66,6 +70,7 @@ impl Workspace {
         match self {
             Workspace::Write => icons::WRITE,
             Workspace::Motion => icons::MOTION,
+            Workspace::Review => icons::REVIEW,
             Workspace::Nodes => icons::NODES,
             Workspace::Fix => icons::FIX,
             Workspace::Chat => icons::CHAT,
@@ -80,6 +85,7 @@ impl Workspace {
         match self {
             Workspace::Write => "Write an H3 prompt from pictures and a shot",
             Workspace::Motion => "Her picture + another person's video: a motion prompt",
+            Workspace::Review => "A render beside its reference video: what each shot got wrong",
             Workspace::Nodes => "Build a prompt as a graph of pictures, people and a shot",
             Workspace::Fix => "Fix a prompt: every fix becomes a version",
             Workspace::Chat => "Talk with Bonsai",
@@ -94,6 +100,7 @@ impl Workspace {
         match name.trim().to_ascii_lowercase().as_str() {
             "write" => Some(Workspace::Write),
             "motion" => Some(Workspace::Motion),
+            "review" => Some(Workspace::Review),
             "nodes" | "node" => Some(Workspace::Nodes),
             "fix" => Some(Workspace::Fix),
             "chat" => Some(Workspace::Chat),
@@ -162,6 +169,8 @@ pub struct AppState {
     pub nodes: nodes_ws::NodesState,
     /// The versions of the prompt being fixed.
     pub fix: fix_ws::FixState,
+    /// A render, its reference video and the notes on it.
+    pub review: review_ws::ReviewState,
     pub chat: chat::ChatState,
     pub history: history_ws::HistoryState,
     pub library_ws: library_ws::LibraryState,
@@ -356,6 +365,7 @@ impl BonsaiApp {
             write: write::WriteState::default(),
             nodes: nodes_ws::NodesState::default(),
             fix: fix_ws::FixState::default(),
+            review: review_ws::ReviewState::default(),
             chat: chat::ChatState::default(),
             history: history_ws::HistoryState::default(),
             library_ws: library_ws::LibraryState::default(),
@@ -410,6 +420,7 @@ impl BonsaiApp {
                     write::on_event(&mut self.state, &other);
                     nodes_ws::on_event(&mut self.state, &other);
                     fix_ws::on_event(&mut self.state, &other);
+                    review_ws::on_event(&mut self.state, &other);
                     chat::on_event(&mut self.state, &other);
                     library_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
@@ -606,6 +617,7 @@ impl eframe::App for BonsaiApp {
         match self.state.workspace {
             Workspace::Write => write::show(&mut self.state, ctx),
             Workspace::Motion => write::show_motion(&mut self.state, ctx),
+            Workspace::Review => review_ws::show(&mut self.state, ctx),
             Workspace::Nodes => nodes_ws::show(&mut self.state, ctx),
             Workspace::Fix => fix_ws::show(&mut self.state, ctx),
             Workspace::Chat => chat::show(&mut self.state, ctx),
