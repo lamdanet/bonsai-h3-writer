@@ -446,12 +446,13 @@ fn scene(ui: &mut Ui, cs: &mut CameraState, length: f32, acts: &mut Actions) {
     let avail = ui.available_size();
     let controls_h = 70.0;
     let view_h = (avail.y - controls_h).max(200.0);
-    let inset_w = (view_h * 2.0 / 3.0 * 0.62).min(avail.x * 0.3);
+    let inset_w = (view_h * 2.0 / 3.0 * 0.62).min(avail.x * 0.3).max(0.0);
     let current = shot_at(&shots, cs.time, length);
     ui.horizontal_top(|ui| {
         // The orbit view.
         let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(avail.x - inset_w - 12.0, view_h), Sense::click_and_drag());
+            // Never negative: the first frame after a start has no window size yet.
+            ui.allocate_exact_size(egui::vec2((avail.x - inset_w - 12.0).max(1.0), view_h), Sense::click_and_drag());
         if resp.dragged() {
             let d = resp.drag_delta();
             cs.yaw -= d.x * 0.4;

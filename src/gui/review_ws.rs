@@ -777,7 +777,7 @@ fn player(ui: &mut Ui, rs: &mut ReviewState, acts: &mut Actions) {
     let video_h = (avail.y - controls_h).max(120.0);
     let reference = rs.reference.as_ref().and_then(|m| m.frames.clone());
     let columns = if rs.reference.is_some() { 2 } else { 1 };
-    let col_w = (avail.x - 12.0 * (columns - 1) as f32) / columns as f32;
+    let col_w = ((avail.x - 12.0 * (columns - 1) as f32) / columns as f32).max(1.0);
     ui.horizontal_top(|ui| {
         let render_path = frames.frame(rs.frame);
         frame_view(ui, &render_path, "Render", col_w, video_h, &mut rs.shown);

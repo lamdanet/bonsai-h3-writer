@@ -60,7 +60,8 @@ pub(super) fn page(
     // Two columns split by a handle; each is clipped, so wide content can not push the other.
     let full = ui.available_rect_before_wrap();
     let split = if ws.forms.split > 0.0 { ws.forms.split } else { FormsView::DEFAULT_SPLIT }.clamp(0.30, 0.60);
-    let left_w = (full.width() * split).round().max(320.0).min(full.width() - 360.0);
+    // Never negative or wider than the page (the first frame after a start has no window size yet).
+    let left_w = (full.width() * split).round().max(320.0).min(full.width() - 360.0).max(0.0);
     let left = Rect::from_min_max(full.min, egui::pos2(full.min.x + left_w, full.max.y));
     let handle = Rect::from_min_max(egui::pos2(left.max.x, full.min.y), egui::pos2(left.max.x + 5.0, full.max.y));
     let right = Rect::from_min_max(egui::pos2(handle.max.x, full.min.y), full.max);
