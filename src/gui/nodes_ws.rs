@@ -3,8 +3,10 @@
 //!
 //! Nothing runs while the graph is edited. **Run** (Ctrl+Enter, like ComfyUI's Queue) checks the
 //! graph (problems are listed, like "Prompt outputs failed validation"), has Bonsai describe the
-//! wired picture aspects that have no text yet (`JobKind::Describe` with the aspect's role; the
-//! description cache answers pictures seen before, like ComfyUI's cached nodes), then writes the
+//! wired picture aspects that have no text yet (`JobKind::Describe` with the aspect's role; a person
+//! who takes face, hair, build or outfit from one picture is one describe of the whole person, see
+//! [`Graph::whole_person`]; the description cache answers pictures seen before, like ComfyUI's
+//! cached nodes), then writes the
 //! prompt into the Prompt node, streaming, with its check score. The running node has a green
 //! outline, a failed one a red one; Cancel stops the run. The Prompt node's Open in Write loads
 //! the result into Write for checking and fixes.
@@ -449,6 +451,8 @@ struct Viewer<'a> {
     /// The Prompt node being written, with its phase.
     writing: Option<(NodeId, String)>,
     lora_choices: &'a [Lora],
+    /// The aspects of each picture one whole-person description covers.
+    whole: &'a HashMap<NodeId, Vec<RefRole>>,
     now: f64,
     acts: Vec<Act>,
     /// Each node's rect this frame: on screen and in the graph.
@@ -470,9 +474,19 @@ impl Viewer<'_> {
         role: RefRole,
         wired: bool,
     ) -> Option<(&'static str, Color32, String)> {
-        if let Some(d) = self.describes.iter().find(|d| d.node == node && d.role == role) {
+        let covered = p.text(role).is_empty() && self.whole.get(&node).is_some_and(|roles| roles.contains(&role));
+        let asked = |d: &&NodeDescribe| d.node == node && (d.role == role || (covered && d.role == RefRole::Person));
+        if let Some(d) = self.describes.iter().find(asked) {
             let secs = (self.now - d.started).max(0.0) as u64;
             return Some(("…", RUNNING, format!("Bonsai is describing it... {}", widgets::fmt_secs(secs))));
+        }
+        if covered && !p.text(RefRole::Person).is_empty() {
+            let tip = format!("From the whole person: {}", p.text(RefRole::Person));
+            return Some((icons::CHECK, Palette::OK, tip));
+        }
+        if covered && wired {
+            let tip = "Described with the whole person (one look at the picture) when you press Run";
+            return Some((icons::CIRCLE, Palette::TEXT_FAINT, tip.to_string()));
         }
         match self.notes.get(&(node, role)) {
             Some(Note::Failed(error)) => return Some((icons::WARN, Palette::ERR, error.clone())),
@@ -1137,7 +1151,14 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     }
     app.nodes.extras.prune(&app.nodes.snarl);
     let compiled = compile(&app.nodes);
-    let wired = canvas::active_graph(&app.nodes.snarl, &app.nodes.extras).wired_aspects();
+    let active = canvas::active_graph(&app.nodes.snarl, &app.nodes.extras);
+    let wired = active.wired_aspects();
+    let whole: HashMap<NodeId, Vec<RefRole>> = active
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Picture(_)))
+        .filter_map(|n| active.whole_person(n.id).map(|(_, roles)| (NodeId(n.id), roles)))
+        .collect();
     let selected: Vec<NodeId> = match app.nodes.canvas_id {
         Some(id) => Snarl::<NodeKind>::get_selected_nodes_at(CANVAS, id, ctx),
         None => Vec::new(),
@@ -1164,7 +1185,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ScrollArea::vertical().id_salt("nodes-right-scroll").auto_shrink([false, false]).show(ui, |ui| {
                 run_problems(ui, &app.nodes);
-                properties(ui, app, &selected, &wired, &mut acts);
+                properties(ui, app, &selected, &wired, &whole, &mut acts);
                 ui.add_space(6.0);
                 request_panel(ui, &compiled);
             });
@@ -1191,6 +1212,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             failed: &ns.failed,
             writing,
             lora_choices: &ns.lora_choices,
+            whole: &whole,
             now: app.time,
             acts: Vec::new(),
             rects: Vec::new(),
@@ -1443,7 +1465,8 @@ fn run_bar(ui: &mut Ui, ns: &mut NodesState, now: f64, start_first: bool, acts: 
                         match (n, video) {
                             (0, Some(w)) if w.scan.is_some() => "Finding the video's shots...".to_string(),
                             (0, Some(_)) => "Describing the video's shots...".to_string(),
-                            (n, _) => format!("Describing {n} picture aspect(s)..."),
+                            (1, _) => "Describing a picture...".to_string(),
+                            (n, _) => format!("Describing pictures ({n} left)..."),
                         }
                     }
                     Stage::Writing { phase, .. } => phase.clone(),
@@ -1477,7 +1500,14 @@ fn run_problems(ui: &mut Ui, ns: &NodesState) {
 }
 
 /// The settings of the selected node.
-fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(usize, RefRole)], acts: &mut Vec<Act>) {
+fn properties(
+    ui: &mut Ui,
+    app: &mut AppState,
+    selected: &[NodeId],
+    wired: &[(usize, RefRole)],
+    whole: &HashMap<NodeId, Vec<RefRole>>,
+    acts: &mut Vec<Act>,
+) {
     let [node] = selected else {
         let text = if selected.is_empty() {
             "Click a node to see its properties. Right-click the canvas to add one."
@@ -1505,7 +1535,8 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
     widgets::panel(ui, "nodes-properties", &title, true, |ui| match kind {
         NodeKind::Picture(p) => {
             let wired: Vec<RefRole> = wired.iter().filter(|(id, _)| *id == node.0).map(|(_, r)| *r).collect();
-            picture_properties(ui, node, p, &wired, &ns.describes, &mut ns.notes, now, acts);
+            let covered = whole.get(&node).map_or(&[][..], Vec::as_slice);
+            picture_properties(ui, node, p, &wired, covered, &ns.describes, &mut ns.notes, now, acts);
         }
         NodeKind::Lora(l) => lora_properties(ui, l, &ns.lora_choices),
         NodeKind::Video(_) => {}
@@ -1600,6 +1631,7 @@ fn picture_properties(
     node: NodeId,
     p: &mut PictureNode,
     wired: &[RefRole],
+    covered: &[RefRole],
     describes: &[NodeDescribe],
     notes: &mut HashMap<(NodeId, RefRole), Note>,
     now: f64,
@@ -1622,13 +1654,16 @@ fn picture_properties(
         }
     });
     ui.add_space(4.0);
-    let shown: Vec<RefRole> = nodes::PICTURE_OUTPUTS
-        .iter()
-        .filter_map(|pin| match pin {
+    // A person taken whole from the picture: one description of them, first.
+    let whole = !covered.is_empty() || !p.text(RefRole::Person).is_empty();
+    let shown: Vec<RefRole> = whole
+        .then_some(RefRole::Person)
+        .into_iter()
+        .chain(nodes::PICTURE_OUTPUTS.iter().filter_map(|pin| match pin {
             Pin::Aspect(role) => Some(*role),
             _ => None,
-        })
-        .filter(|role| wired.contains(role) || !p.text(*role).is_empty())
+        }))
+        .filter(|role| *role == RefRole::Person || wired.contains(role) || !p.text(*role).is_empty())
         .collect();
     if shown.is_empty() {
         ui.label(
@@ -1642,10 +1677,15 @@ fn picture_properties(
     }
     for role in shown {
         let pin = Pin::Aspect(role);
+        let is_whole = role == RefRole::Person;
+        // Wired, or (the whole person) standing for wired aspects.
+        let used = wired.contains(&role) || (is_whole && !covered.is_empty());
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(pin.label()).strong().color(pin_color(pin)));
-            if !wired.contains(&role) {
+            let label = if is_whole { "Whole person" } else { pin.label() };
+            let color = if is_whole { Palette::TEXT } else { pin_color(pin) };
+            ui.label(RichText::new(label).strong().color(color));
+            if !used {
                 ui.label(RichText::new("not wired").small().color(Palette::TEXT_FAINT));
             }
             if let Some(d) = describes.iter().find(|d| d.node == node && d.role == role) {
@@ -1663,7 +1703,7 @@ fn picture_properties(
             let source = match p.aspect(role) {
                 Some(a) if a.is_auto() => Some("by Bonsai"),
                 Some(a) if !a.text.trim().is_empty() => Some("yours"),
-                _ => wired.contains(&role).then_some("described on Run"),
+                _ => used.then_some("described on Run"),
             };
             if let Some(source) = source {
                 ui.label(RichText::new(source).small().color(Palette::TEXT_FAINT));
@@ -1689,12 +1729,19 @@ fn picture_properties(
             }
             None => {}
         }
+        let hint = if is_whole {
+            "Face, hair, build and outfit in one: Bonsai looks at the picture once on Run, or type it yourself"
+        } else if covered.contains(&role) {
+            "Comes from the whole person above; type here to say it yourself"
+        } else {
+            "Bonsai describes it on Run, or type it yourself"
+        };
         let aspect = p.aspect_mut(role);
         ui.add(
             TextEdit::multiline(&mut aspect.text)
-                .desired_rows(3)
+                .desired_rows(if is_whole { 5 } else { 3 })
                 .desired_width(f32::INFINITY)
-                .hint_text("Bonsai describes it on Run, or type it yourself"),
+                .hint_text(hint),
         );
     }
 }
@@ -1922,8 +1969,9 @@ fn start_run(app: &mut AppState) {
         app.send(Command::StartServer);
     }
     let Some(output) = compiled.output.map(NodeId) else { return };
+    // A person taken whole from a picture is one describe (Graph::whole_person), not one per aspect.
     let needed: Vec<(NodeId, RefRole)> = graph
-        .used_aspects(&compiled)
+        .describe_jobs(&compiled)
         .into_iter()
         .map(|(id, role)| (NodeId(id), role))
         .filter(|(id, role)| match app.nodes.snarl.get_node(*id) {

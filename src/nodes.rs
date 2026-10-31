@@ -78,6 +78,9 @@ impl Pin {
 }
 
 /// The aspects a picture can give, in pin order.
+/// The aspects of a person one whole-person describe gives ([`Graph::whole_person`]).
+pub const WHOLE_PERSON: [RefRole; 5] = [RefRole::Face, RefRole::Hair, RefRole::Body, RefRole::Outfit, RefRole::Pose];
+
 pub const PICTURE_OUTPUTS: [Pin; 9] = [
     Pin::Aspect(RefRole::Face),
     Pin::Aspect(RefRole::Hair),
@@ -340,6 +343,73 @@ impl Graph {
         self.nodes.iter().find(|n| n.id == id)
     }
 
+    /// The person who takes their looks and two or more of face, hair, body, outfit and pose from
+    /// `picture` ([`WHOLE_PERSON`]): Bonsai describes that person once (`RefRole::Person`, the
+    /// aspect of that role) instead of each aspect, and the request uses the one text for all of
+    /// them. The face comes from this picture, or the person has no face and the hair or build
+    /// does (an outfit or pose alone is not the person in the picture). Returns the Person node
+    /// and the roles covered; with two such people, the one taking more.
+    pub fn whole_person(&self, picture: usize) -> Option<(usize, Vec<RefRole>)> {
+        let mut best: Option<(usize, Vec<RefRole>)> = None;
+        for person in self.nodes.iter().filter(|n| matches!(n.kind, NodeKind::Person(_))) {
+            let mut roles = Vec::new();
+            let mut face_elsewhere = false;
+            for (input, pin) in person.kind.inputs().iter().enumerate() {
+                let Pin::Aspect(role) = *pin else { continue };
+                if !WHOLE_PERSON.contains(&role) {
+                    continue;
+                }
+                for (src, _) in self.sources(person.id, input) {
+                    if src.id == picture {
+                        roles.push(role);
+                    } else if role == RefRole::Face {
+                        face_elsewhere = true;
+                    }
+                }
+            }
+            let has = |r: RefRole| roles.contains(&r);
+            let looks = has(RefRole::Face) || (!face_elsewhere && (has(RefRole::Hair) || has(RefRole::Body)));
+            if roles.len() >= 2 && looks && best.as_ref().is_none_or(|(_, b)| roles.len() > b.len()) {
+                best = Some((person.id, roles));
+            }
+        }
+        best
+    }
+
+    /// What Run has Bonsai describe: each used aspect without text, except that a whole person
+    /// ([`Graph::whole_person`]) is one describe of the picture, not one per aspect.
+    pub fn describe_jobs(&self, compiled: &Compiled) -> Vec<(usize, RefRole)> {
+        let mut jobs = Vec::new();
+        for (picture, role) in self.used_aspects(compiled) {
+            let Some(NodeKind::Picture(p)) = self.node(picture).map(|n| &n.kind) else { continue };
+            if !p.text(role).is_empty() {
+                continue;
+            }
+            let mut wanted = vec![(picture, role)];
+            if let Some((person, _)) = self.whole_person(picture).filter(|(_, roles)| roles.contains(&role)) {
+                // Also given to someone else (another person's outfit): that one is its own describe.
+                let elsewhere = self.wires.iter().any(|w| {
+                    w.from.0 == picture
+                        && w.to.0 != person
+                        && self.node(picture).and_then(|n| n.kind.outputs().get(w.from.1)) == Some(&Pin::Aspect(role))
+                });
+                wanted.clear();
+                if p.text(RefRole::Person).is_empty() {
+                    wanted.push((picture, RefRole::Person));
+                }
+                if elsewhere {
+                    wanted.push((picture, role));
+                }
+            }
+            for job in wanted {
+                if !jobs.contains(&job) {
+                    jobs.push(job);
+                }
+            }
+        }
+        jobs
+    }
+
     /// The nodes wired into input `input` of `node`, top to bottom, with the pin they come from.
     fn sources(&self, node: usize, input: usize) -> Vec<(&GraphNode, Pin)> {
         let mut out: Vec<(&GraphNode, Pin)> = self
@@ -468,7 +538,7 @@ pub fn compile(graph: &Graph) -> Compiled {
     if !b.undescribed.is_empty() {
         let n: usize = b.undescribed.iter().map(|(_, a)| a.len()).sum();
         let list: Vec<String> = b.undescribed.iter().map(|(f, a)| format!("{f} ({})", a.join(", "))).collect();
-        let what = if n == 1 { "1 picture aspect is" } else { "picture aspects are" };
+        let what = if n == 1 { "1 picture part is" } else { "picture parts are" };
         let count = if n == 1 { String::new() } else { format!("{n} ") };
         b.out.warnings.push(format!("{count}{what} not described yet - Run describes them: {}", list.join("; ")));
     }
@@ -705,10 +775,33 @@ impl<'g> Builder<'g, '_> {
                 .iter()
                 .find(|(r, _)| matches!(r, RefRole::Face | RefRole::Hair | RefRole::Body))
                 .and_then(|(_, owner)| *owner);
+            // One whole-person description stands for the aspects it covers that have no text of
+            // their own (not described yet: one "whole person" is missing, not each aspect).
+            let whole = match (&picture.node.kind, self.graph.whole_person(picture.node.id)) {
+                (NodeKind::Picture(p), Some((person, covered))) => {
+                    let covered: Vec<RefRole> = covered.into_iter().filter(|r| p.text(*r).is_empty()).collect();
+                    Some((person, covered, p.text(RefRole::Person).trim_end_matches(['.', ' ']).to_string()))
+                }
+                _ => None,
+            };
+            let mut whole_said = false;
             let mut parts = Vec::new();
             for r in &roles {
-                let Some(text) = self.described(picture.node, *r) else { continue };
                 let owner = picture.uses.iter().find(|(x, _)| x == r).and_then(|(_, owner)| *owner);
+                if let Some((person, covered, text)) = &whole {
+                    if covered.contains(r) && owner == Some(*person) {
+                        if !whole_said {
+                            whole_said = true;
+                            if text.is_empty() {
+                                self.not_described(picture.node, "the whole person".to_string());
+                            } else {
+                                parts.push(text.clone());
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let Some(text) = self.described(picture.node, *r) else { continue };
                 // An aspect another person takes says whose it is.
                 let other = match self.owner(owner) {
                     Some(o) if o.person && identity.is_some() && owner != identity => Some(o.words.clone()),
@@ -787,17 +880,23 @@ impl<'g> Builder<'g, '_> {
         let NodeKind::Picture(p) = &picture.kind else { return None };
         let text = p.text(role).trim_end_matches(['.', ' ']);
         if text.is_empty() {
-            if p.path.is_some() {
-                let aspect = Pin::Aspect(role).label().to_ascii_lowercase();
-                let file = p.file_name();
-                match self.undescribed.iter_mut().find(|(f, _)| *f == file) {
-                    Some((_, aspects)) => aspects.push(aspect),
-                    None => self.undescribed.push((file, vec![aspect])),
-                }
-            }
+            self.not_described(picture, Pin::Aspect(role).label().to_ascii_lowercase());
             return None;
         }
         Some(text.to_string())
+    }
+
+    /// Note that `aspect` of a chosen picture is not described yet (one warning for all).
+    fn not_described(&mut self, picture: &GraphNode, aspect: String) {
+        let NodeKind::Picture(p) = &picture.kind else { return };
+        if p.path.is_none() {
+            return;
+        }
+        let file = p.file_name();
+        match self.undescribed.iter_mut().find(|(f, _)| *f == file) {
+            Some((_, aspects)) => aspects.push(aspect),
+            None => self.undescribed.push((file, vec![aspect])),
+        }
     }
 
     /// Warnings for pictures and subjects that do not reach the Shot.
@@ -1242,9 +1341,12 @@ mod tests {
         let c = run(&graph);
         let undescribed: Vec<&String> = c.warnings.iter().filter(|w| w.contains("not described yet")).collect();
         assert_eq!(undescribed.len(), 1, "{:?}", c.warnings);
+        // Face and hair of one person: one look at the whole person.
         assert!(
-            undescribed[0].contains("2 picture aspects are not described yet")
-                && undescribed[0].contains("a.jpg (face, hair)")
+            undescribed[0].contains("1 picture part is not described yet")
+                && undescribed[0].contains("a.jpg (the whole person)"),
+            "{}",
+            undescribed[0]
         );
         assert!(c.warnings.iter().any(|w| w.starts_with("No place: with a motion video")), "{:?}", c.warnings);
         assert!(c.warnings.iter().any(|w| w.contains("A LoRA node has no LoRA yet")));
@@ -1252,5 +1354,71 @@ mod tests {
         assert!(c.spec.loras.iter().any(|l| l.name == "Speed"), "a LoRA that needs no triggers is kept");
         assert!(c.warnings.iter().any(|w| w == "A Picture node without a picture is not wired into anything"));
         assert!(c.warnings.iter().any(|w| w.contains("Video 1")), "a video without shots is said: {:?}", c.warnings);
+    }
+
+    #[test]
+    fn a_whole_person_is_described_once() {
+        // a.jpg gives Person 1 face, hair, body and outfit, and its place to the Place node.
+        let graph = |texts: &[(RefRole, &str)]| Graph {
+            nodes: vec![
+                picture(1, 0.0, "a.jpg", texts),
+                node(2, 0.0, NodeKind::Person(SubjectNode::default())),
+                node(3, 0.0, NodeKind::Place(SubjectNode::default())),
+                node(4, 0.0, shot("she dances")),
+            ],
+            wires: vec![
+                wire(1, out_of(RefRole::Face), 2, into_person(RefRole::Face)),
+                wire(1, out_of(RefRole::Hair), 2, into_person(RefRole::Hair)),
+                wire(1, out_of(RefRole::Body), 2, into_person(RefRole::Body)),
+                wire(1, out_of(RefRole::Outfit), 2, into_person(RefRole::Outfit)),
+                wire(1, out_of(RefRole::Place), 3, 0),
+                wire(2, 0, 4, 0),
+                wire(3, 0, 4, 0),
+            ],
+        };
+        let empty = graph(&[]);
+        assert_eq!(empty.whole_person(1).map(|(p, r)| (p, r.len())), Some((2, 4)));
+        let jobs = empty.describe_jobs(&run(&empty));
+        assert_eq!(jobs, vec![(1, RefRole::Person), (1, RefRole::Place)], "one person describe, not four");
+
+        // Described: the request has the one text for the person, and nothing is missing.
+        let done = graph(&[
+            (RefRole::Person, "a 25-year-old woman with long black hair in a red dress"),
+            (RefRole::Place, "a sunny beach"),
+        ]);
+        let c = run(&done);
+        assert!(done.describe_jobs(&c).is_empty());
+        let c_empty = run(&empty);
+        let missing = "a.jpg (the whole person, place)";
+        assert!(c_empty.warnings.iter().any(|w| w.contains(missing)), "{:?}", c_empty.warnings);
+        assert!(c.text.contains("a 25-year-old woman with long black hair in a red dress"), "{}", c.text);
+        assert!(!c.warnings.iter().any(|w| w.contains("not described yet")), "{:?}", c.warnings);
+
+        // A typed hair text stays and is said too; only the rest comes from the whole text.
+        let typed = graph(&[(RefRole::Person, "a woman in a red dress"), (RefRole::Hair, "a silver bob")]);
+        let c = run(&typed);
+        assert!(c.text.contains("a woman in a red dress") && c.text.contains("a silver bob"), "{}", c.text);
+    }
+
+    #[test]
+    fn an_outfit_and_pose_from_another_picture_are_not_a_whole_person() {
+        // Person 1: face from a.jpg; outfit and pose from b.jpg (the woman in b.jpg is not her).
+        let graph = Graph {
+            nodes: vec![
+                picture(1, 0.0, "a.jpg", &[]),
+                picture(2, 200.0, "b.jpg", &[]),
+                node(3, 0.0, NodeKind::Person(SubjectNode::default())),
+                node(4, 0.0, shot("she dances")),
+            ],
+            wires: vec![
+                wire(1, out_of(RefRole::Face), 3, into_person(RefRole::Face)),
+                wire(2, out_of(RefRole::Outfit), 3, into_person(RefRole::Outfit)),
+                wire(2, out_of(RefRole::Pose), 3, into_person(RefRole::Pose)),
+                wire(3, 0, 4, 0),
+            ],
+        };
+        assert!(graph.whole_person(2).is_none());
+        let jobs = graph.describe_jobs(&run(&graph));
+        assert_eq!(jobs, vec![(1, RefRole::Face), (2, RefRole::Outfit), (2, RefRole::Pose)]);
     }
 }
