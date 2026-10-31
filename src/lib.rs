@@ -23,6 +23,7 @@ pub mod runtime;
 pub mod sections;
 pub mod server;
 pub mod service;
+pub mod variants;
 pub mod video;
 pub mod writer;
 

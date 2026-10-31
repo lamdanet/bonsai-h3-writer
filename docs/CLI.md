@@ -26,6 +26,7 @@ A compact guide for LLM agents is in [AGENT_GUIDE.md](AGENT_GUIDE.md) (also `bh3
 - [video](#video)
 - [fix](#fix)
 - [lint](#lint)
+- [forms](#forms)
 - [loras](#loras)
 - [chat](#chat)
 - [Library: templates, template, fixes, system-prompt, guide](#library-templates-template-fixes-system-prompt-guide)
@@ -675,6 +676,32 @@ JSON: the check report with counts and the facts used:
 ```
 
 Issues are sorted errors first, then by line. `line` is 1-based or `null`.
+
+## forms
+
+```text
+bh3 forms [--file FILE] [--clip-seconds 3..10] [--lora NAME]... [--out DIR]
+          [--duration SECONDS] [--picture NAME]... [--video NAME]
+```
+
+A motion prompt (with `[Shot N]` lines) in the forms a render can use:
+
+- **without the video** - for a picture-only r2v workflow: the same subjects, shots and cut times;
+  the "someone else" sentence, "that follow the cuts ... of <Video 1>" and the `<Video 1>`
+  retention line go;
+- **one single take per cut** - every shot as its own clip of `--clip-seconds` (default 5): no
+  cut time, "in one continuous take", the person named at the first mention, and a last sentence
+  that the move is made once at natural speed and then held. The `--lora` triggers a shot lacks
+  are added to the hold, so every clip is checked for all of them.
+
+Without `--out` it prints the forms (`--json`: `without_video`, `clips`, `clip_seconds`). With
+`--out DIR` it writes a prompt set into the new folder: `1 - with video.txt`, `2 - without
+video.txt`, `3 - one clip per cut\cut N - S s.txt` and a `README.txt` that says how to render each
+(`--duration`, `--picture` and `--video` go into the README). A folder that holds files is refused.
+
+```text
+bh3 forms --file motion.txt --lora "Breastplay jiggle" --lora "Slop bounce" --out "D:\sets\white top"
+```
 
 ## loras
 

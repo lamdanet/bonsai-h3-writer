@@ -47,6 +47,7 @@ use crate::lora::{self, Lora};
 use crate::request::{self, RefRole, RequestSpec};
 use crate::sections;
 use crate::server::{self, BonsaiInstall, ServerManager, ServerState, StartOptions, WaitCancelled};
+use crate::variants;
 use crate::video::{self, RefVideo, VideoRole, VideoScan};
 use crate::writer::{self, WriteJob, WriteOutcome};
 
@@ -236,6 +237,9 @@ enum Cmd {
     /// Saved prompts: list, show, delete, export
     #[command(subcommand)]
     History(HistoryCmd),
+    /// A motion prompt in its render forms: without the reference video, and one single take per
+    /// cut (print them, or write a prompt set folder with --out)
+    Forms(FormsArgs),
     /// H3 clip lengths: frames, real length, cuts and laptop size limit per requested duration
     Lengths(LengthsArgs),
     /// Count tokens with Bonsai's tokenizer (needs Bonsai running)
@@ -413,6 +417,32 @@ struct FixArgs {
     prompt: PromptArgs,
     #[command(flatten)]
     run: RunArgs,
+}
+
+#[derive(Debug, Args)]
+struct FormsArgs {
+    /// The prompt file [default: read stdin]
+    #[arg(long, value_name = "FILE")]
+    file: Option<PathBuf>,
+    /// Length of each single-take clip in seconds
+    #[arg(long, value_name = "SECONDS", default_value_t = 5, value_parser = clap::value_parser!(u32).range(3..=10))]
+    clip_seconds: u32,
+    /// Write the set into this new folder: 1 - with video.txt, 2 - without video.txt,
+    /// 3 - one clip per cutt N - S s.txt and README.txt
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// The clip length the prompt is written for (for the README)
+    #[arg(long, value_name = "SECONDS")]
+    duration: Option<u32>,
+    /// Her picture's file name, repeatable (for the README)
+    #[arg(long = "picture", value_name = "NAME")]
+    pictures: Vec<String>,
+    /// The motion video's file name (for the README)
+    #[arg(long, value_name = "NAME")]
+    video: Option<String>,
+    /// A saved LoRA, repeatable: every clip gets all of its trigger words
+    #[arg(long = "lora", value_name = "NAME")]
+    loras: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1451,6 +1481,7 @@ fn dispatch(ctx: &Ctx, command: Cmd) -> CliResult {
             GuideTopic::Video => cmd_library_text(ctx, LibraryItem::GuideVideo, Mode::R2v),
         },
         Cmd::History(cmd) => cmd_history(ctx, &cmd),
+        Cmd::Forms(args) => cmd_forms(ctx, &args),
         Cmd::Lengths(args) => cmd_lengths(ctx, &args),
         Cmd::Tokens(args) => cmd_tokens(ctx, &args),
         Cmd::Config(cmd) => cmd_config(ctx, &cmd),
@@ -3073,6 +3104,66 @@ fn cmd_lint(ctx: &Ctx, args: &LintArgs) -> CliResult {
         print_line(&lint_text(&report, &lint_ctx));
     }
     Ok(if report.ok { EXIT_OK } else { EXIT_FAIL })
+}
+
+// ---------------------------------------------------------------------------------------------
+// forms
+// ---------------------------------------------------------------------------------------------
+
+fn cmd_forms(ctx: &Ctx, args: &FormsArgs) -> CliResult {
+    let text = match &args.file {
+        Some(path) => read_text_file(path)?,
+        None => read_stdin_text("the motion prompt")?,
+    };
+    let loras = loras::resolve(&args.loras)?;
+    let triggers = lora::triggers_of(&loras);
+    let parts = variants::parts(&text).ok_or_else(|| CliError::usage("the prompt has no [Shot N] lines"))?;
+    let duration = args.duration.unwrap_or_else(|| (parts.shots.last().map_or(0.0, |s| s.start_s) + 1.5).ceil() as u32);
+    let facts = variants::SetFacts {
+        title: args
+            .out
+            .as_deref()
+            .and_then(|d| d.file_name())
+            .map_or_else(|| "Prompt set".to_string(), |n| n.to_string_lossy().into_owned()),
+        pictures: args.pictures.clone(),
+        video: args.video.clone(),
+        duration_s: duration,
+        clip_s: args.clip_seconds,
+        loras: loras.iter().map(|l| l.name.clone()).collect(),
+    };
+    if let Some(dir) = &args.out {
+        let written = variants::save_set(dir, &text, &facts, &triggers).map_err(CliError::from)?;
+        if ctx.json {
+            print_json(&json!({ "out": dir, "files": written }))?;
+        } else {
+            print_line(&format!("Wrote {} files into {}", written.len(), dir.display()));
+        }
+        return Ok(EXIT_OK);
+    }
+    let without = variants::without_video(&text).unwrap_or_default();
+    let clips = variants::single_takes(&text, args.clip_seconds, &triggers).unwrap_or_default();
+    if ctx.json {
+        print_json(&json!({ "without_video": without, "clips": clips, "clip_seconds": args.clip_seconds }))?;
+    } else {
+        let mut out = format!(
+            "===== without video
+{}",
+            without.trim_end()
+        );
+        for (i, clip) in clips.iter().enumerate() {
+            out.push_str(&format!(
+                "
+
+===== cut {} - {} s
+{}",
+                i + 1,
+                args.clip_seconds,
+                clip.trim_end()
+            ));
+        }
+        print_line(&out);
+    }
+    Ok(EXIT_OK)
 }
 
 fn lint_text(report: &LintReport, ctx: &LintContext) -> String {

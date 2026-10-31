@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Prompt forms on the Motion page.** The written motion prompt also comes **without the video**
+  (for a picture-only r2v render: the same shots and cut times, the video's sentences and
+  retention line gone) and as **one single-take clip per cut** of equal length (3-8 s, default 5:
+  the move once at natural speed, then a still hold - render them one by one and join them). Copy
+  or Show each with its check; **Save prompt set...** writes all of them with a README into a new
+  folder. `bh3 forms` does the same (`--out DIR` for the set).
 - **Fuller subject lines, like the ones written from the photo.** Bonsai describes a person in a
   fixed order: the age as a number, the hair and **how it is worn** (loose, ponytail, bun) and the
   bangs, skin, eyes and lips, the figure, each garment (a dress, or a top and a skirt) with its

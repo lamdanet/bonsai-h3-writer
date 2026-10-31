@@ -44,6 +44,7 @@ use bh3::request::{
 };
 use bh3::server::ServerState;
 use bh3::service::{phase, Command, Event, JobId, JobKind, StatusSnapshot};
+use bh3::variants::{self, SetFacts};
 use bh3::video as vid;
 use bh3::writer::{self, FollowUp, WriteJob, WriteOutcome};
 use eframe::egui::{
@@ -292,6 +293,31 @@ pub struct WriteState {
     lora_delete: Option<String>,
     /// The jobs behind the Reference video card.
     video_work: VideoWork,
+    /// The Motion page's other forms of the prompt.
+    forms: FormsView,
+}
+
+/// The Motion page's other forms of the prompt ([`variants`]): without the video, and one
+/// single take per cut.
+#[derive(Default)]
+struct FormsView {
+    /// Length of each single-take clip (0: [`FormsView::DEFAULT_CLIP_S`]).
+    clip_s: u32,
+    /// The form shown in its window: what it is, its text and its check.
+    shown: Option<(String, String, LintReport)>,
+}
+
+impl FormsView {
+    /// 5 s: long enough for a shot's move and a hold (the clips that matched the video best).
+    const DEFAULT_CLIP_S: u32 = 5;
+
+    fn clip_seconds(&self) -> u32 {
+        if self.clip_s == 0 {
+            Self::DEFAULT_CLIP_S
+        } else {
+            self.clip_s
+        }
+    }
 }
 
 impl WriteState {
@@ -879,6 +905,10 @@ struct Actions {
     delete_lora: Option<String>,
     /// What the Reference video card asked for.
     video: Vec<VideoEvent>,
+    /// Copy a form of the prompt: (what it is, its text).
+    copy_form: Option<(String, String)>,
+    /// Save the prompt in all its forms into a new folder.
+    save_set: bool,
 }
 
 /// A reference card event that needs the service (handled in `apply_actions`).
@@ -1075,6 +1105,9 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
             false => centre(ui, &mut app.write, &app.config, &view, &mut acts),
         },
     );
+    if motion {
+        forms_window(ctx, &mut app.write, &mut acts);
+    }
 
     apply_actions(app, ctx, acts, &view);
 }
@@ -1530,6 +1563,13 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
     if acts.save_txt && !view.running {
         save_txt(app);
     }
+    if let Some((what, text)) = acts.copy_form.take() {
+        ctx.copy_text(text);
+        app.toast(ToastKind::Info, format!("{what} copied to the clipboard"));
+    }
+    if acts.save_set && !view.running {
+        save_prompt_set(app);
+    }
     if let Some(ws) = acts.open {
         app.workspace = ws;
     }
@@ -1731,6 +1771,89 @@ fn cancel_job(app: &mut AppState) {
         _ => return,
     };
     app.cancel(id);
+}
+
+/// Copy and Show for one form of the prompt (right to left: Show, then Copy).
+fn form_buttons(ui: &mut Ui, what: &str, text: String, ctx: &LintContext, ws: &mut WriteState, acts: &mut Actions) {
+    if ui.small_button("Show").on_hover_text(format!("{what}, with its check")).clicked() {
+        let report = lint::lint(&text, ctx);
+        ws.forms.shown = Some((what.to_string(), text.clone(), report));
+    }
+    if ui.small_button(format!("{} Copy", icons::COPY)).on_hover_text(format!("Copy {}", what.to_lowercase())).clicked()
+    {
+        acts.copy_form = Some((what.to_string(), text));
+    }
+}
+
+/// The form shown from the Prompt forms card, in a window of its own.
+fn forms_window(ctx: &egui::Context, ws: &mut WriteState, acts: &mut Actions) {
+    let Some((what, text, report)) = ws.forms.shown.as_ref() else { return };
+    let mut open = true;
+    egui::Window::new(what.as_str())
+        .id(egui::Id::new("motion-form-window"))
+        .open(&mut open)
+        .default_size([560.0, 620.0])
+        .collapsible(false)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                widgets::badge(ui, &format!("score {}", report.score), score_color(report))
+                    .on_hover_text(report.summary());
+                ui.label(RichText::new(format!("{} words", word_count(text))).color(Palette::TEXT_DIM));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(format!("{} Copy", icons::COPY)).clicked() {
+                        acts.copy_form = Some((what.clone(), text.clone()));
+                    }
+                });
+            });
+            for issue in report.issues.iter().filter(|i| i.severity != Severity::Info) {
+                icon_line(ui, icons::WARN, Palette::WARN, issue.message.trim());
+            }
+            ui.separator();
+            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let mut shown = text.as_str();
+                ui.add(
+                    TextEdit::multiline(&mut shown)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(24),
+                );
+            });
+        });
+    if !open {
+        ws.forms.shown = None;
+    }
+}
+
+/// Save the prompt on the Motion page in all its forms into a new folder chosen by the user
+/// (default: `prompt_sets` in the config folder), with a README.
+fn save_prompt_set(app: &mut AppState) {
+    let ws = &app.write;
+    if variants::parts(&ws.prompt).is_none() {
+        app.toast(ToastKind::Warn, "The prompt has no [Shot N] lines to make clips from");
+        return;
+    }
+    let base = bh3::config::config_dir().join("prompt_sets");
+    let _ = std::fs::create_dir_all(&base);
+    let Some(parent) = util::pick_folder("Save the prompt set in this folder", Some(&base)) else { return };
+    let spec = ws.form_to_send();
+    let title = spec.title();
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H%M");
+    let dir = parent.join(format!("{} {stamp}", util::slug(&title, 40)));
+    let facts = SetFacts {
+        title,
+        pictures: spec.refs.iter().filter_map(|r| r.image_path.as_deref()).map(file_name).collect(),
+        video: spec.used_video().and_then(|v| v.path.as_deref()).map(file_name),
+        duration_s: spec.duration_s,
+        clip_s: ws.forms.clip_seconds(),
+        loras: spec.loras.iter().map(|l| l.name.clone()).filter(|n| !n.trim().is_empty()).collect(),
+    };
+    let triggers = ws.prompt_context().lora_triggers;
+    match variants::save_set(&dir, &ws.prompt, &facts, &triggers) {
+        Ok(files) => {
+            app.toast(ToastKind::Ok, format!("Saved the prompt set: {} files in {}", files.len(), dir.display()))
+        }
+        Err(e) => app.toast(ToastKind::Error, format!("Could not save the prompt set: {e:#}")),
+    }
 }
 
 fn save_txt(app: &mut AppState) {
@@ -3489,6 +3612,9 @@ impl RightPanel<'_> {
                 self.generation(ui);
             }
             self.check(ui);
+            if self.ws.motion {
+                self.forms(ui);
+            }
             self.fix(ui);
             if !self.ws.motion {
                 self.checklist(ui);
@@ -3731,6 +3857,96 @@ impl RightPanel<'_> {
                 if resp.clicked() {
                     acts.open_fix = Some(Some(fix));
                 }
+            }
+        });
+    }
+
+    /// The prompt's other forms: without the video, one single take per cut, and the set saved.
+    fn forms(&mut self, ui: &mut Ui) {
+        let ws = &mut *self.ws;
+        let acts = &mut *self.acts;
+        let parts = variants::parts(&ws.prompt).filter(|_| !self.view.running);
+        let title = match &parts {
+            Some(p) => format!("Prompt forms  ·  {} shots", p.shots.len()),
+            None => "Prompt forms".to_string(),
+        };
+        widgets::panel(ui, "motion-forms", &title, true, |ui| {
+            let Some(parts) = parts else {
+                let text = "Once the prompt is written it also comes without the video and as one clip per cut.";
+                ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+                return;
+            };
+            let ctx = ws.prompt_context();
+            let with_video = variants::uses_video(&ws.prompt);
+            let about = if with_video {
+                "The prompt above uses the video (motion transfer). The same shots also come:"
+            } else {
+                "The prompt above uses no video. Its shots also come as one clip each:"
+            };
+            ui.label(RichText::new(about).small().color(Palette::TEXT_DIM));
+            ui.add_space(2.0);
+            if with_video {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Without the video").strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let text = variants::without_video(&ws.prompt).unwrap_or_default();
+                        let fctx = LintContext { video: None, ..ctx.clone() };
+                        form_buttons(ui, "The prompt without the video", text, &fctx, ws, acts);
+                    });
+                });
+                ui.label(
+                    RichText::new("Picture-only r2v, same duration: the moves in order; cuts can land a little late.")
+                        .small()
+                        .color(Palette::TEXT_FAINT),
+                );
+                ui.add_space(4.0);
+            }
+            let clip_s = ws.forms.clip_seconds();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("One clip per cut").strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut chosen = clip_s;
+                    egui::ComboBox::from_id_salt("motion-clip-s")
+                        .width(64.0)
+                        .selected_text(format!("{chosen} s"))
+                        .show_ui(ui, |ui| {
+                            for s in 3..=8 {
+                                ui.selectable_value(&mut chosen, s, format!("{s} s"));
+                            }
+                        })
+                        .response
+                        .on_hover_text("The length of every clip (5 s fits a move and a hold)");
+                    ws.forms.clip_s = chosen;
+                    ui.label(RichText::new("each").small().color(Palette::TEXT_DIM));
+                });
+            });
+            let clips = variants::single_takes(&ws.prompt, clip_s, &ctx.lora_triggers).unwrap_or_default();
+            let cctx = LintContext { video: None, duration_s: Some(clip_s as f32), ..ctx.clone() };
+            for (i, clip) in clips.into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let start = parts.shots.get(i).map_or(0.0, |s| s.start_s);
+                    ui.label(format!("Cut {}", i + 1));
+                    let from = format!("from {}", lengths::shot_timestamp(start));
+                    ui.label(RichText::new(from).small().color(Palette::TEXT_FAINT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        form_buttons(ui, &format!("Cut {} ({clip_s} s)", i + 1), clip, &cctx, ws, acts);
+                    });
+                });
+            }
+            ui.label(
+                RichText::new(
+                    "Each a single take: the move once at natural speed, then a still hold. Render them with the \
+                     same settings and join them in order.",
+                )
+                .small()
+                .color(Palette::TEXT_FAINT),
+            );
+            ui.add_space(4.0);
+            let save = egui::Button::new(format!("{} Save prompt set...", icons::SAVE)).min_size(egui::vec2(0.0, 26.0));
+            let tip = "Write the prompt with the video, without it and one clip per cut into a new folder, with a \
+                       README that says how to render each";
+            if ui.add(save).on_hover_text(tip).clicked() {
+                acts.save_set = true;
             }
         });
     }

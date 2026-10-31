@@ -17,3 +17,4 @@ good_r2v_romance_7.txt	mode=r2v	duration=6	refs=2	pinned=false	last_frame=false
 good_r2v_bearded_man.txt	mode=r2v	duration=6	refs=2	pinned=false	last_frame=false
 bad_r2v_markdown_fake_shots.txt	mode=r2v	duration=15	refs=2	pinned=false	last_frame=false	expect=errors: markdown-headings, shot-time-format (Around), single-take-with-shots
 good_r2v_motion_6shots.txt	mode=r2v	duration=11	refs=1	pinned=false	last_frame=false	video=motion:0,3.036,4.605,6.373,8.041,9.810
+good_r2v_motion_app_5shots.txt	mode=r2v	duration=9	refs=1	pinned=false	last_frame=false	video=motion:0,3.036,4.605,6.373,8.041

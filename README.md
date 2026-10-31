@@ -153,6 +153,14 @@ there is one). The prompt, its check, Copy and Fix are as in Write.
   comes from Settings / `ffmpeg_path`, `BH3_FFMPEG` or the PATH (`winget install ffmpeg`;
   ComfyUI's venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to
   choose it.
+- **Prompt forms** (right side): the same shots **without the video** (picture-only r2v, same
+  duration) and as **one clip per cut** - each shot a single take of 3-8 s (5 s by default): the
+  move once at natural speed, then a still hold, to render one by one and join. Copy or Show each
+  (Show has its check); **Save prompt set...** writes the prompt with the video, without it, the
+  clips and a README into a new folder (default `prompt_sets` in the config folder). `bh3 forms`
+  does the same on the command line. Tested: with the video the motion and the cut timing match
+  best; without it one 11 s clip makes the moves in order but its cuts land 0.3-0.9 s late; one
+  clip per cut keeps every move whole.
 - **Section by section**, always: Bonsai writes the subjects, then each shot alone with its notes,
   cut and LoRA phrase; the app writes the summary, the retention lines, the style sentence and the
   cut times. Her figure and outfit stay in `<Subject 1>`, and every shot names where she is, her
