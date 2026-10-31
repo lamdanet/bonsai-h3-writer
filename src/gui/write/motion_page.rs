@@ -174,12 +174,11 @@ fn top_bar(
     let missing = missing.as_deref();
     let busy = ws.job.is_some() || ws.write_when_ready || ws.plan.busy();
     let run = run_kind(ws, config, status);
-    let one = if ws.motion { "the prompts" } else { "the prompt" };
     // Write's tools take room: in a narrow window its steps get a row of their own.
     let own_row = !ws.motion && ui.available_width() < 1380.0;
     ui.horizontal(|ui| {
         let button_w = 236.0;
-        let tools_w = if ws.motion { 0.0 } else { 440.0 };
+        let tools_w = if ws.motion { 110.0 } else { 440.0 };
         let chips_w = (ui.available_width() - button_w - tools_w - 12.0).max(120.0);
         if !own_row {
             ui.allocate_ui_with_layout(egui::vec2(chips_w, 30.0), Layout::left_to_right(Align::Center), |ui| {
@@ -204,17 +203,14 @@ fn top_bar(
                         acts.stop_pipeline = true;
                     }
                 } else {
-                    let write = format!("Write {one}");
-                    let plans = !ws.motion && !ws.plan.ready();
+                    // Both pages plan first; with a plan shown the button writes from it.
+                    let plans = !ws.plan.ready();
                     let label = match (run, plans) {
-                        (_, false) if !ws.motion => "Write with this plan",
                         (Run::StartAndWrite, true) => "Start Bonsai and plan",
                         (Run::StartAndWrite, false) => "Start Bonsai and write",
                         (Run::DescribeAndWrite, true) => "Describe and plan",
-                        (Run::DescribeAndWrite, false) => "Describe and write",
                         (_, true) => "Plan the clip",
-                        (Run::Write, false) => write.as_str(),
-                        (Run::WriteAgain, false) => "Write again",
+                        (_, false) => "Write with this plan",
                     };
                     let enabled = missing.is_none() && (view.can_run || run == Run::StartAndWrite);
                     let tip = match run {
@@ -226,8 +222,10 @@ fn top_bar(
                             "Bonsai describes what has no text yet (~18 s a picture, ~35 s a shot), then writes the \
                              prompt (Ctrl+Enter)"
                         }
-                        _ if ws.motion => {
-                            "Write the prompt with the video, without it and one clip per shot (Ctrl+Enter)"
+                        _ if plans && ws.motion => {
+                            "Bonsai first goes through the shots: what it understood, each shot's camera and what she \
+                             does in her own place and clothes, what will not fit; you change them, then it writes \
+                             (Ctrl+Enter)"
                         }
                         _ if plans => {
                             "Bonsai first says what it understood, works your action out into options and suggests a \
@@ -248,12 +246,12 @@ fn top_bar(
                     }
                 }
             });
+            ui.add_space(4.0);
+            let now = ui.add_enabled(!busy && missing.is_none(), egui::Button::new("Write now"));
+            if now.on_hover_text("Skip the plan: write the prompt as it is").clicked() {
+                acts.write_now = true;
+            }
             if !ws.motion {
-                ui.add_space(4.0);
-                let now = ui.add_enabled(!busy && missing.is_none(), egui::Button::new("Write now"));
-                if now.on_hover_text("Skip the plan: write the prompt from the form as it is").clicked() {
-                    acts.write_now = true;
-                }
                 ui.add_space(6.0);
                 write_tools(ui, ws, config, library, acts);
             }
@@ -331,7 +329,7 @@ fn step_chips(ui: &mut Ui, ws: &WriteState, view: &View) {
     let scanning = ws.video_work.scan.as_ref().is_some_and(|s| !s.stills_only);
     let (described, shots) = shot_counts(ws);
     let describing_shots = ws.video_work.live().count();
-    let steps: [(String, Step); 4] = [
+    let steps: [(String, Step); 5] = [
         (
             match (picture, describing_picture, no_place) {
                 (false, ..) => "Her picture".to_string(),
@@ -364,6 +362,15 @@ fn step_chips(ui: &mut Ui, ws: &WriteState, view: &View) {
                 (0, _) => Step::Todo,
                 (_, n) if n > 0 => Step::Running,
                 _ if described == shots => Step::Done,
+                _ => Step::Todo,
+            },
+        ),
+        (
+            if ws.plan.ready() { "Plan: check".to_string() } else { "Plan".to_string() },
+            match (ws.plan.busy(), ws.plan.ready()) {
+                (true, _) => Step::Running,
+                (_, true) => Step::Warn,
+                _ if ws.lint.is_some() || ws.job.is_some() => Step::Done,
                 _ => Step::Todo,
             },
         ),
@@ -599,6 +606,12 @@ fn motion_warnings(spec: &RequestSpec) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------
 
 fn outputs(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, acts: &mut Actions) {
+    if ws.plan.visible && !view.running {
+        egui::Frame::new().inner_margin(Margin { left: 10, right: 6, top: 8, bottom: 6 }).show(ui, |ui| {
+            plan_ui::view(ui, ws, view.now, acts);
+        });
+        return;
+    }
     refresh_forms(ws, view.running);
     let clips = ws.forms.cache.as_ref().map_or(0, |c| c.clips.len());
     // Tabs and the tools of the shown form.

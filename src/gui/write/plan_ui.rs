@@ -4,9 +4,13 @@
 //! (or edits) each, asks for another round with what to change - also when Bonsai misread the
 //! action - and then "Write with this" puts the chosen action, camera, length and cuts into the
 //! form and writes the prompt.
+//!
+//! On Motion the plan goes shot by shot ([`bh3::plan::MotionPlan`]): for each of the video's shots
+//! its still, its camera (drawn) and what she does, both editable, and what will not fit; "Write
+//! with this" puts the shots' words into the video's shot texts and writes.
 
 use bh3::gen::ChatMessage;
-use bh3::plan::{self, Chosen, Plan};
+use bh3::plan::{self, Chosen, MotionPlan, Plan, ShotPlan};
 use bh3::request::CameraPreset;
 
 use super::super::camera_ws::{draw_camera_view, shot_camera};
@@ -50,6 +54,11 @@ pub(super) struct PlanState {
     pub visible: bool,
     /// The form's action, camera, length and cuts before a plan was used (to go back to).
     before: Option<Before>,
+    /// Motion: Bonsai's plan of the shots, the shots as edited, and the video's shot texts before
+    /// the plan was used.
+    motion: Option<MotionPlan>,
+    shots: Vec<ShotPlan>,
+    before_shots: Option<Vec<String>>,
 }
 
 /// The form's parts a plan replaces.
@@ -63,7 +72,7 @@ struct Before {
 
 impl PlanState {
     pub fn has_plan(&self) -> bool {
-        self.plan.is_some()
+        self.plan.is_some() || self.motion.is_some()
     }
 
     pub fn busy(&self) -> bool {
@@ -76,7 +85,15 @@ impl PlanState {
 
     /// A plan to write from is shown (the main button writes with it).
     pub fn ready(&self) -> bool {
-        self.visible && self.plan.is_some() && self.job.is_none() && !self.action_text.trim().is_empty()
+        let write = self.plan.is_some() && !self.action_text.trim().is_empty();
+        let motion = self.motion.is_some() && self.shots.iter().any(|s| !s.action.trim().is_empty());
+        self.visible && self.job.is_none() && (write || motion)
+    }
+
+    /// Something to write from (ignoring whether the plan is shown).
+    fn ready_to_write(&self) -> bool {
+        (self.plan.is_some() && !self.action_text.trim().is_empty())
+            || (self.motion.is_some() && self.shots.iter().any(|s| !s.action.trim().is_empty()))
     }
 
     fn choose_action(&mut self, i: usize) {
@@ -98,9 +115,15 @@ impl PlanState {
 pub(super) fn ask(app: &mut AppState, revise: bool) {
     let ws = &mut app.write;
     let request = if ws.sends_text() { ws.text.clone() } else { ws.form_to_send().build_text() };
+    let motion = ws.motion;
     let p = &mut ws.plan;
-    let messages = match (revise, p.plan.is_some()) {
-        (true, true) => {
+    let messages = match (revise, motion, p.plan.is_some(), p.motion.is_some()) {
+        (true, true, _, true) => plan::revise_motion(&p.messages, &p.answer, &p.shots, &p.change),
+        (_, true, ..) => {
+            p.rounds = 0;
+            plan::motion_first_messages(&request)
+        }
+        (true, false, true, _) => {
             let chosen = Chosen { action: &p.action_text, camera: &p.camera_text, seconds: p.seconds, cuts: p.cuts };
             plan::revise_messages(&p.messages, &p.answer, chosen, &p.change)
         }
@@ -121,8 +144,24 @@ pub(super) fn ask(app: &mut AppState, revise: bool) {
 pub(super) fn on_event(ws: &mut WriteState, ev: &Event) -> bool {
     let Some(id) = ws.plan.job_id() else { return false };
     let (form_seconds, form_cuts) = (ws.spec.duration_s, ws.spec.cuts);
+    let shots = motion_shots(ws).len();
+    let motion = ws.motion;
     let p = &mut ws.plan;
     match ev {
+        Event::ChatDone { id: done, result } if *done == id && motion => {
+            p.job = None;
+            match plan::parse_motion(&result.content, shots) {
+                Some(plan) => {
+                    p.answer = result.content.clone();
+                    p.shots = plan.shots.clone();
+                    p.motion = Some(plan);
+                    p.rounds += 1;
+                    p.change.clear();
+                }
+                None => p.error = Some("Bonsai's answer was not a plan of the shots: ask again".to_string()),
+            }
+            true
+        }
         Event::ChatDone { id: done, result } if *done == id => {
             p.job = None;
             match plan::parse(&result.content) {
@@ -155,8 +194,37 @@ pub(super) fn on_event(ws: &mut WriteState, ev: &Event) -> bool {
     }
 }
 
-/// Put the chosen action and camera into the form (the old ones can come back).
+/// The video's shots inside the clip (start, text), on Motion.
+fn motion_shots(ws: &WriteState) -> Vec<(f32, String)> {
+    let Some(v) = ws.spec.video.as_ref().filter(|_| ws.motion) else { return Vec::new() };
+    let real = lengths::real_seconds(ws.spec.duration_s.max(1) as f32);
+    v.shots_within(real).iter().map(|s| (s.start_s, s.description.clone())).collect()
+}
+
+/// Put the chosen action and camera into the form (the old ones can come back); on Motion the
+/// planned shots into the video's shot texts.
 pub(super) fn use_plan(ws: &mut WriteState) {
+    if ws.motion {
+        let p = &mut ws.plan;
+        if let Some(v) = ws.spec.video.as_mut() {
+            if p.before_shots.is_none() {
+                p.before_shots = Some(v.shots.iter().map(|s| s.description.clone()).collect());
+            }
+            for (shot, planned) in v.shots.iter_mut().zip(&p.shots) {
+                let camera = planned.camera.trim().trim_end_matches('.');
+                let action = planned.action.trim();
+                if action.is_empty() {
+                    continue;
+                }
+                shot.description = match camera.is_empty() {
+                    true => action.to_string(),
+                    false => format!("{camera}. {action}"),
+                };
+            }
+        }
+        p.visible = false;
+        return;
+    }
     let p = &mut ws.plan;
     if p.before.is_none() {
         p.before = Some(Before {
@@ -183,6 +251,11 @@ pub(super) fn use_plan(ws: &mut WriteState) {
 
 /// The form's action and camera from before the plan.
 fn back_to_mine(ws: &mut WriteState) {
+    if let (Some(texts), Some(v)) = (ws.plan.before_shots.take(), ws.spec.video.as_mut()) {
+        for (shot, text) in v.shots.iter_mut().zip(texts) {
+            shot.description = text;
+        }
+    }
     if let Some(b) = ws.plan.before.take() {
         ws.spec.action = b.action;
         ws.spec.camera = b.camera;
@@ -194,6 +267,10 @@ fn back_to_mine(ws: &mut WriteState) {
 
 /// The plan view (in place of the prompt).
 pub(super) fn view(ui: &mut Ui, ws: &mut WriteState, now: f64, acts: &mut Actions) {
+    if ws.motion {
+        motion_view(ui, ws, now, acts);
+        return;
+    }
     let (form_seconds, form_cuts) = (ws.spec.duration_s, ws.spec.cuts);
     let p = &mut ws.plan;
     let mut close = false;
@@ -329,6 +406,166 @@ pub(super) fn view(ui: &mut Ui, ws: &mut WriteState, now: f64, acts: &mut Action
     if back {
         back_to_mine(ws);
     }
+}
+
+/// The plan of a motion clip: what Bonsai understood, what will not fit, then each shot with the
+/// video's still, its camera (drawn and editable) and what she does (editable).
+fn motion_view(ui: &mut Ui, ws: &mut WriteState, now: f64, acts: &mut Actions) {
+    let starts: Vec<f32> = motion_shots(ws).iter().map(|(s, _)| *s).collect();
+    let stills: Vec<Option<std::path::PathBuf>> =
+        starts.iter().map(|s| ws.video_work.still_near(*s).map(std::path::Path::to_path_buf)).collect();
+    let p = &mut ws.plan;
+    let mut close = false;
+    let mut back = false;
+    let mut area = ScrollArea::vertical().id_salt("motion-plan").auto_shrink([false, false]);
+    if let Some(offset) = super::motion_page::scroll_env() {
+        area = area.vertical_scroll_offset(offset);
+    }
+    area.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let title = match p.rounds {
+                0 | 1 => "Plan of the shots".to_string(),
+                n => format!("Plan of the shots  ·  round {n}"),
+            };
+            ui.label(RichText::new(title).font(theme::semibold(15.0)).color(Palette::TEXT));
+            if let Some((_, since)) = p.job {
+                ui.add(egui::Spinner::new().size(14.0).color(theme::accent(ui.ctx())));
+                let secs = (now - since).max(0.0) as u64;
+                ui.label(
+                    RichText::new(format!("Bonsai is going through the shots... {secs} s")).color(Palette::TEXT_DIM),
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button(icons::CLOSE).on_hover_text("Hide the plan (it stays for later)").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if let Some(error) = &p.error {
+            icon_line(ui, icons::WARN, Palette::ERR, error);
+        }
+        let Some(plan) = p.motion.clone() else {
+            if p.job.is_some() {
+                ui.label(
+                    RichText::new(
+                        "Bonsai reads her picture and the video's shots and plans how she does each shot in her own \
+                         place and clothes.",
+                    )
+                    .color(Palette::TEXT_DIM),
+                );
+            }
+            return;
+        };
+        understood(ui, &plan.understood);
+        if !plan.check.is_empty() {
+            ui.add_space(4.0);
+            icon_line(ui, icons::WARN, Palette::WARN, &format!("Check: {}", plan.check));
+        }
+        if !plan.question.is_empty() {
+            icon_line(ui, icons::INFO, Palette::WARN, &format!("Bonsai asks: {}", plan.question));
+        }
+        ui.add_space(6.0);
+        for (i, shot) in p.shots.iter_mut().enumerate() {
+            widgets::card_frame().inner_margin(Margin::same(8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Shot {}", i + 1)).font(theme::semibold(13.5)).color(Palette::TEXT));
+                    if let Some(start) = starts.get(i) {
+                        ui.label(RichText::new(lengths::shot_timestamp(*start)).small().color(Palette::TEXT_DIM));
+                    }
+                    ui.label(RichText::new(&shot.title).color(Palette::TEXT_DIM));
+                });
+                ui.horizontal_top(|ui| {
+                    if let Some(still) = stills.get(i).and_then(|s| s.as_ref()) {
+                        ui.add(
+                            egui::Image::new(util::file_uri(still))
+                                .max_height(90.0)
+                                .max_width(170.0)
+                                .corner_radius(CornerRadius::same(4)),
+                        )
+                        .on_hover_text("The video's shot");
+                    }
+                    camera_preview(ui, &shot.camera, egui::vec2(60.0, 90.0), theme::accent(ui.ctx()));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Camera").small().color(Palette::TEXT_DIM));
+                        ui.add(
+                            TextEdit::singleline(&mut shot.camera)
+                                .id_salt(("motion-plan-camera", i))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.label(RichText::new("What she does").small().color(Palette::TEXT_DIM));
+                        ui.add(
+                            TextEdit::multiline(&mut shot.action)
+                                .id_salt(("motion-plan-action", i))
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                });
+            });
+            ui.add_space(4.0);
+        }
+        (close, back) = (close, footer(ui, p, acts));
+    });
+    if close {
+        ws.plan.visible = false;
+    }
+    if back {
+        back_to_mine(ws);
+    }
+}
+
+/// "Bonsai understood" - the place to catch a misread request.
+fn understood(ui: &mut Ui, text: &str) {
+    egui::Frame::new()
+        .fill(Palette::INFO.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0_f32, Palette::INFO.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Bonsai understood").small().color(Palette::TEXT_DIM));
+            ui.label(RichText::new(text).color(Palette::TEXT));
+            ui.label(
+                RichText::new("Not what you meant? Say so in \"What to change\" below and plan again.")
+                    .small()
+                    .color(Palette::TEXT_FAINT),
+            );
+        });
+}
+
+/// What to change, then Write with this / Plan again / Back to my words (true: back was clicked).
+fn footer(ui: &mut Ui, p: &mut PlanState, acts: &mut Actions) -> bool {
+    let mut back = false;
+    ui.add_space(6.0);
+    widgets::section_label(ui, "What to change");
+    ui.add(
+        TextEdit::multiline(&mut p.change)
+            .id_salt("plan-change")
+            .desired_rows(2)
+            .desired_width(f32::INFINITY)
+            .hint_text("e.g. slower, shot 3 she turns around, I meant she dances not shakes, closer camera in shot 2"),
+    );
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        let busy = p.job.is_some();
+        let write = egui::Button::new(RichText::new(format!("{} Write with this", icons::CHECK)).strong());
+        if ui.add_enabled(!busy && p.ready_to_write(), write).on_hover_text("Write the prompt from this plan").clicked()
+        {
+            acts.use_plan = true;
+        }
+        let revise = ui
+            .add_enabled(!busy, egui::Button::new(format!("{} Plan again", icons::RESTART)))
+            .on_hover_text("Bonsai thinks again from your choice and what to change");
+        if revise.clicked() {
+            acts.revise_plan = true;
+        }
+        let had = p.before.is_some() || p.before_shots.is_some();
+        if had && ui.small_button("Back to my words").on_hover_text("What the form had before the plan").clicked() {
+            back = true;
+        }
+    });
+    back
 }
 
 /// What a camera written in words frames, drawn like the Camera workspace's camera view (a
@@ -484,6 +721,28 @@ pub(super) fn demo(ws: &mut WriteState) {
     if std::env::var("BH3_PLAN_DEMO").as_deref() != Ok("1") {
         return;
     }
+    if ws.motion {
+        // Each shot of the video: its first sentence as the camera, the rest as what she does.
+        let shots: Vec<ShotPlan> = motion_shots(ws)
+            .iter()
+            .enumerate()
+            .map(|(i, (_, text))| {
+                let (camera, action) = text.split_once(". ").unwrap_or((text.as_str(), ""));
+                ShotPlan { title: format!("Move {}", i + 1), camera: format!("{camera}."), action: action.to_string() }
+            })
+            .collect();
+        let p = &mut ws.plan;
+        p.motion = Some(MotionPlan {
+            understood: "She does the video's six poses on her own walkway, in her white top and skirt.".to_string(),
+            shots: shots.clone(),
+            check: "Her picture shows no feet: name her shoes, or she takes the video woman's bare feet.".to_string(),
+            question: String::new(),
+        });
+        p.shots = shots;
+        p.rounds = 1;
+        p.visible = true;
+        return;
+    }
     let answer = "UNDERSTOOD: She shakes her whole body playfully where she stands, for about six seconds.\n\
         ACTION: Playful shimmy | She starts with a loose shoulder roll, then shakes her whole body from side to side, \
         her hips joining in as the shake builds, and ends by settling her weight and smiling at the camera.\n\
@@ -552,5 +811,44 @@ CAMERA: Medium | Thighs-up, eye level, steady. | Shows it all.";
         let bad = bh3::client::ChatResult { content: "Sure!".into(), ..Default::default() };
         assert!(on_event(&mut ws, &Event::ChatDone { id: 8, result: Box::new(bad) }));
         assert!(ws.plan.error.is_some());
+    }
+
+    #[test]
+    fn a_motion_plan_goes_into_the_shots_and_back() {
+        let mut ws = WriteState::motion_page();
+        ws.spec.duration_s = 6;
+        ws.spec.video = Some(bh3::video::RefVideo {
+            path: Some("dance.mp4".into()),
+            length_s: Some(6.6),
+            shots: vec![
+                bh3::video::VideoShot {
+                    start_s: 0.0,
+                    description: "Wide shot. She waves.".into(),
+                    ..Default::default()
+                },
+                bh3::video::VideoShot {
+                    start_s: 3.0,
+                    description: "Close shot. She turns.".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        ws.plan.job = Some((3, 0.0));
+        ws.plan.visible = true;
+        let content = "UNDERSTOOD: She waves, then turns.
+SHOT 1: Wave | Thighs-up, eye level. | She waves twice.
+                       SHOT 2: Turn | Close-up, front. | She turns to the camera.
+CHECK: none";
+        let result = bh3::client::ChatResult { content: content.into(), ..Default::default() };
+        assert!(on_event(&mut ws, &Event::ChatDone { id: 3, result: Box::new(result) }));
+        assert!(ws.plan.ready());
+        ws.plan.shots[1].action = "She turns slowly to the camera.".into();
+        use_plan(&mut ws);
+        let shots = &ws.spec.video.as_ref().unwrap().shots;
+        assert_eq!(shots[0].description, "Thighs-up, eye level. She waves twice.");
+        assert_eq!(shots[1].description, "Close-up, front. She turns slowly to the camera.");
+        back_to_mine(&mut ws);
+        assert_eq!(ws.spec.video.as_ref().unwrap().shots[1].description, "Close shot. She turns.");
     }
 }

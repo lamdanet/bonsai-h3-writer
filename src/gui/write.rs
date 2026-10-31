@@ -1497,9 +1497,8 @@ fn init_page(app: &mut AppState) {
             _ => MotionTab::WithVideo,
         };
         ws.forms.by_shot = std::env::var("BH3_MOTION_TAB").as_deref() == Ok("shots");
-    } else {
-        plan_ui::demo(ws);
     }
+    plan_ui::demo(ws);
     ws.draft.saved = serde_json::to_string_pretty(&ws.snapshot()).unwrap_or_default();
     ws.draft.path = Some(path);
 }
@@ -1704,7 +1703,7 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
     }
     if (acts.start_pipeline || acts.write_now) && !view.running && !app.write.plan.busy() {
         // Write plans first (the main button), unless "Write now" or a plan is shown to write from.
-        app.write.goal = if app.write.motion || acts.write_now {
+        app.write.goal = if acts.write_now {
             Goal::Write
         } else if app.write.plan.ready() {
             plan_ui::use_plan(&mut app.write);

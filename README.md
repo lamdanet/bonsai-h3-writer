@@ -144,6 +144,12 @@ opens on (first in the sidebar; afterwards the page used last).
   score and words; **Save** keeps the set (all forms + README) in `prompt_sets`, or in a folder you
   pick, or one prompt as .txt. Under the tabs, **In ComfyUI** (click a value to copy it) and the
   folded **Check** (Fix from check, Fix..., Stop Bonsai). Drag the line between the columns.
+- **Plan first**, like Write: the main button (**Plan the clip**) has Bonsai go through the shots -
+  what it understood of the whole clip, what will not fit (the video's props or ground, shoes her
+  picture does not show), and for each shot the video's still, its camera (drawn as what it frames)
+  and what she does in her own place and clothes, both editable. Say what to change and **Plan
+  again**; **Write with this plan** puts the shots' words into the video's shot texts and writes.
+  **Write now** skips it, **Back to my words** puts the shot texts back.
 - **Its own page**: Motion has its own form, prompt and draft (`motion_draft.json`); nothing typed
   on Write shows up here, and Write never shows Motion's prompt. The reference video is only here:
   Write neither shows nor sends it, and a prompt written with a video opens here from History,

@@ -10,6 +10,10 @@
 //!   missing parts; a length snaps to one the workflow offers).
 //! - [`revise_messages`]: the conversation so far plus the user's choice and changes, for the
 //!   next round (the choice, changed, comes back first).
+//! - A motion clip (her picture and another person's video) is planned shot by shot instead
+//!   ([`MOTION_SYSTEM`], [`motion_first_messages`], [`parse_motion`], [`revise_motion`]): for each
+//!   of the video's shots the camera and what she does in her own place and clothes, and a CHECK
+//!   line for what will not fit (the video's props or ground, her shoes).
 
 use crate::gen::{ChatMessage, GenParams, ThinkingMode};
 
@@ -33,6 +37,96 @@ physically plausible within the length; one continuous take unless the action ha
 dialogue unless asked; no new people; when LoRA phrases are listed, give the movement room for them (a sway for a \
 side-to-side jiggle, steps or a bounce for an up-and-down one) but do not write the phrases; plain words, no labels \
 like <Subject 1>.";
+
+/// The planner's rules for a motion clip (shots from a reference video).
+pub const MOTION_SYSTEM: &str = "You help plan a motion clip for the MiniMax H3 model before its prompt is written. \
+You get the request: the woman's picture described in words and the shots of a reference video in which another \
+person moves. She will do the video's moves, shot by shot, in her own place and her own clothes. Plan each shot.
+Answer only with these lines, nothing else:
+UNDERSTOOD: <one sentence: what the whole clip shows>
+SHOT 1: <a short title> | <the framing and camera of the video's shot, in one sentence> | <what she does in it, 1-2 \
+sentences: how the move starts and how it ends>
+(one SHOT line per shot of the request, in order, numbered)
+CHECK: <one line on what will not fit - the video's ground, water or props in her place, her clothes against a \
+move, shoes the picture does not show - else leave this line out>
+QUESTION: <one short question when something important is unclear, else leave this line out>
+Rules: keep each shot's framing, camera and movement as the request says; only her place and her clothes from the \
+picture; never the other person's looks; plain words, no labels like <Subject 1>, no LoRA phrases.";
+
+/// One shot of a motion plan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShotPlan {
+    pub title: String,
+    /// The framing and camera.
+    pub camera: String,
+    /// What she does.
+    pub action: String,
+}
+
+/// Bonsai's plan of a motion clip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MotionPlan {
+    pub understood: String,
+    pub shots: Vec<ShotPlan>,
+    /// What will not fit (empty: nothing).
+    pub check: String,
+    pub question: String,
+}
+
+/// The first request of a motion plan.
+pub fn motion_first_messages(request: &str) -> Vec<ChatMessage> {
+    vec![ChatMessage::system(MOTION_SYSTEM), ChatMessage::user(format!("The request:\n{}\n\nPlan it.", request.trim()))]
+}
+
+/// The next round of a motion plan: the shots as the user has them now and what to change.
+pub fn revise_motion(history: &[ChatMessage], answer: &str, shots: &[ShotPlan], change: &str) -> Vec<ChatMessage> {
+    let lines: Vec<String> = shots
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("Shot {}: {} | {}", i + 1, s.camera.trim(), s.action.trim()))
+        .collect();
+    revise_with(history, answer, &format!("\n{}", lines.join("\n")), change, "Keep my shots, changed as I asked")
+}
+
+/// The plan of a motion clip in Bonsai's answer (`None` without a SHOT line). Shots beyond
+/// `shots` are dropped.
+pub fn parse_motion(answer: &str, shots: usize) -> Option<MotionPlan> {
+    let mut plan = MotionPlan::default();
+    for raw in crate::writer::after_think(answer).lines() {
+        let line = raw.trim().trim_start_matches(['-', '*', '•', '#']).trim().replace("**", "");
+        let Some((key, rest)) = line.split_once(':') else { continue };
+        let key = key.trim().to_ascii_uppercase();
+        let rest = rest.trim();
+        if rest.is_empty() {
+            continue;
+        }
+        let word = key.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("");
+        match word {
+            "UNDERSTOOD" => plan.understood = rest.to_string(),
+            "QUESTION" if !rest.eq_ignore_ascii_case("none") => plan.question = rest.to_string(),
+            "CHECK" if !rest.eq_ignore_ascii_case("none") => plan.check = rest.to_string(),
+            "SHOT" => {
+                let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+                let shot = match parts.as_slice() {
+                    [title, camera, action, ..] => {
+                        ShotPlan { title: title.to_string(), camera: camera.to_string(), action: action.to_string() }
+                    }
+                    [camera, action] => {
+                        ShotPlan { title: short_title(action), camera: camera.to_string(), action: action.to_string() }
+                    }
+                    [action] => {
+                        ShotPlan { title: short_title(action), camera: String::new(), action: action.to_string() }
+                    }
+                    [] => continue,
+                };
+                plan.shots.push(shot);
+            }
+            _ => {}
+        }
+    }
+    plan.shots.truncate(shots.max(1));
+    (!plan.shots.is_empty()).then_some(plan)
+}
 
 /// One option of a plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,23 +176,30 @@ pub fn first_messages(request: &str) -> Vec<ChatMessage> {
 /// The next round: `history` (the messages so far), Bonsai's last answer, then the user's choice
 /// (as chosen or edited) and what to change.
 pub fn revise_messages(history: &[ChatMessage], answer: &str, chosen: Chosen<'_>, change: &str) -> Vec<ChatMessage> {
+    let take = match chosen.cuts {
+        0 => "one continuous take".to_string(),
+        1 => "1 cut".to_string(),
+        n => format!("{n} cuts"),
+    };
+    let choice = format!(
+        " action: {}; camera: {}; length: {} s; {take}.",
+        chosen.action.trim(),
+        chosen.camera.trim(),
+        chosen.seconds
+    );
+    revise_with(history, answer, &choice, change, "Put my choice, changed as I asked, first; then two other ideas")
+}
+
+/// The next round: the last answer, the user's choice so far and what to change.
+fn revise_with(history: &[ChatMessage], answer: &str, choice: &str, change: &str, keep: &str) -> Vec<ChatMessage> {
     let mut out = history.to_vec();
     out.push(ChatMessage::assistant(answer.trim()));
     let change = match change.trim() {
         "" => "Make it better.".to_string(),
         c => c.to_string(),
     };
-    let take = match chosen.cuts {
-        0 => "one continuous take".to_string(),
-        1 => "1 cut".to_string(),
-        n => format!("{n} cuts"),
-    };
     out.push(ChatMessage::user(format!(
-        "My choice so far - action: {}; camera: {}; length: {} s; {take}.\nWhat I want changed: {change}\nThink again \
-         and answer in the same lines. Put my choice, changed as I asked, first; then two other ideas.",
-        chosen.action.trim(),
-        chosen.camera.trim(),
-        chosen.seconds,
+        "My choice so far -{choice}\nWhat I want changed: {change}\nThink again and answer in the same lines. {keep}."
     )));
     out
 }
@@ -219,5 +320,29 @@ QUESTION: none";
             .content
             .contains("action: She sways slowly; camera: Medium shot; length: 8 s; one continuous take"));
         assert!(next[3].content.contains("What I want changed: faster"));
+    }
+
+    #[test]
+    fn a_motion_plan_is_read_shot_by_shot() {
+        let answer = "UNDERSTOOD: She poses and sways on the path in six shots.\n\
+            SHOT 1: Arms up | Thighs-up, three-quarter, eye level, steady. | She raises both arms overhead and tilts her \
+            head back.\n\
+            SHOT 2: Step back | Thighs-up, front; the camera pulls back to full body. | She crosses one leg in front.\n\
+            Shot 3: She sways her hips.\n\
+            SHOT 4: Extra | x | y\n\
+            CHECK: Her picture shows no feet: name her shoes.\nQUESTION: none";
+        let plan = parse_motion(answer, 3).expect("plan");
+        assert_eq!(plan.understood, "She poses and sways on the path in six shots.");
+        assert_eq!(plan.shots.len(), 3, "only the request's shots");
+        assert_eq!(plan.shots[0].camera, "Thighs-up, three-quarter, eye level, steady.");
+        assert_eq!(plan.shots[1].action, "She crosses one leg in front.");
+        assert_eq!(plan.shots[2].action, "She sways her hips.");
+        assert_eq!(plan.check, "Her picture shows no feet: name her shoes.");
+        assert!(plan.question.is_empty());
+        let next = revise_motion(&motion_first_messages("Shot 1: x"), answer, &plan.shots, "slower");
+        assert!(next[3]
+            .content
+            .contains("Shot 2: Thighs-up, front; the camera pulls back to full body. | She crosses"));
+        assert!(next[3].content.contains("What I want changed: slower"));
     }
 }
