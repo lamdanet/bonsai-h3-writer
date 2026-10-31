@@ -1372,8 +1372,11 @@ fn start_describe(app: &mut AppState, index: usize, fresh: bool) {
 /// Handle what the reference cards asked for, then cancel describes no card needs any more
 /// (picture removed or replaced, role changed).
 fn apply_ref_events(app: &mut AppState, events: Vec<RefEvent>) {
-    // Motion always describes her picture: its prompt is written from that text.
-    let auto = app.config.auto_describe || app.write.motion;
+    // Motion describes her picture by itself whenever Bonsai can take the job (else its main
+    // button does, after starting Bonsai): its prompt is written from that text.
+    let bonsai_up = matches!(app.status.state, ServerState::Ready | ServerState::Starting | ServerState::Loading)
+        || (app.config.auto_start && app.status.install_ok);
+    let auto = app.config.auto_describe || (app.write.motion && bonsai_up);
     for event in events {
         match event {
             RefEvent::Picked { index, more } => {
