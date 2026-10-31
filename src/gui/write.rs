@@ -2167,10 +2167,18 @@ pub(super) fn motion_only(spec: &RequestSpec) -> RequestSpec {
 /// What ComfyUI must get for the prompt to fit: the clip length, the motion video and the
 /// pictures (`None` without a video).
 fn comfy_settings(spec: &RequestSpec) -> Option<String> {
-    let video = spec.used_video()?.path.as_ref()?;
+    let v = spec.used_video()?;
+    let video = v.path.as_ref()?;
+    // Its length and shots too: two trims of one clip had the same file name (9.98 s, 5 shots
+    // and 11.75 s, 6 shots), and the prompt was written from the other one.
+    let facts = match (v.length_s, v.shots.len()) {
+        (Some(len), n) if n > 0 => format!("{len:.2} s, {} - ", plural(n, "shot", "shots")),
+        (Some(len), _) => format!("{len:.2} s - "),
+        _ => String::new(),
+    };
     let mut parts = vec![
         format!("duration {} (real {} s)", spec.duration_s, lengths::format_real(spec.duration_s as f32)),
-        format!("motion video {} (or its 24 fps copy)", file_name(video)),
+        format!("motion video {} ({facts}or its 24 fps copy)", file_name(video)),
     ];
     for (i, r) in spec.refs.iter().enumerate().take(request::max_refs(spec.mode)) {
         if let Some(path) = &r.image_path {
@@ -4702,7 +4710,10 @@ mod tests {
         ws.spec.refs[0].image_path = Some("her.jpg".into());
         assert_eq!(
             comfy_settings(&ws.spec).as_deref(),
-            Some("duration 6 (real 6.58 s) · motion video dance.mp4 (or its 24 fps copy) · Picture 1 her.jpg")
+            Some(
+                "duration 6 (real 6.58 s) · motion video dance.mp4 (9.98 s, 2 shots - or its 24 fps copy) · Picture 1 \
+                 her.jpg"
+            )
         );
 
         // A prompt written from a request with the video opens on the Motion page, others on Write.
