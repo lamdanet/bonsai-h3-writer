@@ -222,9 +222,21 @@ pub fn spec_of(text: &str) -> Spec {
     let heights = [
         (
             Height::Low,
-            &["low angle", "low-angle", "looking up at", "from below", "height of her knees", "camera low"][..],
+            &[
+                "low angle",
+                "low-angle",
+                "looking up at",
+                "from below",
+                "height of her knees",
+                "camera low",
+                "below eye level",
+                "slightly low",
+            ][..],
         ),
-        (Height::High, &["high angle", "high-angle", "looking down at", "from above", "overhead shot"][..]),
+        (
+            Height::High,
+            &["high angle", "high-angle", "looking down at", "from above", "overhead shot", "above eye level"][..],
+        ),
         (Height::Level, &["eye level", "eye-level"][..]),
     ];
     spec.height = heights
@@ -358,6 +370,8 @@ mod tests {
         let low =
             spec_of("medium shot from the thighs up, at a three-quarter angle, low angle looking up, steady framing");
         assert_eq!((low.facing, low.height), (Some(Facing::ThreeQuarter), Some(Height::Low)));
+        let below = spec_of("A three-quarter view from a little below eye level, steady.");
+        assert_eq!((below.facing, below.height), (Some(Facing::ThreeQuarter), Some(Height::Low)));
     }
 
     #[test]

@@ -21,8 +21,8 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   pasted Civitai page at once or with Bonsai, and splits a pasted template sentence into phrases.
   `bh3 loras found`, `bh3 loras triggers`, setting `lora_dirs`.
 - **Write plans before it writes.** Bonsai says what it understood from the short action, offers
-  three worked-out actions and three cameras that fit the picture and the length (the best marked
-  Recommended) and may ask a question; the user picks, edits or says what to change and plans again,
+  three worked-out actions, three cameras (each drawn as what it frames) and a length and cuts with
+  their reasons (the best marked Recommended) and may ask a question; the user picks, edits or says what to change and plans again,
   then Write with this plan fills the form and writes. Write now skips it (`bh3::plan`).
 - **Write laid out like Motion**: steps and one button on top with the mode, Templates and Writing
   settings, the form (what happens first) or your own wording on the left, the prompt with its check

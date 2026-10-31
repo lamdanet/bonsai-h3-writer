@@ -538,8 +538,8 @@ fn inputs(ui: &mut Ui, ws: &mut WriteState, loras: &mut LoraLibrary, now: f64, a
     });
 }
 
-/// `BH3_MOTION_SCROLL=<points>` (screenshots): the inputs column scrolled this far down.
-fn scroll_env() -> Option<f32> {
+/// `BH3_MOTION_SCROLL=<points>` (screenshots): Motion's inputs (and Write's plan) scrolled this far down.
+pub(super) fn scroll_env() -> Option<f32> {
     static OFFSET: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *OFFSET.get_or_init(|| std::env::var("BH3_MOTION_SCROLL").ok().and_then(|v| v.trim().parse().ok()))
 }

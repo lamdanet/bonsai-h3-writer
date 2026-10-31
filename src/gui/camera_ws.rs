@@ -623,7 +623,7 @@ fn draw_orbit(
 }
 
 /// What a shot camera frames: the figure and the ground through a 2:3 frame.
-fn draw_camera_view(ui: &Ui, rect: Rect, cam: Cam, color: Color32) {
+pub(super) fn draw_camera_view(ui: &Ui, rect: Rect, cam: Cam, color: Color32) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(28, 31, 38));
     let view = View { eye: cam.eye, target: cam.target, fov_deg: SHOT_FOV_DEG };

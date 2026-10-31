@@ -86,10 +86,12 @@ Turn a request into a prompt, laid out like Motion.
   without text are described first) or **Write the prompt** (Ctrl+Enter; Esc stops).
 - **Plan first** (the main button, **Plan the clip**): Bonsai says what it understood from your short
   action - the place to catch a misread one - works it out into three options that fit her picture
-  and the length (how the move starts, builds and ends) and suggests three cameras, the best of each
-  marked *Recommended*, and may ask a question. Pick an option (or edit its text), write what to
+  (how the move starts, builds and ends), suggests three cameras - each drawn as what it frames, a
+  moving one looping its move - and the clip's length and cuts with why, the best of each marked
+  *Recommended* (your own length and cuts marked *yours*), and may ask a question. Pick an option (or edit its text), write what to
   change ("slower", "I meant dancing, not shaking", "closer camera") and **Plan again** as often as
-  you like; **Write with this plan** puts the action and camera into the form and writes the prompt.
+  you like; **Write with this plan** puts the action, camera, length and cuts into the form and writes
+  the prompt.
   **Write now** skips the plan; **Back to my words** restores your own action.
 - **Left**: **Form** or **Own wording**.
   - *Form*: **What happens** first (duration with the real H3 length, cuts, action), then the
