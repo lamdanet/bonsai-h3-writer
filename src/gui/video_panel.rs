@@ -205,6 +205,17 @@ impl VideoWork {
     fn still(&self, ms: u64) -> Option<PathBuf> {
         self.stills.iter().find(|(s, _)| *s == ms).map(|(_, p)| p.clone())
     }
+
+    /// The still of the shot that starts nearest `start_s` (within 0.1 s): a prompt's `At` times are
+    /// the shots' starts rounded to the millisecond.
+    pub fn still_near(&self, start_s: f32) -> Option<&Path> {
+        let ms = start_ms(start_s);
+        self.stills
+            .iter()
+            .filter(|(s, _)| s.abs_diff(ms) <= 100)
+            .min_by_key(|(s, _)| s.abs_diff(ms))
+            .map(|(_, p)| p.as_path())
+    }
 }
 
 /// Handle what a card asked for.

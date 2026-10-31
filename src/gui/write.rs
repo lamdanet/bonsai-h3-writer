@@ -315,6 +315,8 @@ struct FormsView {
     last_set: Option<PathBuf>,
     /// Width of the inputs column as a part of the page (0: [`FormsView::DEFAULT_SPLIT`]).
     split: f32,
+    /// The prompt with the video shown shot by shot beside the video's stills (else as text).
+    by_shot: bool,
 }
 
 impl FormsView {
@@ -1471,12 +1473,13 @@ fn init_page(app: &mut AppState) {
         // Only the Builder, in r2v, and no Write-only fields (Motion has no place to show them).
         ws.spec = motion_only(&ws.spec);
         ws.tab = RequestTab::Builder;
-        // `BH3_MOTION_TAB=without|clips` (screenshots): open on that output tab.
+        // `BH3_MOTION_TAB=without|clips|shots` (screenshots): open on that output tab or view.
         ws.forms.tab = match std::env::var("BH3_MOTION_TAB").as_deref() {
             Ok("without") => MotionTab::WithoutVideo,
             Ok("clips") => MotionTab::Clips,
             _ => MotionTab::WithVideo,
         };
+        ws.forms.by_shot = std::env::var("BH3_MOTION_TAB").as_deref() == Ok("shots");
     }
     ws.draft.saved = serde_json::to_string_pretty(&ws.snapshot()).unwrap_or_default();
     ws.draft.path = Some(path);

@@ -596,6 +596,7 @@ fn outputs(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, ac
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 6, bottom: 4 }))
         .show_inside(ui, |ui| match ws.forms.tab {
+            MotionTab::WithVideo if ws.forms.by_shot && !view.running => by_shot(ui, ws, config),
             MotionTab::WithVideo => {
                 if config.show_reasoning && !ws.reasoning.trim().is_empty() {
                     steps_section(ui, ws, view.running);
@@ -611,6 +612,17 @@ fn outputs(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, ac
 fn tab_tools(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
     let idle = !view.running;
     let has_prompt = !ws.prompt.trim().is_empty();
+    if ws.forms.tab == MotionTab::WithVideo && ws.motion {
+        for (by_shot, label, tip) in [
+            (false, "Text", "The prompt as text: edit it here"),
+            (true, "Shots", "Each [Shot N] beside the video's still of that shot, with the camera it asks for"),
+        ] {
+            if ui.selectable_label(ws.forms.by_shot == by_shot, label).on_hover_text(tip).clicked() {
+                ws.forms.by_shot = by_shot;
+            }
+        }
+        ui.add_space(6.0);
+    }
     let (text, report) = match ws.forms.tab {
         MotionTab::WithVideo => (Some(ws.prompt.clone()), ws.lint.clone()),
         MotionTab::WithoutVideo => match ws.forms.cache.as_ref().and_then(|c| c.without.clone()) {
@@ -681,6 +693,66 @@ fn steps_section(ui: &mut Ui, ws: &WriteState, running: bool) {
                 ui.label(RichText::new(&ws.reasoning).size(12.0).color(Palette::TEXT_DIM));
             });
         });
+}
+
+/// The prompt shot by shot: each `[Shot N]` beside the video's still of that shot and the camera
+/// its words ask for; Edit selects its line in the text.
+fn by_shot(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig) {
+    let Some(parts) = variants::parts(&ws.prompt) else {
+        empty_note(ui, "Once the prompt is written, its shots show here beside the video's.");
+        return;
+    };
+    let mut jump = None;
+    ScrollArea::vertical().id_salt("motion-by-shot").auto_shrink([false, false]).show(ui, |ui| {
+        widgets::card_frame().inner_margin(Margin::same(8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Her").font(theme::semibold(13.5)).color(Palette::TEXT));
+            read_only(
+                ui,
+                &parts.subjects.join(
+                    "
+",
+                ),
+                config.monospace_prompts,
+            );
+        });
+        ui.add_space(6.0);
+        for shot in &parts.shots {
+            widgets::card_frame().inner_margin(Margin::same(8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let head = format!("Shot {}", shot.number);
+                    ui.label(RichText::new(head).font(theme::semibold(13.5)).color(Palette::TEXT));
+                    ui.label(RichText::new(lengths::shot_timestamp(shot.start_s)).small().color(Palette::TEXT_DIM));
+                    let camera = bh3::camera::spec_of(&shot.text).summary();
+                    ui.label(RichText::new(format!("asks: {camera}")).small().color(Palette::TEXT_DIM));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("Edit").on_hover_text("Select this shot's line in the text").clicked() {
+                            let marker = format!("[Shot {}]", shot.number);
+                            jump = ws.prompt.lines().position(|l| l.contains(&marker)).map(|i| i + 1);
+                        }
+                    });
+                });
+                ui.horizontal_top(|ui| {
+                    if let Some(still) = ws.video_work.still_near(shot.start_s) {
+                        ui.add(
+                            egui::Image::new(util::file_uri(still))
+                                .max_height(120.0)
+                                .max_width((ui.available_width() * 0.4).min(250.0))
+                                .corner_radius(CornerRadius::same(4)),
+                        )
+                        .on_hover_text("The video's shot (start, middle, end)");
+                    }
+                    ui.vertical(|ui| read_only(ui, &shot.text, config.monospace_prompts));
+                });
+            });
+            ui.add_space(6.0);
+        }
+    });
+    if jump.is_some() {
+        ws.forms.by_shot = false;
+        ws.jump_to_line = jump;
+    }
 }
 
 fn without_tab(ui: &mut Ui, ws: &WriteState, config: &AppConfig, view: &View) {
