@@ -3395,7 +3395,7 @@ fn save_lora(app: &mut AppState, index: usize) {
     } else if let Some(err) = &ws.loras_error {
         Err((ToastKind::Error, format!("Saved LoRAs could not be read ({err}): fix or delete loras.json first")))
     } else {
-        *l = Lora { name: name.clone(), triggers: l.clean_triggers(), hint: l.hint.trim().to_string() };
+        *l = Lora { name: name.clone(), triggers: l.clean_triggers(), hint: l.hint.trim().to_string(), ..l.clone() };
         let mut list = ws.saved_loras.clone();
         let replaced = list.upsert(l.clone());
         match list.save() {

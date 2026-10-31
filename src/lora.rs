@@ -40,11 +40,21 @@ pub struct Lora {
     /// How to use it, for Bonsai (one sentence; empty = none).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub hint: String,
+    /// Its file in ComfyUI's LoRA folders, without `.safetensors` ([`crate::lora_scan`]); empty for a
+    /// LoRA typed by name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// Works without trigger words (a speed or quality LoRA): nothing goes into the prompt.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_no_triggers: bool,
+    /// The description it was read from (its Civitai page, pasted), kept to read it again.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 impl Lora {
     pub fn new(name: impl Into<String>, triggers: Vec<String>, hint: impl Into<String>) -> Self {
-        Self { name: name.into(), triggers, hint: hint.into() }
+        Self { name: name.into(), triggers, hint: hint.into(), ..Self::default() }
     }
 
     /// The triggers as they go into the request and the check: tidied ([`clean_trigger`]), empty

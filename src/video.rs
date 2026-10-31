@@ -371,6 +371,19 @@ pub fn lora_plan(triggers: &[String], shots: usize) -> Option<String> {
     ))
 }
 
+/// The request line that gives each shot its LoRA phrase from a plan (one phrase per shot, see
+/// [`crate::lora_words::shot_plan`]); `None` under 2 shots.
+pub fn lora_plan_line(plan: &[String]) -> Option<String> {
+    if plan.len() < 2 {
+        return None;
+    }
+    let each: Vec<String> = plan.iter().enumerate().map(|(i, t)| format!("Shot {} \"{t}\"", i + 1)).collect();
+    Some(format!(
+        "{LORA_PLAN_START} word for word into that [Shot N], once, tied to the shot's movement: {}.",
+        each.join("; ")
+    ))
+}
+
 /// Words per `[Shot N]` that keep detailed_description at about 420 words (45-120).
 pub fn words_per_shot(shots: usize) -> usize {
     (420 / shots.max(1)).clamp(45, 120) / 5 * 5

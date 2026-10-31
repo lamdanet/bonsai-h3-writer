@@ -501,9 +501,8 @@ impl RequestSpec {
         }
         lines.push(self.shot_line());
         lines.extend(self.dialogue_lines());
-        lines.extend(self.loras.iter().filter_map(lora::request_line));
-        let video_shots = self.used_video().map_or(0, |v| v.shots_within(self.real_length()).len());
-        lines.extend(crate::video::lora_plan(&lora::triggers_of(&self.loras), video_shots));
+        lines.extend(self.loras_in_use().iter().filter_map(lora::request_line));
+        lines.extend(crate::video::lora_plan_line(&self.lora_shot_plan()));
         let notes = self.notes.trim();
         if !notes.is_empty() {
             lines.push(notes.to_string());
@@ -596,7 +595,7 @@ impl RequestSpec {
             ref_count: Some(self.used_refs().len()),
             first_frame_pinned: (self.mode == Mode::R2v).then_some(self.first_frame_pinned),
             has_last_frame: (self.mode == Mode::F2v).then(|| self.has_last_frame()),
-            lora_triggers: lora::triggers_of(&self.loras),
+            lora_triggers: lora::triggers_of(&self.loras_in_use()),
             video: self.used_video().map(|v| VideoFacts {
                 role: v.role,
                 shot_starts: v.shots_within(self.real_length()).iter().map(|s| s.start_s).collect(),
@@ -677,6 +676,42 @@ impl RequestSpec {
             0 => f32::INFINITY,
             d => lengths::real_seconds(d as f32),
         }
+    }
+
+    /// One LoRA trigger per shot of the reference video, the one that fits the shot's movement
+    /// ([`crate::lora_words::shot_plan`]); empty without a video, shots or usable triggers.
+    pub fn lora_shot_plan(&self) -> Vec<String> {
+        let Some(v) = self.used_video() else { return Vec::new() };
+        let shots: Vec<&str> = v.shots_within(self.real_length()).iter().map(|s| s.description.as_str()).collect();
+        if shots.len() < 2 {
+            return Vec::new();
+        }
+        crate::lora_words::shot_plan(&self.loras, &shots).into_iter().flatten().collect()
+    }
+
+    /// The LoRAs as they go into this prompt, each with only the triggers that fit: those of the
+    /// shot plan with a reference video ([`Self::lora_shot_plan`]), else the phrase that fits the
+    /// action best and its keywords ([`crate::lora_words::chosen`]). A LoRA with many triggers so
+    /// does not force all of them in; one that needs none or has no usable trigger is left out.
+    pub fn loras_in_use(&self) -> Vec<Lora> {
+        let plan = self.lora_shot_plan();
+        self.loras
+            .iter()
+            .filter(|l| !l.needs_no_triggers)
+            .filter_map(|l| {
+                let own = l.clean_triggers();
+                let mut triggers: Vec<String> = Vec::new();
+                for t in plan.iter().filter(|t| own.contains(t)) {
+                    if !triggers.contains(t) {
+                        triggers.push(t.clone());
+                    }
+                }
+                if triggers.is_empty() {
+                    triggers = crate::lora_words::chosen(l, &self.action);
+                }
+                (!triggers.is_empty()).then(|| Lora { triggers, ..l.clone() })
+            })
+            .collect()
     }
 
     /// The reference video's request lines ([`RefVideo::request_lines`]) for this clip's length.
@@ -1316,14 +1351,16 @@ mod tests {
     fn loras_ask_for_their_triggers_and_are_checked() {
         let wind = Lora::new("Wind", vec!["hair blowing in the wind".into(), "dress fluttering".into()], "");
         let empty = Lora::new("Empty", vec!["  ".into()], "");
-        let spec = RequestSpec { loras: vec![wind, empty], notes: "Keep it calm.".into(), ..example() };
+        let action = "She walks along the cliff, her hair in the wind.".to_string();
+        let spec = RequestSpec { loras: vec![wind, empty], notes: "Keep it calm.".into(), action, ..example() };
         let text = spec.build_text();
+        // Only the trigger that fits the action goes in.
         let line = "LoRA \"Wind\" trigger words, write each one word for word in the description: \
-                    \"hair blowing in the wind\"; \"dress fluttering\".";
+                    \"hair blowing in the wind\".";
         assert!(text.contains(&format!("\n{line}\nKeep it calm.")), "LoRA lines come before the notes: {text}");
         assert!(!text.contains("Empty"), "{text}");
         assert!(has_warning(&spec, "The LoRA \"Empty\" has no trigger words"));
-        assert_eq!(spec.lint_context().lora_triggers, vec!["hair blowing in the wind", "dress fluttering"]);
+        assert_eq!(spec.lint_context().lora_triggers, vec!["hair blowing in the wind"]);
         assert_eq!(context_from_text(spec.mode, &text), spec.lint_context());
 
         let typed = context_from_text(Mode::R2v, "6 s, one take: she walks.");
