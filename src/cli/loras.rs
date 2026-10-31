@@ -22,6 +22,18 @@ pub(super) enum LorasCmd {
     Remove(NameArgs),
     /// Print the path of loras.json
     Path,
+    /// The LoRA files in ComfyUI's folders, the saved LoRA of each and the trigger words their
+    /// files name
+    Found,
+    /// The trigger phrases in a LoRA's description (its Civitai page), read from a file or stdin
+    Triggers(TriggersArgs),
+}
+
+#[derive(Debug, Args)]
+pub(super) struct TriggersArgs {
+    /// Text file with the description [default: stdin]
+    #[arg(long, value_name = "PATH")]
+    file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -50,6 +62,8 @@ pub(super) fn cmd_loras(ctx: &Ctx, cmd: &LorasCmd) -> CliResult {
         LorasCmd::Show(args) => loras_show(ctx, args),
         LorasCmd::Add(args) => loras_add(ctx, args),
         LorasCmd::Remove(args) => loras_remove(ctx, args),
+        LorasCmd::Found => loras_found(ctx),
+        LorasCmd::Triggers(args) => loras_triggers(ctx, args),
         LorasCmd::Path => {
             print_line(&lora::list_path().display().to_string());
             Ok(EXIT_OK)
@@ -172,6 +186,84 @@ fn loras_remove(ctx: &Ctx, args: &NameArgs) -> CliResult {
         print_json(&serde_json::json!({ "removed": removed }))?;
     } else {
         print_line(&format!("Deleted the LoRA {}", removed.label()));
+    }
+    Ok(EXIT_OK)
+}
+
+#[derive(Debug, Serialize)]
+struct FoundJson {
+    path: PathBuf,
+    /// The saved LoRA that belongs to the file.
+    saved: Option<String>,
+    triggers: Vec<String>,
+    /// Trigger words the file or its sidecar files name.
+    file_triggers: Vec<String>,
+    file_triggers_from: String,
+}
+
+fn loras_found(ctx: &Ctx) -> CliResult {
+    let cfg = crate::config::AppConfig::load();
+    let dirs = crate::lora_scan::dirs_for(&cfg, &[]);
+    let saved = LoraList::load();
+    let mut rows = Vec::new();
+    for f in crate::lora_scan::list_files(&dirs) {
+        let own = saved.loras.iter().find(|l| crate::lora_scan::matches(&l.name, &l.file, &f.stem));
+        let facts = crate::lora_scan::file_facts(&f.path);
+        rows.push(FoundJson {
+            path: f.path.clone(),
+            saved: own.map(|l| l.name.clone()),
+            triggers: own.map(Lora::clean_triggers).unwrap_or_default(),
+            file_triggers: facts.triggers,
+            file_triggers_from: facts.source,
+        });
+    }
+    if ctx.json {
+        print_json(&serde_json::json!({ "folders": dirs, "loras": rows }))?;
+        return Ok(EXIT_OK);
+    }
+    if dirs.is_empty() {
+        print_line("No ComfyUI LoRA folder found: add one with lora_dirs in the settings file");
+        return Ok(EXIT_OK);
+    }
+    let mut lines: Vec<String> = dirs.iter().map(|d| format!("Folder: {}", d.display())).collect();
+    for r in &rows {
+        let name = r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let state = match (&r.saved, r.triggers.is_empty(), r.file_triggers.is_empty()) {
+            (Some(s), false, _) => format!("saved as {s}: {}", quoted(&r.triggers)),
+            (_, _, false) => format!("found in {}: {}", r.file_triggers_from, quoted(&r.file_triggers)),
+            _ => "no trigger words yet: paste its description (bh3 loras triggers)".to_string(),
+        };
+        lines.push(format!("{name}
+    {state}"));
+    }
+    print_line(&lines.join("
+"));
+    Ok(EXIT_OK)
+}
+
+fn quoted(triggers: &[String]) -> String {
+    triggers.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join("; ")
+}
+
+fn loras_triggers(ctx: &Ctx, args: &TriggersArgs) -> CliResult {
+    let text = match &args.file {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|e| CliError::usage(format!("cannot read {}: {e}", path.display())))?,
+        None => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                .map_err(|e| CliError::fail(format!("cannot read stdin: {e}")))?;
+            text
+        }
+    };
+    let found = crate::lora_words::from_description(&text);
+    if ctx.json {
+        print_json(&serde_json::json!({ "triggers": found }))?;
+    } else if found.is_empty() {
+        print_line("No trigger words found in the text");
+    } else {
+        print_line(&found.join("
+"));
     }
     Ok(EXIT_OK)
 }

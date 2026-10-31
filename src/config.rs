@@ -113,6 +113,13 @@ pub struct AppConfig {
     /// ffmpeg.exe that finds a reference video's shots ([`crate::video::find_ffmpeg`]); `None`:
     /// `BH3_FFMPEG`, the PATH or a usual install folder.
     pub ffmpeg_path: Option<PathBuf>,
+    /// More folders with LoRA files, besides the ComfyUI folders found by themselves
+    /// ([`crate::lora_scan::lora_dirs`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lora_dirs: Vec<PathBuf>,
+    /// The last page shown, opened again at start ("write", "motion", ...; empty: Motion).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub last_workspace: String,
     /// Show Bonsai's reasoning text when thinking is on.
     pub show_reasoning: bool,
     /// UI zoom factor.
@@ -200,6 +207,8 @@ impl Default for AppConfig {
             auto_describe: true,
             video_sections: true,
             ffmpeg_path: None,
+            lora_dirs: Vec::new(),
+            last_workspace: String::new(),
             show_reasoning: true,
             ui_scale: 1.0,
             accent: DEFAULT_ACCENT,

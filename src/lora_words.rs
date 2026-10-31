@@ -257,8 +257,7 @@ fn tidy_phrase(text: &str) -> String {
 /// not a link.
 fn is_phrase(text: &str) -> bool {
     let words = text.split_whitespace().count();
-    words >= 1
-        && words <= MAX_TRIGGER_WORDS
+    (1..=MAX_TRIGGER_WORDS).contains(&words)
         && text.chars().filter(|c| c.is_alphabetic()).count() >= 3
         && !text.contains(['<', '>', '[', ']', '{', '}'])
         && !text.contains("://")

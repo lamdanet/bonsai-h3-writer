@@ -18,6 +18,7 @@ pub mod lengths;
 pub mod library;
 pub mod lint;
 pub mod lora;
+pub mod lora_scan;
 pub mod lora_words;
 pub mod nodes;
 pub mod request;
