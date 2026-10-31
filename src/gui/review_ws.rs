@@ -450,11 +450,12 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
         app.review.mark_dirty(app.time);
     }
     if acts.prompt_from_motion {
-        if app.write.prompt_text().trim().is_empty() {
-            app.toast(ToastKind::Warn, "The Motion page has no prompt");
+        let (latest, page) = super::write::latest_prompt(app);
+        if latest.trim().is_empty() {
+            app.toast(ToastKind::Warn, "Motion and Write have no prompt yet");
         } else {
-            app.review.prompt = app.write.prompt_text().to_string();
-            app.review.prompt_source = "the Motion page".to_string();
+            app.review.prompt = latest.to_string();
+            app.review.prompt_source = format!("the {} page", page.label());
             app.review.checks.clear();
             app.review.mark_dirty(app.time);
         }

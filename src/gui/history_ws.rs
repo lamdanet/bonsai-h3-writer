@@ -346,8 +346,7 @@ fn open_in_write(app: &mut AppState, id: &str) {
     let Some(entry) = app.history.entry(id).cloned() else {
         return;
     };
-    app.write.load_entry(&entry);
-    app.workspace = app.write.page();
+    super::write::open_entry(app, &entry);
 }
 
 /// The entry and the fixes before it (its parents that History still has) become the versions of

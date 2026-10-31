@@ -171,6 +171,10 @@ pub struct AppState {
     pub setup: setup::SetupState,
     pub settings: settings::SettingsState,
     pub write: write::WriteState,
+    /// The Motion page's own form, prompt and draft (see `write::on_motion`).
+    pub motion: write::WriteState,
+    /// The page with a prompt shown last (Write or Motion): Fix takes its prompt.
+    pub prompt_page: Workspace,
     /// The Nodes canvas.
     pub nodes: nodes_ws::NodesState,
     /// The versions of the prompt being fixed.
@@ -371,6 +375,8 @@ impl BonsaiApp {
             setup: setup::SetupState::default(),
             settings: settings::SettingsState::default(),
             write: write::WriteState::default(),
+            motion: write::WriteState::motion_page(),
+            prompt_page: Workspace::Motion,
             nodes: nodes_ws::NodesState::default(),
             fix: fix_ws::FixState::default(),
             review: review_ws::ReviewState::default(),

@@ -1566,8 +1566,7 @@ fn open_in_write(app: &mut AppState, node: NodeId) {
         entry.spec = p.spec.clone();
         entry
     });
-    app.write.load_entry(&entry);
-    app.workspace = app.write.page();
+    write::open_entry(app, &entry);
 }
 
 // ---------------------------------------------------------------------------------------------

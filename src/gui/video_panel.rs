@@ -134,6 +134,8 @@ pub struct ScanJob {
     pub new_video: bool,
     /// Part of a Nodes run (the run waits for it).
     pub for_run: bool,
+    /// Only the stills of known shots (a video from a draft): the prompt does not wait for it.
+    pub stills_only: bool,
     pub started: f64,
 }
 
@@ -183,9 +185,10 @@ impl VideoWork {
         self.describes.iter().filter(|d| !d.cancel_requested)
     }
 
-    /// A scan or a describe runs (the prompt waits for it).
+    /// A scan or a describe runs that the prompt waits for (not one that only makes stills of
+    /// known shots: every start of the app made Write wait for that).
     pub fn busy(&self) -> bool {
-        self.scan.is_some() || self.live().next().is_some()
+        self.scan.as_ref().is_some_and(|s| !s.stills_only) || self.live().next().is_some()
     }
 
     /// A scan or describe of a Nodes run is not done yet.
@@ -275,7 +278,8 @@ fn start_scan(app: &mut AppState, slot: VideoSlot, starts: Option<Vec<f32>>, the
     let Some(p) = parts(app, slot) else { return };
     let Some(video) = p.video.as_ref().and_then(|v| v.path.clone()) else { return };
     let (describe_after, new_video, for_run) = then;
-    p.work.scan = Some(ScanJob { id, describe_after, new_video, for_run, started: now });
+    let stills_only = starts.is_some() && !describe_after && !new_video && !for_run;
+    p.work.scan = Some(ScanJob { id, describe_after, new_video, for_run, stills_only, started: now });
     p.work.error = None;
     app.send(Command::ScanVideo { id, video, starts, threshold: video::DEFAULT_THRESHOLD });
 }

@@ -381,7 +381,7 @@ impl FixState {
 /// Write's Fix card and Fix from check: the prompt on screen becomes v1 (or, when it is one of
 /// the versions here, that version is selected), and `fix` is sent at once.
 pub fn open_from_write(app: &mut AppState, fix: Option<String>) {
-    let Some(h) = app.write.handoff() else {
+    let Some((h, _)) = write::handoff(app) else {
         return;
     };
     app.workspace = Workspace::Fix;
@@ -672,10 +672,10 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let mut acts = Actions::default();
     read_shortcuts(app, ctx, &mut acts);
     if app.fix.versions.is_empty() {
-        let from_write = app.write.handoff().is_some();
+        let from_page = write::handoff(app).map(|(_, page)| page);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(24)))
-            .show(ctx, |ui| welcome(ui, &mut app.fix, from_write, &mut acts));
+            .show(ctx, |ui| welcome(ui, &mut app.fix, from_page, &mut acts));
         apply(app, ctx, acts);
         return;
     }
@@ -795,14 +795,15 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
         app.toast(ToastKind::Info, format!("v{} copied to the clipboard", acts.copy.unwrap_or(0) + 1));
     }
     if let Some(i) = acts.use_in_write.filter(|i| *i < app.fix.versions.len()) {
-        if app.write.is_busy() {
-            app.toast(ToastKind::Warn, "Write is writing a prompt: wait until it has finished");
-        } else {
-            let v = &app.fix.versions[i];
-            let sent = app.fix.sent_of(i);
-            app.write.show_fixed(&v.prompt, v.ctx.clone(), sent, v.history_id.clone());
-            app.workspace = app.write.page();
-            app.toast(ToastKind::Info, format!("v{} is in {}", i + 1, app.workspace.label()));
+        let v = &app.fix.versions[i];
+        let (prompt, ctx, history_id) = (v.prompt.clone(), v.ctx.clone(), v.history_id.clone());
+        let sent = app.fix.sent_of(i);
+        match write::show_fixed(app, &prompt, ctx, sent, history_id) {
+            Some(page) => {
+                app.workspace = page;
+                app.toast(ToastKind::Info, format!("v{} is in {}", i + 1, page.label()));
+            }
+            None => app.toast(ToastKind::Warn, "That page is writing a prompt: wait until it has finished"),
         }
     }
     if acts.start_over && app.fix.job.is_none() {
@@ -817,7 +818,8 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
 }
 
 /// The empty workspace: where a prompt to fix comes from.
-fn welcome(ui: &mut Ui, fs: &mut FixState, from_write: bool, acts: &mut Actions) {
+fn welcome(ui: &mut Ui, fs: &mut FixState, from_page: Option<Workspace>, acts: &mut Actions) {
+    let page = from_page.unwrap_or(Workspace::Motion).label();
     ui.vertical_centered(|ui| {
         ui.set_max_width(620.0);
         ui.add_space((ui.available_height() * 0.12).min(90.0));
@@ -828,7 +830,7 @@ fn welcome(ui: &mut Ui, fs: &mut FixState, from_write: bool, acts: &mut Actions)
         ui.label(
             RichText::new(
                 "Every fix becomes a new version. Compare the versions, fix any of them further, or take one \
-                 back to Write - the fixes before it go along, so nothing gets lost.",
+                 back to its page - the fixes before it go along, so nothing gets lost.",
             )
             .color(Palette::TEXT_DIM),
         );
@@ -836,17 +838,17 @@ fn welcome(ui: &mut Ui, fs: &mut FixState, from_write: bool, acts: &mut Actions)
         widgets::card_frame().inner_margin(Margin::same(16)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.label(RichText::new("From Write").font(theme::semibold(14.0)).color(Palette::TEXT));
+                ui.label(RichText::new(format!("From {page}")).font(theme::semibold(14.0)).color(Palette::TEXT));
                 ui.label(
-                    RichText::new("The prompt in the Write workspace, with the request and pictures it came from.")
+                    RichText::new(format!("The prompt on the {page} page, with the request and pictures it came from."))
                         .color(Palette::TEXT_DIM),
                 );
                 ui.add_space(6.0);
-                let button = egui::Button::new(format!("{} Take the prompt from Write", icons::WRITE))
+                let button = egui::Button::new(format!("{} Take the prompt from {page}", icons::WRITE))
                     .min_size(egui::vec2(0.0, 28.0));
                 let resp = ui
-                    .add_enabled(from_write, button)
-                    .on_disabled_hover_text("Write has no prompt (or is still writing it)");
+                    .add_enabled(from_page.is_some(), button)
+                    .on_disabled_hover_text(format!("{page} has no prompt (or is still writing it)"));
                 if resp.clicked() {
                     acts.take_from_write = true;
                 }

@@ -76,6 +76,8 @@ const PROMPT_EDITOR: &str = "write-prompt-editor";
 const DEMO_PROMPT: &str = include_str!("../../tests/fixtures/good_r2v_romance_1.txt");
 /// The Write draft in the config folder (see [`Draft`]).
 const DRAFT_FILE: &str = "draft.json";
+/// The Motion page's draft in the config folder.
+const MOTION_DRAFT_FILE: &str = "motion_draft.json";
 /// Seconds between draft checks; it is written only when it changed.
 const DRAFT_EVERY: f64 = 2.0;
 /// Seconds the Undo offer stays after the work on screen was replaced.
@@ -237,8 +239,9 @@ struct LastRun {
 pub struct WriteState {
     /// The form was set up (from the draft or the settings) or by `load_entry`.
     initialized: bool,
-    /// The Motion workspace is on screen: the same form shown for a motion prompt from a video
-    /// (only its pictures, video, LoRAs, length, style and notes are sent: [`motion_only`]).
+    /// This is the Motion page's state (`AppState::motion`): a motion prompt from a video (only
+    /// its pictures, video, LoRAs, length, style and notes are sent: [`motion_only`]). Write and
+    /// Motion each have their own form, prompt and draft; they share only the saved LoRAs.
     motion: bool,
     spec: RequestSpec,
     tab: RequestTab,
@@ -321,6 +324,14 @@ impl FormsView {
 }
 
 impl WriteState {
+    /// The Motion page's state: an r2v form with the Builder (never an edited text) and its own
+    /// draft (`motion_draft.json`).
+    pub fn motion_page() -> Self {
+        let mut ws = Self { motion: true, ..Self::default() };
+        ws.spec.mode = Mode::R2v;
+        ws
+    }
+
     /// Load a history entry (its form when saved, else its request text, and its prompt) for editing
     /// or follow-up fixes. Called by the History workspace ("Open in Write"). Work that was on
     /// screen can be brought back with Undo for a few seconds.
@@ -379,24 +390,9 @@ impl WriteState {
         })
     }
 
-    /// The prompt on screen.
-    pub(super) fn prompt_text(&self) -> &str {
-        &self.prompt
-    }
-
     /// A job is writing a prompt here.
     pub(super) fn is_busy(&self) -> bool {
         self.job.is_some()
-    }
-
-    /// The page the prompt on screen belongs on: Motion when it was written from a request with
-    /// a reference video (only the Motion page shows and sends the video), else Write.
-    pub(super) fn page(&self) -> Workspace {
-        let spec = self.last_sent.as_ref().and_then(|s| s.spec.as_ref());
-        match spec.and_then(|s| s.used_video()).is_some_and(|v| v.path.is_some()) {
-            true => Workspace::Motion,
-            false => Workspace::Write,
-        }
     }
 
     /// Show a version from the Fix workspace: its prompt, checked against `ctx`, written from
@@ -1029,7 +1025,7 @@ fn view_of(app: &AppState) -> View {
             }),
         )
     } else if video_busy {
-        let text = match ws.video_work.scan {
+        let text = match ws.video_work.scan.as_ref().filter(|s| !s.stills_only) {
             Some(_) => "ffmpeg is finding the video's shots: the prompt is written from them",
             None => "Bonsai is describing the video's shots: the prompt is written from that text",
         };
@@ -1047,19 +1043,92 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
 /// The Motion workspace: the Write form for a motion prompt from a reference video - her
 /// picture, the video, LoRAs, Write - with no Text tab, templates or Write-only fields.
 pub fn show_motion(app: &mut AppState, ctx: &egui::Context) {
-    show_view(app, ctx, true);
+    on_motion(app, |app| show_view(app, ctx, true));
+}
+
+/// Run `f` with the Motion page's state in `app.write`: both pages run the same code, each on
+/// its own state (`app.write` is Write's again afterwards).
+pub(super) fn on_motion<R>(app: &mut AppState, f: impl FnOnce(&mut AppState) -> R) -> R {
+    std::mem::swap(&mut app.write, &mut app.motion);
+    let out = f(app);
+    std::mem::swap(&mut app.write, &mut app.motion);
+    out
+}
+
+/// The state of a page (Write or Motion).
+pub(super) fn page_state(app: &AppState, page: Workspace) -> &WriteState {
+    match page {
+        Workspace::Motion => &app.motion,
+        _ => &app.write,
+    }
+}
+
+/// The page a prompt written from `sent` belongs on: Motion when it used a reference video.
+fn page_of(sent: Option<&SentRequest>) -> Workspace {
+    let spec = sent.and_then(|s| s.spec.as_ref());
+    match spec.and_then(|s| s.used_video()).is_some_and(|v| v.path.is_some()) {
+        true => Workspace::Motion,
+        false => Workspace::Write,
+    }
+}
+
+/// The prompt Review and Camera take: Motion's, else Write's (with the page it is on).
+pub(super) fn latest_prompt(app: &AppState) -> (&str, Workspace) {
+    match app.motion.prompt.trim().is_empty() {
+        false => (&app.motion.prompt, Workspace::Motion),
+        true => (&app.write.prompt, Workspace::Write),
+    }
+}
+
+/// Open a History entry on its page (Motion when it used a reference video, else Write).
+pub(super) fn open_entry(app: &mut AppState, entry: &bh3::history::HistoryEntry) {
+    let motion = entry.spec.as_ref().and_then(|s| s.used_video()).is_some_and(|v| v.path.is_some());
+    if motion {
+        on_motion(app, |app| {
+            app.write.load_entry(entry);
+            app.write.spec = motion_only(&app.write.spec);
+        });
+        app.workspace = Workspace::Motion;
+    } else {
+        app.write.load_entry(entry);
+        app.workspace = Workspace::Write;
+    }
+}
+
+/// The prompt Fix takes: the one on the page shown last (Write or Motion), with that page.
+pub(super) fn handoff(app: &AppState) -> Option<(Handoff, Workspace)> {
+    let page = app.prompt_page;
+    page_state(app, page).handoff().map(|h| (h, page))
+}
+
+/// Show a version from Fix on its page; `false` when that page is writing a prompt.
+pub(super) fn show_fixed(
+    app: &mut AppState,
+    prompt: &str,
+    ctx: LintContext,
+    sent: Option<SentRequest>,
+    history_id: Option<String>,
+) -> Option<Workspace> {
+    let page = page_of(sent.as_ref());
+    let show = |app: &mut AppState| {
+        if app.write.is_busy() {
+            return false;
+        }
+        app.write.show_fixed(prompt, ctx, sent, history_id);
+        true
+    };
+    let shown = match page {
+        Workspace::Motion => on_motion(app, show),
+        _ => show(app),
+    };
+    shown.then_some(page)
 }
 
 fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
     if !app.write.initialized {
-        init(app);
+        init_page(app);
     }
-    app.write.motion = motion;
-    if motion {
-        // A motion prompt is r2v, and the form (never an edited text) is sent.
-        app.write.set_mode(Mode::R2v);
-        app.write.tab = RequestTab::Builder;
-    }
+    app.prompt_page = if motion { Workspace::Motion } else { Workspace::Write };
     let mut acts = Actions::default();
     if !app.show_setup {
         read_shortcuts(app, ctx, &mut acts);
@@ -1118,6 +1187,11 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
 }
 
 pub fn on_event(app: &mut AppState, ev: &bh3::service::Event) {
+    on_page_event(app, ev);
+    on_motion(app, |app| on_page_event(app, ev));
+}
+
+fn on_page_event(app: &mut AppState, ev: &bh3::service::Event) {
     if describe_event(app, ev) || video_panel::on_event(app, VideoSlot::Write, ev) {
         update_activity(app);
         return;
@@ -1269,7 +1343,8 @@ fn start_describe(app: &mut AppState, index: usize, fresh: bool) {
 /// Handle what the reference cards asked for, then cancel describes no card needs any more
 /// (picture removed or replaced, role changed).
 fn apply_ref_events(app: &mut AppState, events: Vec<RefEvent>) {
-    let auto = app.config.auto_describe;
+    // Motion always describes her picture: its prompt is written from that text.
+    let auto = app.config.auto_describe || app.write.motion;
     for event in events {
         match event {
             RefEvent::Picked { index, more } => {
@@ -1360,15 +1435,27 @@ fn take_background(background: &mut Vec<RunningJob>, id: JobId) -> Option<Runnin
     Some(background.remove(i))
 }
 
-/// Set up the workspace (at start): the draft of the last session, else the form from the
-/// settings; the demo with `BH3_DEMO=1` (then no draft is read or saved).
+/// Set up Write and Motion (at start), see [`init_page`].
 pub fn init(app: &mut AppState) {
+    init_page(app);
+    on_motion(app, init_page);
+}
+
+/// Set up a page: the draft of the last session, else the form from the settings; the demo with
+/// `BH3_DEMO=1` (then no draft is read or saved). Write's draft is `draft.json`, Motion's
+/// `motion_draft.json`; a draft of the time both pages shared one goes to Motion when it has a
+/// video (see [`split_shared_draft`]).
+fn init_page(app: &mut AppState) {
     if app.write.initialized {
         return;
     }
+    let motion = app.write.motion;
     let ws = &mut app.write;
     ws.initialized = true;
-    ws.spec = default_spec(app.config.last_mode, app.config.default_duration);
+    ws.spec = match motion {
+        true => default_spec(Mode::R2v, app.config.default_duration),
+        false => default_spec(app.config.last_mode, app.config.default_duration),
+    };
     ws.text = ws.form_to_send().build_text();
     ws.text_from_form = true;
     match LoraList::load_from(&lora::list_path()) {
@@ -1384,16 +1471,58 @@ pub fn init(app: &mut AppState) {
         load_demo(app);
         return;
     }
-    let path = bh3::config::config_dir().join(DRAFT_FILE);
+    let dir = bh3::config::config_dir();
+    let path = dir.join(if motion { MOTION_DRAFT_FILE } else { DRAFT_FILE });
+    if !motion {
+        split_shared_draft(&dir);
+    }
     if let Some(draft) = read_draft(&path) {
         ws.restore(draft, true);
+    }
+    if motion {
+        // Only the Builder, in r2v, and no Write-only fields (Motion has no place to show them).
+        ws.spec = motion_only(&ws.spec);
+        ws.tab = RequestTab::Builder;
     }
     ws.draft.saved = serde_json::to_string_pretty(&ws.snapshot()).unwrap_or_default();
     ws.draft.path = Some(path);
 }
 
-/// Save the draft when it changed (at most every `DRAFT_EVERY` seconds; `now` forces a check, on exit).
+/// The draft of the time Write and Motion shared one (`draft.json` with a reference video, no
+/// `motion_draft.json` yet) is split once: Motion gets it as it is, Write keeps it without the
+/// video, and without the prompt when that prompt was written from the video.
+fn split_shared_draft(dir: &Path) {
+    let (shared, motion) = (dir.join(DRAFT_FILE), dir.join(MOTION_DRAFT_FILE));
+    if motion.exists() {
+        return;
+    }
+    let Some(mut draft) = std::fs::read(&shared).ok().and_then(|b| serde_json::from_slice::<Draft>(&b).ok()) else {
+        return;
+    };
+    if draft.spec.video.as_ref().and_then(|v| v.path.as_ref()).is_none() {
+        return;
+    }
+    if std::fs::copy(&shared, &motion).is_err() {
+        return;
+    }
+    draft.spec.video = None;
+    if page_of(draft.last_sent.as_ref()) == Workspace::Motion {
+        let Draft { spec, tab, text, edited, text_from_form, text_ctx, .. } = draft;
+        draft = Draft { spec, tab, text, edited, text_from_form, text_ctx, ..Draft::default() };
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&draft) {
+        let _ = write_draft(&shared, &json);
+    }
+}
+
+/// Save the drafts of Write and Motion when they changed (see [`autosave_page`]).
 pub fn autosave(app: &mut AppState, now: bool) {
+    autosave_page(app, now);
+    on_motion(app, |app| autosave_page(app, now));
+}
+
+/// Save the draft when it changed (at most every `DRAFT_EVERY` seconds; `now` forces a check, on exit).
+fn autosave_page(app: &mut AppState, now: bool) {
     let time = app.time;
     let ws = &mut app.write;
     if ws.draft.path.is_none() || (!now && time - ws.draft.checked < DRAFT_EVERY) {
@@ -1590,6 +1719,11 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
 /// The app calls it every frame, so it keeps counting on other workspaces. A job that only
 /// waits behind another one (a chat answer) leaves that one's text in place.
 pub fn update_activity(app: &mut AppState) {
+    update_page_activity(app);
+    on_motion(app, update_page_activity);
+}
+
+fn update_page_activity(app: &mut AppState) {
     let now = app.time;
     let ws = &mut app.write;
     let ours = app.activity.is_none() || app.activity == ws.activity;
@@ -1686,7 +1820,7 @@ fn submit(app: &mut AppState) {
         Ok((mut job, sent)) => {
             job.save_history = app.config.save_history;
             start_job(app, job, Some(sent));
-            if app.config.last_mode != mode {
+            if app.config.last_mode != mode && !app.write.motion {
                 app.config.last_mode = mode;
                 app.save_config();
             }
@@ -3538,7 +3672,7 @@ fn reasoning_section(ui: &mut Ui, ws: &WriteState, running: bool) {
 
 /// The prompt: streams read-only while a job runs, editable (and re-checked on edit) otherwise.
 fn prompt_editor(ui: &mut Ui, ws: &mut WriteState, monospace: bool, running: bool) {
-    let id = egui::Id::new(PROMPT_EDITOR);
+    let id = egui::Id::new((PROMPT_EDITOR, ws.motion));
     // Pasting (or typing) over the whole prompt puts in another prompt, as an empty editor does.
     let was_empty = ws.prompt.trim().is_empty();
     let replacing = !running
@@ -4393,6 +4527,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_shared_draft_with_a_video_is_split_once() {
+        let dir = std::env::temp_dir().join(format!("bh3-split-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut spec = default_spec(Mode::R2v, 11);
+        spec.action = "she waves".into();
+        spec.video = Some(bh3::video::RefVideo { path: Some("dance.mp4".into()), ..Default::default() });
+        let sent = SentRequest {
+            mode: Mode::R2v,
+            text: "request".into(),
+            spec: Some(spec.clone()),
+            form_text: true,
+            lint_ctx: LintContext::default(),
+            fixes: Vec::new(),
+        };
+        let shared = Draft { spec, prompt: "motion prompt".into(), last_sent: Some(sent), ..Draft::default() };
+        std::fs::write(dir.join(DRAFT_FILE), serde_json::to_string(&shared).unwrap()).unwrap();
+        split_shared_draft(&dir);
+        let write = read_draft(&dir.join(DRAFT_FILE)).unwrap();
+        let motion = read_draft(&dir.join(MOTION_DRAFT_FILE)).unwrap();
+        // Motion keeps all of it; Write keeps its form without the video and the video's prompt.
+        assert_eq!(motion.prompt, "motion prompt");
+        assert!(motion.spec.video.is_some());
+        assert!(write.spec.video.is_none() && write.prompt.is_empty() && write.last_sent.is_none());
+        assert_eq!(write.spec.action, "she waves");
+        // Once: a later Write draft with a video (an old one) is left alone.
+        std::fs::write(dir.join(DRAFT_FILE), serde_json::to_string(&shared).unwrap()).unwrap();
+        split_shared_draft(&dir);
+        assert!(read_draft(&dir.join(DRAFT_FILE)).unwrap().spec.video.is_some());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn line_ranges_count_chars() {
         let text = "a\nbé c\n\nd";
         assert_eq!(line_char_range(text, 1), Some((0, 1)));
@@ -4721,10 +4887,10 @@ mod tests {
         entry.spec = Some(motion_only(&ws.spec));
         let mut opened = fresh();
         opened.load_entry(&entry);
-        assert_eq!(opened.page(), Workspace::Motion);
+        assert_eq!(page_of(opened.last_sent.as_ref()), Workspace::Motion);
         entry.spec = Some(RequestSpec { video: None, ..ws.spec.clone() });
         opened.load_entry(&entry);
-        assert_eq!(opened.page(), Workspace::Write);
+        assert_eq!(page_of(opened.last_sent.as_ref()), Workspace::Write);
     }
 
     #[test]

@@ -268,11 +268,12 @@ struct Actions {
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
-    // A first visit takes the Motion page's prompt.
-    if app.camera.prompt.trim().is_empty() && !app.write.prompt_text().trim().is_empty() && app.camera.source.is_empty()
-    {
-        app.camera.prompt = app.write.prompt_text().to_string();
-        app.camera.source = "the Motion page".to_string();
+    // It follows the Motion page's prompt (else Write's) until another one is taken or pasted.
+    let following = app.camera.source.is_empty() || app.camera.source.starts_with("the Motion") || app.camera.source.starts_with("the Write");
+    let (latest, page) = super::write::latest_prompt(app);
+    if following && !latest.trim().is_empty() && latest != app.camera.prompt {
+        app.camera.prompt = latest.to_string();
+        app.camera.source = format!("the {} page", page.label());
     }
     let (shots, _) = app.camera.shots();
     let length = clip_length(&shots);
@@ -297,8 +298,9 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(10)))
         .show(ctx, |ui| scene(ui, &mut app.camera, length, &mut acts));
     if acts.from_motion {
-        app.camera.prompt = app.write.prompt_text().to_string();
-        app.camera.source = "the Motion page".to_string();
+        let (latest, page) = super::write::latest_prompt(app);
+        app.camera.prompt = latest.to_string();
+        app.camera.source = format!("the {} page", page.label());
     }
     if acts.from_review {
         app.camera.prompt = app.review.prompt_text().to_string();
