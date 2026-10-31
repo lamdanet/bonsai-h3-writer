@@ -127,7 +127,7 @@ opens on (first in the sidebar; afterwards the page used last).
   when other programs (ComfyUI) hold the graphics memory.
 - **Left: the inputs** - her picture (a short card; the description scrolls), shoe quick picks when
   her feet are not in the picture, the reference video card, LoRAs, notes. **Right: the outputs** as
-  tabs - **With the video**, **Without the video**, **One clip per shot** - each with Copy, its
+  tabs - **With the video**, **Without the video**, **Cut prompts** (a Copy row for every cut, each cut opens to show its text) - each with Copy, its
   score and words; **Save** keeps the set (all forms + README) in `prompt_sets`, or in a folder you
   pick, or one prompt as .txt. Under the tabs, **In ComfyUI** (click a value to copy it) and the
   folded **Check** (Fix from check, Fix..., Stop Bonsai). Drag the line between the columns.
@@ -156,7 +156,7 @@ opens on (first in the sidebar; afterwards the page used last).
   ComfyUI's venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to
   choose it.
 - **The three forms**: the same shots **without the video** (picture-only r2v, same duration) and
-  as **one clip per shot** - each shot a single take of 3-8 s (5 s by default): the move once at
+  as **cut prompts** - one per cut of the video, a single take of 3-8 s (5 s by default): the move once at
   natural speed, then a still hold, to render one by one and join; each clip says which part of
   the video it is (`shot 2 of the video, 00:03.042-00:04.625`). `bh3 forms` does the same on the
   command line. Tested: with the video the motion and the cut timing match

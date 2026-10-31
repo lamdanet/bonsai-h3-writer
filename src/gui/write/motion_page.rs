@@ -576,7 +576,7 @@ fn outputs(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, ac
             let tabs = [
                 (MotionTab::WithVideo, "With the video".to_string()),
                 (MotionTab::WithoutVideo, "Without the video".to_string()),
-                (MotionTab::Clips, format!("One clip per shot · {clips}")),
+                (MotionTab::Clips, format!("Cut prompts · {clips}")),
             ];
             for (tab, label) in tabs {
                 let selected = ws.forms.tab == tab;
@@ -780,9 +780,13 @@ fn without_tab(ui: &mut Ui, ws: &WriteState, config: &AppConfig, view: &View) {
 
 fn clips_tab(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, acts: &mut Actions) {
     let clip_s = ws.forms.clip_seconds();
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Each shot as its own clip, the move once and then a still hold. Render them with the same settings and join them in order.").small().color(Palette::TEXT_DIM));
-    });
+    ui.label(
+        RichText::new(
+            "One prompt per cut of the video, without the video: each a single take - the move once, then a still hold. Render them with the same settings and join them in order.",
+        )
+        .small()
+        .color(Palette::TEXT_DIM),
+    );
     ui.horizontal(|ui| {
         ui.label(RichText::new("Clip length").color(Palette::TEXT_DIM));
         let mut chosen = clip_s;
@@ -795,39 +799,69 @@ fn clips_tab(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, 
                 }
             })
             .response
-            .on_hover_text("The length of every clip in ComfyUI (5 s fits a move and a hold)");
+            .on_hover_text("The duration of every cut's clip in ComfyUI (5 s fits a move and a hold)");
         ws.forms.clip_s = chosen;
     });
     let Some(cache) = ws.forms.cache.as_ref().filter(|c| !c.clips.is_empty() && !view.running) else {
-        empty_note(ui, "Once the prompt is written, each of its shots also comes as a clip of its own.");
+        empty_note(ui, "Once the prompt is written, each cut of the video also gets a prompt of its own here.");
         return;
     };
+    // Every cut's Copy in one row.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Copy").color(Palette::TEXT_DIM));
+        for (i, clip) in cache.clips.iter().enumerate() {
+            let tip = format!("Copy the prompt of cut {} ({clip_s} s, score {})", i + 1, clip.report.score);
+            if ui.button(format!("{} Cut {}", icons::COPY, i + 1)).on_hover_text(tip).clicked() {
+                acts.copy_form = Some((format!("Cut {} ({clip_s} s)", i + 1), clip.text.clone()));
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let mut open = ws.forms.open_clip;
     ScrollArea::vertical().id_salt("motion-clips-scroll").auto_shrink([false, false]).show(ui, |ui| {
         for (i, clip) in cache.clips.iter().enumerate() {
             widgets::card_frame().inner_margin(Margin::same(8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let shown = open == Some(i);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Clip {}", i + 1)).font(theme::semibold(13.5)).color(Palette::TEXT));
+                    let arrow = if shown { icons::DOWN } else { icons::RIGHT };
+                    let head = RichText::new(format!("{arrow}  Cut {}", i + 1))
+                        .font(theme::semibold(13.5))
+                        .color(Palette::TEXT);
+                    if ui
+                        .add(egui::Label::new(head).sense(Sense::click()))
+                        .on_hover_text("Show or hide its prompt")
+                        .clicked()
+                    {
+                        open = if shown { None } else { Some(i) };
+                    }
                     let span = format!(
-                        "shot {} of the video, {}-{}",
-                        i + 1,
+                        "{}-{} of the video",
                         lengths::shot_timestamp(clip.start_s),
                         lengths::shot_timestamp(clip.end_s)
                     );
                     ui.label(RichText::new(span).small().color(Palette::TEXT_DIM));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.small_button(format!("{} Copy", icons::COPY)).clicked() {
-                            acts.copy_form = Some((format!("Clip {} ({clip_s} s)", i + 1), clip.text.clone()));
+                            acts.copy_form = Some((format!("Cut {} ({clip_s} s)", i + 1), clip.text.clone()));
                         }
                         widgets::badge(ui, &format!("score {}", clip.report.score), score_color(&clip.report))
                             .on_hover_text(clip.report.summary());
+                        ui.label(
+                            RichText::new(format!("{} words", word_count(&clip.text)))
+                                .small()
+                                .color(Palette::TEXT_FAINT),
+                        );
                     });
                 });
-                read_only(ui, &clip.text, config.monospace_prompts);
+                if shown {
+                    read_only(ui, &clip.text, config.monospace_prompts);
+                }
             });
-            ui.add_space(6.0);
+            ui.add_space(4.0);
         }
     });
+    ws.forms.open_clip = open;
 }
 
 fn empty_note(ui: &mut Ui, text: &str) {

@@ -317,6 +317,8 @@ struct FormsView {
     split: f32,
     /// The prompt with the video shown shot by shot beside the video's stills (else as text).
     by_shot: bool,
+    /// The cut prompt whose text is shown (the others show only their Copy row).
+    open_clip: Option<usize>,
 }
 
 impl FormsView {

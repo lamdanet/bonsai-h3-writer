@@ -17,7 +17,7 @@ when the request has a reference video, so requests without one do not spend tok
    triggers** (or **Ask Bonsai**), Add, Save. Only the phrases that fit a shot's movement go in.
 5. Press the big button (**Start Bonsai and write** / **Describe and write** / **Write the
    prompts**): it describes what has no text yet, then writes. The tabs on the right are the three
-   prompts - **With the video**, **Without the video**, **One clip per shot** - each with Copy;
+   prompts - **With the video**, **Without the video**, **Cut prompts** - each with Copy;
    **Save** keeps all of them in a folder with a README. The **In ComfyUI** line says the duration and
    files to load. Afterwards **Stop Bonsai** (under Check) frees the GPU for ComfyUI.
 

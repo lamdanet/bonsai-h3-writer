@@ -861,7 +861,7 @@ fn tools() -> Vec<Tool> {
                 "remove_loras": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "LoRAs to take out of the prompt: saved names (list_loras) or trigger phrases; Bonsai                                     rewrites their sentences without the trigger words and the check no longer asks for                                     them (alone or with fix)"
+                    "description": "LoRAs to take out of the prompt: saved names (list_loras) or trigger phrases; Bonsai rewrites their sentences without the trigger words and the check no longer asks for them (alone or with fix)"
                 },
                 "triggers": triggers(" (with fix: also asked for in it)"),
                 "thinking": thinking(),
