@@ -223,6 +223,8 @@ pub struct CameraState {
     dist: f32,
     /// The prompt's shots and cameras (parsed when the prompt changes).
     parsed: Option<(String, Vec<variants::Shot>, Vec<Spec>)>,
+    /// The clip's real length when the prompt came from a page (else it is estimated).
+    length_s: Option<f32>,
 }
 
 impl CameraState {
@@ -244,7 +246,13 @@ impl CameraState {
     }
 }
 
-/// The clip's length: the last shot plus about one shot's length.
+/// The real length of the clip of a page's prompt (H3 renders a little more than the duration).
+fn page_length(app: &AppState, page: super::app::Workspace) -> Option<f32> {
+    let spec = super::write::page_state(app, page).spec();
+    (spec.duration_s > 0).then(|| bh3::lengths::real_seconds(spec.duration_s as f32))
+}
+
+/// The clip's length without a page: the last shot plus about one shot's length.
 fn clip_length(shots: &[variants::Shot]) -> f32 {
     let last = shots.last().map_or(0.0, |s| s.start_s);
     let mean = if shots.len() > 1 { last / (shots.len() - 1) as f32 } else { 3.0 };
@@ -269,14 +277,17 @@ struct Actions {
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     // It follows the Motion page's prompt (else Write's) until another one is taken or pasted.
-    let following = app.camera.source.is_empty() || app.camera.source.starts_with("the Motion") || app.camera.source.starts_with("the Write");
+    let following = app.camera.source.is_empty()
+        || app.camera.source.starts_with("the Motion")
+        || app.camera.source.starts_with("the Write");
     let (latest, page) = super::write::latest_prompt(app);
     if following && !latest.trim().is_empty() && latest != app.camera.prompt {
         app.camera.prompt = latest.to_string();
         app.camera.source = format!("the {} page", page.label());
+        app.camera.length_s = page_length(app, page);
     }
     let (shots, _) = app.camera.shots();
-    let length = clip_length(&shots);
+    let length = app.camera.length_s.filter(|l| shots.last().is_none_or(|s| *l > s.start_s)).unwrap_or_else(|| clip_length(&shots));
     if let Some((since, from)) = app.camera.playing {
         let t = from + (app.time - since) as f32;
         if t >= length {
@@ -301,10 +312,12 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         let (latest, page) = super::write::latest_prompt(app);
         app.camera.prompt = latest.to_string();
         app.camera.source = format!("the {} page", page.label());
+        app.camera.length_s = page_length(app, page);
     }
     if acts.from_review {
         app.camera.prompt = app.review.prompt_text().to_string();
         app.camera.source = "the Review workspace".to_string();
+        app.camera.length_s = None;
     }
     if let Some(t) = acts.seek {
         app.camera.time = t.clamp(0.0, length);
@@ -385,9 +398,14 @@ fn left_panel(ui: &mut Ui, cs: &mut CameraState, length: f32, acts: &mut Actions
                 ui.add_space(3.0);
             }
             ui.label(
-                RichText::new("Cameras are read from the shots' words; a camera the words do not name stands at eye level in front.")
-                    .small()
-                    .color(Palette::TEXT_FAINT),
+                RichText::new(
+                    "What it is for: see before rendering whether each shot's words ask for the camera of the \
+                     video's shot - how close, from which side, how high, how it moves. If one is wrong, change \
+                     that [Shot N]'s first sentence. Cameras are read from the words; one the words do not name \
+                     stands at eye level in front.",
+                )
+                .small()
+                .color(Palette::TEXT_FAINT),
             );
         });
     });
@@ -560,6 +578,7 @@ fn draw_orbit(
     }
     line(&painter, &view, rect, front.0, front.1, Stroke::new(2.0_f32, theme::accent(ui.ctx())));
     // Every shot's camera, its path when it moves, the current one strong.
+    let mut labels: Vec<(Pos2, String, Color32)> = Vec::new();
     for (i, (shot, spec)) in shots.iter().zip(specs).enumerate() {
         let color = shot_color(ui, i);
         let is_current = current.is_some_and(|(c, _)| c == i);
@@ -585,9 +604,15 @@ fn draw_orbit(
             is_current,
         );
         if let Some(p) = view.project(cam.eye.add(V3::new(0.0, 0.18, 0.0)), rect) {
-            painter.text(p, egui::Align2::CENTER_BOTTOM, format!("{}", i + 1), egui::FontId::proportional(13.0), color);
+            match labels.iter_mut().find(|(q, ..)| q.distance(p) < 14.0) {
+                Some((_, text, _)) => text.push_str(&format!("·{}", i + 1)),
+                None => labels.push((p, format!("{}", i + 1), color)),
+            }
         }
         let _ = (shot, length);
+    }
+    for (p, text, color) in labels {
+        painter.text(p, egui::Align2::CENTER_BOTTOM, text, egui::FontId::proportional(13.0), color);
     }
 }
 
