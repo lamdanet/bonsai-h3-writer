@@ -104,6 +104,8 @@ pub struct ReviewState {
     env_checked: bool,
     /// The prompt's shots and the camera they ask for (parsed when the prompt changes).
     parsed: Option<(String, Vec<variants::Shot>, Vec<Spec>)>,
+    /// The newest video in ComfyUI's output folder (offered when no render is open).
+    newest: Option<PathBuf>,
 }
 
 impl ReviewState {
@@ -202,6 +204,81 @@ fn open_render(app: &mut AppState, path: PathBuf) {
             open_reference(app, reference);
         }
     }
+}
+
+/// The first visit: the review of last time comes back; without one, Motion's prompt and its
+/// video wait for a render (and the newest render in ComfyUI's output folder is offered).
+fn first_visit(app: &mut AppState) {
+    let hints: Vec<PathBuf> = app
+        .motion
+        .spec()
+        .refs
+        .iter()
+        .filter_map(|r| r.image_path.clone())
+        .chain(app.motion.spec().video.as_ref().and_then(|v| v.path.clone()))
+        .collect();
+    let newest = newest_render(&hints);
+    if let Some(render) = last_review() {
+        open_render(app, render);
+        app.review.newest = newest;
+        return;
+    }
+    app.review.newest = newest;
+    let (latest, page) = super::write::latest_prompt(app);
+    if !latest.trim().is_empty() {
+        app.review.prompt = latest.to_string();
+        app.review.prompt_source = format!("the {} page", page.label());
+    }
+    let video = app.motion.spec().video.as_ref().and_then(|v| v.path.clone()).filter(|p| p.is_file());
+    if let Some(video) = video {
+        open_reference(app, video);
+    }
+}
+
+/// The render of the review saved last, when it is still there.
+fn last_review() -> Option<PathBuf> {
+    let dir = bh3::config::config_dir().join(REVIEWS_DIR);
+    let mut saved: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    saved.sort_by(|a, b| b.0.cmp(&a.0));
+    saved.into_iter().find_map(|(_, path)| {
+        let review: Saved = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        review.render.is_file().then_some(review.render)
+    })
+}
+
+/// The newest video in ComfyUI's output folder: the `output` next to the `input` folder that
+/// holds one of `hints` (her picture, the motion video), searched two folders deep.
+fn newest_render(hints: &[PathBuf]) -> Option<PathBuf> {
+    let output = hints.iter().find_map(|h| {
+        h.ancestors().find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("input")))?.parent().map(|p| p.join("output"))
+    })?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut dirs = vec![(output, 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                if depth < 2 {
+                    dirs.push((path, depth + 1));
+                }
+                continue;
+            }
+            let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !matches!(ext.as_str(), "mp4" | "webm" | "mov" | "mkv") {
+                continue;
+            }
+            let Some(time) = e.metadata().ok().and_then(|m| m.modified().ok()) else { continue };
+            if best.as_ref().is_none_or(|(t, _)| time > *t) {
+                best = Some((time, path));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 fn open_reference(app: &mut AppState, path: PathBuf) {
@@ -369,8 +446,9 @@ struct Actions {
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     if !app.review.env_checked {
         app.review.env_checked = true;
-        if let Some(path) = std::env::var_os("BH3_REVIEW") {
-            open_render(app, PathBuf::from(path));
+        match std::env::var_os("BH3_REVIEW") {
+            Some(path) => open_render(app, PathBuf::from(path)),
+            None => first_visit(app),
         }
     }
     poll_decodes(app);
@@ -540,10 +618,19 @@ fn left_panel(ui: &mut Ui, rs: &mut ReviewState, now: f64, acts: &mut Actions) {
                 Some(m) => media_line(ui, m),
                 None => {
                     ui.label(
-                        RichText::new("Open a render (or drop it here): the prompt and the motion video come from it.")
-                            .small()
-                            .color(Palette::TEXT_DIM),
+                        RichText::new(
+                            "Open a video ComfyUI made (or drop it here): the prompt and the motion video are read \
+                             from it when ComfyUI saved its workflow in the file.",
+                        )
+                        .small()
+                        .color(Palette::TEXT_DIM),
                     );
+                    if let Some(newest) = &rs.newest {
+                        let text = format!("{} Open the newest render: {}", icons::PLAY, file_name(newest));
+                        if ui.button(text).on_hover_text(newest.display().to_string()).clicked() {
+                            acts.open_render = Some(newest.clone());
+                        }
+                    }
                 }
             }
         });

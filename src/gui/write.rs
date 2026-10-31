@@ -337,6 +337,11 @@ impl FormsView {
 }
 
 impl WriteState {
+    /// The form.
+    pub(super) fn spec(&self) -> &RequestSpec {
+        &self.spec
+    }
+
     /// The form (the LoRAs card updates the LoRA copies of both pages).
     pub(super) fn spec_mut(&mut self) -> &mut RequestSpec {
         &mut self.spec
