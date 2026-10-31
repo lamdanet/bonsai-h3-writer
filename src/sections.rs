@@ -270,8 +270,9 @@ take, no cuts. Output only that take as one paragraph, no heading.
 of the clip to its end, in order, as one continuous movement: how it starts, how it builds, how it ends (\"first\", \
 \"then\", \"as\", \"while\", \"finally\").
 - Then the physics: how her hair, her clothes and her body move with the motion, and the light on her.
-- Use the labels you are given. Never describe the person's hair colour, face, figure, jewellery, nails or clothes in \
-detail: they are defined elsewhere.
+- Use the labels you are given. The person's looks are defined elsewhere: say only \"her hair\", \"her top\", \"her \
+skirt\" (her garments by their plain name) - never their colour, length or style, and never her eyes, lips, face, \
+figure, jewellery or nails.
 - Each LoRA phrase, when given, goes into a sentence of the movement, copied exactly, once - never after her \
 expression or gaze.
 - No cuts, no new shots, no times, no \"frame\", no camera words like \"slow speed\".";
@@ -279,7 +280,7 @@ expression or gaze.
 /// System prompt of the summary request (one take without a video).
 pub const SUMMARY_SYSTEM: &str = "You write the summary sentence of a MiniMax H3 video prompt. Output only that one \
 sentence: begin exactly as told, then in under 25 words what the person does and where, and end exactly as told. \
-No looks, no camera words, no labels other than those given.";
+No looks, no camera words, no LoRA phrases (\"causing her ...\"), no labels other than those given.";
 
 /// System prompt of the soundscape request.
 pub const SOUND_SYSTEM: &str = "You write the overall_soundscape of a video prompt: 1-3 sentences of ambience and \
@@ -1007,6 +1008,51 @@ pub fn repair_phrase(text: &str, phrase: &str, noun: &str) -> String {
     }
 }
 
+/// A take that lacks its phrase gets it where the movement is: a `causing ...` phrase ends the
+/// first sentence after the opening one that names a body movement and not her face, another
+/// phrase follows that sentence as one of its own ("As she moves, her breasts ..."). Without such a
+/// sentence it goes at the end ([`add_phrase`]). Appended after "as the clip ends", a phrase was
+/// tied to nothing.
+pub fn insert_phrase(text: &str, phrase: &str, noun: &str) -> String {
+    let sentences = split_sentences(text);
+    let at = sentences.iter().enumerate().skip(1).find(|(_, s)| {
+        let lower = s.to_ascii_lowercase();
+        has_any(&lower, &MOVE_WORDS) && !has_any(&lower, &FACE_WORDS) && !lower.contains("causing")
+    });
+    let Some((i, _)) = at else { return add_phrase(text, phrase, noun) };
+    let mut out: Vec<String> = sentences.iter().map(|s| s.to_string()).collect();
+    let target = out[i].trim_end().trim_end_matches('.').to_string();
+    out[i] = match phrase.starts_with("causing") {
+        true => format!("{target}, {phrase}."),
+        false => {
+            let own = if phrase.starts_with(possessive(noun)) {
+                format!("As she moves, {phrase}.")
+            } else {
+                format!("As she moves, {} {phrase}.", possessive(noun))
+            };
+            format!("{target}. {own}")
+        }
+    };
+    out.join(" ")
+}
+
+/// The sentences of a paragraph (each with its closing mark).
+fn split_sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    for (i, c) in text.char_indices() {
+        if matches!(c, '.' | '!' | '?') && bytes.get(i + 1).is_none_or(|b| *b == b' ') {
+            out.push(text[start..=i].trim());
+            start = i + 1;
+        }
+    }
+    if !text[start..].trim().is_empty() {
+        out.push(text[start..].trim());
+    }
+    out
+}
+
 /// A shot that still lacks its phrase gets it in a sentence of its own.
 pub fn add_phrase(shot: &str, phrase: &str, noun: &str) -> String {
     let shot = shot.trim_end();
@@ -1225,7 +1271,7 @@ pub fn write<E>(
         for (p, _) in &all {
             text = match text.contains(p.as_str()) {
                 true => repair_phrase(&text, p, &who.noun),
-                false => add_phrase(&text, p, &who.noun),
+                false => insert_phrase(&text, p, &who.noun),
             };
             if p.starts_with("causing") {
                 text = phrase_off_expression(&text, p);
@@ -1239,7 +1285,8 @@ pub fn write<E>(
             0 => "in one continuous take.".to_string(),
             s => format!("in one continuous take of {s} seconds."),
         };
-        let answer = run(Step::Summary, &summary_messages(&text, &who_text, &end), SUMMARY_TOKENS)?;
+        let plain = all.iter().fold(text.clone(), |t, (p, _)| t.replace(&format!(", {p}"), "").replace(p.as_str(), ""));
+        let answer = run(Step::Summary, &summary_messages(&plain, &who_text, &end), SUMMARY_TOKENS)?;
         let action = input.shots.first().map_or("", |(_, a)| a.as_str());
         take_summary_line = Some(take_summary(&answer, &who_text, &end, action));
         shots.push(text);
@@ -1836,6 +1883,25 @@ and sway\". Tie it to her movement.";
             take_summary("Sure! Here it is", begin, end, "she shakes her body."),
             "[reference generation] The target video shows <Subject 1>, dressed in her white top, shakes her body, in \
              one continuous take of 6 seconds."
+        );
+    }
+
+    #[test]
+    fn a_missing_phrase_goes_where_the_movement_is() {
+        let take = "[Shot 1] A medium shot. She stands still, looking at the camera. Then she shakes her torso from \
+                    side to side. Finally she stops, her expression calm as the clip ends.";
+        let jiggle = "causing her breasts to jiggle side to side";
+        assert_eq!(
+            insert_phrase(take, jiggle, "woman"),
+            "[Shot 1] A medium shot. She stands still, looking at the camera. Then she shakes her torso from side to \
+             side, causing her breasts to jiggle side to side. Finally she stops, her expression calm as the clip ends."
+        );
+        let slop = "breasts bounce, shake, jiggle and sway";
+        assert!(insert_phrase(take, slop, "woman")
+            .contains("from side to side. As she moves, her breasts bounce, shake, jiggle and sway. Finally"));
+        // No movement sentence: at the end, as before.
+        assert!(
+            insert_phrase("[Shot 1] A wide shot. The light is soft.", jiggle, "woman").ends_with(&format!("{jiggle}."))
         );
     }
 }
