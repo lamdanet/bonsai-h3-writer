@@ -27,7 +27,7 @@ use bh3::nodes::{
     self, Compiled, Graph, GraphNode, NodeKind, PictureNode, Pin, PromptNode, ShotNode, SubjectNode, VideoNode, Wire,
 };
 use bh3::request::{CameraPreset, RefRole, StylePreset};
-use bh3::service::{phase, Event, JobId, JobKind};
+use bh3::service::{phase, Command, Event, JobId, JobKind};
 use bh3::writer::WriteJob;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
@@ -168,6 +168,8 @@ struct Run {
     describe_failed: bool,
     /// The Prompt node before the run (put back when writing fails or is cancelled).
     previous: Option<PromptNode>,
+    /// The Video node wired into the run's Shot (only its errors stop the run).
+    video: Option<NodeId>,
 }
 
 enum Stage {
@@ -1006,7 +1008,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         });
 
     egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::GAP)).show(ctx, |ui| {
-        run_bar(ui, &app.nodes, app.time, &mut acts);
+        run_bar(ui, &app.nodes, app.time, write::needs_start(app), &mut acts);
         let ns = &mut app.nodes;
         start_fit(ns);
         let running = running_nodes(ns);
@@ -1157,7 +1159,7 @@ fn left_panel(ui: &mut Ui, acts: &mut Vec<Act>) {
 }
 
 /// The strip above the canvas: Run / Cancel and what the run is doing.
-fn run_bar(ui: &mut Ui, ns: &NodesState, now: f64, acts: &mut Vec<Act>) {
+fn run_bar(ui: &mut Ui, ns: &NodesState, now: f64, start_first: bool, acts: &mut Vec<Act>) {
     widgets::area_header(ui, "Nodes", |ui| {
         let fit =
             ui.button(format!("{} Fit", egui_phosphor::regular::CORNERS_OUT)).on_hover_text("Show the whole graph (.)");
@@ -1169,8 +1171,9 @@ fn run_bar(ui: &mut Ui, ns: &NodesState, now: f64, acts: &mut Vec<Act>) {
                 acts.push(Act::Cancel);
             }
         } else {
+            let label = if start_first { "Start Bonsai and run" } else { "Run" };
             let run = egui::Button::new(
-                RichText::new(format!("{} Run", icons::PLAY)).font(theme::semibold(13.5)).color(Color32::WHITE),
+                RichText::new(format!("{} {label}", icons::PLAY)).font(theme::semibold(13.5)).color(Color32::WHITE),
             )
             .fill(theme::accent(ui.ctx()))
             .stroke(Stroke::NONE)
@@ -1186,7 +1189,12 @@ fn run_bar(ui: &mut Ui, ns: &NodesState, now: f64, acts: &mut Vec<Act>) {
                 let doing = match &run.stage {
                     Stage::Describing => {
                         let n = ns.describes.iter().filter(|d| d.for_run).count();
-                        format!("Describing {n} picture aspect(s)...")
+                        let video = run.video.and_then(|v| ns.video_work.get(&v)).filter(|w| w.run_busy());
+                        match (n, video) {
+                            (0, Some(w)) if w.scan.is_some() => "Finding the video's shots...".to_string(),
+                            (0, Some(_)) => "Describing the video's shots...".to_string(),
+                            (n, _) => format!("Describing {n} picture aspect(s)..."),
+                        }
                     }
                     Stage::Writing { phase, .. } => phase.clone(),
                 };
@@ -1593,6 +1601,10 @@ fn start_run(app: &mut AppState) {
         app.toast(ToastKind::Warn, why);
         return;
     }
+    // The click starts Bonsai when it is off and does not start by itself (Write's button does too).
+    if write::needs_start(app) {
+        app.send(Command::StartServer);
+    }
     let Some(output) = compiled.output.map(NodeId) else { return };
     let needed: Vec<(NodeId, RefRole)> = graph
         .used_aspects(&compiled)
@@ -1614,15 +1626,31 @@ fn start_run(app: &mut AppState) {
         }
         _ => false,
     });
-    app.nodes.run =
-        Some(Run { output, started: app.time, stage: Stage::Describing, describe_failed: false, previous: None });
-    for (node, role) in needed {
-        start_describe(app, node, role, false, true);
-    }
-    if let Some(node) = video_needs {
+    // A video whose shots were never found (a scan failed or was cancelled): find them first.
+    let video_unscanned = video.filter(|node| match app.nodes.snarl.get_node(*node) {
+        Some(NodeKind::Video(VideoNode { video: Some(v) })) => v.path.is_some() && v.shots.is_empty(),
+        _ => false,
+    });
+    // An old error of the run's video (or of another Video node) does not stop this run.
+    if let Some(node) = video {
         if let Some(work) = app.nodes.video_work.get_mut(&node) {
             work.error = None;
         }
+    }
+    app.nodes.run = Some(Run {
+        output,
+        started: app.time,
+        stage: Stage::Describing,
+        describe_failed: false,
+        previous: None,
+        video,
+    });
+    for (node, role) in needed {
+        start_describe(app, node, role, false, true);
+    }
+    if let Some(node) = video_unscanned {
+        video_panel::scan_for_run(app, VideoSlot::Node(node));
+    } else if let Some(node) = video_needs {
         video_panel::describe_all(app, VideoSlot::Node(node), false, true);
     }
     advance(app);
@@ -1636,7 +1664,7 @@ fn advance(app: &mut AppState) {
     if !matches!(run.stage, Stage::Describing) || ns.describes.iter().any(|d| d.for_run) || video_busy {
         return;
     }
-    let video_failed = ns.video_work.values().find_map(|w| w.error.clone());
+    let video_failed = run.video.and_then(|v| ns.video_work.get(&v)).and_then(|w| w.error.clone());
     if let Some(error) = video_failed {
         ns.run = None;
         ns.run_error = Some(RunError {
@@ -1676,7 +1704,8 @@ fn advance(app: &mut AppState) {
         }
     };
     job.save_history = app.config.save_history;
-    job.sections = app.config.video_sections;
+    // Nodes sends the form: a motion video or one take is written part by part, as on Motion and Write.
+    job.sections = true;
     let id = app.submit(JobKind::Write(job));
     let ns = &mut app.nodes;
     let fresh = PromptNode {

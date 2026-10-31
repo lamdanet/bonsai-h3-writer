@@ -281,6 +281,11 @@ pub fn apply_events(app: &mut AppState, slot: VideoSlot, events: Vec<VideoEvent>
 
 /// Ask the service to find the video's shots (`starts`: only make the stills of these);
 /// `then` = (describe the shots without text after it, a new video, part of a Nodes run).
+/// Find the shots of a video that has none (a Nodes run waits for it), then describe them.
+pub fn scan_for_run(app: &mut AppState, slot: VideoSlot) {
+    start_scan(app, slot, None, (true, true, true));
+}
+
 fn start_scan(app: &mut AppState, slot: VideoSlot, starts: Option<Vec<f32>>, then: (bool, bool, bool)) {
     if widgets::demo_mode() {
         return;

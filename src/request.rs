@@ -550,7 +550,7 @@ impl RequestSpec {
             }
         }
         for l in &self.loras {
-            if l.clean_triggers().is_empty() {
+            if l.clean_triggers().is_empty() && !l.needs_no_triggers {
                 out.push(format!(
                     "The LoRA \"{}\" has no trigger words: add them (the prompt must hold them word for word)",
                     l.label()

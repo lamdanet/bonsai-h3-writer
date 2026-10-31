@@ -438,12 +438,15 @@ pub fn compile(graph: &Graph) -> Compiled {
     };
     out.output = Some(output.id);
     out.shot = Some(shot.id);
-    if outputs.len() > 1 {
+    let with_shot = outputs.iter().filter(|o| !graph.sources(o.id, 0).is_empty()).count();
+    if with_shot > 1 {
         out.warnings.push("Only the first Prompt node with a Shot runs: remove the others".to_string());
+    } else if outputs.len() > with_shot {
+        out.warnings.push("A Prompt node has no Shot wired in: it stays empty".to_string());
     }
     let NodeKind::Shot(shot_node) = &shot.kind else { unreachable!("a Shot's Request feeds the Prompt node") };
 
-    let mut b = Builder { graph, pictures: Vec::new(), owners: Vec::new(), out: &mut out };
+    let mut b = Builder { graph, pictures: Vec::new(), owners: Vec::new(), undescribed: Vec::new(), out: &mut out };
     let first_frame = graph.sources(shot.id, 1).into_iter().next().map(|(n, _)| n);
     if let Some(picture) = first_frame {
         b.take(picture, RefRole::FirstFrame, None);
@@ -462,6 +465,13 @@ pub fn compile(graph: &Graph) -> Compiled {
     }
     let people = counts.get("Person").copied().unwrap_or(0);
     let (refs, hints) = b.references(people > 1);
+    if !b.undescribed.is_empty() {
+        let n: usize = b.undescribed.iter().map(|(_, a)| a.len()).sum();
+        let list: Vec<String> = b.undescribed.iter().map(|(f, a)| format!("{f} ({})", a.join(", "))).collect();
+        let what = if n == 1 { "1 picture aspect is" } else { "picture aspects are" };
+        let count = if n == 1 { String::new() } else { format!("{n} ") };
+        b.out.warnings.push(format!("{count}{what} not described yet - Run describes them: {}", list.join("; ")));
+    }
     b.unconnected(shot.id);
     let pictures: Vec<&GraphNode> = b.pictures.iter().map(|p| p.node).collect();
 
@@ -471,9 +481,27 @@ pub fn compile(graph: &Graph) -> Compiled {
     spec.first_frame_pinned = first_frame.is_some();
     for (node, _) in graph.sources(shot.id, 2) {
         let NodeKind::Lora(l) = &node.kind else { continue };
-        if l.clean_triggers().is_empty() {
-            out.warnings.push(format!("The LoRA \"{}\" has no trigger words: add them", l.label()));
-        } else if !spec.loras.iter().any(|s| s.is_named(&l.name) && !l.name.trim().is_empty()) {
+        let usable = l.clean_triggers().iter().any(|t| crate::lora_words::usable(t));
+        if l.name.trim().is_empty() && l.clean_triggers().is_empty() {
+            out.warnings.push("A LoRA node has no LoRA yet: choose one in its Properties".to_string());
+            continue;
+        }
+        if !l.needs_no_triggers && l.clean_triggers().is_empty() {
+            out.warnings.push(format!(
+                "The LoRA \"{}\" has no trigger words: paste its description in the LoRAs card (Edit) or mark that it \
+                 needs none",
+                l.label()
+            ));
+            continue;
+        }
+        if !l.needs_no_triggers && !usable {
+            out.warnings.push(format!(
+                "The LoRA \"{}\" has only triggers that can not go in word for word (a template or a/b choices): \
+                 Edit it and split them into phrases",
+                l.label()
+            ));
+        }
+        if !spec.loras.iter().any(|s| s.is_named(&l.name) && !l.name.trim().is_empty()) {
             spec.loras.push(l.clone());
         }
     }
@@ -486,6 +514,18 @@ pub fn compile(graph: &Graph) -> Compiled {
         }
         Some(_) => out.problems.push("The Video node has no video: choose one".to_string()),
         None => spec.video = None,
+    }
+    let motion_video =
+        spec.video.as_ref().is_some_and(|v| v.role == crate::video::VideoRole::Motion && v.path.is_some());
+    let has_place = spec.refs.iter().any(|r| matches!(r.role, RefRole::Place | RefRole::PersonAndPlace))
+        || !spec.place.trim().is_empty()
+        || !fields.place.is_empty();
+    if motion_video && !has_place {
+        out.warnings.push(
+            "No place: with a motion video H3 takes the video's place - wire the person picture's Place output into a \
+             Place node (or write the place in the Shot)"
+                .to_string(),
+        );
     }
     spec.extra_people = join_nonempty(&[fields.people.join("; ").as_str(), spec.extra_people.as_str()], "; ");
     if spec.place.trim().is_empty() {
@@ -505,7 +545,6 @@ pub fn compile(graph: &Graph) -> Compiled {
         !w.contains("has no description")
             && !w.starts_with("The action is empty")
             && !w.starts_with("Video 1: describe the person")
-            && !w.starts_with("Video 1 has no shots yet")
     }));
 
     if pictures.len() > MAX_R2V_REFS {
@@ -567,6 +606,8 @@ struct Builder<'g, 'o> {
     /// Pictures in Ref order.
     pictures: Vec<PictureUse<'g>>,
     owners: Vec<Owner>,
+    /// Pictures with aspects not described yet: (file, aspects) - one warning for all of them.
+    undescribed: Vec<(String, Vec<String>)>,
     out: &'o mut Compiled,
 }
 
@@ -642,7 +683,21 @@ impl<'g> Builder<'g, '_> {
                     _ => None,
                 })
                 .collect();
-            let role = main_role(&roles);
+            // A person with no face anywhere is the picture that gives their hair or build: without the
+            // person role, "Ref 2: (hair). Use only the hairstyle" put her hair on another person.
+            let faceless = picture.uses.iter().any(|(r, owner)| {
+                matches!(r, RefRole::Hair | RefRole::Body)
+                    && owner.is_some_and(|o| {
+                        self.owner(Some(o)).is_some_and(|w| w.person)
+                            && identity_of(o) == Some(i)
+                            && !pictures.iter().any(|p| p.uses.contains(&(RefRole::Face, Some(o))))
+                    })
+            });
+            let role = match main_role(&roles) {
+                RefRole::Hair | RefRole::Body if faceless && roles.contains(&RefRole::Place) => RefRole::PersonAndPlace,
+                RefRole::Hair | RefRole::Body if faceless => RefRole::Person,
+                other => other,
+            };
             let looks = matches!(role, RefRole::Person | RefRole::PersonAndPlace | RefRole::FirstFrame);
             // The person this picture identifies (face, hair or build taken from it).
             let identity = picture
@@ -678,7 +733,7 @@ impl<'g> Builder<'g, '_> {
                 });
             }
             let mut description = parts.join("; ");
-            let named = self.owner(identity).filter(|o| !o.words.starts_with("Person "));
+            let named = self.owner(identity).filter(|o| many_people || !o.words.starts_with("Person "));
             if let Some(owner) = named.filter(|_| matches!(role, RefRole::Person | RefRole::PersonAndPlace)) {
                 description = join_nonempty(&[owner.words.as_str(), description.as_str()], ", ");
             }
@@ -733,11 +788,12 @@ impl<'g> Builder<'g, '_> {
         let text = p.text(role).trim_end_matches(['.', ' ']);
         if text.is_empty() {
             if p.path.is_some() {
-                self.out.warnings.push(format!(
-                    "The {} of {} is not described yet: Run describes it",
-                    Pin::Aspect(role).label().to_ascii_lowercase(),
-                    p.file_name()
-                ));
+                let aspect = Pin::Aspect(role).label().to_ascii_lowercase();
+                let file = p.file_name();
+                match self.undescribed.iter_mut().find(|(f, _)| *f == file) {
+                    Some((_, aspects)) => aspects.push(aspect),
+                    None => self.undescribed.push((file, vec![aspect])),
+                }
             }
             return None;
         }
@@ -764,7 +820,11 @@ impl<'g> Builder<'g, '_> {
                     self.out.warnings.push("A Shot not wired into the Prompt node is left out".to_string());
                 }
                 NodeKind::Picture(p) if !self.graph.wires.iter().any(|w| w.from.0 == node.id) => {
-                    self.out.warnings.push(format!("The picture {} is not wired into anything", p.file_name()));
+                    let text = match p.path {
+                        Some(_) => format!("The picture {} is not wired into anything", p.file_name()),
+                        None => "A Picture node without a picture is not wired into anything".to_string(),
+                    };
+                    self.out.warnings.push(text);
                 }
                 NodeKind::Video(_) if !reaches_shot(node.id) => {
                     self.out.warnings.push("The Video node is not connected to the Shot: it is left out".to_string());
@@ -966,7 +1026,11 @@ mod tests {
         assert!(c.spec.first_frame_pinned);
         assert_eq!(c.lint_ctx.first_frame_pinned, Some(true));
         assert_eq!(c.pictures, vec![PathBuf::from("frame.jpg"), PathBuf::from("face.jpg")]);
-        assert!(c.warnings.iter().any(|w| w.contains("first frame of frame.jpg is not described")), "{:?}", c.warnings);
+        assert!(
+            c.warnings.iter().any(|w| w.contains("not described yet") && w.contains("frame.jpg (first frame)")),
+            "{:?}",
+            c.warnings
+        );
     }
 
     #[test]
@@ -1123,5 +1187,70 @@ mod tests {
         }
         assert!(!can_connect(Pin::Aspect(RefRole::Face), Pin::Aspect(RefRole::Outfit)));
         assert!(Pin::Subject.takes_many() && !Pin::Aspect(RefRole::Face).takes_many());
+    }
+
+    #[test]
+    fn a_person_without_a_face_is_still_a_person_and_people_are_named() {
+        // Person 1: face from a.jpg; Person 2: only hair and build from b.jpg.
+        let graph = Graph {
+            nodes: vec![
+                picture(1, 0.0, "a.jpg", &[(RefRole::Face, "a woman with dark eyes")]),
+                picture(2, 200.0, "b.jpg", &[(RefRole::Hair, "long silver hair"), (RefRole::Body, "a tall build")]),
+                node(3, 0.0, NodeKind::Person(SubjectNode::default())),
+                node(4, 200.0, NodeKind::Person(SubjectNode::default())),
+                node(5, 0.0, shot("they dance")),
+            ],
+            wires: vec![
+                wire(1, out_of(RefRole::Face), 3, into_person(RefRole::Face)),
+                wire(2, out_of(RefRole::Hair), 4, into_person(RefRole::Hair)),
+                wire(2, out_of(RefRole::Body), 4, into_person(RefRole::Body)),
+                wire(3, 0, 5, 0),
+                wire(4, 0, 5, 0),
+            ],
+        };
+        let c = run(&graph);
+        let lines: Vec<&str> = c.text.lines().collect();
+        assert_eq!(lines[0], "Ref 1: Person 1, a woman with dark eyes (person).");
+        assert_eq!(lines[1], "Ref 2: Person 2, long silver hair; a tall build (person).");
+        assert!(!c.text.contains("Use only the hairstyle"), "{}", c.text);
+        assert!(c.warnings.iter().any(|w| w == "Person 2 has no face wired in: H3 makes one up"));
+    }
+
+    #[test]
+    fn warnings_say_things_once_and_plainly() {
+        let mut video = RefVideo { path: Some("dance.mp4".into()), length_s: Some(6.0), ..RefVideo::default() };
+        video.shots.clear();
+        let graph = Graph {
+            nodes: vec![
+                picture(1, 0.0, "a.jpg", &[]),
+                node(2, 0.0, NodeKind::Person(SubjectNode::default())),
+                node(3, 0.0, shot("she dances")),
+                node(4, 0.0, NodeKind::Video(VideoNode { video: Some(video) })),
+                node(5, 0.0, NodeKind::Lora(Lora { name: "Speed".into(), needs_no_triggers: true, ..Lora::default() })),
+                node(6, 0.0, NodeKind::Lora(Lora::default())),
+                GraphNode { id: 7, pos: (0.0, 0.0), kind: NodeKind::Picture(PictureNode::default()) },
+            ],
+            wires: vec![
+                wire(1, out_of(RefRole::Face), 2, into_person(RefRole::Face)),
+                wire(1, out_of(RefRole::Hair), 2, into_person(RefRole::Hair)),
+                wire(2, 0, 3, 0),
+                wire(4, 0, 3, 3),
+                wire(5, 0, 3, 2),
+                wire(6, 0, 3, 2),
+            ],
+        };
+        let c = run(&graph);
+        let undescribed: Vec<&String> = c.warnings.iter().filter(|w| w.contains("not described yet")).collect();
+        assert_eq!(undescribed.len(), 1, "{:?}", c.warnings);
+        assert!(
+            undescribed[0].contains("2 picture aspects are not described yet")
+                && undescribed[0].contains("a.jpg (face, hair)")
+        );
+        assert!(c.warnings.iter().any(|w| w.starts_with("No place: with a motion video")), "{:?}", c.warnings);
+        assert!(c.warnings.iter().any(|w| w.contains("A LoRA node has no LoRA yet")));
+        assert!(!c.warnings.iter().any(|w| w.contains("\"Speed\" has no trigger words")), "{:?}", c.warnings);
+        assert!(c.spec.loras.iter().any(|l| l.name == "Speed"), "a LoRA that needs no triggers is kept");
+        assert!(c.warnings.iter().any(|w| w == "A Picture node without a picture is not wired into anything"));
+        assert!(c.warnings.iter().any(|w| w.contains("Video 1")), "a video without shots is said: {:?}", c.warnings);
     }
 }

@@ -1897,6 +1897,12 @@ fn submit(app: &mut AppState) {
     }
 }
 
+/// Bonsai is off and does not start by itself: a button that runs a job starts it first (the
+/// user's click, never by itself).
+pub fn needs_start(app: &AppState) -> bool {
+    view_of(app).start_first
+}
+
 /// Why Bonsai cannot take a job now (`None`: it can, maybe after an auto-start). Used by the
 /// Nodes workspace before a run.
 pub fn bonsai_blocked(app: &AppState) -> Option<String> {
