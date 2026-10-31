@@ -15,8 +15,10 @@
 //! Right-click the canvas: add menu; drop a wire on empty space: add a node that fits; Delete:
 //! remove the selected nodes; the mouse wheel zooms ([`wheel_zoom`]). Like ComfyUI ([`comfy`]):
 //! middle-drag pans, double-click opens the node search, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+C /
-//! Ctrl+V copy and paste nodes, and the Workflow menu has New, templates, Open and Save as. The canvas is saved in
-//! `nodes.json` in the config folder (a broken file is kept aside).
+//! Ctrl+V copy and paste nodes, and the Workflow menu has New, templates, Open and Save as. Nodes
+//! can be bypassed (Ctrl+B) or muted (Ctrl+M), renamed and coloured; Ctrl+G groups the selected
+//! nodes; a minimap sits in the corner ([`canvas`]). The canvas is saved in `nodes.json` in the
+//! config folder (a broken file is kept aside).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,7 +38,7 @@ use eframe::egui::{
     TextEdit, Ui,
 };
 use egui_snarl::ui::{
-    AnyPins, BackgroundPattern, Grid, NodeLayout, PinInfo, PinPlacement, SnarlPin, SnarlStyle, SnarlViewer,
+    AnyPins, BackgroundPattern, Grid, NodeLayout, PinInfo, PinPlacement, SnarlPin, SnarlStyle, SnarlViewer, Viewport,
 };
 use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId, Snarl};
 
@@ -72,8 +74,10 @@ const ADD_KINDS: [(&str, &str); 9] = [
     ("Prompt", "The output: Run writes the prompt of the Shot wired into it and shows it here"),
 ];
 
+mod canvas;
 mod comfy;
 
+use canvas::{Extras, Group, NodeMeta, NodeMode, View};
 use comfy::{Comfy, Flow};
 
 #[derive(Default)]
@@ -82,6 +86,14 @@ pub struct NodesState {
     /// Pan, search, undo, copy and paste, workflows ([`comfy`]).
     comfy: Comfy,
     snarl: Snarl<NodeKind>,
+    /// Each node's mode, title and colour, and the groups ([`canvas`]).
+    extras: Extras,
+    /// The canvas view last drawn (egui-snarl's viewport).
+    view: Option<View>,
+    /// The group whose title is being typed.
+    group_renaming: Option<usize>,
+    /// The minimap is shown (the Map button).
+    show_map: bool,
     /// Aspects being described.
     describes: Vec<NodeDescribe>,
     /// Failures and offered descriptions per picture node and aspect.
@@ -121,39 +133,25 @@ impl NodesState {
 }
 
 /// Fit the view to the graph (Fit button, `.`, and when the workspace is first shown).
-/// egui-snarl has no API for its view, so the nodes are moved to sit around the view's centre,
-/// then one zoom event at the canvas centre is fed in (`App::raw_input_hook`, see
-/// [`wheel_zoom`]) and the pointer is put back the frame after.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Fit {
     Idle,
-    /// Fit as soon as the nodes have been drawn once.
+    /// Fit as soon as the nodes have been drawn and hold their sizes.
     #[default]
     Requested,
-    /// Feed in this zoom at this point next frame.
-    Zoom {
-        factor: f32,
-        center: Pos2,
-    },
-    /// Put the pointer back where it was (`None`: outside the window).
-    Restore(Option<Pos2>),
 }
 
-/// The view that shows the graph whole: how far to move every node (graph units) so the graph's
-/// middle is at the view's centre, and the zoom factor that fits it into `canvas` with a margin.
-/// `rects` are (on screen, in the graph) per node. `None` without nodes.
-fn fit_view(rects: &[(Rect, Rect)], canvas: Rect) -> Option<(egui::Vec2, f32)> {
-    let (screen, graph) = rects.first()?;
-    let scale = (screen.width() / graph.width().max(1.0)).max(0.01);
-    let bounds = rects.iter().fold(Rect::NOTHING, |b, (_, g)| b.union(*g));
-    // The canvas centre in graph units: map it through the first node's two rects.
-    let centre = graph.min + (canvas.center() - screen.min) / scale;
-    let shift = centre - bounds.center();
+/// The zoom that shows `bounds` (graph units) whole in `canvas` with a margin (`None` without a
+/// graph). The view then centres on the middle of `bounds`.
+fn fit_view(bounds: Rect, canvas: Rect) -> Option<f32> {
+    if !bounds.is_positive() {
+        return None;
+    }
     let margin = 60.0;
     let want = ((canvas.width() - 2.0 * margin) / bounds.width().max(1.0))
         .min((canvas.height() - 2.0 * margin) / bounds.height().max(1.0))
         .clamp(0.25, 1.25);
-    Some((shift, want / scale))
+    Some(want)
 }
 
 /// An aspect of a picture node Bonsai is describing.
@@ -214,6 +212,10 @@ enum Act {
     Video(NodeId, Vec<VideoEvent>),
     /// The Workflow menu.
     Flow(Flow),
+    /// Bypass or mute these nodes (or bring them back).
+    Mode(Vec<NodeId>, NodeMode),
+    /// A group around the selected nodes (else this node, else an empty one at the point).
+    Group(Option<NodeId>, Option<Pos2>),
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -253,15 +255,16 @@ fn ensure_loaded(app: &mut AppState) {
 
     if widgets::demo_mode() {
         app.nodes.snarl = starter();
+        app.nodes.show_map = true;
         return;
     }
     let path = nodes_path();
-    let snarl = match std::fs::read_to_string(&path) {
-        Err(_) => starter(),
-        Ok(text) => match serde_json::from_str::<Snarl<NodeKind>>(text.trim_start_matches('\u{feff}')) {
-            Ok(snarl) => {
+    let (snarl, extras) = match std::fs::read_to_string(&path) {
+        Err(_) => (starter(), Extras::default()),
+        Ok(text) => match canvas::from_json(&text) {
+            Ok(read) => {
                 app.nodes.saved = text;
-                snarl
+                read
             }
             Err(e) => {
                 let aside = path.with_extension("bad.json");
@@ -270,11 +273,13 @@ fn ensure_loaded(app: &mut AppState) {
                     ToastKind::Warn,
                     format!("The node canvas could not be read ({e}); kept as {}", aside.display()),
                 );
-                starter()
+                (starter(), Extras::default())
             }
         },
     };
     app.nodes.snarl = snarl;
+    app.nodes.extras = extras;
+    app.nodes.show_map = true;
 }
 
 /// Write `nodes.json` when the canvas changed (`now`: also before the check interval).
@@ -284,8 +289,9 @@ pub fn autosave(app: &mut AppState, now: bool) {
         return;
     }
     ns.last_save = app.time;
-    let Ok(json) = serde_json::to_string_pretty(&ns.snarl) else { return };
-    if json == ns.saved {
+    ns.extras.prune(&ns.snarl);
+    let json = canvas::to_json(&ns.snarl, &ns.extras, true);
+    if json.is_empty() || json == ns.saved {
         return;
     }
     let path = nodes_path();
@@ -321,6 +327,13 @@ fn graph_of(snarl: &Snarl<NodeKind>) -> Graph {
             .map(|(from, to)| Wire { from: (from.node.0, from.output), to: (to.node.0, to.input) })
             .collect(),
     }
+}
+
+/// The request of the canvas: bypassed and muted nodes are left out (and that is said).
+fn compile(ns: &NodesState) -> Compiled {
+    let mut compiled = nodes::compile(&canvas::active_graph(&ns.snarl, &ns.extras));
+    compiled.warnings.extend(canvas::left_out_note(&ns.snarl, &ns.extras));
+    compiled
 }
 
 fn new_node(index: usize) -> NodeKind {
@@ -375,7 +388,8 @@ fn snarl_style() -> SnarlStyle {
     SnarlStyle {
         node_frame: Some(node_frame(Palette::OUTLINE, 1.0)),
         header_frame: Some(header_frame(Palette::PANEL_HEADER)),
-        bg_frame: Some(egui::Frame::new().fill(Palette::GAP)),
+        // No fill: the panel behind fills it, and the groups are painted under the nodes.
+        bg_frame: Some(egui::Frame::new()),
         bg_pattern: Some(BackgroundPattern::Grid(Grid::new(egui::vec2(40.0, 40.0), 0.0))),
         bg_pattern_stroke: Some(Stroke::new(1.0_f32, Color32::from_rgb(24, 27, 33))),
         pin_size: Some(10.0),
@@ -439,6 +453,12 @@ struct Viewer<'a> {
     acts: Vec<Act>,
     /// Each node's rect this frame: on screen and in the graph.
     rects: Vec<(NodeId, Rect, Rect)>,
+    /// Each node's mode, title and colour (edited in its menu).
+    meta: &'a mut BTreeMap<usize, NodeMeta>,
+    groups: &'a [Group],
+    group_renaming: Option<usize>,
+    /// The view this frame (from the background).
+    view: Option<View>,
 }
 
 impl Viewer<'_> {
@@ -494,7 +514,26 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
         node.title().to_string()
     }
 
-    /// Green outline while the node runs, red when it failed in the last run.
+    /// The grid, then the groups (under the nodes); the view is kept for the groups' bars.
+    fn draw_background(
+        &mut self,
+        background: Option<&BackgroundPattern>,
+        viewport: &Viewport,
+        snarl_style: &SnarlStyle,
+        style: &egui::Style,
+        painter: &egui::Painter,
+        _snarl: &Snarl<NodeKind>,
+    ) {
+        if let Some(background) = background {
+            background.draw(viewport, snarl_style, style, painter);
+        }
+        let view = View::of(viewport);
+        canvas::paint_groups(painter, &view, self.groups, self.group_renaming);
+        self.view = Some(view);
+    }
+
+    /// Green outline while the node runs, red when it failed in the last run; a bypassed node is
+    /// purple, a muted one dark, a coloured one tinted.
     fn node_frame(
         &mut self,
         default: egui::Frame,
@@ -503,12 +542,13 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
         _outputs: &[OutPin],
         _snarl: &Snarl<NodeKind>,
     ) -> egui::Frame {
+        let look = canvas::node_look(default, self.meta.get(&node.0));
         if self.running.contains(&node) {
-            node_frame(RUNNING, 2.5)
+            egui::Frame { stroke: Stroke::new(2.5_f32, RUNNING), ..look }
         } else if self.failed.contains(&node) {
-            node_frame(Palette::ERR, 2.5)
+            egui::Frame { stroke: Stroke::new(2.5_f32, Palette::ERR), ..look }
         } else {
-            default
+            look
         }
     }
 
@@ -521,8 +561,10 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
         _outputs: &[OutPin],
         snarl: &Snarl<NodeKind>,
     ) -> egui::Frame {
-        let (color, _) = kind_look(&snarl[node]);
-        header_frame(color.gamma_multiply(0.22))
+        match self.meta.get(&node.0).and_then(|m| m.color) {
+            Some(c) => header_frame(canvas::color32(c).gamma_multiply(0.5)),
+            None => header_frame(kind_look(&snarl[node]).0.gamma_multiply(0.22)),
+        }
     }
 
     fn final_node_rect(
@@ -564,9 +606,25 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
     ) {
         // Sizes given here do not follow the canvas zoom by themselves.
         let (color, icon) = kind_look(&snarl[node]);
+        let meta = self.meta.get(&node.0);
+        let mode = meta.map_or(NodeMode::Normal, |m| m.mode);
+        if mode != NodeMode::Normal {
+            ui.multiply_opacity(0.6);
+        }
         ui.label(RichText::new(icon).size(15.0 * scale).color(color));
-        let title = header_text(&snarl[node], self.refs, node);
+        let title = match meta.map(|m| m.title.trim()).filter(|t| !t.is_empty()) {
+            Some(own) => own.to_string(),
+            None => header_text(&snarl[node], self.refs, node),
+        };
         ui.label(RichText::new(title).font(theme::semibold(13.5 * scale)).color(Palette::TEXT));
+        let tag = match mode {
+            NodeMode::Normal => None,
+            NodeMode::Bypass => Some("bypassed"),
+            NodeMode::Mute => Some("muted"),
+        };
+        if let Some(tag) = tag {
+            ui.label(RichText::new(tag).size(11.0 * scale).italics().color(Palette::TEXT_DIM));
+        }
     }
 
     fn inputs(&mut self, node: &NodeKind) -> usize {
@@ -638,6 +696,9 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
     ) {
         let writing = self.writing.as_ref().filter(|(id, _)| *id == node).map(|(_, phase)| phase.clone());
         let video = wired_video(snarl, node);
+        if self.meta.get(&node.0).is_some_and(|m| m.mode != NodeMode::Normal) {
+            ui.multiply_opacity(0.55);
+        }
         match &mut snarl[node] {
             NodeKind::Picture(p) => {
                 ui.vertical(|ui| {
@@ -719,6 +780,13 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
             }
             _ => {}
         }
+        let default_title = header_text(&snarl[node], self.refs, node);
+        canvas::meta_editor(ui, self.meta.entry(node.0).or_default(), &default_title);
+        ui.separator();
+        if ui.button("Group (Ctrl+G)").on_hover_text("A group around the selected nodes, or this one").clicked() {
+            self.acts.push(Act::Group(Some(node), None));
+            ui.close_menu();
+        }
         if ui.button(format!("{} Remove", icons::TRASH)).clicked() {
             self.acts.push(Act::Remove(vec![node]));
             ui.close_menu();
@@ -736,6 +804,11 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
                 snarl.insert_node(pos, new_node(index));
                 ui.close_menu();
             }
+        }
+        ui.separator();
+        if ui.button("Add a group").on_hover_text("Around the selected nodes (Ctrl+G), else here").clicked() {
+            self.acts.push(Act::Group(None, Some(pos)));
+            ui.close_menu();
         }
     }
 
@@ -1062,9 +1135,9 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     for node in videos {
         video_panel::ask_stills(app, VideoSlot::Node(node));
     }
-    let graph = graph_of(&app.nodes.snarl);
-    let compiled = nodes::compile(&graph);
-    let wired = graph.wired_aspects();
+    app.nodes.extras.prune(&app.nodes.snarl);
+    let compiled = compile(&app.nodes);
+    let wired = canvas::active_graph(&app.nodes.snarl, &app.nodes.extras).wired_aspects();
     let selected: Vec<NodeId> = match app.nodes.canvas_id {
         Some(id) => Snarl::<NodeKind>::get_selected_nodes_at(CANVAS, id, ctx),
         None => Vec::new(),
@@ -1098,9 +1171,10 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         });
 
     egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::GAP)).show(ctx, |ui| {
-        run_bar(ui, &app.nodes, app.time, write::needs_start(app), &mut acts);
+        let start_first = write::needs_start(app);
+        run_bar(ui, &mut app.nodes, app.time, start_first, &mut acts);
         let ns = &mut app.nodes;
-        start_fit(ns);
+        start_fit(ns, ui.ctx());
         let running = running_nodes(ns);
         let writing = match &ns.run {
             Some(Run { output, stage: Stage::Writing { phase, .. }, started, .. }) => {
@@ -1120,14 +1194,21 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             now: app.time,
             acts: Vec::new(),
             rects: Vec::new(),
+            meta: &mut ns.extras.meta,
+            groups: &ns.extras.groups,
+            group_renaming: ns.group_renaming,
+            view: None,
         };
         ns.canvas_rect = Some(ui.available_rect_before_wrap());
         ns.snarl.show(&mut viewer, &snarl_style(), CANVAS, ui);
         ns.canvas_id = Some(ui.id());
         acts.append(&mut viewer.acts);
+        ns.view = viewer.view;
         ns.prev_rects = ns.node_rects.iter().map(|(id, _, g)| (*id, *g)).collect();
         ns.node_rects = viewer.rects;
+        canvas::groups_ui(ns, ui);
     });
+    canvas::minimap(&app.nodes, ctx);
 
     // ComfyUI's canvas: middle-drag pan, double-click search, undo, copy and paste.
     let frame = ctx.cumulative_pass_nr();
@@ -1187,6 +1268,22 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             Snarl::<NodeKind>::set_selected_nodes_at(CANVAS, id, ctx, all);
         }
     }
+    // Ctrl+B bypass, Ctrl+M mute, Ctrl+G group the selected nodes.
+    if !typing {
+        let (bypass, mute, group) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::COMMAND, Key::B),
+                i.consume_key(egui::Modifiers::COMMAND, Key::M),
+                i.consume_key(egui::Modifiers::COMMAND, Key::G),
+            )
+        });
+        if (bypass || mute) && !selected.is_empty() {
+            acts.push(Act::Mode(selected.clone(), if bypass { NodeMode::Bypass } else { NodeMode::Mute }));
+        }
+        if group {
+            acts.push(Act::Group(None, None));
+        }
+    }
     if !typing && !selected.is_empty() && ctx.input(|i| i.key_pressed(Key::Delete)) {
         acts.push(Act::Remove(selected.clone()));
     }
@@ -1210,28 +1307,26 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     apply(app, ctx, acts, &selected);
 }
 
-/// A requested fit, once the nodes have been drawn: move them to the view's centre and queue
-/// the zoom for the next frame.
-fn start_fit(ns: &mut NodesState) {
+/// A requested fit, once the nodes have been drawn and hold their sizes: centre the view on the
+/// graph (nodes and groups) at the zoom that shows it whole.
+fn start_fit(ns: &mut NodesState, ctx: &egui::Context) {
     if ns.fit != Fit::Requested {
         return;
     }
     let Some(canvas) = ns.canvas_rect else { return };
-    if ns.snarl.node_ids().next().is_none() {
+    if ns.snarl.node_ids().next().is_none() && ns.extras.groups.is_empty() {
         ns.fit = Fit::Idle;
         return;
     }
     // egui-snarl measures new nodes over a frame or two: wait until their sizes hold still.
     let graph: Vec<(NodeId, Rect)> = ns.node_rects.iter().map(|(id, _, g)| (*id, *g)).collect();
-    if graph.is_empty() || graph != ns.prev_rects {
+    if ns.view.is_none() || graph != ns.prev_rects || (graph.is_empty() && ns.extras.groups.is_empty()) {
         return;
     }
-    let rects: Vec<(Rect, Rect)> = ns.node_rects.iter().map(|(_, s, g)| (*s, *g)).collect();
-    let Some((shift, factor)) = fit_view(&rects, canvas) else { return };
-    for node in ns.snarl.nodes_info_mut() {
-        node.pos += shift;
-    }
-    ns.fit = Fit::Zoom { factor, center: canvas.center() };
+    let bounds = canvas::graph_bounds(ns);
+    let Some(scale) = fit_view(bounds, canvas) else { return };
+    canvas::centre_on(ns, ctx, bounds.center(), Some(scale));
+    ns.fit = Fit::Idle;
 }
 
 /// Picture nodes being described and the Prompt node being written.
@@ -1249,22 +1344,6 @@ fn running_nodes(ns: &NodesState) -> HashSet<NodeId> {
 pub fn wheel_zoom(app: &mut AppState, ctx: &egui::Context, raw: &mut egui::RawInput) {
     if app.workspace != Workspace::Nodes {
         return;
-    }
-    match app.nodes.fit {
-        Fit::Zoom { factor, center } => {
-            raw.events.push(egui::Event::PointerMoved(center));
-            raw.events.push(egui::Event::Zoom(factor));
-            app.nodes.fit = Fit::Restore(ctx.pointer_latest_pos());
-            return;
-        }
-        Fit::Restore(pos) => {
-            let moved = raw.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
-            if !moved {
-                raw.events.push(pos.map_or(egui::Event::PointerGone, egui::Event::PointerMoved));
-            }
-            app.nodes.fit = Fit::Idle;
-        }
-        Fit::Idle | Fit::Requested => {}
     }
     if ctx.memory(|m| m.any_popup_open()) {
         return;
@@ -1319,19 +1398,23 @@ fn left_panel(ui: &mut Ui, acts: &mut Vec<Act>) {
         "Double-click the canvas to search nodes; right-click it for the add menu; drop a wire on empty space to add a matching one.",
         "Mouse wheel zooms; middle-drag (or drag the empty canvas) moves around; Shift+drag selects.",
         "Ctrl+Z / Ctrl+Y undo and redo; Ctrl+C / Ctrl+V copy and paste nodes; Workflow: templates, open, save.",
+        "Ctrl+B bypasses a node, Ctrl+M mutes it (left out of the run); right-click it for a title and colour.",
+        "Ctrl+G groups the selected nodes: drag the group's bar to move them together; the map in the corner moves the view.",
     ] {
         ui.label(RichText::new(format!("• {tip}")).small().color(Palette::TEXT_DIM));
     }
 }
 
 /// The strip above the canvas: Run / Cancel and what the run is doing.
-fn run_bar(ui: &mut Ui, ns: &NodesState, now: f64, start_first: bool, acts: &mut Vec<Act>) {
+fn run_bar(ui: &mut Ui, ns: &mut NodesState, now: f64, start_first: bool, acts: &mut Vec<Act>) {
     widgets::area_header(ui, "Nodes", |ui| {
         let fit =
             ui.button(format!("{} Fit", egui_phosphor::regular::CORNERS_OUT)).on_hover_text("Show the whole graph (.)");
         if fit.clicked() {
             acts.push(Act::Fit);
         }
+        ui.toggle_value(&mut ns.show_map, format!("{} Map", egui_phosphor::regular::MAP_TRIFOLD))
+            .on_hover_text("The minimap in the canvas corner");
         comfy::menu(ui, acts);
         if ns.run.is_some() {
             if ui.button(format!("{} Cancel", icons::STOP)).on_hover_text("Stop the run").clicked() {
@@ -1407,6 +1490,11 @@ fn properties(ui: &mut Ui, app: &mut AppState, selected: &[NodeId], wired: &[(us
     let node = *node;
     let now = app.time;
     let ns = &mut app.nodes;
+    if let Some(kind) = ns.snarl.get_node(node) {
+        let default_title = header_text(kind, &BTreeMap::new(), node);
+        canvas::meta_editor(ui, ns.extras.meta.entry(node.0).or_default(), &default_title);
+        ui.add_space(4.0);
+    }
     if matches!(ns.snarl.get_node(node), Some(NodeKind::Video(_))) {
         video_properties(ui, ns, node, now, acts);
         return;
@@ -1694,7 +1782,14 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Vec<Act>, selected: &[No
                     if app.nodes.snarl.get_node(id).is_some() {
                         app.nodes.snarl.remove_node(id);
                     }
+                    app.nodes.extras.meta.remove(&id.0);
                 }
+            }
+            Act::Mode(ids, mode) => app.nodes.extras.toggle(&ids, mode),
+            Act::Group(node, at) => {
+                let around: Vec<NodeId> =
+                    if selected.is_empty() { node.into_iter().collect() } else { selected.to_vec() };
+                canvas::add_group(&mut app.nodes, &around, at);
             }
             Act::Video(node, events) => video_panel::apply_events(app, VideoSlot::Node(node), events),
             Act::Run => start_run(app),
@@ -1713,25 +1808,27 @@ fn workflow(app: &mut AppState, flow: Flow) {
         app.toast(ToastKind::Warn, "A run is going: cancel it first");
         return;
     }
-    let replace = |app: &mut AppState, snarl: Snarl<NodeKind>, what: String| {
+    let replace = |app: &mut AppState, (snarl, extras): (Snarl<NodeKind>, Extras), what: String| {
         app.nodes.snarl = snarl;
+        app.nodes.extras = extras;
+        app.nodes.group_renaming = None;
         app.nodes.fit = Fit::Requested;
         app.nodes.failed.clear();
         app.nodes.run_error = None;
         app.toast(ToastKind::Info, format!("{what} - Ctrl+Z brings back the graph before"));
     };
     match flow {
-        Flow::New => replace(app, starter(), "A new graph".to_string()),
+        Flow::New => replace(app, (starter(), Extras::default()), "A new graph".to_string()),
         Flow::Template(i) => {
             let name = comfy::TEMPLATES.get(i).map_or("Template", |t| t.0);
-            replace(app, comfy::template(i), format!("Template: {name}"));
+            replace(app, (comfy::template(i), Extras::default()), format!("Template: {name}"));
         }
         Flow::Open => match comfy::open_file() {
-            Some(Ok((path, snarl))) => replace(app, snarl, format!("Opened {}", file_label(&path))),
+            Some(Ok((path, read))) => replace(app, read, format!("Opened {}", file_label(&path))),
             Some(Err(e)) => app.toast(ToastKind::Error, format!("Could not open the workflow: {e}")),
             None => {}
         },
-        Flow::SaveAs => match comfy::save_file(&app.nodes.snarl) {
+        Flow::SaveAs => match comfy::save_file(&app.nodes.snarl, &app.nodes.extras) {
             Some(Ok(path)) => app.toast(ToastKind::Ok, format!("Saved {}", file_label(&path))),
             Some(Err(e)) => app.toast(ToastKind::Error, format!("Could not save the workflow: {e}")),
             None => {}
@@ -1762,12 +1859,9 @@ fn add_node(app: &mut AppState, index: usize, selected: &[NodeId]) {
     snarl.insert_node(pos, new_node(index));
 }
 
-/// The middle of the canvas in graph coordinates (from a drawn node's screen and graph rects).
+/// The middle of the canvas in graph coordinates (once it was drawn).
 fn canvas_centre(ns: &NodesState) -> Option<Pos2> {
-    let canvas = ns.canvas_rect?;
-    let (_, screen, graph) = ns.node_rects.iter().find(|(_, s, g)| s.width() > 1.0 && g.width() > 1.0)?;
-    let scale = screen.width() / graph.width();
-    Some(graph.min + (canvas.center() - screen.min) / scale)
+    Some(ns.view?.to_graph(ns.canvas_rect?.center()))
 }
 
 /// Choose the picture of a node (its old descriptions go; Run describes the new one).
@@ -1808,7 +1902,7 @@ fn start_run(app: &mut AppState) {
     if app.nodes.run.is_some() {
         return;
     }
-    let graph = graph_of(&app.nodes.snarl);
+    let graph = canvas::active_graph(&app.nodes.snarl, &app.nodes.extras);
     let compiled = nodes::compile(&graph);
     let ns = &mut app.nodes;
     ns.failed.clear();
@@ -1837,10 +1931,8 @@ fn start_run(app: &mut AppState) {
             _ => false,
         })
         .collect();
-    let video = compiled.shot.and_then(|shot| {
-        let snarl = &app.nodes.snarl;
-        snarl.in_pin(egui_snarl::InPinId { node: NodeId(shot), input: 3 }).remotes.first().map(|r| r.node)
-    });
+    // The Video node wired into the Shot (a bypassed or muted one is not).
+    let video = compiled.shot.and_then(|shot| graph.wires.iter().find(|w| w.to == (shot, 3)).map(|w| NodeId(w.from.0)));
     let video_needs = video.filter(|node| match app.nodes.snarl.get_node(*node) {
         Some(NodeKind::Video(VideoNode { video: Some(v) })) => {
             v.shots.iter().any(|s| s.description.trim().is_empty())
@@ -1909,7 +2001,7 @@ fn advance(app: &mut AppState) {
         return;
     }
     let output = run.output;
-    let compiled = nodes::compile(&graph_of(&ns.snarl));
+    let compiled = compile(ns);
     if !compiled.problems.is_empty() {
         ns.run = None;
         ns.run_error = Some(RunError { title: "The graph cannot run yet".to_string(), problems: compiled.problems });
@@ -2226,30 +2318,18 @@ mod tests {
     }
 
     #[test]
-    fn fit_centres_the_graph_and_zooms_it_into_the_canvas() {
+    fn fit_zooms_the_graph_into_the_canvas() {
         let canvas = Rect::from_min_size(Pos2::new(100.0, 50.0), egui::vec2(1000.0, 600.0));
-        // Two nodes drawn at zoom 0.5: graph x 0..2000 (screen 100..1100), y 0..400.
-        let node = |gx: f32, gw: f32| {
-            let graph = Rect::from_min_size(Pos2::new(gx, 0.0), egui::vec2(gw, 400.0));
-            let screen = Rect::from_min_size(Pos2::new(100.0 + gx * 0.5, 50.0), egui::vec2(gw * 0.5, 200.0));
-            (screen, graph)
-        };
-        let (shift, factor) = fit_view(&[node(0.0, 400.0), node(1600.0, 400.0)], canvas).unwrap();
-        // The canvas centre is graph (1000, 600); the graph's middle is (1000, 200).
-        assert_eq!(shift, egui::vec2(0.0, 400.0));
-        // 2000 wide into 1000 - 2 * 60: zoom 0.44, from 0.5.
-        assert!((factor - 0.44 / 0.5).abs() < 1e-4, "{factor}");
-        assert!(fit_view(&[], canvas).is_none());
+        let graph = |w: f32, h: f32| Rect::from_min_size(Pos2::ZERO, egui::vec2(w, h));
+        // 2000 wide into 1000 - 2 * 60: zoom 0.44.
+        let zoom = fit_view(graph(2000.0, 400.0), canvas).unwrap();
+        assert!((zoom - 0.44).abs() < 1e-4, "{zoom}");
+        assert!(fit_view(Rect::NOTHING, canvas).is_none());
         // A narrow graph: its height decides (600 - 2 * 60 for 400: 1.2).
-        let (_, factor) = fit_view(&[node(0.0, 40.0)], canvas).unwrap();
-        assert!((factor - 1.2 / 0.5).abs() < 1e-4, "{factor}");
+        let zoom = fit_view(graph(40.0, 400.0), canvas).unwrap();
+        assert!((zoom - 1.2).abs() < 1e-4, "{zoom}");
         // A small one is not blown up past 1.25.
-        let tiny = (
-            Rect::from_min_size(Pos2::new(100.0, 50.0), egui::vec2(20.0, 10.0)),
-            Rect::from_min_size(Pos2::ZERO, egui::vec2(40.0, 20.0)),
-        );
-        let (_, factor) = fit_view(&[tiny], canvas).unwrap();
-        assert!((factor - 1.25 / 0.5).abs() < 1e-4, "{factor}");
+        assert_eq!(fit_view(graph(40.0, 20.0), canvas), Some(1.25));
     }
 
     #[test]

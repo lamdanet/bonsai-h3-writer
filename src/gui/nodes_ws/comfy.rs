@@ -1,7 +1,7 @@
 //! What makes the node canvas work like ComfyUI's, on top of egui-snarl:
 //!
 //! - **Middle-mouse drag pans** anywhere, also over nodes ([`pan`]): egui-snarl pans only with a
-//!   left drag on empty canvas. Like Fit, the view moves by moving every node.
+//!   left drag on empty canvas.
 //! - **Double-click the empty canvas: node search** ([`search`]): type, Up/Down, Enter adds the
 //!   node where you clicked, Esc closes.
 //! - **Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z): undo / redo** of the graph ([`track`]): a snapshot is kept
@@ -49,27 +49,16 @@ struct Search {
     opened: u64,
 }
 
-/// Graph units per screen point (1 before the nodes are drawn).
-fn scale_of(ns: &NodesState) -> f32 {
-    ns.node_rects
-        .iter()
-        .find(|(_, s, g)| s.width() > 1.0 && g.width() > 1.0)
-        .map_or(1.0, |(_, s, g)| (s.width() / g.width()).max(0.01))
-}
-
-/// A screen point in graph coordinates (through a drawn node's two rects).
+/// A screen point in graph coordinates.
 fn to_graph(ns: &NodesState, screen: Pos2) -> Pos2 {
-    match ns.node_rects.iter().find(|(_, s, g)| s.width() > 1.0 && g.width() > 1.0) {
-        Some((_, s, g)) => g.min + (screen - s.min) / (s.width() / g.width()),
-        None => Pos2::new(40.0, 40.0),
-    }
+    ns.view.map_or(Pos2::new(40.0, 40.0), |v| v.to_graph(screen))
 }
 
 fn over_node(ns: &NodesState, pos: Pos2) -> bool {
     ns.node_rects.iter().any(|(_, s, _)| s.contains(pos))
 }
 
-/// Middle-mouse drag moves the view (every node by the drag, in graph units).
+/// Middle-mouse drag moves the view.
 pub(super) fn pan(ns: &mut NodesState, ctx: &egui::Context) {
     let (pressed, down, delta, pos) = ctx.input(|i| {
         (
@@ -87,12 +76,8 @@ pub(super) fn pan(ns: &mut NodesState, ctx: &egui::Context) {
         ns.comfy.panning = false;
     }
     if ns.comfy.panning && delta != egui::Vec2::ZERO {
-        let shift = delta / scale_of(ns);
-        for node in ns.snarl.nodes_info_mut() {
-            node.pos += shift;
-        }
+        canvas::pan_by(ns, ctx, delta);
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-        ctx.request_repaint();
     }
 }
 
@@ -180,13 +165,15 @@ pub(super) fn search(ns: &mut NodesState, ctx: &egui::Context, frame: u64) -> Op
     chosen.map(|i| (i, at))
 }
 
-/// The graph without positions (what undo cares about) and the whole canvas.
-fn snapshot(snarl: &Snarl<NodeKind>) -> (String, String) {
+/// The graph without positions (what undo cares about: nodes, wires, modes, titles, colours,
+/// group titles) and the whole canvas.
+fn snapshot(snarl: &Snarl<NodeKind>, extras: &Extras) -> (String, String) {
     let nodes: Vec<(usize, &NodeKind)> = snarl.nodes_ids_data().map(|(id, n)| (id.0, &n.value)).collect();
     let wires: Vec<(usize, usize, usize, usize)> =
         snarl.wires().map(|(o, i)| (o.node.0, o.output, i.node.0, i.input)).collect();
-    let key = serde_json::to_string(&(nodes, wires)).unwrap_or_default();
-    let full = serde_json::to_string(snarl).unwrap_or_default();
+    let groups: Vec<(&str, [u8; 3])> = extras.groups.iter().map(|g| (g.title.as_str(), g.color)).collect();
+    let key = serde_json::to_string(&(nodes, wires, &extras.meta, groups)).unwrap_or_default();
+    let full = canvas::to_json(snarl, extras, false);
     (key, full)
 }
 
@@ -196,7 +183,7 @@ pub(super) fn track(ns: &mut NodesState, ctx: &egui::Context) {
     if ctx.input(|i| i.pointer.any_down()) || ns.run.is_some() {
         return;
     }
-    let (key, full) = snapshot(&ns.snarl);
+    let (key, full) = snapshot(&ns.snarl, &ns.extras);
     let c = &mut ns.comfy;
     if c.last_key.is_empty() {
         (c.last_key, c.last_full) = (key, full);
@@ -221,10 +208,12 @@ pub(super) fn step(ns: &mut NodesState, redo: bool) -> bool {
     let c = &mut ns.comfy;
     let (from, to) = if redo { (&mut c.redo, &mut c.undo) } else { (&mut c.undo, &mut c.redo) };
     let Some(text) = from.pop() else { return false };
-    let Ok(snarl) = serde_json::from_str::<Snarl<NodeKind>>(&text) else { return false };
+    let Ok((snarl, extras)) = canvas::from_json(&text) else { return false };
     to.push(std::mem::take(&mut c.last_full));
     ns.snarl = snarl;
-    let (key, full) = snapshot(&ns.snarl);
+    ns.extras = extras;
+    ns.group_renaming = None;
+    let (key, full) = snapshot(&ns.snarl, &ns.extras);
     (ns.comfy.last_key, ns.comfy.last_full) = (key, full);
     true
 }
@@ -235,6 +224,9 @@ struct Clip {
     nodes: Vec<((f32, f32), NodeKind)>,
     /// (from node, output, to node, input) as indices into `nodes`.
     wires: Vec<(usize, usize, usize, usize)>,
+    /// Each node's mode, title and colour (by index into `nodes`).
+    #[serde(default)]
+    meta: Vec<(usize, NodeMeta)>,
 }
 
 /// The clipboard text of the selected nodes (`None` without any).
@@ -245,8 +237,13 @@ pub(super) fn copy(ns: &NodesState, selected: &[NodeId]) -> Option<String> {
     let index = |id: NodeId| picked.iter().position(|(p, ..)| *p == id);
     let wires =
         ns.snarl.wires().filter_map(|(o, i)| Some((index(o.node)?, o.output, index(i.node)?, i.input))).collect();
+    let meta = picked
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (id, ..))| ns.extras.meta.get(&id.0).map(|m| (i, m.clone())))
+        .collect();
     let nodes = picked.into_iter().map(|(_, pos, kind)| (((pos.x - origin.x), (pos.y - origin.y)), kind)).collect();
-    serde_json::to_string(&Clip { nodes, wires }).ok().map(|json| format!("{CLIP}{json}"))
+    serde_json::to_string(&Clip { nodes, wires, meta }).ok().map(|json| format!("{CLIP}{json}"))
 }
 
 /// Paste copied nodes at `at` (graph coordinates); `false` when `text` is not ours.
@@ -258,6 +255,14 @@ pub(super) fn paste(ns: &mut NodesState, text: &str, at: Pos2) -> bool {
     for (from, output, to, input) in clip.wires {
         if let (Some(&from), Some(&to)) = (ids.get(from), ids.get(to)) {
             ns.snarl.connect(OutPinId { node: from, output }, InPinId { node: to, input });
+        }
+    }
+    for id in &ids {
+        ns.extras.meta.remove(&id.0);
+    }
+    for (i, meta) in clip.meta {
+        if let Some(id) = ids.get(i) {
+            ns.extras.meta.insert(id.0, meta);
         }
     }
     true
@@ -317,7 +322,8 @@ pub(super) fn menu(ui: &mut Ui, acts: &mut Vec<Act>) {
         ui.separator();
         ui.label(
             RichText::new(
-                "Ctrl+Z undo · Ctrl+Y redo · Ctrl+C / Ctrl+V copy nodes · double-click: search · middle drag: pan",
+                "Ctrl+Z undo · Ctrl+Y redo · Ctrl+C / Ctrl+V copy nodes · double-click: search · middle drag: pan · \
+                 Ctrl+B bypass · Ctrl+M mute · Ctrl+G group",
             )
             .small()
             .color(Palette::TEXT_FAINT),
@@ -378,23 +384,21 @@ pub(super) fn template(index: usize) -> Snarl<NodeKind> {
 }
 
 /// Open a saved workflow (`None` when nothing was picked; an error says why it was not read).
-pub(super) fn open_file() -> Option<Result<(PathBuf, Snarl<NodeKind>), String>> {
+pub(super) fn open_file() -> Option<Result<(PathBuf, canvas::Canvas), String>> {
     let path = rfd::FileDialog::new().set_title("Open a workflow").add_filter("Workflow", &["json"]).pick_file()?;
-    let read = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| {
-        serde_json::from_str::<Snarl<NodeKind>>(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())
-    });
+    let read = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| canvas::from_json(&text));
     Some(read.map(|s| (path, s)))
 }
 
 /// Save the graph as a workflow file (`None` when no file was chosen).
-pub(super) fn save_file(snarl: &Snarl<NodeKind>) -> Option<Result<PathBuf, String>> {
+pub(super) fn save_file(snarl: &Snarl<NodeKind>, extras: &Extras) -> Option<Result<PathBuf, String>> {
     let path = rfd::FileDialog::new()
         .set_title("Save the workflow")
         .add_filter("Workflow", &["json"])
         .set_file_name("workflow.json")
         .save_file()?;
-    let json = serde_json::to_string_pretty(snarl).map_err(|e| e.to_string());
-    Some(json.and_then(|j| std::fs::write(&path, j).map_err(|e| e.to_string())).map(|()| path))
+    let json = canvas::to_json(snarl, extras, true);
+    Some(std::fs::write(&path, json).map_err(|e| e.to_string()).map(|()| path))
 }
 
 #[cfg(test)]
@@ -431,12 +435,12 @@ mod tests {
     #[test]
     fn undo_and_redo_steps() {
         let mut ns = NodesState { snarl: template(0), ..NodesState::default() };
-        let (key, full) = snapshot(&ns.snarl);
+        let (key, full) = snapshot(&ns.snarl, &ns.extras);
         (ns.comfy.last_key, ns.comfy.last_full) = (key, full);
         let n = ns.snarl.node_ids().count();
         // A change, as track() would record it.
         ns.snarl.insert_node(Pos2::new(0.0, 0.0), new_node(2));
-        let (key, full) = snapshot(&ns.snarl);
+        let (key, full) = snapshot(&ns.snarl, &ns.extras);
         ns.comfy.undo.push(std::mem::take(&mut ns.comfy.last_full));
         (ns.comfy.last_key, ns.comfy.last_full) = (key, full);
         assert!(step(&mut ns, false));

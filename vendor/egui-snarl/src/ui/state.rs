@@ -666,4 +666,33 @@ impl<T> Snarl<T> {
             }
         });
     }
+
+    /// Returns the view of the snarl shown with `id_salt` in the Ui `id`: the offset (the graph
+    /// point at the viewport's centre, times the scale) and the scale. `None` before it is shown.
+    pub fn view_at(id_salt: impl Hash, id: Id, cx: &Context) -> Option<(Vec2, f32)> {
+        cx.data(|d| {
+            d.get_temp::<SnarlStateDataHeader>(id.with(id_salt))
+                .map(|h| (h.offset, h.scale))
+        })
+    }
+
+    /// Sets the view of the snarl shown with `id_salt` in the Ui `id` (see [`Snarl::view_at`]),
+    /// without a zoom animation. It takes effect the next time the snarl is shown.
+    pub fn set_view_at(id_salt: impl Hash, id: Id, cx: &Context, offset: Vec2, scale: f32) {
+        let snarl_id = id.with(id_salt);
+        cx.data_mut(|d| {
+            let is_link_menu_open = d
+                .get_temp::<SnarlStateDataHeader>(snarl_id)
+                .is_some_and(|h| h.is_link_menu_open);
+            d.insert_temp(
+                snarl_id,
+                SnarlStateDataHeader {
+                    offset,
+                    scale,
+                    target_scale: scale,
+                    is_link_menu_open,
+                },
+            );
+        });
+    }
 }
