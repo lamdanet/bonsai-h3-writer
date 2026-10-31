@@ -72,10 +72,6 @@ const CARD_FILL: Color32 = Color32::from_rgb(19, 21, 26);
 const CARD_LINE: Color32 = Color32::from_rgb(40, 44, 53);
 /// Hover fill of clickable list rows (lint issues).
 const ROW_HOVER: Color32 = Color32::from_rgb(36, 40, 49);
-/// Height of the bar with the Write button under the request.
-const ACTION_BAR_H: f32 = 46.0;
-/// Width of the Write / Cancel button.
-const ACTION_BUTTON_W: f32 = 190.0;
 /// Id of the prompt editor (the Check panel moves its cursor).
 const PROMPT_EDITOR: &str = "write-prompt-editor";
 /// The prompt shown with `BH3_DEMO=1` (a tested r2v answer: 6 s, 2 refs, one take).
@@ -1174,44 +1170,13 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
     let hints = lora_hints(&app.write.spec);
     lora_panel::prepare(app, &hints);
     let view = view_of(app);
-    if motion {
-        let (ws, loras, config, status) = (&mut app.write, &mut app.loras, &app.config, &app.status);
+    {
+        let (ws, loras, config, library, status) =
+            (&mut app.write, &mut app.loras, &mut app.config, &app.library, &app.status);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1)))
-            .show(ctx, |ui| motion_page::page(ui, ws, loras, config, status, &view, &mut acts));
-        apply_actions(app, ctx, acts, &view);
-        return;
+            .show(ctx, |ui| motion_page::page(ui, ws, loras, config, library, status, &view, &mut acts));
     }
-    {
-        egui::SidePanel::left("write-left")
-            .resizable(true)
-            .default_width(250.0)
-            .width_range(200.0..=380.0)
-            .frame(side_frame())
-            .show(ctx, |ui| left_panel(ui, &mut app.write, &app.library, &mut app.config, &mut acts));
-    }
-
-    egui::SidePanel::right("write-right")
-        .resizable(true)
-        .default_width(330.0)
-        .width_range(280.0..=480.0)
-        .frame(side_frame())
-        .show(ctx, |ui| {
-            let mut right = RightPanel {
-                ws: &mut app.write,
-                config: &mut app.config,
-                status: &app.status,
-                library: &app.library,
-                view: &view,
-                acts: &mut acts,
-            };
-            right.show(ui);
-        });
-
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1)))
-        .show(ctx, |ui| centre(ui, &mut app.write, &mut app.loras, &app.config, &view, &mut acts));
-
     apply_actions(app, ctx, acts, &view);
 }
 
@@ -1692,10 +1657,13 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
         app.write.write_when_ready = false;
         video_panel::apply_events(app, VideoSlot::Write, vec![VideoEvent::CancelDescribes]);
     }
-    if app.write.motion && acts.submit && !view.running && !app.write.write_when_ready {
-        // Ctrl+Enter on Motion is its main button.
+    if acts.submit && !view.running && !app.write.write_when_ready {
+        // Ctrl+Enter is the page's main button.
         acts.submit = false;
-        acts.start_pipeline = motion_missing(&app.write.spec).is_none();
+        match motion_page::page_missing(&app.write) {
+            None => acts.start_pipeline = true,
+            Some(text) => app.toast(ToastKind::Warn, text),
+        }
     }
     if acts.start_pipeline && !view.running {
         motion_page::start(app);
@@ -2023,97 +1991,19 @@ fn save_txt(app: &mut AppState) {
 // Left toolbar
 // ---------------------------------------------------------------------------------------------
 
-fn side_frame() -> egui::Frame {
-    egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::symmetric(6, 6))
+/// The "Describe pictures automatically" checkbox (true when it changed).
+trait AutoDescribeToggle {
+    fn auto_describe_toggle(&mut self, ui: &mut Ui) -> bool;
 }
 
-fn left_panel(ui: &mut Ui, ws: &mut WriteState, library: &Library, config: &mut AppConfig, acts: &mut Actions) {
-    ScrollArea::vertical().id_salt("write-left-scroll").auto_shrink([false, false]).show(ui, |ui| {
-        widgets::panel(ui, "write-mode", "Mode", true, |ui| {
-            let mut mode = ws.spec.mode;
-            if widgets::enum_buttons(ui, &mut mode, &[(Mode::R2v, "r2v"), (Mode::F2v, "f2v")]) {
-                ws.set_mode(mode);
-            }
-            ui.add_space(2.0);
-            let about = match ws.spec.mode {
-                Mode::R2v => {
-                    "r2v (reference to video): up to 9 pictures give the people, the place, outfits and the look; \
-                     the clip is made new. f2v (first frame to video): your picture is the clip's first frame."
-                }
-                Mode::F2v => {
-                    "f2v (first frame to video): Picture 1 is the exact first frame, Picture 2 an optional last \
-                     frame. r2v (reference to video) uses pictures only as references."
-                }
-            };
-            ui.label(RichText::new(about).small().color(Palette::TEXT_DIM));
-        });
-
-        let mode = ws.spec.mode;
-        let templates: Vec<Template> = library.templates().into_iter().filter(|t| t.mode == mode).collect();
-        let title = format!("Templates  ·  {}", templates.len());
-        widgets::panel(ui, "write-templates", &title, true, |ui| {
-            if templates.is_empty() {
-                ui.label(RichText::new(format!("No {mode} templates in the Library.")).color(Palette::TEXT_DIM));
-            }
-            ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                // One line per template (Blender list rows); the full title is in the tooltip.
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                for template in &templates {
-                    let resp = ui.selectable_label(false, template_title(&template.title));
-                    let resp = resp.on_hover_ui(|ui| {
-                        ui.set_max_width(380.0);
-                        ui.label(RichText::new(&template.title).strong());
-                        ui.label(RichText::new(&template.text).monospace().size(12.0));
-                        ui.label(
-                            RichText::new("Click to put it into the Text tab, then fill in the <...> parts.")
-                                .small()
-                                .color(Palette::TEXT_DIM),
-                        );
-                    });
-                    if resp.clicked() {
-                        ws.use_template(template);
-                    }
-                }
-            });
-        });
-
-        widgets::panel(ui, "write-tips", "Tips", true, |ui| {
-            let image_tip = picture_tip(config.auto_describe);
-            for tip in [
-                "One continuous action per shot works best.",
-                image_tip.as_str(),
-                "Ref order = the Load Image order in ComfyUI.",
-                "LoRAs: their trigger words are asked for word for word and checked.",
-                "Thinking off is the tested default: valid prompts in ~10-25 s.",
-            ] {
-                bullet(ui, tip);
-            }
-            ui.add_space(2.0);
-            let resp = ui.checkbox(&mut config.auto_describe, "Describe pictures automatically").on_hover_text(
-                "When you pick a picture for a reference with an empty description, Bonsai looks at it once and \
-                 writes the description (also in Settings > Prompt writing)",
-            );
-            if resp.changed() {
-                acts.auto_describe_changed = true;
-            }
-        });
-    });
-}
-
-/// The Tips line about pictures (with or without automatic descriptions).
-fn picture_tip(auto_describe: bool) -> String {
-    if auto_describe {
-        format!(
-            "Pick a picture: Bonsai describes it once (~{IMAGE_SECONDS} s) and the prompt is written from that text - \
-             edit the description if something is wrong."
-        )
-    } else {
-        format!(
-            "Describe pictures in words, or use \"Describe with Bonsai\" on a card (~{IMAGE_SECONDS} s, once). Sending \
-             the picture itself costs ~{} tokens and ~{IMAGE_SECONDS} s with every prompt.",
-            thousands(IMAGE_TOKENS as u64)
-        )
+impl AutoDescribeToggle for AppConfig {
+    fn auto_describe_toggle(&mut self, ui: &mut Ui) -> bool {
+        ui.checkbox(&mut self.auto_describe, "Describe pictures automatically")
+            .on_hover_text(
+                "When you pick a picture with an empty description, Bonsai looks at it once and writes the \
+                 description (also in Settings > Prompt writing)",
+            )
+            .changed()
     }
 }
 
@@ -2126,73 +2016,9 @@ fn template_title(title: &str) -> String {
     capitalize(short.trim())
 }
 
-fn bullet(ui: &mut Ui, text: &str) {
-    ui.horizontal_top(|ui| {
-        ui.label(RichText::new("•").color(Palette::TEXT_DIM));
-        ui.vertical(|ui| ui.label(RichText::new(text).color(Palette::TEXT)));
-    });
-}
-
 // ---------------------------------------------------------------------------------------------
 // Centre: Request + Prompt areas
 // ---------------------------------------------------------------------------------------------
-
-fn centre(
-    ui: &mut Ui,
-    ws: &mut WriteState,
-    loras: &mut LoraLibrary,
-    config: &AppConfig,
-    view: &View,
-    acts: &mut Actions,
-) {
-    let total_h = ui.available_height();
-    let max_h = (total_h - 150.0).max(201.0);
-    egui::TopBottomPanel::top("write-request-area")
-        .resizable(true)
-        .show_separator_line(false)
-        .default_height((total_h * 0.5).round().clamp(200.0, max_h))
-        .height_range(200.0..=max_h)
-        .frame(egui::Frame::new().fill(Palette::REGION).outer_margin(Margin { bottom: 2, ..Margin::ZERO }))
-        .show_inside(ui, |ui| request_area(ui, ws, loras, view, acts));
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(Palette::REGION))
-        .show_inside(ui, |ui| prompt_area(ui, ws, config, view, acts));
-}
-
-fn request_area(ui: &mut Ui, ws: &mut WriteState, loras: &mut LoraLibrary, view: &View, acts: &mut Actions) {
-    let warnings = ws.form_to_send().warnings();
-    request_header(ui, ws, &warnings);
-    egui::TopBottomPanel::bottom("write-request-actions")
-        .exact_height(ACTION_BAR_H)
-        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::symmetric(10, 8)))
-        .show_inside(ui, |ui| action_bar(ui, ws, view, acts));
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 6, bottom: 0 }))
-        .show_inside(ui, |ui| match ws.tab {
-            RequestTab::Builder => builder(ui, ws, loras, &warnings, view.now, acts),
-            RequestTab::Text => text_tab(ui, ws),
-        });
-}
-
-fn request_header(ui: &mut Ui, ws: &mut WriteState, warnings: &[String]) {
-    // Own wording is sent and checked with what it states, not with the form.
-    let summary = if ws.sends_text() {
-        format!("{} · own wording", context_line(&ws.text_lint_context()))
-    } else {
-        request_summary(&ws.form_to_send())
-    };
-    let text_label = if ws.edited { "Text*" } else { "Text" };
-    widgets::area_header(ui, "Request", |ui| {
-        ui.allocate_ui_with_layout(egui::vec2(150.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
-            widgets::enum_buttons(ui, &mut ws.tab, &[(RequestTab::Builder, "Builder"), (RequestTab::Text, text_label)]);
-        });
-        if !warnings.is_empty() {
-            let text = format!("{} {}", icons::WARN, warnings.len());
-            widgets::badge(ui, &text, Palette::WARN).on_hover_text(warnings.join("\n"));
-        }
-        ui.add(egui::Label::new(RichText::new(summary).color(Palette::TEXT_DIM)).truncate());
-    });
-}
 
 /// `r2v · 2 refs · 6 s (6.58 s) · one take`.
 fn request_summary(spec: &RequestSpec) -> String {
@@ -2216,83 +2042,6 @@ fn request_summary(spec: &RequestSpec) -> String {
         summary.push_str(&format!(" · {}", plural(spec.loras.len(), "LoRA", "LoRAs")));
     }
     summary
-}
-
-/// The Write button (or Cancel + phase while a job runs) under the request.
-fn action_bar(ui: &mut Ui, ws: &WriteState, view: &View, acts: &mut Actions) {
-    ui.horizontal_centered(|ui| match &ws.job {
-        None => {
-            let resp = ui
-                .allocate_ui(egui::vec2(ACTION_BUTTON_W, 30.0), |ui| {
-                    let label = if view.start_first { "Start Bonsai and write" } else { "Write prompt" };
-                    widgets::primary_button(ui, label, view.can_write)
-                })
-                .inner;
-            let disabled_why = view.hint.as_ref().map_or("", |h| h.text.as_str()).to_string();
-            if resp
-                .on_hover_text("Write the H3 prompt with Bonsai (Ctrl+Enter)")
-                .on_disabled_hover_text(disabled_why)
-                .clicked()
-            {
-                acts.submit = true;
-            }
-            ui.label(RichText::new("Ctrl+Enter").small().color(Palette::TEXT_FAINT));
-            ui.add_space(6.0);
-            if let Some(undo) = &ws.undo {
-                let tip = if undo.whole {
-                    "Bring back the form, the request text and the prompt from before"
-                } else {
-                    "Bring back the prompt from before"
-                };
-                if ui.small_button("Undo").on_hover_text(tip).clicked() {
-                    acts.undo = true;
-                }
-                if ui.small_button(icons::CLOSE).on_hover_text("Hide").clicked() {
-                    acts.dismiss_undo = true;
-                }
-                ui.add(egui::Label::new(RichText::new(&undo.message).color(Palette::INFO)).truncate());
-            } else if let Some(earlier) = &ws.earlier {
-                let show = ui
-                    .small_button("Show")
-                    .on_hover_text("Put it into the Prompt area (Undo brings back the prompt there now)");
-                if show.clicked() {
-                    acts.show_earlier = true;
-                }
-                if ui.small_button(icons::CLOSE).on_hover_text("Dismiss it").clicked() {
-                    acts.dismiss_earlier = true;
-                }
-                let text = format!("An earlier prompt finished (score {})", earlier.outcome.lint.score);
-                ui.add(egui::Label::new(RichText::new(text).color(Palette::TEXT_DIM)).truncate());
-            } else if !ws.background.is_empty() {
-                ui.label(RichText::new("An earlier prompt is still being written").color(Palette::TEXT_DIM));
-                if ui.small_button("Cancel it").on_hover_text("Cancel the earlier job").clicked() {
-                    acts.cancel_background = ws.background.first().map(|j| j.id);
-                }
-            } else if let Some(hint) = &view.hint {
-                if let Some(target) = hint.open {
-                    if ui.small_button("Open").on_hover_text("Go to the Bonsai workspace").clicked() {
-                        acts.open = Some(target);
-                    }
-                }
-                ui.add(egui::Label::new(RichText::new(&hint.text).color(hint.color)).truncate());
-            }
-        }
-        Some(job) => {
-            let cancel =
-                egui::Button::new(format!("{} Cancel (Esc)", icons::STOP)).min_size(egui::vec2(ACTION_BUTTON_W, 30.0));
-            let resp = ui.add_enabled(!job.cancel_requested, cancel);
-            if resp.on_hover_text("Stop writing (Esc)").clicked() {
-                acts.cancel = true;
-            }
-            ui.add_space(4.0);
-            ui.add(egui::Spinner::new().size(16.0).color(theme::accent(ui.ctx())));
-            ui.label(RichText::new(job.status_text(view.now)).color(Palette::TEXT));
-            let words = word_count(&ws.prompt);
-            if words > 0 {
-                ui.label(RichText::new(format!("· {} words", thousands(words as u64))).color(Palette::TEXT_DIM));
-            }
-        }
-    });
 }
 
 // --- Motion ----------------------------------------------------------------------------------
@@ -2437,9 +2186,9 @@ fn builder(
             edited_banner(ui, ws);
             ui.add_space(6.0);
         }
+        shot_panel(ui, &mut ws.spec, false);
         let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
         acts.refs.extend(references_panel(ui, &mut ws.spec, &dv, false));
-        shot_panel(ui, &mut ws.spec, false);
         look_panel(ui, &mut ws.spec);
         dialogue_panel(ui, &mut ws.spec);
         let uses = lora_panel::uses_of(&ws.form_to_send());
@@ -2480,8 +2229,8 @@ fn edited_banner(ui: &mut Ui, ws: &mut WriteState) {
                 };
                 ui.label(
                     RichText::new(format!(
-                        "{} The Text tab has your own wording. Write sends this form while the Builder is \
-                         open, and that wording while the Text tab is open.{pictures}",
+                        "{} You have your own wording (Own wording, above). The form is sent while Form is \
+                         open, your wording while Own wording is open.{pictures}",
                         icons::WARN
                     ))
                     .color(Palette::WARN),
@@ -3050,7 +2799,8 @@ pub(super) fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec, with_video: bool) 
         durations.sort_unstable();
         durations.dedup();
     }
-    widgets::panel(ui, "write-shot", "Shot", true, |ui| {
+    let title = if with_video { "Shot" } else { "What happens" };
+    widgets::panel(ui, "write-shot", title, true, |ui| {
         widgets::prop_row(ui, "Duration", |ui| {
             let resp = egui::ComboBox::from_id_salt("write-duration")
                 .width(150.0)
@@ -3241,7 +2991,8 @@ fn text_tab(ui: &mut Ui, ws: &mut WriteState) {
                 rebuild = button.clicked();
             } else {
                 ui.label(
-                    RichText::new("Built from the form. Edit it to send your own wording.").color(Palette::TEXT_DIM),
+                    RichText::new("Built from the form. Edit it to send your own wording instead.")
+                        .color(Palette::TEXT_DIM),
                 );
             }
         },
@@ -3268,16 +3019,6 @@ fn text_tab(ui: &mut Ui, ws: &mut WriteState) {
 }
 
 // --- Prompt area -----------------------------------------------------------------------------
-
-fn prompt_area(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, acts: &mut Actions) {
-    prompt_header(ui, ws, view, acts);
-    egui::Frame::new().inner_margin(Margin { left: 8, right: 2, top: 6, bottom: 6 }).show(ui, |ui| {
-        if config.show_reasoning && !ws.reasoning.trim().is_empty() {
-            reasoning_section(ui, ws, view.running);
-        }
-        prompt_editor(ui, ws, config.monospace_prompts, view.running);
-    });
-}
 
 fn prompt_header(ui: &mut Ui, ws: &WriteState, view: &View, acts: &mut Actions) {
     let has_prompt = !ws.prompt.trim().is_empty();
@@ -3403,101 +3144,18 @@ fn prompt_editor(ui: &mut Ui, ws: &mut WriteState, monospace: bool, running: boo
 }
 
 // ---------------------------------------------------------------------------------------------
-// Right N-panel
+// Writing settings, checklist, last run
 // ---------------------------------------------------------------------------------------------
 
+/// The Writing settings, the checklist and the last run (shown in Write's menu and foot).
 struct RightPanel<'a> {
     ws: &'a mut WriteState,
     config: &'a mut AppConfig,
-    status: &'a StatusSnapshot,
     library: &'a Library,
-    view: &'a View,
     acts: &'a mut Actions,
 }
 
 impl RightPanel<'_> {
-    fn show(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical().id_salt("write-right-scroll").auto_shrink([false, false]).show(ui, |ui| {
-            self.bonsai(ui);
-            if !self.ws.motion {
-                self.generation(ui);
-            }
-            self.check(ui);
-            self.fix(ui);
-            if !self.ws.motion {
-                self.checklist(ui);
-                self.last_run(ui);
-            }
-        });
-    }
-
-    fn bonsai(&mut self, ui: &mut Ui) {
-        let status = self.status;
-        let acts = &mut *self.acts;
-        let config = &mut *self.config;
-        widgets::panel(ui, "write-bonsai", "Bonsai", true, |ui| {
-            let state = &status.state;
-            egui::Sides::new().show(
-                ui,
-                |ui| {
-                    widgets::status_dot(ui, state_color(state), &state_text(state));
-                },
-                |ui| match state {
-                    ServerState::Stopped | ServerState::Failed(_) => {
-                        let start =
-                            ui.add_enabled(status.install_ok, egui::Button::new(format!("{} Start", icons::PLAY)));
-                        if start
-                            .on_hover_text("Start Bonsai now (~7.7 GB of VRAM: close ComfyUI first)")
-                            .on_disabled_hover_text("Choose the Bonsai folder first (Bonsai workspace)")
-                            .clicked()
-                        {
-                            acts.start_server = true;
-                        }
-                    }
-                    ServerState::Stopping => {
-                        ui.add_enabled(false, egui::Button::new(format!("{} Stop", icons::STOP)));
-                    }
-                    _ => {
-                        let stop = ui
-                            .button(format!("{} Stop", icons::STOP))
-                            .on_hover_text("Stop Bonsai and free the GPU for ComfyUI (cancels running jobs)");
-                        if stop.clicked() {
-                            acts.stop_server = true;
-                        }
-                    }
-                },
-            );
-            if let ServerState::Failed(message) = state {
-                ui.label(RichText::new(message).small().color(Palette::ERR));
-            }
-            let (model, model_tip) = model_text(status);
-            widgets::prop_row(ui, "Model", |ui| {
-                ui.add(egui::Label::new(model).truncate()).on_hover_text(model_tip);
-            });
-            if let Some(gpu) = &status.gpu {
-                widgets::prop_row(ui, "VRAM", |ui| {
-                    let text = format!("{} / {}", widgets::fmt_mb(gpu.mem_used_mb), widgets::fmt_mb(gpu.mem_total_mb));
-                    ui.label(text).on_hover_text(gpu.name.as_str());
-                });
-            }
-            if let Some(secs) = status.auto_stop_in_secs {
-                widgets::prop_row(ui, "Auto-stop", |ui| {
-                    ui.label(RichText::new(format!("in {}", widgets::fmt_secs(secs))).color(Palette::TEXT_DIM))
-                        .on_hover_text("Bonsai stops after the idle minutes set in the Bonsai workspace");
-                });
-            }
-            ui.add_space(2.0);
-            let mut auto = config.auto_start;
-            let resp = ui
-                .checkbox(&mut auto, "Start automatically when needed")
-                .on_hover_text("Start Bonsai when a prompt is requested (it needs ~7.7 GB of VRAM)");
-            if resp.changed() {
-                config.auto_start = auto;
-                acts.save_config = true;
-            }
-        });
-    }
-
     fn generation(&mut self, ui: &mut Ui) {
         let params = &mut self.config.writer_params;
         let dirty = &mut self.ws.config_dirty;
@@ -3589,108 +3247,6 @@ impl RightPanel<'_> {
                     }
                 },
             );
-        });
-    }
-
-    fn check(&mut self, ui: &mut Ui) {
-        let ws = &mut *self.ws;
-        let acts = &mut *self.acts;
-        let running = self.view.running;
-        widgets::panel(ui, "write-check", "Check", true, |ui| {
-            let Some(report) = ws.lint.as_ref().filter(|_| !running) else {
-                let text = if running {
-                    "The prompt is checked when Bonsai has finished."
-                } else {
-                    "No prompt yet. Write one, or paste a prompt into the Prompt area to check and fix it."
-                };
-                ui.label(RichText::new(text).color(Palette::TEXT_DIM));
-                return;
-            };
-            let color = score_color(report);
-            ui.horizontal(|ui| {
-                widgets::score_ring(ui, report.score, color, 48.0).on_hover_text(report.summary());
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.add_space(2.0);
-                    let verdict = if report.errors() > 0 {
-                        "Fix the errors before rendering"
-                    } else if report.warnings() > 0 {
-                        "Usable - check the warnings"
-                    } else {
-                        "Ready for ComfyUI"
-                    };
-                    ui.label(RichText::new(verdict).font(theme::semibold(13.5)).color(color));
-                    ui.horizontal(|ui| {
-                        let errors = report.errors();
-                        let warnings = report.warnings();
-                        let infos = report.issues.len() - errors - warnings;
-                        let faint = Palette::TEXT_FAINT;
-                        let error_color = if errors > 0 { Palette::ERR } else { faint };
-                        widgets::badge(ui, &plural(errors, "error", "errors"), error_color);
-                        let warning_color = if warnings > 0 { Palette::WARN } else { faint };
-                        widgets::badge(ui, &plural(warnings, "warning", "warnings"), warning_color);
-                        if infos > 0 {
-                            widgets::badge(ui, &plural(infos, "hint", "hints"), Palette::INFO);
-                        }
-                    });
-                });
-            });
-            let ctx = ws.prompt_context();
-            ui.label(RichText::new(context_line(&ctx)).small().color(Palette::TEXT_DIM))
-                .on_hover_text("What the prompt is checked against");
-            ui.add_space(2.0);
-            widgets::thin_separator(ui);
-            ui.add_space(2.0);
-            if report.issues.is_empty() {
-                icon_line(ui, icons::CHECK, Palette::OK, "No problems found.");
-            }
-            let mut issues: Vec<&LintIssue> = report.issues.iter().collect();
-            issues.sort_by_key(|i| (i.severity, i.line.unwrap_or(usize::MAX)));
-            let mut jump = None;
-            for (i, issue) in issues.into_iter().enumerate() {
-                if issue_row(ui, i, issue) {
-                    jump = issue.line;
-                }
-            }
-            if jump.is_some() {
-                ws.jump_to_line = jump;
-            }
-            if let Some(fix) = writer::fix_from_report(report) {
-                ui.add_space(4.0);
-                let button = egui::Button::new(format!("{} Fix from check", icons::FIX));
-                let resp = ui.add(button).on_hover_text(
-                    "Fix the errors and warnings in the Fix workspace: the prompt becomes v1 there and the fix \
-                     makes v2 (a cut-off prompt is written again whole)",
-                );
-                if resp.clicked() {
-                    acts.open_fix = Some(Some(fix));
-                }
-            }
-        });
-    }
-
-    fn fix(&mut self, ui: &mut Ui) {
-        let has_prompt = !self.ws.prompt.trim().is_empty();
-        let running = self.view.running;
-        let acts = &mut *self.acts;
-        widgets::panel(ui, "write-fix", "Fix", true, |ui| {
-            ui.label(
-                RichText::new(
-                    "Fixes have their own workspace: every fix becomes a version you can compare, fix further \
-                     or go back to.",
-                )
-                .color(Palette::TEXT_DIM),
-            );
-            ui.add_space(4.0);
-            let button = egui::Button::new(format!("{} Fix this prompt", icons::FIX)).min_size(egui::vec2(0.0, 26.0));
-            let why = if running { "Wait until Bonsai has finished" } else { "Write or paste a prompt first" };
-            let resp = ui
-                .add_enabled(has_prompt && !running, button)
-                .on_hover_text("Open the prompt in the Fix workspace as v1")
-                .on_disabled_hover_text(why);
-            if resp.clicked() {
-                acts.open_fix = Some(None);
-            }
         });
     }
 
@@ -3876,41 +3432,6 @@ pub(super) fn score_color(report: &LintReport) -> Color32 {
         Palette::OK
     } else {
         Palette::WARN
-    }
-}
-
-fn state_color(state: &ServerState) -> Color32 {
-    match state {
-        ServerState::Ready => Palette::OK,
-        ServerState::Starting | ServerState::Loading | ServerState::Stopping => Palette::WARN,
-        ServerState::Failed(_) => Palette::ERR,
-        ServerState::Stopped => Palette::TEXT_FAINT,
-    }
-}
-
-/// Short state label (the failure message is shown under it).
-fn state_text(state: &ServerState) -> String {
-    match state {
-        ServerState::Failed(_) => "Failed".to_string(),
-        other => other.label(),
-    }
-}
-
-/// Loaded model (when Ready), else the model the launcher would load. Returns (text, tooltip).
-fn model_text(status: &StatusSnapshot) -> (RichText, String) {
-    if let Some(props) = &status.props {
-        let tip = if props.model_ftype.is_empty() {
-            props.model_path.clone()
-        } else {
-            format!("{}\n{}", props.model_path, props.model_ftype)
-        };
-        return (RichText::new(&props.model_name), tip);
-    }
-    match status.install.as_ref().and_then(|i| i.primary_model()) {
-        Some(path) => {
-            (RichText::new(file_name(path)).color(Palette::TEXT_DIM), format!("{}\n(not loaded)", path.display()))
-        }
-        None => (RichText::new("-").color(Palette::TEXT_DIM), "No model found".to_string()),
     }
 }
 
@@ -4288,12 +3809,6 @@ mod tests {
         f2v.iter_mut().for_each(|r| r.image_path = Some(pic("x")));
         assert!(drop_pictures(&mut f2v, Mode::F2v, vec![pic("f")], None).is_none());
         assert!(util::is_image(&pic("g")) && !util::is_image(Path::new("notes.txt")));
-    }
-
-    #[test]
-    fn picture_tip_follows_the_setting() {
-        assert!(picture_tip(true).starts_with("Pick a picture: Bonsai describes it once"));
-        assert!(picture_tip(false).contains("1,100 tokens"));
     }
 
     #[test]

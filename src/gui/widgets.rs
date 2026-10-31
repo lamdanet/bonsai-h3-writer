@@ -265,16 +265,6 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
         .on_hover_text(tooltip)
 }
 
-/// Coloured dot followed by text.
-pub fn status_dot(ui: &mut Ui, color: Color32, text: &str) -> Response {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 4.5, color);
-        ui.label(text)
-    })
-    .inner
-}
-
 /// Rounded coloured label. The response covers the whole badge and senses clicks (tooltips,
 /// clickable badges).
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {

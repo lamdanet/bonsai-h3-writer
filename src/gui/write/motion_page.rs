@@ -1,11 +1,13 @@
-//! The Motion page: her picture and another person's video in, the prompt in three forms out.
+//! The layout of the Motion and Write pages (each on its own `WriteState`).
 //!
-//! - Top: the steps (her picture, the video, the shot texts, the prompt) and one button that does
-//!   what is missing - starts Bonsai when asked, describes her picture and the shots - and then
-//!   writes ([`run_pipeline`]).
-//! - Left: the inputs - her picture, the video and its shots, LoRAs, notes.
-//! - Right: the prompt as tabs - with the video, without it, one clip per shot - each with its score
-//!   and Copy, what ComfyUI needs, and the check.
+//! - Top: the steps and one button that does what is missing - starts Bonsai when asked,
+//!   describes the pictures (and the video's shots) that have no text yet - and then writes
+//!   ([`run_pipeline`]). Write also has its mode, Templates and Writing settings there.
+//! - Left: the inputs. Motion: her picture, the video and its shots, LoRAs, notes. Write: the form
+//!   (what happens first, then the pictures, look, dialogue, LoRAs, notes) or its own wording.
+//! - Right: Motion shows the prompt as tabs - with the video, without it, one clip per shot - each
+//!   with its score and Copy, and what ComfyUI needs; Write shows its prompt. Below: the check
+//!   (Write: also the checklist).
 
 use std::hash::{Hash, Hasher};
 
@@ -39,19 +41,22 @@ pub(super) struct FormsCache {
 const SHOES: [&str; 4] = ["white high heels", "black high heels", "white sneakers", "barefoot"];
 
 /// The whole page (the central area of the window).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn page(
     ui: &mut Ui,
     ws: &mut WriteState,
     loras: &mut LoraLibrary,
-    config: &AppConfig,
+    config: &mut AppConfig,
+    library: &Library,
     status: &StatusSnapshot,
     view: &View,
     acts: &mut Actions,
 ) {
-    egui::TopBottomPanel::top("motion-steps")
+    let id = if ws.motion { "motion" } else { "write" };
+    egui::TopBottomPanel::top(format!("{id}-steps"))
         .frame(egui::Frame::new().fill(Palette::HEADER).inner_margin(Margin::symmetric(12, 8)))
         .show_separator_line(false)
-        .show_inside(ui, |ui| top_bar(ui, ws, config, status, view, acts));
+        .show_inside(ui, |ui| top_bar(ui, ws, config, library, status, view, acts));
     // Two columns split by a handle; each is clipped, so wide content can not push the other.
     let full = ui.available_rect_before_wrap();
     let split = if ws.forms.split > 0.0 { ws.forms.split } else { FormsView::DEFAULT_SPLIT }.clamp(0.30, 0.60);
@@ -61,19 +66,25 @@ pub(super) fn page(
     let right = Rect::from_min_max(egui::pos2(handle.max.x, full.min.y), full.max);
     ui.painter().rect_filled(left, CornerRadius::ZERO, Palette::REGION);
     ui.painter().rect_filled(right, CornerRadius::ZERO, Palette::REGION);
-    let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("motion-inputs").max_rect(left));
+    let mut lui = ui.new_child(egui::UiBuilder::new().id_salt((id, "inputs")).max_rect(left));
     lui.set_clip_rect(left.intersect(ui.clip_rect()));
-    inputs(&mut lui, ws, loras, view.now, acts);
-    let drag = ui.interact(handle, ui.id().with("motion-split"), Sense::drag());
+    match ws.motion {
+        true => inputs(&mut lui, ws, loras, view.now, acts),
+        false => write_inputs(&mut lui, ws, loras, view.now, acts),
+    }
+    let drag = ui.interact(handle, ui.id().with((id, "split")), Sense::drag());
     let line = if drag.hovered() || drag.dragged() { theme::accent(ui.ctx()) } else { Palette::GAP };
     ui.painter().rect_filled(handle.shrink2(egui::vec2(1.5, 0.0)), CornerRadius::ZERO, line);
     if drag.dragged() {
         ws.forms.split = ((left_w + drag.drag_delta().x) / full.width()).clamp(0.30, 0.60);
     }
     drag.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-    let mut rui = ui.new_child(egui::UiBuilder::new().id_salt("motion-outputs").max_rect(right));
+    let mut rui = ui.new_child(egui::UiBuilder::new().id_salt((id, "outputs")).max_rect(right));
     rui.set_clip_rect(right.intersect(ui.clip_rect()));
-    outputs(&mut rui, ws, config, view, acts);
+    match ws.motion {
+        true => outputs(&mut rui, ws, config, view, acts),
+        false => write_outputs(&mut rui, ws, config, library, view, acts),
+    }
     ui.allocate_rect(full, Sense::hover());
 }
 
@@ -105,11 +116,31 @@ fn run_kind(ws: &WriteState, config: &AppConfig, status: &StatusSnapshot) -> Run
     }
 }
 
-/// What has no text yet: her picture(s) and the shots inside the clip.
+/// What the page still needs before it can write (`None`: nothing).
+pub(super) fn page_missing(ws: &WriteState) -> Option<String> {
+    if ws.motion {
+        return motion_missing(&ws.spec).map(str::to_string);
+    }
+    if ws.sends_text() {
+        let blanks = request::template_blanks(&ws.text);
+        if ws.text.trim().is_empty() {
+            return Some("Type your request, or go back to the form".to_string());
+        }
+        if !blanks.is_empty() {
+            return Some(request::blanks_message(&blanks));
+        }
+        return None;
+    }
+    let pictures = ws.spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty());
+    (ws.spec.action.trim().is_empty() && !pictures)
+        .then(|| "Say what happens (left), and add a picture of each person if you have one".to_string())
+}
+
+/// What has no text yet: the pictures and the shots inside the clip.
 fn missing_texts(ws: &WriteState) -> Vec<&'static str> {
     let mut out = Vec::new();
     if ws.spec.refs.iter().any(|r| r.image_path.is_some() && !r.send_image && r.description.trim().is_empty()) {
-        out.push("her picture");
+        out.push("the pictures");
     }
     if shot_counts(ws).1 > shot_counts(ws).0 {
         out.push("the shots");
@@ -119,6 +150,10 @@ fn missing_texts(ws: &WriteState) -> Vec<&'static str> {
 
 /// (shots with text, shots) of the video inside the clip's length.
 fn shot_counts(ws: &WriteState) -> (usize, usize) {
+    // The video the page sends (Write sends none, even with one left in an old draft).
+    if !ws.motion {
+        return (0, 0);
+    }
     let Some(v) = ws.spec.video.as_ref().filter(|v| v.path.is_some()) else { return (0, 0) };
     let real = lengths::real_seconds(ws.spec.duration_s.max(1) as f32);
     let shots = v.shots_within(real);
@@ -128,19 +163,26 @@ fn shot_counts(ws: &WriteState) -> (usize, usize) {
 fn top_bar(
     ui: &mut Ui,
     ws: &mut WriteState,
-    config: &AppConfig,
+    config: &mut AppConfig,
+    library: &Library,
     status: &StatusSnapshot,
     view: &View,
     acts: &mut Actions,
 ) {
-    let missing = motion_missing(&ws.spec);
+    let missing = page_missing(ws);
+    let missing = missing.as_deref();
     let busy = ws.job.is_some() || ws.write_when_ready;
     let run = run_kind(ws, config, status);
+    let one = if ws.motion { "the prompts" } else { "the prompt" };
     ui.horizontal(|ui| {
         let button_w = 236.0;
-        let chips_w = (ui.available_width() - button_w - 12.0).max(120.0);
+        let tools_w = if ws.motion { 0.0 } else { 330.0 };
+        let chips_w = (ui.available_width() - button_w - tools_w - 12.0).max(120.0);
         ui.allocate_ui_with_layout(egui::vec2(chips_w, 30.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.horizontal_wrapped(|ui| step_chips(ui, ws, view));
+            ui.horizontal_wrapped(|ui| match ws.motion {
+                true => step_chips(ui, ws, view),
+                false => write_chips(ui, ws, view),
+            });
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.allocate_ui(egui::vec2(button_w, 34.0), |ui| {
@@ -157,10 +199,11 @@ fn top_bar(
                         acts.stop_pipeline = true;
                     }
                 } else {
+                    let write = format!("Write {one}");
                     let label = match run {
                         Run::StartAndWrite => "Start Bonsai and write",
                         Run::DescribeAndWrite => "Describe and write",
-                        Run::Write => "Write the prompts",
+                        Run::Write => write.as_str(),
                         Run::WriteAgain => "Write again",
                     };
                     let enabled = missing.is_none() && (view.can_run || run == Run::StartAndWrite);
@@ -170,10 +213,13 @@ fn top_bar(
                              yet, then write the prompt with the video, without it and one clip per shot (Ctrl+Enter)"
                         }
                         Run::DescribeAndWrite => {
-                            "Bonsai describes what has no text yet (~18 s her picture, ~35 s a shot), then writes the \
+                            "Bonsai describes what has no text yet (~18 s a picture, ~35 s a shot), then writes the \
                              prompt (Ctrl+Enter)"
                         }
-                        _ => "Write the prompt with the video, without it and one clip per shot (Ctrl+Enter)",
+                        _ if ws.motion => {
+                            "Write the prompt with the video, without it and one clip per shot (Ctrl+Enter)"
+                        }
+                        _ => "Write the H3 prompt with Bonsai (Ctrl+Enter)",
                     };
                     let why = missing.map_or_else(
                         || view.hint.as_ref().map_or_else(String::new, |h| h.text.clone()),
@@ -188,6 +234,10 @@ fn top_bar(
                     }
                 }
             });
+            if !ws.motion {
+                ui.add_space(6.0);
+                write_tools(ui, ws, config, library, acts);
+            }
         });
     });
     // What is going on, or what is missing, in one line.
@@ -223,6 +273,11 @@ fn top_bar(
         ui.horizontal(|ui| {
             if busy {
                 ui.add(egui::Spinner::new().size(13.0).color(theme::accent(ui.ctx())));
+            }
+            if let Some(target) = view.hint.as_ref().and_then(|h| h.open).filter(|_| !busy) {
+                if ui.small_button("Open").on_hover_text(format!("Go to {}", target.label())).clicked() {
+                    acts.open = Some(target);
+                }
             }
             ui.add(egui::Label::new(RichText::new(text).small().color(color)).truncate());
             if ws.undo.is_some() && !busy {
@@ -327,7 +382,8 @@ enum Step {
 /// What the main button's run is waiting for.
 fn pipeline_status(ws: &WriteState, now: f64) -> String {
     if let Some(name) = ws.describing_ref() {
-        return format!("Bonsai is describing her picture ({name}), then the shots, then it writes");
+        let then = if ws.motion { "then the shots, then it writes" } else { "then it writes" };
+        return format!("Bonsai is describing the picture of {name}, {then}");
     }
     let n = ws.video_work.live().count();
     if n > 0 {
@@ -723,7 +779,7 @@ fn read_only(ui: &mut Ui, text: &str, monospace: bool) {
 
 /// Under the tabs: what ComfyUI needs, then the check of the prompt with the video.
 fn foot(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
-    if let Some(rows) = comfy_rows(&ws.spec) {
+    if let Some(rows) = comfy_rows(&ws.form_to_send()).filter(|_| ws.motion) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("In ComfyUI").font(theme::semibold(13.0)).color(Palette::TEXT));
             for (label, value, copy) in rows {
@@ -842,6 +898,196 @@ pub(super) fn comfy_rows(spec: &RequestSpec) -> Option<Vec<(&'static str, String
         }
     }
     Some(rows)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Write page
+// ---------------------------------------------------------------------------------------------
+
+/// Write's steps: the pictures (optional), what happens, the prompt.
+fn write_chips(ui: &mut Ui, ws: &WriteState, view: &View) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let mode = ws.spec.mode;
+    let used = &ws.spec.refs[..ws.spec.refs.len().min(request::max_refs(mode))];
+    let pictures = used.iter().filter(|r| r.image_path.is_some() || !r.description.trim().is_empty()).count();
+    let undescribed = used.iter().any(|r| r.image_path.is_some() && !r.send_image && r.description.trim().is_empty());
+    let own = ws.sends_text();
+    let steps = [
+        (
+            match (pictures, ws.describing_ref()) {
+                (_, Some(_)) => "Pictures: describing".to_string(),
+                (0, _) => "Pictures (optional)".to_string(),
+                (n, _) => format!("Pictures · {n}"),
+            },
+            match (pictures, ws.describing_ref().is_some(), undescribed) {
+                (_, true, _) => Step::Running,
+                (0, ..) => Step::Todo,
+                (_, _, true) => Step::Warn,
+                _ => Step::Done,
+            },
+        ),
+        (
+            if own { "Your own wording".to_string() } else { "What happens".to_string() },
+            if own || !ws.spec.action.trim().is_empty() { Step::Done } else { Step::Todo },
+        ),
+        (
+            match (&ws.job, &ws.lint) {
+                (Some(job), _) => format!("Prompt: {}", job.status_text(view.now).to_lowercase()),
+                (None, Some(report)) => format!("Prompt · score {}", report.score),
+                _ => "Prompt".to_string(),
+            },
+            match (&ws.job, &ws.lint) {
+                (Some(_), _) => Step::Running,
+                (None, Some(report)) if report.errors() == 0 => Step::Done,
+                (None, Some(_)) => Step::Warn,
+                _ => Step::Todo,
+            },
+        ),
+    ];
+    chips(ui, &steps);
+}
+
+/// Steps as chips with an arrow between them.
+fn chips(ui: &mut Ui, steps: &[(String, Step)]) {
+    for (i, (text, step)) in steps.iter().enumerate() {
+        if i > 0 {
+            ui.label(RichText::new(icons::RIGHT).small().color(Palette::TEXT_FAINT));
+        }
+        let (icon, color) = match step {
+            Step::Done => (icons::CHECK, Palette::OK),
+            Step::Running => (icons::RESTART, theme::accent(ui.ctx())),
+            Step::Warn => (icons::WARN, Palette::WARN),
+            Step::Todo => (icons::CIRCLE, Palette::TEXT_DIM),
+        };
+        egui::Frame::new()
+            .fill(Palette::WIDGET.gamma_multiply(0.6))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(10, 4))
+            .show(ui, |ui| ui.label(RichText::new(format!("{icon}  {text}")).color(color)));
+    }
+}
+
+/// Write's tools beside the button (right to left): Writing settings, Templates, the mode.
+fn write_tools(ui: &mut Ui, ws: &mut WriteState, config: &mut AppConfig, library: &Library, acts: &mut Actions) {
+    let settings = ui.menu_button(format!("{} Writing", icons::SETTINGS), |ui| {
+        ui.set_min_width(320.0);
+        let mut right = RightPanel { ws: &mut *ws, config: &mut *config, library, acts: &mut *acts };
+        right.generation(ui);
+        let resp = right.config.auto_describe_toggle(ui);
+        if resp {
+            right.acts.auto_describe_changed = true;
+        }
+        right.last_run(ui);
+    });
+    settings.response.on_hover_text("Thinking, temperature, describing pictures by themselves, the last run");
+    let mode = ws.spec.mode;
+    let templates: Vec<Template> = library.templates().into_iter().filter(|t| t.mode == mode).collect();
+    let menu = ui.menu_button(format!("{} Templates", icons::NOTE), |ui| {
+        ui.set_min_width(260.0);
+        if templates.is_empty() {
+            ui.label(RichText::new(format!("No {mode} templates in the Library.")).color(Palette::TEXT_DIM));
+        }
+        for template in &templates {
+            let resp = ui.button(template_title(&template.title)).on_hover_ui(|ui| {
+                ui.set_max_width(380.0);
+                ui.label(RichText::new(&template.text).monospace().size(12.0));
+                ui.label(
+                    RichText::new("Puts it into your own wording: fill in the <...> parts.")
+                        .small()
+                        .color(Palette::TEXT_DIM),
+                );
+            });
+            if resp.clicked() {
+                ws.use_template(template);
+                ui.close_menu();
+            }
+        }
+    });
+    menu.response.on_hover_text("Start from a template (your own wording with <...> parts to fill in)");
+    ui.add_space(4.0);
+    for (m, label, tip) in [
+        (
+            Mode::F2v,
+            "f2v",
+            "First frame to video: Picture 1 is the clip's exact first frame (Picture 2 an optional last frame)",
+        ),
+        (
+            Mode::R2v,
+            "r2v",
+            "Reference to video: up to 9 pictures give the people, the place and the look; the clip is new",
+        ),
+    ] {
+        if ui.selectable_label(ws.spec.mode == m, label).on_hover_text(tip).clicked() {
+            ws.set_mode(m);
+        }
+    }
+}
+
+/// Write's inputs: the form (or its own wording) in a column of its own.
+fn write_inputs(ui: &mut Ui, ws: &mut WriteState, loras: &mut LoraLibrary, now: f64, acts: &mut Actions) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        if ui
+            .selectable_label(ws.tab == RequestTab::Builder, "Form")
+            .on_hover_text("Fill in the parts; the request is built from them")
+            .clicked()
+        {
+            ws.tab = RequestTab::Builder;
+        }
+        let own = if ws.edited { "Own wording •" } else { "Own wording" };
+        if ui
+            .selectable_label(ws.tab == RequestTab::Text, own)
+            .on_hover_text("The request as text: edit it, or type your own")
+            .clicked()
+        {
+            ws.tab = RequestTab::Text;
+        }
+        let summary = request_summary(&ws.form_to_send());
+        ui.add(egui::Label::new(RichText::new(summary).small().color(Palette::TEXT_DIM)).truncate());
+    });
+    ui.add_space(2.0);
+    let warnings = write_warnings(&ws.form_to_send());
+    egui::Frame::new().inner_margin(Margin { left: 8, right: 4, top: 0, bottom: 0 }).show(ui, |ui| match ws.tab {
+        RequestTab::Builder => builder(ui, ws, loras, &warnings, now, acts),
+        RequestTab::Text => text_tab(ui, ws),
+    });
+}
+
+/// The form's warnings without "has no description" (the main button describes the pictures).
+fn write_warnings(spec: &RequestSpec) -> Vec<String> {
+    spec.warnings().into_iter().filter(|w| !w.contains("has no description")).collect()
+}
+
+/// Write's outputs: the prompt; below, the check and the checklist.
+fn write_outputs(
+    ui: &mut Ui,
+    ws: &mut WriteState,
+    config: &mut AppConfig,
+    library: &Library,
+    view: &View,
+    acts: &mut Actions,
+) {
+    prompt_header(ui, ws, view, acts);
+    egui::TopBottomPanel::bottom("write-output-foot")
+        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 10, right: 6, top: 4, bottom: 6 }))
+        .show_separator_line(true)
+        .show_inside(ui, |ui| {
+            foot(ui, ws, view, acts);
+            let mut right = RightPanel { ws: &mut *ws, config: &mut *config, library, acts: &mut *acts };
+            ScrollArea::vertical()
+                .id_salt("write-checklist-scroll")
+                .max_height(220.0)
+                .show(ui, |ui| right.checklist(ui));
+        });
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 6, bottom: 4 }))
+        .show_inside(ui, |ui| {
+            if config.show_reasoning && !ws.reasoning.trim().is_empty() {
+                reasoning_section(ui, ws, view.running);
+            }
+            prompt_editor(ui, ws, config.monospace_prompts, view.running);
+        });
 }
 
 /// Make the prompt's other forms again when the prompt, the clip length or its LoRA words changed.
