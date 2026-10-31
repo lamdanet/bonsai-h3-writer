@@ -53,14 +53,10 @@ const TOKENS_PER_IMAGE: u64 = 1_100;
 const ROW_H: f32 = 38.0;
 /// Files the image loader can show as thumbnails.
 const PREVIEW_EXTS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
-/// Shown in the message box with `BH3_DEMO=1` (screenshots only).
 /// A long paste shown as a file chip with `BH3_DEMO=1`.
-const DEMO_PASTE: &str = "subject_definitions:
-<Subject 1> is the woman in <Picture 1>.
-
-summary:
-[reference                           generation] The target video shows <Subject 1> reading by a rainy window.
-";
+const DEMO_PASTE: &str = "subject_definitions:\n<Subject 1> is the woman in <Picture 1>.\n\nsummary:\n[reference \
+                          generation] The target video shows <Subject 1> reading by a rainy window.\n";
+/// Shown in the message box with `BH3_DEMO=1` (screenshots only).
 const DEMO_INPUT: &str = "Good. Now make it 10 s: add a slow push-in while she turns the page, keep the rain sound.";
 
 const ROW_SELECTED: Color32 = Color32::from_rgb(36, 54, 98);
