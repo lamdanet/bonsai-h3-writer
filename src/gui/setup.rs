@@ -416,7 +416,7 @@ fn header(ui: &mut Ui) {
                     ui.add_space(1.0);
                     ui.label(RichText::new("Welcome to Bonsai H3 Writer").size(18.0).strong().color(Palette::TEXT));
                     ui.label(
-                        RichText::new("Writes MiniMax H3 video prompts with your local Bonsai 27B")
+                        RichText::new("Writes prompts for MiniMax H3 videos in ComfyUI with Bonsai, an AI that runs on this PC")
                             .color(Palette::TEXT_DIM),
                     );
                 });
@@ -439,8 +439,8 @@ fn intro(ui: &mut Ui, idle_minutes: u32) {
     job.append("The app runs ", 0.0, normal.clone());
     job.append("Bonsai", 0.0, strong.clone());
     job.append(
-        " itself: a model file (.gguf) and PrismML's llama-server. Choose where they come from - no \
-         Bonsai-demo folder is needed. Bonsai and ComfyUI ",
+        ", the AI that writes the prompts, by itself: a model file (.gguf, ~6 GB) and the small server \
+         program that runs it (llama-server). New here? Pick Download Bonsai. Bonsai and ComfyUI ",
         0.0,
         normal.clone(),
     );
@@ -454,7 +454,7 @@ fn way_picker(ui: &mut Ui, way: &mut Way) {
     let ways = [
         (Way::Files, icons::FOLDER, "Model files on this PC", "Your .gguf - used where it is, nothing is copied"),
         (Way::Download, icons::DOWNLOAD, "Download Bonsai", "Recommended: the 27B model + server, about 6.7 GB"),
-        (Way::Folder, icons::SERVER, "Bonsai-demo folder", "Start it as before, or import its files"),
+        (Way::Folder, icons::SERVER, "Bonsai-demo folder", "Only if you already have one: start it as before"),
     ];
     ui.columns(3, |cols| {
         for (col, (w, icon, title, detail)) in cols.iter_mut().zip(ways) {
