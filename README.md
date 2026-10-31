@@ -77,24 +77,21 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
 
 ### Write
 
-Turn a request into a prompt.
+Turn a request into a prompt, laid out like Motion.
 
-- **Left toolbar**: mode (r2v / f2v), request templates (one click fills the request), quick tips
-  and the **Describe pictures automatically** switch.
-- **Request** area with two tabs:
-  - *Builder*: the references (role such as person, place, outfit, prop, style or first frame; a
-    description; an optional picture shown as a large thumbnail with its role's icon - click the
-    slot, or drop pictures from Explorer onto the References card - and a "send to Bonsai" switch
-    with a token warning; reorder and remove; up to 9 in r2v, first and last frame in f2v), the shot (duration
-    with the real H3 length, cuts, action), the look (style, camera, place, outfit, people
-    without a photo), dialogue lines, LoRAs and notes.
-  - **LoRAs**: add a saved LoRA with **Use**, or **New LoRA** with its name, trigger phrases
-    (exactly as the LoRA expects them) and an optional hint for Bonsai ("tie the movement to her
-    steps"). The request asks for every trigger word for word, and the Check panel reports a
-    missing one as an error and one with other case as a warning (a Fix from the check puts it
-    back). The card's save button keeps the LoRA in your saved LoRAs (`loras.json`, also used by
-    `bh3 --lora` and MCP); a badge shows whether the card is *saved*, *changed* or only in
-    *this request*. Saved LoRAs are deleted with a second click on Delete.
+- **Top**: the steps (Pictures, What happens, Prompt), the mode (**r2v** reference to video /
+  **f2v** first frame to video), **Templates** (one click puts a template into your own wording),
+  **Writing** (thinking, temperature, max tokens, advanced; Describe pictures automatically; the
+  last run's numbers) and one button: **Start Bonsai and write**, **Describe and write** (pictures
+  without text are described first) or **Write the prompt** (Ctrl+Enter; Esc stops).
+- **Left**: **Form** or **Own wording**.
+  - *Form*: **What happens** first (duration with the real H3 length, cuts, action), then the
+    references (role such as person, place, outfit, prop, style or first frame; a description; an
+    optional picture shown as a large thumbnail with its role's icon - click the slot, or drop
+    pictures from Explorer onto the References card - and a "send to Bonsai" switch with a token
+    warning; reorder and remove; up to 9 in r2v, first and last frame in f2v), the look (style,
+    camera, place, outfit, people without a photo), dialogue lines, LoRAs (the same card as
+    Motion's, see LoRAs below) and notes.
   - **Pictures are described for you**: pick a picture (click the slot; pick several at once to
     add a reference for each) and Bonsai looks at it once for the card's role - "Describing...
     12 s" with Cancel - and writes one paragraph into the empty description, marked *written by
@@ -107,18 +104,12 @@ Turn a request into a prompt.
     described. "Send to Bonsai" (off by default) still sends the picture itself with every prompt,
     at ~1,100 tokens and ~18 s each time.
   - No reference video: that is the **Motion** page's (below). Write neither shows nor sends it.
-  - *Text*: the request text, editable, with "Rebuild from form" after you edit it. **Write sends the tab
-    you see**: the form from the Builder, your own wording from the Text tab. A text that still has
-    template blanks (`<person 1, look, clothes>`, `<...>`) is not sent - Bonsai would make up a scene.
-- **Write prompt** (Ctrl+Enter) and **Cancel** (Esc), with the current step (starting Bonsai,
-  loading the model, writing).
-- **Prompt** area: Bonsai's reasoning (collapsible, when thinking is on), the prompt (monospace,
-  editable, re-checked while you edit), Copy, Save .txt, word count and the check badge.
-- **Right panel**: Bonsai (status, start / stop, auto-start), Generation (thinking, temperature,
-  max tokens; advanced: top-p, top-k, min-p, seed), Check (score ring and issues, and **Fix from
-  check**, which fixes them in the Fix workspace), Fix (**Fix this prompt** opens it in the Fix
-  workspace), Checklist (before you render) and Last run (new and cached tokens, generated
-  tokens, tokens per second, time).
+  - *Own wording*: the request text, editable, with "Rebuild from form" after you edit it. **Write
+    sends what you see**: the form, or your own wording. A text that still has template blanks
+    (`<person 1, look, clothes>`, `<...>`) is not sent - Bonsai would make up a scene.
+- **Right**: the prompt (monospace, editable, re-checked while you edit; Bonsai's reasoning above it
+  when thinking is on), Copy, Save .txt, word count and score; below, the **Check** (issues, **Fix
+  from check**, **Fix...**, Stop Bonsai) and the **Checklist** (before you render).
 - **A pasted prompt** in the Prompt area, also one that is cut off mid-sentence, is checked as
   the kind it is (a cut-off end is reported as `prompt-cut-off`).
 - The draft is saved: the request you are working on is still there after a restart.

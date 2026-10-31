@@ -20,6 +20,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   are offered, and a LoRA without any asks for its description. Edit reads trigger phrases out of a
   pasted Civitai page at once or with Bonsai, and splits a pasted template sentence into phrases.
   `bh3 loras found`, `bh3 loras triggers`, setting `lora_dirs`.
+- **Write laid out like Motion**: steps and one button on top with the mode, Templates and Writing
+  settings, the form (what happens first) or your own wording on the left, the prompt with its check
+  and checklist on the right. The Bonsai card and Tips are gone (the top bar's switch and the button
+  start Bonsai).
+- Motion's **Shots** view: each `[Shot N]` of the prompt beside the video's still of that shot and
+  the camera it asks for; Edit jumps to its line.
 - **Only the triggers that fit.** A LoRA's phrases are not all forced in: each shot gets the phrase
   that fits its movement, a prompt without shots the phrase that fits the action (plus keywords).
 - **Camera workspace.** Each shot's camera of a prompt in 3D: a figure facing the front, every
