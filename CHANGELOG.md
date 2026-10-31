@@ -10,6 +10,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Fix plans before it changes the prompt.** A fix (typed, from the library, Fix from check or
+  Write's Fix card) first shows what Bonsai understood, other ways to read the fix, each place it
+  would change (the words now and the new words written out in full, to tick or edit), what stays
+  and a question; say what to change and plan again. Fix with this plan writes in only the ticked
+  changes and keeps every other word; Fix as I wrote it and Fix now skip the plan (`bh3::fix_plan`).
+  Before, "make her hands move with the shake" kept "her arms swinging loosely at her sides",
+  added "fingers splaying and curling" beside it and a finger sound to the soundscape.
 - **Nodes work more like ComfyUI**:
   - **Pan:** middle-mouse drag pans anywhere, also over nodes.
   - **Search:** double-click the empty canvas to search for a node.

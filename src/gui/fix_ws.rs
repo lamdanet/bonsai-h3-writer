@@ -12,6 +12,10 @@
 //! its check with Fix from check, the fixes of the library, what Bonsai sees with a fix (the
 //! request's pictures and one still per shot of its video, or ones added here: "Show Bonsai")
 //! and a field for your own.
+//!
+//! A fix is planned first ([`planning`]): Bonsai says what it understood and where it would
+//! change what, the user agrees, edits or plans again, and only then is the prompt changed.
+//! "Fix now" skips the plan.
 
 use std::path::{Path, PathBuf};
 
@@ -38,6 +42,8 @@ use super::util;
 use super::video_panel;
 use super::widgets::{self, icons};
 use super::write::{self, SentRequest};
+
+mod planning;
 
 /// The fix offered while the video is shown: every shot checked against its still.
 const MATCH_VIDEO: &str = "Compare every [Shot N] with the frames of <Video 1> shot N above. Where the prompt says \
@@ -141,6 +147,8 @@ pub struct FixState {
     lora_pick: String,
     /// What Bonsai can see with a fix.
     show: ShowState,
+    /// A fix being planned before it is made.
+    planning: Option<planning::Planning>,
 }
 
 /// What can be shown to Bonsai with a fix: the pictures and the video of the request the prompt
@@ -396,9 +404,10 @@ pub fn open_from_write(app: &mut AppState, fix: Option<String>) {
         }
         None => app.fix.start(&h.prompt, h.ctx, h.sent, h.history_id),
     }
+    // A fix from Write is planned first, like one typed here.
     if let Some(fix) = fix {
         let from = app.fix.selected;
-        start_fix(app, from, fix, None);
+        planning::start(app, from, fix);
     }
 }
 
@@ -469,7 +478,9 @@ fn start_pasted(app: &mut AppState) {
 /// Send `fix` on version `from`.
 /// Send `fix` on version `from`; `triggers`: the LoRA triggers the new version is checked for (a
 /// LoRA added or taken out), else the version's own.
-fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<String>>) {
+/// Make a new version from `from` by `fix`. `edits`: the agreed plan's changes, written in at
+/// once (the prompt is written again with these edits only).
+fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<String>>, edits: Option<String>) {
     let fix = fix.trim().to_string();
     if fix.is_empty() || app.fix.job.is_some() || from >= app.fix.versions.len() {
         return;
@@ -479,6 +490,13 @@ fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<
         return;
     }
     let mut job = fix_job(&app.fix, &app.config, from, fix.clone());
+    let planned = edits.filter(|e| !e.trim().is_empty());
+    if let Some(edits) = &planned {
+        job = job.focused(app.config.fix_params());
+        if let Some(focused) = job.focused.as_mut() {
+            focused.edits = Some(edits.clone());
+        }
+    }
     job.save_history = app.config.save_history;
     if let Some(triggers) = triggers {
         job.lint_ctx.lora_triggers = triggers;
@@ -500,7 +518,7 @@ fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<
         return;
     }
     let shown = job.shown.len();
-    let step = job.focused.is_some().then_some(1);
+    let step = job.focused.is_some().then_some(if planned.is_some() { 2 } else { 1 });
     let id = app.submit(JobKind::Write(job.clone()));
     let started = app.time;
     let fs = &mut app.fix;
@@ -514,7 +532,7 @@ fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<
         job,
         streamed: String::new(),
         reasoning: String::new(),
-        plan: None,
+        plan: planned,
         step,
         phase: match shown {
             0 => "Sending...".to_string(),
@@ -588,7 +606,7 @@ fn cancel_fix(app: &mut AppState) {
 }
 
 pub fn on_event(app: &mut AppState, ev: &Event) {
-    if shown_video_event(&mut app.fix, ev) {
+    if shown_video_event(&mut app.fix, ev) || planning::on_event(&mut app.fix, ev) {
         return;
     }
     let Some(current) = app.fix.job.as_ref().map(|j| j.id) else {
@@ -648,8 +666,12 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
 struct Actions {
     select: Option<usize>,
     show_job: bool,
-    /// Send this fix on this version.
+    /// Plan this fix of this version.
     send: Option<(usize, String)>,
+    /// Make this fix of this version without a plan.
+    send_now: Option<(usize, String)>,
+    /// What the plan view asked for.
+    plan: Option<planning::PlanAct>,
     cancel: bool,
     take_from_write: bool,
     start_pasted: bool,
@@ -668,6 +690,7 @@ struct Actions {
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     if widgets::demo_mode() && !app.fix.demo_loaded {
         load_demo(&mut app.fix);
+        planning::demo(&mut app.fix);
     }
     let mut acts = Actions::default();
     read_shortcuts(app, ctx, &mut acts);
@@ -706,8 +729,8 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let monospace = app.config.monospace_prompts;
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION))
-        .show(ctx, |ui| centre(ui, &mut app.fix, monospace, now, &mut acts));
-    if app.fix.job.is_some() {
+        .show(ctx, |ui| centre(ui, &mut app.fix, monospace, now, blocked.as_deref(), &mut acts));
+    if app.fix.job.is_some() || app.fix.planning.as_ref().is_some_and(|p| p.job_id().is_some()) {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
     apply(app, ctx, acts);
@@ -752,12 +775,15 @@ fn read_shortcuts(app: &AppState, ctx: &egui::Context, acts: &mut Actions) {
     let fs = &app.fix;
     let fix_focused = ctx.memory(|m| m.has_focus(egui::Id::new(FIX_FIELD)));
     let esc_cancels = fs.job.is_some() && app.esc_free;
+    let esc_closes_plan = fs.job.is_none() && fs.planning.is_some() && app.esc_free;
     ctx.input_mut(|i| {
         if fix_focused && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter)) {
             acts.send = Some((fs.selected, fs.fix_text.clone()));
         }
         if esc_cancels && i.consume_key(Modifiers::NONE, Key::Escape) {
             acts.cancel = true;
+        } else if esc_closes_plan && i.consume_key(Modifiers::NONE, Key::Escape) {
+            acts.plan = Some(planning::PlanAct::Cancel);
         }
     });
 }
@@ -782,13 +808,37 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
     if acts.scan_video {
         scan_shown_video(app);
     }
+    // A fix is planned first; "Fix now" and "Fix as I wrote it" skip the plan.
     if let Some((from, fix)) = acts.send {
-        start_fix(app, from, fix, None);
+        planning::start(app, from, fix);
+    }
+    if let Some((from, fix)) = acts.send_now {
+        planning::cancel(app);
+        start_fix(app, from, fix, None, None);
+    }
+    match acts.plan {
+        Some(planning::PlanAct::Apply | planning::PlanAct::AsWritten) => {
+            let raw = matches!(acts.plan, Some(planning::PlanAct::AsWritten));
+            if let Some(p) = app.fix.planning.take() {
+                if app.fix.fix_text.trim() == p.fix.trim() {
+                    app.fix.fix_text.clear();
+                }
+                let (fix, edits) = if raw { (p.fix.clone(), None) } else { (p.agreed(), Some(p.edits())) };
+                start_fix(app, p.from, fix, None, edits);
+                if app.fix.job.is_none() {
+                    // Not sent (Bonsai is busy or off): the plan stays.
+                    app.fix.planning = Some(p);
+                }
+            }
+        }
+        Some(planning::PlanAct::Again) => planning::again(app),
+        Some(planning::PlanAct::Cancel) => planning::cancel(app),
+        None => {}
     }
     if let Some((from, add, remove)) = acts.lora_change.filter(|(from, ..)| *from < app.fix.versions.len()) {
         let triggers = lora::changed_triggers(&app.fix.versions[from].ctx.lora_triggers, &add, &remove);
         let fix = lora::change_lines(&add, &remove, &triggers).join("\n");
-        start_fix(app, from, fix, Some(triggers));
+        start_fix(app, from, fix, Some(triggers), None);
     }
     if let Some(v) = acts.copy.and_then(|i| app.fix.versions.get(i)) {
         ctx.copy_text(v.prompt.clone());
@@ -1065,7 +1115,7 @@ fn job_card(ui: &mut Ui, n: usize, job: &FixJob, selected: bool, now: f64, accen
 
 /// The selected version (or the running fix): header with actions, the fix that made it, the
 /// prompt.
-fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, acts: &mut Actions) {
+fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, blocked: Option<&str>, acts: &mut Actions) {
     if let Some(job) = fs.job.as_ref().filter(|_| fs.show_job) {
         let title = format!("v{} - fixing v{}", fs.versions.len() + 1, job.from + 1);
         widgets::area_header(ui, &title, |ui| {
@@ -1094,6 +1144,11 @@ fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, acts: &mut 
                 prompt_view(ui, "fix-streamed", text, monospace);
             }
         });
+        return;
+    }
+    // The plan of a fix of this version (another version shows that version).
+    if let Some(p) = fs.planning.as_mut().filter(|p| p.from == fs.selected) {
+        acts.plan = planning::view(ui, p, now, blocked);
         return;
     }
     let Some(v) = fs.versions.get(fs.selected).cloned() else {
@@ -1380,8 +1435,11 @@ fn tools(
                 fs.focus_fix = false;
             }
             let has_fix = !fs.fix_text.trim().is_empty();
+            let planning = fs.planning.as_ref().is_some_and(|p| p.job_id().is_some());
             let why = if running {
                 Some("Wait until the fix that runs has finished")
+            } else if planning {
+                Some("Bonsai is planning a fix")
             } else if !has_fix {
                 Some("Pick a fix above or type your own")
             } else if waiting.is_some() {
@@ -1392,16 +1450,24 @@ fn tools(
             ui.add_space(4.0);
             thinking_settings(ui, settings, acts);
             ui.add_space(4.0);
-            let send = widgets::primary_button(ui, &format!("{} Fix v{}", icons::FIX, index + 1), why.is_none())
-                .on_hover_text(format!(
-                    "Makes v{} from v{} (Ctrl+Enter in the field)",
-                    fs.versions.len() + 1,
-                    index + 1
-                ))
-                .on_disabled_hover_text(why.unwrap_or_default());
-            if send.clicked() {
-                acts.send = Some((index, fs.fix_text.clone()));
-            }
+            ui.horizontal(|ui| {
+                let send =
+                    widgets::primary_button(ui, &format!("{} Plan the fix of v{}", icons::FIX, index + 1), why.is_none())
+                        .on_hover_text(
+                            "Bonsai first says what it understood and what it would change; you agree, edit or plan again, then it fixes (Ctrl+Enter in the field)",
+                        )
+                        .on_disabled_hover_text(why.unwrap_or_default());
+                if send.clicked() {
+                    acts.send = Some((index, fs.fix_text.clone()));
+                }
+                let now = ui
+                    .add_enabled(why.is_none(), egui::Button::new("Fix now"))
+                    .on_hover_text(format!("Skip the plan: make v{} from v{} at once", fs.versions.len() + 1, index + 1))
+                    .on_disabled_hover_text(why.unwrap_or_default());
+                if now.clicked() {
+                    acts.send_now = Some((index, fs.fix_text.clone()));
+                }
+            });
             let earlier = fs.fixes_of(index).len();
             let note = match earlier {
                 0 => "The new version is written from this one.".to_string(),
@@ -1731,7 +1797,8 @@ fn check_card(ui: &mut Ui, index: usize, v: &Version, running: bool, acts: &mut 
         let resp = ui
             .add_enabled(!running, button)
             .on_hover_text(format!(
-                "Ask Bonsai to fix these problems: makes a new version from v{} (a cut-off prompt is written again whole)",
+                "Plan a fix of these problems with Bonsai, then make a new version from v{} (a cut-off prompt is \
+                 written again whole)",
                 index + 1
             ))
             .on_disabled_hover_text("Wait until the fix that runs has finished");
