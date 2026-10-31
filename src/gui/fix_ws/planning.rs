@@ -47,6 +47,10 @@ pub(super) struct Planning {
     change: String,
     error: Option<String>,
     rounds: usize,
+    /// Bonsai's thinking: streamed while it plans, then the last plan's.
+    thinking: String,
+    /// The ideas of the last plan, ticked to add them, with their changes ticked.
+    ideas: Vec<(bool, Choice)>,
 }
 
 impl Planning {
@@ -64,6 +68,8 @@ impl Planning {
             change: String::new(),
             error: None,
             rounds: 0,
+            thinking: String::new(),
+            ideas: Vec::new(),
         }
     }
 
@@ -76,10 +82,17 @@ impl Planning {
         self.chosen >= self.choices.len()
     }
 
-    /// The picked option's ticked changes.
+    /// The picked option's ticked changes, then those of the ticked ideas.
     fn ticked(&self) -> Vec<FixChange> {
         let Some(c) = self.choices.get(self.chosen) else { return Vec::new() };
-        c.option.changes.iter().zip(&c.ticked).filter(|(_, on)| **on).map(|(ch, _)| ch.clone()).collect()
+        let of = |c: &Choice| -> Vec<FixChange> {
+            c.option.changes.iter().zip(&c.ticked).filter(|(_, on)| **on).map(|(ch, _)| ch.clone()).collect()
+        };
+        let mut out = of(c);
+        for (_, idea) in self.ideas.iter().filter(|(on, _)| *on) {
+            out.extend(of(idea));
+        }
+        out
     }
 
     fn keep(&self) -> &str {
@@ -93,9 +106,13 @@ impl Planning {
 
     /// The fix with the option picked.
     pub(super) fn agreed(&self) -> String {
-        let picked = self.choices.get(self.chosen).map_or(String::new(), |c| {
+        let mut picked = self.choices.get(self.chosen).map_or(String::new(), |c| {
             format!("{} - {}", c.option.title.trim(), c.option.looks.trim()).trim_matches([' ', '-']).to_string()
         });
+        let ideas: Vec<&str> = self.ideas.iter().filter(|(on, _)| *on).map(|(_, c)| c.option.title.trim()).collect();
+        if !ideas.is_empty() {
+            picked.push_str(&format!("; also: {}", ideas.join(", ")));
+        }
         fix_plan::agreed_fix(&self.fix, &picked, &self.ticked(), self.keep())
     }
 
@@ -117,6 +134,12 @@ impl Planning {
         }
         choices.truncate(MAX_OPTIONS);
         self.choices = choices;
+        // Ideas are offered, not chosen.
+        self.ideas = plan
+            .ideas
+            .iter()
+            .map(|o| (false, Choice { option: o.clone(), ticked: vec![true; o.changes.len()], round }))
+            .collect();
         self.chosen = 0;
         self.answer = answer.to_string();
         self.plan = Some(plan);
@@ -179,6 +202,7 @@ pub(super) fn again(app: &mut AppState) {
     };
     p.messages = messages.clone();
     p.error = None;
+    p.thinking.clear();
     let id = app.submit(JobKind::Chat { messages, params: fix_plan::params() });
     let now = app.time;
     if let Some(p) = app.fix.planning.as_mut() {
@@ -200,6 +224,9 @@ pub(super) fn on_event(fs: &mut FixState, ev: &Event) -> bool {
     match ev {
         Event::ChatDone { id: done, result } if *done == id => {
             p.job = None;
+            if !result.reasoning.trim().is_empty() {
+                p.thinking = result.reasoning.trim().to_string();
+            }
             match fix_plan::parse(&result.content) {
                 Some(plan) => p.take_plan(plan, &result.content),
                 None => {
@@ -217,7 +244,11 @@ pub(super) fn on_event(fs: &mut FixState, ev: &Event) -> bool {
             p.job = None;
             true
         }
-        Event::JobPhase { id: j, .. } | Event::JobDelta { id: j, .. } if *j == id => true,
+        Event::JobDelta { id: j, reasoning, .. } if *j == id => {
+            p.thinking.push_str(reasoning);
+            true
+        }
+        Event::JobPhase { id: j, .. } if *j == id => true,
         _ => false,
     }
 }
@@ -247,31 +278,18 @@ pub(super) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str
         egui::Frame::new().inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
             column(ui, |ui| {
                 fix_quote(ui, &p.fix, Some(p.from));
-                if let Some(plan) = p.plan.as_ref().filter(|pl| !pl.understood.is_empty()) {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!("Bonsai understood: {}", plan.understood))
-                            .small()
-                            .color(Palette::TEXT_DIM),
-                    );
-                }
                 if let Some(error) = &p.error {
                     ui.add_space(6.0);
                     write::icon_line(ui, icons::WARN, Palette::ERR, error);
                 }
-                if p.plan.is_some() {
-                    options(ui, p);
-                } else if p.job.is_some() {
+                if p.job.is_some() {
                     ui.add_space(10.0);
-                    callout(ui, Palette::INFO, |ui| {
-                        ui.label(
-                            RichText::new(
-                                "Bonsai reads your fix with the prompt and works out three ways to do it, each with \
-                                 the words it would change.",
-                            )
-                            .color(Palette::TEXT_DIM),
-                        );
-                    });
+                    thinking_live(ui, &p.thinking);
+                } else if let Some(plan) = p.plan.clone() {
+                    ui.add_space(10.0);
+                    reading(ui, &p.fix, &plan, &p.thinking);
+                    options(ui, p);
+                    ideas(ui, p);
                 }
                 ui.add_space(12.0);
                 act = footer(ui, p, blocked).or(act.take());
@@ -279,6 +297,106 @@ pub(super) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str
         });
     });
     act
+}
+
+/// While Bonsai plans: what it does, and the end of its thinking as it comes.
+fn thinking_live(ui: &mut Ui, thinking: &str) {
+    callout(ui, Palette::INFO, |ui| {
+        ui.label(
+            RichText::new(
+                "Bonsai reads the whole prompt, sees what the scene does now, works out what you mean and three ways \
+                 to do it, each with the words it would change.",
+            )
+            .color(Palette::TEXT_DIM),
+        );
+        let text = thinking.trim();
+        if !text.is_empty() {
+            ui.add_space(6.0);
+            // The last few lines: what it is thinking about now.
+            let start = text.char_indices().rev().nth(700).map_or(0, |(i, _)| i);
+            let tail = &text[start..];
+            let shown = if start > 0 { format!("...{tail}") } else { tail.to_string() };
+            ui.add(egui::Label::new(RichText::new(shown).small().italics().color(Palette::TEXT_FAINT)).wrap());
+        }
+    });
+}
+
+/// What Bonsai read: the fix spelled right, the scene now, what you most likely mean; its
+/// thinking folded under it.
+fn reading(ui: &mut Ui, fix: &str, plan: &FixPlan, thinking: &str) {
+    callout(ui, Palette::INFO, |ui| {
+        let row = |ui: &mut Ui, label: &str, text: &str| {
+            if text.trim().is_empty() {
+                return;
+            }
+            ui.horizontal_top(|ui| {
+                ui.add_sized(
+                    [92.0, 18.0],
+                    egui::Label::new(RichText::new(label).small().strong().color(Palette::INFO)),
+                );
+                ui.add(egui::Label::new(RichText::new(text.trim()).color(Palette::TEXT)).wrap());
+            });
+            ui.add_space(2.0);
+        };
+        if !same_text(&plan.fix, fix) {
+            row(ui, "Your fix", &plan.fix);
+        }
+        row(ui, "The scene now", &plan.scene);
+        row(ui, "You mean", &plan.understood);
+        let thought = thinking.trim();
+        if !thought.is_empty() {
+            egui::CollapsingHeader::new(
+                RichText::new("How Bonsai thought it through").small().color(Palette::TEXT_DIM),
+            )
+            .id_salt("fix-plan-thinking")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(thought).small().color(Palette::TEXT_DIM)).wrap());
+            });
+        }
+    });
+}
+
+/// Ideas that would make the clip better along with the fix, ticked to add them.
+fn ideas(ui: &mut Ui, p: &mut Planning) {
+    if p.ideas.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    widgets::section_label(ui, "Could be better too");
+    ui.add_space(2.0);
+    for (i, (on, idea)) in p.ideas.iter_mut().enumerate() {
+        let mut flip = false;
+        let (title, why) = (idea.option.title.clone(), idea.option.looks.clone());
+        card(
+            ui,
+            *on,
+            ("fix-idea", i),
+            &mut flip,
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&title).font(theme::semibold(14.0)).color(Palette::TEXT));
+                    widgets::badge(ui, if *on { "Added" } else { "Click to add" }, Palette::TEXT_DIM);
+                });
+                if !why.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(&why).color(Palette::TEXT_DIM)).wrap());
+                }
+            },
+            |ui| {
+                if *on {
+                    ui.add_space(6.0);
+                    let several = idea.option.changes.len() > 1;
+                    for (j, (change, tick)) in idea.option.changes.iter_mut().zip(idea.ticked.iter_mut()).enumerate() {
+                        change_row(ui, (100 + i, j), change, tick, several);
+                    }
+                }
+                false
+            },
+        );
+        if flip {
+            *on = !*on;
+        }
+    }
 }
 
 /// A column of at most [`COLUMN`] points, centred.
@@ -568,7 +686,9 @@ pub(super) fn demo(fs: &mut FixState) {
     if fs.planning.is_some() || std::env::var("BH3_FIX_PLAN_DEMO").is_err() || fs.versions.is_empty() {
         return;
     }
-    let answer = "UNDERSTOOD: Her hands should move with the shake.
+    let answer = "FIX: make her hands move with the shake
+SCENE: She stands still and shakes her torso, hips and hair, faster and faster, then freezes in a lean to the left; only her arms do nothing - they hang and swing loosely at her sides.
+MEANING: Her hands should join the shake so her whole body moves as one rhythm, instead of hanging while everything else moves.
 OPTION: Hands shake at her hips | Her hands stay low at her hips and shake side to side with her body - the \
 smallest change.
 CHANGE: [Shot 1] | her arms swinging loosely at her sides | her hands held loosely at hip height and shaking side \
@@ -582,11 +702,17 @@ OPTION: Arms swing wide | Her arms swing out wide to the sides and back with the
 only the hands.
 CHANGE: [Shot 1] | her arms swinging loosely at her sides | her arms swinging out wide to both sides and back in \
 time with the shake, her hands loose at the ends
+IDEA: Hands freeze with her | The sudden stop reads stronger when her hands stop at the same beat as her body.
+CHANGE: [Shot 1] | her body freezing in a slight lean to the left | her body and hands freezing at once in a slight lean to the left, her hands stopping at her hips
+IDEA: Name the hands in the summary | H3 gives a movement more weight when the summary says it.
+CHANGE: summary | shaking her torso, hips, and hair | shaking her torso, hips, hair and hands
 KEEP: Her looks, the place, the camera and the soundscape.";
+    let thinking = "The user wrote a short fix: hands should move with the shake. In the prompt she shakes her torso, hips and hair and the shake builds, but her arms only swing loosely at her sides - that is the line to replace, else the old words fight the new ones. The hands should follow the same side-to-side rhythm...";
     let mut p = Planning::new(fs.selected, "make her hands move with the shake".to_string(), None, Vec::new());
     if let Some(plan) = fix_plan::parse(answer) {
         p.take_plan(plan, answer);
     }
+    p.thinking = thinking.to_string();
     fs.planning = Some(p);
 }
 

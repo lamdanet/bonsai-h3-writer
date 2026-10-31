@@ -261,7 +261,10 @@ video's cameras. It follows the Motion page's prompt (else Write's) and its real
 
 Fix a prompt step by step: every fix becomes a version, so nothing a fix changed is lost.
 
-- **Options first**: Bonsai offers three ways to do the fix, each with a short name, what you will
+- **Options first**: Bonsai thinks your fix through with the whole prompt (its thinking shows live):
+  your fix spelled right, what the scene does now and what you most likely mean. Then it offers
+  three ways to do the fix, worked through the whole movement, and ideas that would make the clip
+  better (click one to add it). Each option has a short name, what you will
   see and how it differs, and its own changes (the words now struck through, the new words to
   edit). Pick one and **Fix with this**: only its changes are written in, every other word stays.
   "Not quite?" or **In my words** gets new options (earlier ones stay to pick); **Fix as I wrote

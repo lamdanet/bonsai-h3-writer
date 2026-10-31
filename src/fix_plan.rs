@@ -1,41 +1,55 @@
-//! Planning a fix before the prompt is changed: Bonsai offers three ways to carry out the user's
-//! fix (which may be short, vague or say the thing the wrong way), each with a short name, what
-//! the viewer will see and how it differs from the others, and its own changes to the prompt (the
-//! words there now and the new words). The user picks one (or edits its new words) and the prompt
-//! is written with that option's changes only ([`edit_list`]); one round is enough. Asking again
-//! (with what to change, or the user's own meaning) gives three new options.
+//! Planning a fix before the prompt is changed, like a director would: the user writes a fix in a
+//! few quick words (maybe misspelled or vague); Bonsai thinks it through with the whole prompt -
+//! the fix spelled right, what the scene does now where the fix is about, what the user most
+//! likely means and why it fits - then offers three ways to carry it out, each with a short name,
+//! what the viewer will see and how it differs, and its own changes worked through the whole
+//! movement (how it starts, builds and ends), plus one or two ideas that would make the clip
+//! better along with it. The user picks an option (and ticks ideas) and the prompt is written with
+//! those changes only ([`edit_list`]); one round is enough. Asking again (with what to change, or
+//! the user's own meaning) gives new options.
 //!
 //! - [`first_messages`]: the prompt and the fix, with [`SYSTEM`], which asks for fixed lines:
-//!   `UNDERSTOOD:`, then per option `OPTION: name | what you see` and its `CHANGE: where | now |
-//!   new` lines, `KEEP:` and an optional `QUESTION:`.
+//!   `FIX:`, `SCENE:`, `MEANING:`, per option `OPTION: name | what you see` and its `CHANGE: where |
+//!   now | new` lines, per idea `IDEA: name | why` and its changes, `KEEP:` and an optional
+//!   `QUESTION:`. Thinking is on ([`params`]).
 //! - [`parse`]: those lines into a [`FixPlan`] (lenient: list marks, bold, numbered keys, changes
-//!   before any OPTION line).
+//!   before any OPTION line, `UNDERSTOOD:` for `MEANING:`).
 //! - [`revise_messages`]: the conversation so far, the option the user picked and what to
 //!   change; [`reread_messages`] when the user says in their own words what they mean.
 
 use crate::gen::{ChatMessage, GenParams, ThinkingMode};
 
 /// The fix planner's rules.
-pub const SYSTEM: &str = "You help fix a prompt for the MiniMax H3 video model. You get the prompt and the user's \
-fix. The fix may be short, vague or say the thing the wrong way. Do not rewrite the prompt: offer 3 different ways \
-to carry out the fix, the most likely first. Answer only in these lines, in plain text, with no other text:
-UNDERSTOOD: what the user asked for, in a few plain words.
-Then for each of the 3 options:
-OPTION: a short name of 2 to 5 words | what the viewer will see in the clip with this option and how it differs \
-from the other options, in one short plain sentence
+pub const SYSTEM: &str = "You help a user fix a prompt for the MiniMax H3 video model, like a film director. The user \
+writes the fix in a few quick words, maybe misspelled, vague or saying the thing the wrong way. Think it through \
+first: read the whole prompt and see the scene - who is there, where, what the body does from the start of each \
+shot to its end, how the camera frames it - then work out what the user is after and what would make that part of \
+the clip look best and fit the rest of the movement. Do not rewrite the prompt. Answer only in these lines, in plain \
+text, with no other text:
+FIX: the user's fix, spelled right, in their own words.
+SCENE: what the clip does now in the part the fix is about, in one or two plain sentences (how the movement starts, \
+builds and ends, and what that part does now).
+MEANING: what the user most likely wants and why it fits this scene, in one or two plain sentences.
+Then 3 options, the most likely first, each:
+OPTION: a short name of 2 to 5 words | what the viewer will see with this option and how it differs from the other \
+options, in one short plain sentence
 CHANGE: where in the prompt (the section name or [Shot N]) | the words there now, quoted from the prompt | the new \
 words, written out in full
-(1 to 3 CHANGE lines under each OPTION.)
+(1 to 4 CHANGE lines under each OPTION: carry the change through the whole movement - how it starts, how it builds \
+with the rest of the body and how it ends - and the summary when the clip's action changes, so it is part of the \
+scene and not one clause added somewhere.)
+Then 1 or 2 ideas that would make the clip better along with the fix (not part of any option):
+IDEA: a short name of 2 to 5 words | why it makes the clip better, in one short plain sentence
+CHANGE: its changes, as above (1 or 2 lines)
 KEEP: what stays as it is, in one sentence.
 QUESTION: one short question, only when something important is unclear (else leave this line out).
 Rules for the options: they must look clearly different in the clip - where the body part is, how big or fast \
 the movement is, or when in the clip it happens; no option repeats another in other words. Rules for the CHANGE \
 lines: change only what the fix needs and keep the rest of the prompt's words. Where the prompt already says \
-something the option goes against, quote those words and replace them - never add new words next to old ones that \
-say the opposite. Write the new words as fully as the rest of the prompt, one to three sentences: which body part \
-moves, which way, how far, how fast and in time with what. Move the body part the user names itself: hands means \
-the hands and forearms move, not only the fingers. Touch the summary only when the clip's action changes, and \
-never add sounds, music or other sections the fix does not ask for.";
+something the change goes against, quote those words and replace them - never add new words next to old ones that \
+say the opposite. Write the new words as fully as the rest of the prompt: which body part moves, which way, how \
+far, how fast and in time with what. Move the body part the user names itself: hands means the hands and forearms \
+move, not only the fingers. Never add sounds, music or other sections the fix does not ask for.";
 
 /// One place the fix changes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -61,17 +75,24 @@ pub struct FixOption {
 /// Bonsai's plan for a fix.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FixPlan {
-    /// What the user asked for, in a few words.
+    /// The user's fix, spelled right.
+    pub fix: String,
+    /// What the clip does now where the fix is about.
+    pub scene: String,
+    /// What the user most likely wants and why it fits.
     pub understood: String,
     /// The ways to carry it out, the most likely first.
     pub options: Vec<FixOption>,
+    /// What would make the clip better along with the fix (`looks` says why).
+    pub ideas: Vec<FixOption>,
     pub keep: String,
     pub question: String,
 }
 
-/// Generation settings of a plan: thinking off, room for three options with their changes.
+/// Generation settings of a plan: low thinking (the scene is thought through first), room for the
+/// thinking and three options with their changes.
 pub fn params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Off, temperature: 0.4, max_tokens: 1500, ..GenParams::prompt_writer() }
+    GenParams { thinking: ThinkingMode::Low, temperature: 0.5, max_tokens: 5000, ..GenParams::prompt_writer() }
 }
 
 /// The first request: the rules, the prompt and the fix.
@@ -118,6 +139,16 @@ pub fn reread_messages(history: &[ChatMessage], answer: &str, meaning: &str, cha
 /// The plan in Bonsai's answer (`None` without an option that changes something).
 pub fn parse(answer: &str) -> Option<FixPlan> {
     let mut plan = FixPlan::default();
+    // The CHANGE lines belong to the last OPTION or IDEA.
+    let mut in_ideas = false;
+    let named = |rest: &str| {
+        let (title, looks) = rest.split_once('|').unwrap_or((rest, ""));
+        FixOption {
+            title: title.trim().trim_matches(['"', '*']).to_string(),
+            looks: meaning(looks.trim()),
+            changes: Vec::new(),
+        }
+    };
     for raw in crate::writer::after_think(answer).lines() {
         let line = raw.trim().trim_start_matches(['-', '*', '•', '#']).trim().replace("**", "");
         let Some((key, rest)) = line.split_once(':') else { continue };
@@ -127,24 +158,27 @@ pub fn parse(answer: &str) -> Option<FixPlan> {
         }
         let key = key.trim().to_ascii_uppercase();
         match key.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("") {
-            "UNDERSTOOD" => plan.understood = rest.to_string(),
+            "FIX" => plan.fix = rest.to_string(),
+            "SCENE" => plan.scene = rest.to_string(),
+            "MEANING" | "UNDERSTOOD" => plan.understood = meaning(rest),
             "OPTION" => {
-                let (title, looks) = rest.split_once('|').unwrap_or((rest, ""));
-                plan.options.push(FixOption {
-                    title: title.trim().trim_matches(['"', '*']).to_string(),
-                    looks: meaning(looks.trim()),
-                    changes: Vec::new(),
-                });
+                in_ideas = false;
+                plan.options.push(named(rest));
+            }
+            "IDEA" | "SUGGESTION" => {
+                in_ideas = true;
+                plan.ideas.push(named(rest));
             }
             "CHANGE" => {
                 let c = change(rest);
                 if c.will.is_empty() {
                     continue;
                 }
-                if plan.options.is_empty() {
-                    plan.options.push(FixOption { title: "Bonsai's plan".to_string(), ..FixOption::default() });
+                let list = if in_ideas { &mut plan.ideas } else { &mut plan.options };
+                if list.is_empty() {
+                    list.push(FixOption { title: "Bonsai's plan".to_string(), ..FixOption::default() });
                 }
-                if let Some(option) = plan.options.last_mut() {
+                if let Some(option) = list.last_mut() {
                     option.changes.push(c);
                 }
             }
@@ -153,14 +187,17 @@ pub fn parse(answer: &str) -> Option<FixPlan> {
             _ => {}
         }
     }
-    plan.options.retain(|o| !o.changes.is_empty());
-    for o in &mut plan.options {
-        o.changes.truncate(4);
-        if o.title.is_empty() {
-            o.title = o.looks.split_whitespace().take(5).collect::<Vec<_>>().join(" ");
+    for list in [&mut plan.options, &mut plan.ideas] {
+        list.retain(|o| !o.changes.is_empty());
+        for o in list.iter_mut() {
+            o.changes.truncate(5);
+            if o.title.is_empty() {
+                o.title = o.looks.split_whitespace().take(5).collect::<Vec<_>>().join(" ");
+            }
         }
     }
     plan.options.truncate(4);
+    plan.ideas.truncate(3);
     (!plan.options.is_empty()).then_some(plan)
 }
 
@@ -281,6 +318,27 @@ QUESTION: none";
         // Changes without an OPTION line are one option.
         let bare = parse("UNDERSTOOD: x\nCHANGE: [Shot 3] | she smiles | she laughs").unwrap();
         assert_eq!(bare.options[0].title, "Bonsai's plan");
+    }
+
+    #[test]
+    fn the_scene_reading_and_ideas_are_read() {
+        let answer = "FIX: make her hands move with the shake
+SCENE: She stands and shakes her torso, hips and hair harder and harder, then stops in a lean; her arms only hang.
+MEANING: The hands should join the shake, so the whole body moves as one.
+OPTION: Hands at her hips | Small side-to-side shakes at hip height.
+CHANGE: [Shot 1] | her arms swinging loosely at her sides | her hands at hip height shaking side to side
+IDEA: Hands stop with her | The freeze at the end reads stronger when her hands stop too.
+CHANGE: [Shot 1] | her body freezing in a slight lean to the left | her body and hands freezing in a slight lean
+KEEP: The rest.";
+        let plan = parse(answer).unwrap();
+        assert_eq!(plan.fix, "make her hands move with the shake");
+        assert!(plan.scene.starts_with("She stands and shakes"));
+        assert_eq!(plan.understood, "The hands should join the shake, so the whole body moves as one.");
+        assert_eq!(plan.options.len(), 1);
+        assert_eq!(plan.ideas.len(), 1);
+        assert_eq!(plan.ideas[0].title, "Hands stop with her");
+        assert_eq!(plan.ideas[0].changes[0].place, "[Shot 1]");
+        assert_eq!(plan.options[0].changes.len(), 1, "the idea's change is not the option's");
     }
 
     #[test]

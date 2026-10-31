@@ -11,7 +11,9 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 ### Added
 
 - **Fix shows options before it changes the prompt.** A fix (typed, from the library, Fix from check
-  or Write's Fix card) first gets three options from Bonsai: a short name, what you will see and how
+  or Write's Fix card) is thought through first (thinking on, shown live): the fix spelled right,
+  what the scene does now and what you most likely mean; then three options from Bonsai, worked
+  through the whole movement, and ideas that would make the clip better (tick to add). Each option: a short name, what you will see and how
   it differs, and the option's own changes (the words now and the new words written out in full, to
   edit). Fix with this writes in only that option's changes and keeps every other word; options of
   earlier rounds stay to pick, "Not quite?" and In my words ask for new ones, Fix as I wrote it
