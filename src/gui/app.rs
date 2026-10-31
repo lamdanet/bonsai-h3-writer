@@ -23,8 +23,9 @@ const TOASTS_ID: &str = "bh3-toasts";
 /// The workspaces (icons in the sidebar).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Workspace {
-    #[default]
     Write,
+    /// The main page (her picture + a video): first in the sidebar and the start page.
+    #[default]
     Motion,
     Review,
     Camera,
@@ -40,8 +41,8 @@ pub enum Workspace {
 impl Workspace {
     pub fn all() -> [Workspace; 11] {
         [
-            Workspace::Write,
             Workspace::Motion,
+            Workspace::Write,
             Workspace::Review,
             Workspace::Camera,
             Workspace::Nodes,
@@ -403,6 +404,10 @@ impl BonsaiApp {
         // The Write draft of the last session (or the demo) before any workspace is shown.
         write::init(&mut state);
 
+        // The page shown last (Motion the first time).
+        if let Some(ws) = Workspace::from_name(&state.config.last_workspace) {
+            state.workspace = ws;
+        }
         if let Ok(name) = std::env::var("BH3_WORKSPACE") {
             if let Some(ws) = Workspace::from_name(&name) {
                 state.workspace = ws;
@@ -422,6 +427,15 @@ impl BonsaiApp {
             requested: false,
         });
         Self { state, frame: 0, screenshot, close_confirm: false, allow_close: false, focus_last_frame: false }
+    }
+
+    /// Keep the page shown in the settings, so the next start opens it (not in screenshot runs).
+    fn remember_workspace(&mut self) {
+        let name = self.state.workspace.label().to_ascii_lowercase();
+        if self.screenshot.is_none() && !widgets::demo_mode() && self.state.config.last_workspace != name {
+            self.state.config.last_workspace = name;
+            self.state.save_config();
+        }
     }
 
     fn route_events(&mut self) {
@@ -649,6 +663,7 @@ impl eframe::App for BonsaiApp {
         if self.state.show_setup {
             setup::show(&mut self.state, ctx);
         }
+        self.remember_workspace();
         models_ws::delete_dialog(&mut self.state, ctx);
         self.guard_close(ctx, dialog_keys);
         self.show_toasts(ctx);

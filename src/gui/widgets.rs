@@ -82,7 +82,12 @@ pub fn area_header(ui: &mut Ui, title: &str, add_right: impl FnOnce(&mut Ui)) {
         ui.horizontal(|ui| {
             ui.set_min_height(24.0);
             ui.label(RichText::new(title).font(theme::semibold(14.0)).color(Palette::TEXT));
-            ui.with_layout(Layout::right_to_left(Align::Center), add_right);
+            // Clipped to what is left of the row: a narrow window drew the word count over the title.
+            let rest = ui.available_rect_before_wrap();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.set_clip_rect(rest.intersect(ui.clip_rect()));
+                add_right(ui);
+            });
         });
     });
     let r = shown.response.rect;

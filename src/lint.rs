@@ -1438,6 +1438,9 @@ impl<'a> Linter<'a> {
             Mode::R2v => ("detailed_description", 200, 350, 600, "350-500"),
             Mode::F2v => ("integrated_multimodal_description", 100, 150, 400, "150-300"),
         };
+        // Each shot of a reference video needs its own words: 6 shots of ~110 words are no fault.
+        let video_shots = self.ctx.video.as_ref().map_or(0, |v| v.shot_starts.len());
+        let info_above = info_above.max(150 + 110 * video_shots);
         if words < warn_below {
             self.warn("description-short", format!("{name} has {words} words; aim for {target}"), Some(offset));
         } else if words < info_below {
@@ -2372,6 +2375,17 @@ mod tests {
         );
         assert!(good.description_words > 400 && good.description_words < 450, "{}", good.description_words);
         assert_eq!(severity_of(&with_words(700), "description-long"), Some(Severity::Info));
+        // Six shots of a reference video need their words: 700 is no fault there, 900 is.
+        let six = LintContext {
+            video: Some(crate::video::VideoFacts { shot_starts: vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0], ..Default::default() }),
+            ..ctx.clone()
+        };
+        let long_with_video = |n: usize| {
+            let shot = format!("[Shot 1] <Subject 1> and <Subject 2> {}", "word ".repeat(n));
+            lint(&r2v_with(DEFS, SUMMARY, RETENTION, &shot), &six)
+        };
+        assert!(!has(&long_with_video(700), "description-long"));
+        assert!(has(&long_with_video(900), "description-long"));
     }
 
     #[test]

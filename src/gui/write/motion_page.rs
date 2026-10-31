@@ -176,7 +176,21 @@ fn top_bar(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, status: &Status
         });
     });
     // What is going on, or what is missing, in one line.
-    let line = if ws.write_when_ready && ws.job.is_none() {
+    // With Bonsai stopped, what the GPU holds is other programs' (per-process numbers are often
+    // missing on Windows).
+    let stopped = matches!(status.state, ServerState::Stopped | ServerState::Failed(_));
+    let others_mb = if stopped { status.gpu.as_ref().map_or(0, |g| g.mem_used_mb) } else { 0 };
+    let gpu_busy = others_mb > config.vram_busy_mb;
+    let line = if gpu_busy && !busy {
+        Some((
+            format!(
+                "{} Other programs (ComfyUI?) hold {} of graphics memory: close ComfyUI before writing, Bonsai needs ~7.7 GB",
+                icons::WARN,
+                widgets::fmt_mb(others_mb)
+            ),
+            Palette::WARN,
+        ))
+    } else if ws.write_when_ready && ws.job.is_none() {
         Some((pipeline_status(ws, view.now), Palette::TEXT_DIM))
     } else if let Some(job) = &ws.job {
         Some((job.status_text(view.now), Palette::TEXT_DIM))

@@ -976,6 +976,8 @@ struct View {
     /// `can_run` and the request is not empty.
     can_write: bool,
     hint: Option<Hint>,
+    /// Bonsai is stopped and does not start by itself: Write starts it first.
+    start_first: bool,
 }
 
 fn view_of(app: &AppState) -> View {
@@ -997,15 +999,20 @@ fn view_of(app: &AppState) -> View {
             }),
         ),
         _ if app.config.auto_start => (true, dim("Bonsai starts automatically (~7.7 GB VRAM: close ComfyUI first)")),
+        // The button says "Start Bonsai and write" and starts it (`start_first`).
         _ => (
-            false,
+            true,
             Some(Hint {
-                text: "Bonsai is not running and auto-start is off: press Start in the Bonsai panel".to_string(),
-                color: Palette::WARN,
+                text: "Bonsai is off: the button starts it (~7.7 GB of graphics memory: close ComfyUI first)".to_string(),
+                color: Palette::TEXT_DIM,
                 open: None,
             }),
         ),
     };
+    let start_first = status.install_ok
+        && !app.config.auto_start
+        && known
+        && matches!(status.state, ServerState::Stopped | ServerState::Failed(_));
     let ws = &app.write;
     let empty = ws.sends_text() && ws.text.trim().is_empty();
     let blanks = if ws.sends_text() { request::template_blanks(&ws.text) } else { Vec::new() };
@@ -1043,7 +1050,7 @@ fn view_of(app: &AppState) -> View {
     } else {
         (can_run, hint)
     };
-    View { now: app.time, running: ws.job.is_some(), can_run, can_write, hint }
+    View { now: app.time, running: ws.job.is_some(), can_run, can_write, hint, start_first }
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
@@ -1687,6 +1694,9 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
     }
     if acts.submit && !view.running {
         if view.can_write {
+            if view.start_first {
+                app.send(Command::StartServer);
+            }
             submit(app);
         } else if let Some(hint) = &view.hint {
             app.toast(ToastKind::Warn, hint.text.clone());
@@ -2018,8 +2028,14 @@ fn left_panel(ui: &mut Ui, ws: &mut WriteState, library: &Library, config: &mut 
             }
             ui.add_space(2.0);
             let about = match ws.spec.mode {
-                Mode::R2v => "Reference images: up to 9 pictures give the people, the place, outfits and the look.",
-                Mode::F2v => "First frame: Picture 1 is the exact first frame, Picture 2 an optional last frame.",
+                Mode::R2v => {
+                    "r2v (reference to video): up to 9 pictures give the people, the place, outfits and the look; \
+                     the clip is made new. f2v (first frame to video): your picture is the clip's first frame."
+                }
+                Mode::F2v => {
+                    "f2v (first frame to video): Picture 1 is the exact first frame, Picture 2 an optional last \
+                     frame. r2v (reference to video) uses pictures only as references."
+                }
             };
             ui.label(RichText::new(about).small().color(Palette::TEXT_DIM));
         });
@@ -2193,7 +2209,8 @@ fn action_bar(ui: &mut Ui, ws: &WriteState, view: &View, acts: &mut Actions) {
         None => {
             let resp = ui
                 .allocate_ui(egui::vec2(ACTION_BUTTON_W, 30.0), |ui| {
-                    widgets::primary_button(ui, "Write prompt", view.can_write)
+                    let label = if view.start_first { "Start Bonsai and write" } else { "Write prompt" };
+                    widgets::primary_button(ui, label, view.can_write)
                 })
                 .inner;
             let disabled_why = view.hint.as_ref().map_or("", |h| h.text.as_str()).to_string();
