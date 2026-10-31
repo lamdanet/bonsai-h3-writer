@@ -1309,7 +1309,7 @@ fn left_panel(ui: &mut Ui, acts: &mut Vec<Act>) {
         "Drag from an output (Face, Outfit, Pose ...) to the node that uses it.",
         "Wire people and places into the Shot and the Shot into a Prompt node.",
         "Run (Ctrl+Enter): Bonsai describes what the wires need, then writes the prompt.",
-        "Double-click the canvas to search nodes; right-click it for the add menu; drop a wire on empty space to          add a matching one.",
+        "Double-click the canvas to search nodes; right-click it for the add menu; drop a wire on empty space to add a matching one.",
         "Mouse wheel zooms; middle-drag (or drag the empty canvas) moves around; Shift+drag selects.",
         "Ctrl+Z / Ctrl+Y undo and redo; Ctrl+C / Ctrl+V copy and paste nodes; Workflow: templates, open, save.",
     ] {
