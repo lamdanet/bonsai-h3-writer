@@ -675,6 +675,11 @@ impl eframe::App for BonsaiApp {
         ctx.request_repaint_after(Duration::from_millis(500));
     }
 
+    /// Folded panels and the like are kept between starts (not in screenshot runs).
+    fn persist_egui_memory(&self) -> bool {
+        self.screenshot.is_none()
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         write::autosave(&mut self.state, true);
         nodes_ws::autosave(&mut self.state, true);

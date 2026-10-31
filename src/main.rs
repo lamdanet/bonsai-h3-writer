@@ -24,6 +24,14 @@ fn main() -> eframe::Result<()> {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // The window's size and place and the UI's folds are kept in the config folder, except in
+    // screenshot runs (`BH3_SCREENSHOT`, `BH3_WINDOW`), which must look the same every time.
+    let scripted = std::env::var_os("BH3_SCREENSHOT").is_some() || std::env::var_os("BH3_WINDOW").is_some();
+    let options = eframe::NativeOptions {
+        viewport,
+        persist_window: !scripted,
+        persistence_path: Some(bh3::config::config_dir().join("window.ron")),
+        ..Default::default()
+    };
     eframe::run_native(bh3::APP_NAME, options, Box::new(|cc| Ok(Box::new(gui::BonsaiApp::new(cc)))))
 }
