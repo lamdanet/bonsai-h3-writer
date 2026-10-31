@@ -523,8 +523,9 @@ fn finish_with(
     linter: &Linter,
     save: impl FnOnce(&HistoryEntry) -> anyhow::Result<PathBuf>,
 ) -> WriteOutcome {
-    let prompt = clean_output(&result.content);
-    let ctx = context_with(job, &prompt, linter.detect_mode);
+    let cleaned = clean_output(&result.content);
+    let ctx = context_with(job, &cleaned, linter.detect_mode);
+    let prompt = with_triggers(&cleaned, &ctx.lora_triggers);
     let report = (linter.lint)(&prompt, &ctx);
     let reasoning = result.reasoning.trim().to_string();
     let history_id = if job.save_history && !result.cancelled && !prompt.is_empty() {
@@ -535,6 +536,32 @@ fn finish_with(
     };
     let edits = job.focused.as_ref().and_then(|f| f.edits.clone());
     WriteOutcome { prompt, reasoning, lint: report, result, history_id, edits }
+}
+
+/// `prompt` with every LoRA trigger it lacks word for word: a sentence of its own at the end of
+/// the last `[Shot N]` ("As she moves, her breasts bounce, shake, jiggle and sway."). In one request
+/// Bonsai used one LoRA's phrase twice and left the other's out; a trigger it wrote with other case
+/// is left for the check to report. A prompt without shots (cut off) is left alone.
+pub fn with_triggers(prompt: &str, triggers: &[String]) -> String {
+    let missing: Vec<&String> = triggers
+        .iter()
+        .filter(|t| matches!(crate::lora::find_trigger(prompt, t), crate::lora::TriggerMatch::Missing))
+        .collect();
+    if missing.is_empty() {
+        return prompt.to_string();
+    }
+    let mut lines: Vec<String> = prompt.lines().map(str::to_string).collect();
+    let Some(last) = lines.iter().rposition(|l| l.trim_start().starts_with("[Shot ")) else {
+        return prompt.to_string();
+    };
+    for t in missing {
+        lines[last] = crate::sections::add_phrase(&lines[last], t, "woman");
+    }
+    let mut out = lines.join("\n");
+    if prompt.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 /// The check facts of a saved entry, for checking it again or following it up: the facts its own
@@ -2158,5 +2185,21 @@ non_diegetic_music: N/A";
         assert_eq!(lint_context_for(&job, CLEAN_R2V).duration_s, Some(10.0));
         let out = finish(&job, chat_result(CLEAN_R2V));
         assert_eq!((out.lint.mode, out.history_id), (Mode::R2v, None));
+    }
+
+    #[test]
+    fn a_missing_trigger_is_added_to_the_last_shot() {
+        let prompt = "summary:\nx\n\ndetailed_description:\n[Shot 1] She sways, causing her breasts to jiggle side to side.\n\noverall_soundscape: wind.\n";
+        let triggers = vec![
+            "causing her breasts to jiggle side to side".to_string(),
+            "breasts bounce, shake, jiggle and sway".to_string(),
+        ];
+        let out = with_triggers(prompt, &triggers);
+        assert!(
+            out.contains("jiggle side to side. As she moves, her breasts bounce, shake, jiggle and sway.\n"),
+            "{out}"
+        );
+        assert_eq!(with_triggers(&out, &triggers), out, "nothing twice");
+        assert_eq!(with_triggers("cut off", &triggers), "cut off", "no shot: left alone");
     }
 }

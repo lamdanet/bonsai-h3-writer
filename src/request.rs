@@ -709,7 +709,11 @@ impl RequestSpec {
                 if triggers.is_empty() {
                     triggers = crate::lora_words::chosen(l, &self.action);
                 }
-                (!triggers.is_empty()).then(|| Lora { triggers, ..l.clone() })
+                // A hint that quotes a phrase not chosen here would bring it back (Bonsai wrote
+                // "bounce up and down" from Breastplay's hint and left Slop's phrase out).
+                let unused = own.iter().filter(|t| !triggers.contains(t)).any(|t| l.hint.contains(t.as_str()));
+                let hint = if unused { String::new() } else { l.hint.clone() };
+                (!triggers.is_empty()).then(|| Lora { triggers, hint, ..l.clone() })
             })
             .collect()
     }
@@ -1361,6 +1365,15 @@ mod tests {
         assert!(!text.contains("Empty"), "{text}");
         assert!(has_warning(&spec, "The LoRA \"Empty\" has no trigger words"));
         assert_eq!(spec.lint_context().lora_triggers, vec!["hair blowing in the wind"]);
+        // A hint that quotes the phrase not chosen is left out of the request.
+        let hinted = Lora::new(
+            "Wind",
+            vec!["hair blowing in the wind".into(), "dress fluttering".into()],
+            "Use 'dress fluttering' when she turns",
+        );
+        let spec2 = RequestSpec { loras: vec![hinted], ..spec.clone() };
+        assert!(spec2.loras_in_use()[0].hint.is_empty());
+        assert!(!spec2.build_text().contains("dress fluttering"), "{}", spec2.build_text());
         assert_eq!(context_from_text(spec.mode, &text), spec.lint_context());
 
         let typed = context_from_text(Mode::R2v, "6 s, one take: she walks.");

@@ -25,9 +25,14 @@
 //!   phrase its LoRA's hint quotes, and breasts were named nine times in six shots.
 //!
 //! The parts come from the request text ([`parse`]), so a form, a typed request, History and MCP
-//! all work. It is used for a fresh r2v write with a **motion** reference video
-//! ([`WriteJob::by_sections`](crate::writer::WriteJob::by_sections)); other roles, dialogue and
-//! fixes go to the one-request writer. The result is one [`ChatResult`] that
+//! all work. It is used for a fresh r2v write with a **motion** reference video, and for a fresh
+//! r2v write of **one continuous take** without a video (Write's form: her picture and an action;
+//! [`WriteJob::by_sections`](crate::writer::WriteJob::by_sections)). Then the one shot gets every
+//! chosen LoRA phrase, a word budget for the clip's length and the action from start to end, and
+//! Bonsai writes the summary sentence, which ends "in one continuous take of N seconds" - in one
+//! request Bonsai had padded the take with her hair and nails again, dropped one LoRA's phrase and
+//! never said how long the clip is. Other roles, cuts without a video, dialogue and fixes go to the
+//! one-request writer. The result is one [`ChatResult`] that
 //! [`crate::writer::finish`] checks and saves like any prompt.
 
 use std::sync::OnceLock;
@@ -68,6 +73,10 @@ pub struct Input {
     /// Lines the parts above do not cover (outfit, place, notes, an action or camera): every
     /// request gets them.
     pub extra: Vec<String>,
+    /// The shots come from a reference video (else: one continuous take of the request's action).
+    pub video: bool,
+    /// The requested length in seconds (0: unknown).
+    pub seconds: u32,
 }
 
 fn regex(cell: &'static OnceLock<Option<Regex>>, pattern: &str) -> Option<&'static Regex> {
@@ -95,13 +104,21 @@ fn length_line_re() -> Option<&'static Regex> {
     regex(&RE, r"^\d+\s*s\b.*\b(?:one take|cuts?)\b.*Video 1")
 }
 
-/// The parts of a request for [`write`]; `None` when it is not a motion request with shots, or
-/// has dialogue (the one-request writer handles those).
+/// The take line of a request without a video: `6 s (real length 6.58 s), one take: <action>.
+/// Camera: ... Style: ...` (`cuts` instead of `one take`: the one-request writer).
+fn own_take_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    regex(&RE, r"^(\d+)\s*s\b[^:]*?,\s*(one take|\d+ cuts?)\b\s*[:.]?\s*(.*)$")
+}
+
+/// The parts of a request for [`write`]; `None` when it is neither a motion request with shots nor
+/// an r2v request of one take with an action, or has dialogue (the one-request writer handles those).
 pub fn parse(request: &str) -> Option<Input> {
-    let facts = video::facts_from_request(request)?;
-    if facts.role != VideoRole::Motion {
-        return None;
-    }
+    let video = match video::facts_from_request(request) {
+        Some(facts) if facts.role != VideoRole::Motion => return None,
+        Some(_) => true,
+        None => false,
+    };
     let mut input = Input {
         refs: Vec::new(),
         shots: Vec::new(),
@@ -109,6 +126,8 @@ pub fn parse(request: &str) -> Option<Input> {
         loras: Vec::new(),
         plan: Vec::new(),
         extra: Vec::new(),
+        video,
+        seconds: 0,
     };
     for raw in request.lines() {
         let line = raw.trim();
@@ -144,7 +163,31 @@ pub fn parse(request: &str) -> Option<Input> {
             let triggers: Vec<String> = quoted_re()?.captures_iter(rest).map(|c| c[1].to_string()).collect();
             let hint = rest.rsplit_once('"').map_or("", |(_, h)| h).trim_start_matches(['.', ';']).trim();
             input.loras.push(LoraLine { triggers, hint: hint.to_string() });
+        } else if let Some(c) = own_take_re().filter(|_| !video).and_then(|re| re.captures(line)) {
+            if &c[2] != "one take" {
+                return None;
+            }
+            input.seconds = c[1].parse().unwrap_or(0);
+            let rest = c[3].trim();
+            let (head, style) = match rest.split_once("Style: ") {
+                Some((head, style)) => (head.trim(), style.trim_end_matches('.').trim()),
+                None => (rest, ""),
+            };
+            input.style = style.to_string();
+            let (action, camera) = match head.split_once("Camera: ") {
+                Some((action, camera)) => (action.trim(), camera.trim()),
+                None => (head, ""),
+            };
+            let action = action.trim_end_matches('.').trim();
+            if action.is_empty() {
+                return None;
+            }
+            input.shots.push((0.0, format!("{action}.")));
+            if !camera.is_empty() {
+                input.extra.push(format!("Camera: {camera}"));
+            }
         } else if length_line_re().is_some_and(|re| re.is_match(line)) {
+            input.seconds = line.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0);
             let (head, style) = match line.split_once(" Style: ") {
                 Some((head, style)) => (head, style.trim_end_matches('.').trim()),
                 None => (line, ""),
@@ -168,6 +211,7 @@ pub fn parse(request: &str) -> Option<Input> {
 pub enum Step {
     Subjects,
     Shot(usize, usize),
+    Summary,
     Sound,
 }
 
@@ -175,7 +219,9 @@ impl Step {
     pub fn label(&self) -> String {
         match self {
             Step::Subjects => "Writing subject_definitions".to_string(),
+            Step::Shot(1, 1) => "Writing the take".to_string(),
             Step::Shot(i, n) => format!("Writing shot {i} of {n}"),
+            Step::Summary => "Writing the summary".to_string(),
             Step::Sound => "Writing the soundscape".to_string(),
         }
     }
@@ -217,6 +263,24 @@ continuous movement (\"then\", \"as\", \"while\").
 expression or gaze.
 - Never write times, \"frame\" or \"Video\".";
 
+/// System prompt of the request for one continuous take without a video.
+pub const TAKE_SYSTEM: &str = "You write the detailed_description of a MiniMax H3 video prompt that is ONE continuous \
+take, no cuts. Output only that take as one paragraph, no heading.
+- Begin exactly as told, then the framing and how the camera holds or moves, then what the person does from the start \
+of the clip to its end, in order, as one continuous movement: how it starts, how it builds, how it ends (\"first\", \
+\"then\", \"as\", \"while\", \"finally\").
+- Then the physics: how her hair, her clothes and her body move with the motion, and the light on her.
+- Use the labels you are given. Never describe the person's hair colour, face, figure, jewellery, nails or clothes in \
+detail: they are defined elsewhere.
+- Each LoRA phrase, when given, goes into a sentence of the movement, copied exactly, once - never after her \
+expression or gaze.
+- No cuts, no new shots, no times, no \"frame\", no camera words like \"slow speed\".";
+
+/// System prompt of the summary request (one take without a video).
+pub const SUMMARY_SYSTEM: &str = "You write the summary sentence of a MiniMax H3 video prompt. Output only that one \
+sentence: begin exactly as told, then in under 25 words what the person does and where, and end exactly as told. \
+No looks, no camera words, no labels other than those given.";
+
 /// System prompt of the soundscape request.
 pub const SOUND_SYSTEM: &str = "You write the overall_soundscape of a video prompt: 1-3 sentences of ambience and \
 physical sounds, no dialogue, no music, no labels. Only plain, likely sounds of the place (wind, leaves, birds, \
@@ -226,6 +290,7 @@ sentences.";
 /// New tokens of each request (with thinking on, the job's own limit is added for the reasoning).
 const SUBJECTS_TOKENS: u32 = 400;
 const SHOT_TOKENS: u32 = 260;
+const SUMMARY_TOKENS: u32 = 90;
 const SOUND_TOKENS: u32 = 120;
 
 fn params_for(job: &GenParams, tokens: u32) -> GenParams {
@@ -382,6 +447,88 @@ pub fn shot_messages(
     let user = with_extra(user, &input.extra);
     let words = video::words_per_shot(n);
     vec![ChatMessage::system(SHOT_SYSTEM), ChatMessage::user(format!("{user}\nBegin: {begin}\nAbout {words} words."))]
+}
+
+/// Words of a one-take description for a clip of `seconds`: 320 for 6 s, at most 420 (the guide's
+/// target for detailed_description is 350-500, the style sentence included).
+pub fn take_words(seconds: u32) -> usize {
+    (200 + 20 * seconds as usize).clamp(300, 420) / 10 * 10
+}
+
+/// The request for the one take of a request without a video: every chosen LoRA phrase, once.
+pub fn take_messages(input: &Input, subjects: &str, cast: &Cast, phrases: &[(String, String)]) -> Vec<ChatMessage> {
+    let action = input.shots.first().map_or("", |(_, a)| a.as_str());
+    let place = match (&cast.place, &cast.setting) {
+        (Some(label), _) => format!(" in {label},"),
+        (None, Some(_)) => " <where she is in the place>".to_string(),
+        (None, None) => String::new(),
+    };
+    let begin = format!(
+        "[Shot 1] A <framing>. {}, the {} from {},{place} <what she does> ...",
+        cast.person, cast.noun, cast.picture
+    );
+    let mut user = format!("Labels:\n{subjects}");
+    if let (None, Some(setting)) = (&cast.place, &cast.setting) {
+        user.push_str(&format!("\nThe place, from {} (name it in a few words): {setting}", cast.picture));
+    }
+    let length = match input.seconds {
+        0 => String::new(),
+        s => format!(" ({s} seconds)"),
+    };
+    user.push_str(&format!("\n\nWhat happens in the take{length}: {action}"));
+    if !phrases.is_empty() {
+        let quoted: Vec<String> = phrases.iter().map(|(p, _)| format!("\"{p}\"")).collect();
+        user.push_str(&format!(
+            "\nLoRA phrases, each word for word and once, in different sentences: {}.",
+            quoted.join("; ")
+        ));
+        for (_, hint) in phrases.iter().filter(|(_, h)| !h.is_empty()) {
+            user.push_str(&format!(" {hint}"));
+        }
+    }
+    let user = with_extra(user, &input.extra);
+    let words = take_words(input.seconds);
+    vec![ChatMessage::system(TAKE_SYSTEM), ChatMessage::user(format!("{user}\nBegin: {begin}\nAbout {words} words."))]
+}
+
+/// The request for the summary sentence of one take: it begins with who (and her clothes) and ends
+/// with the take's length.
+pub fn summary_messages(take: &str, begin: &str, end: &str) -> Vec<ChatMessage> {
+    let user = format!("The take:\n{take}\n\nBegin exactly: \"{begin}\"\nEnd exactly: \"{end}\"");
+    vec![ChatMessage::system(SUMMARY_SYSTEM), ChatMessage::user(user)]
+}
+
+/// The summary sentence of one take as the prompt needs it: Bonsai's sentence (else one made of
+/// `begin` and the action), starting with `begin` and ending with `end`.
+pub fn take_summary(answer: &str, begin: &str, end: &str, action: &str) -> String {
+    let line = fix_labels(&answer.split_whitespace().collect::<Vec<_>>().join(" "));
+    let line = line.trim().trim_start_matches("summary:").trim().trim_start_matches("[reference generation]").trim();
+    let mut sentence = if line.starts_with(begin.trim_end_matches(',')) && line.len() > begin.len() + 8 {
+        line.to_string()
+    } else {
+        let action = action.trim().trim_end_matches('.');
+        format!(
+            "{begin} {}",
+            lower_first(action.strip_prefix("she ").or_else(|| action.strip_prefix("She ")).unwrap_or(action))
+        )
+    };
+    let tail = end.trim_end_matches('.');
+    if !sentence.contains(tail) {
+        sentence = format!("{}, {end}", sentence.trim_end_matches(['.', ',', ' ']));
+    }
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    format!("[reference generation] {sentence}")
+}
+
+/// A hint quotes (in single quotes, as request lines write them) a phrase that holds none of
+/// `triggers`: Breastplay's "Write '..., causing her breasts to bounce up and down' for steps" when
+/// only its jiggle phrase is used.
+fn hint_quotes_other(hint: &str, triggers: &[String]) -> bool {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some(re) = regex(&RE, r"'([^']{6,})'") else { return false };
+    re.captures_iter(hint).any(|c| !triggers.iter().any(|t| c[1].contains(t.as_str())))
 }
 
 /// Every trigger phrase of the request's LoRAs.
@@ -861,7 +1008,7 @@ pub fn repair_phrase(text: &str, phrase: &str, noun: &str) -> String {
 }
 
 /// A shot that still lacks its phrase gets it in a sentence of its own.
-fn add_phrase(shot: &str, phrase: &str, noun: &str) -> String {
+pub fn add_phrase(shot: &str, phrase: &str, noun: &str) -> String {
     let shot = shot.trim_end();
     let end = if shot.ends_with(['.', '!', '?']) { "" } else { "." };
     let sentence = match phrase.starts_with("causing") {
@@ -932,6 +1079,11 @@ pub fn style_sentence(style: &str) -> String {
 
 /// The retention lines: every subject fully kept, then `<Video 1>`'s line.
 pub fn retention(subjects: &str, cast: Option<&Cast>, shots: usize, outfit: Option<&str>) -> String {
+    retention_of(subjects, cast, shots, outfit, true)
+}
+
+/// [`retention`], with `<Video 1>`'s line only when `video`.
+pub fn retention_of(subjects: &str, cast: Option<&Cast>, shots: usize, outfit: Option<&str>, video: bool) -> String {
     let span = match shots {
         0 | 1 => "[Shot 1]".to_string(),
         n => format!("[Shot 1] to [Shot {n}]"),
@@ -954,7 +1106,9 @@ pub fn retention(subjects: &str, cast: Option<&Cast>, shots: usize, outfit: Opti
             format!("{label} (appears in {span}): fully_preserved - {kept}.")
         })
         .collect();
-    lines.push(VideoRole::Motion.retention_line().to_string());
+    if video {
+        lines.push(VideoRole::Motion.retention_line().to_string());
+    }
     lines.join("\n")
 }
 
@@ -1050,11 +1204,50 @@ pub fn write<E>(
         },
     };
     let triggers = all_triggers(input);
-
-    // Each shot alone; a missing phrase or a broken sentence is asked once more.
     let n = input.shots.len();
     let mut shots = Vec::new();
-    for (i, phrase) in phrases(input).into_iter().enumerate() {
+
+    // One continuous take without a video: every chosen phrase in it, then the summary sentence.
+    let mut take_summary_line = None;
+    if !input.video {
+        let all: Vec<(String, String)> = input
+            .loras
+            .iter()
+            .flat_map(|l| {
+                // A hint that quotes another phrase is left out (Bonsai used that one instead).
+                let hint = if hint_quotes_other(&l.hint, &triggers) { String::new() } else { l.hint.clone() };
+                l.triggers.iter().map(move |t| (t.clone(), hint.clone())).collect::<Vec<_>>()
+            })
+            .collect();
+        let messages = take_messages(input, &subjects, who, &all);
+        let budget = (take_words(input.seconds) as f32 * 1.7) as u32;
+        let mut text = tidy_shot(&run(Step::Shot(1, 1), &messages, budget)?, 0, 0.0, who);
+        for (p, _) in &all {
+            text = match text.contains(p.as_str()) {
+                true => repair_phrase(&text, p, &who.noun),
+                false => add_phrase(&text, p, &who.noun),
+            };
+            if p.starts_with("causing") {
+                text = phrase_off_expression(&text, p);
+            }
+        }
+        let who_text = match &outfit {
+            Some(o) => format!("The target video shows {}, dressed in {} {o},", who.person, possessive(&who.noun)),
+            None => format!("The target video shows {}", who.person),
+        };
+        let end = match input.seconds {
+            0 => "in one continuous take.".to_string(),
+            s => format!("in one continuous take of {s} seconds."),
+        };
+        let answer = run(Step::Summary, &summary_messages(&text, &who_text, &end), SUMMARY_TOKENS)?;
+        let action = input.shots.first().map_or("", |(_, a)| a.as_str());
+        take_summary_line = Some(take_summary(&answer, &who_text, &end, action));
+        shots.push(text);
+    }
+
+    // Each shot alone; a missing phrase or a broken sentence is asked once more.
+    let shot_phrases = if input.video { phrases(input) } else { Vec::new() };
+    for (i, phrase) in shot_phrases.into_iter().enumerate() {
         let phrase = phrase.as_ref().map(|(p, h)| (p.as_str(), h.as_str()));
         let messages = shot_messages(input, &subjects, who, i, phrase);
         let mut text = tidy_shot(&run(Step::Shot(i + 1, n), &messages, SHOT_TOKENS)?, i, input.shots[i].0, who);
@@ -1087,11 +1280,14 @@ pub fn write<E>(
         .map(str::to_string)
         .or_else(|| who.setting.clone())
         .unwrap_or_else(|| "the place of the pictures".to_string());
-    let sound_user = format!(
-        "Place: {place_line}\nThe {} stands in place and moves her arms, hips and body through {n} short shots; she \
-         does not walk, so no footsteps.",
-        who.noun
-    );
+    let sound_user = match input.video {
+        true => format!(
+            "Place: {place_line}\nThe {} stands in place and moves her arms, hips and body through {n} short shots; she \
+             does not walk, so no footsteps.",
+            who.noun
+        ),
+        false => format!("Place: {place_line}\nWhat happens: {}", input.shots.first().map_or("", |(_, a)| a.as_str())),
+    };
     let sound = run(Step::Sound, &[ChatMessage::system(SOUND_SYSTEM), ChatMessage::user(sound_user)], SOUND_TOKENS)?;
     let sound = sound.trim_start_matches("overall_soundscape:").split_whitespace().collect::<Vec<_>>().join(" ");
     let sound = match sound.as_str() {
@@ -1102,8 +1298,8 @@ pub fn write<E>(
     let prompt = format!(
         "subject_definitions:\n{subjects}\n\nsummary:\n{}\n\nretention_analysis:\n{}\n\ndetailed_description:\n{}\n{}\n\n\
          overall_soundscape: {sound}\n\nnon_diegetic_music: N/A\n",
-        summary(cast.as_ref(), n, outfit.as_deref()),
-        retention(&subjects, cast.as_ref(), n, outfit.as_deref()),
+        take_summary_line.unwrap_or_else(|| summary(cast.as_ref(), n, outfit.as_deref())),
+        retention_of(&subjects, cast.as_ref(), n, outfit.as_deref(), input.video),
         style_sentence(&input.style),
         shots.join("\n"),
     );
@@ -1566,5 +1762,80 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
         assert!(p.contains("fully_preserved - the place, its objects and its light are retained."));
         assert_eq!(result.elapsed_ms, 5000);
         assert!(result.reasoning.starts_with("Written section by section: Writing subject_definitions"));
+    }
+
+    const TAKE: &str = "Ref 1: a young woman with long black hair in a white ribbed top and a white pencil skirt; \
+an outdoor paved walkway beside red walls (person and place). Use the place from Ref 1.
+6 s (real length 6.58 s), one take: she shakes her body. Camera: slow push-in. Style: film look: 35mm anamorphic, \
+soft grain.
+LoRA \"Breastplay jiggle\" trigger words, write each one word for word in the description: \"causing her breasts to \
+jiggle side to side\". Write it for sways, not 'causing her breasts to bounce up and down'.
+LoRA \"Slop bounce\" trigger words, write each one word for word in the description: \"breasts bounce, shake, jiggle \
+and sway\". Tie it to her movement.";
+
+    #[test]
+    fn one_take_without_a_video_is_written_in_parts() {
+        let input = parse(TAKE).expect("a take");
+        assert!(!input.video);
+        assert_eq!(input.seconds, 6);
+        assert_eq!(input.shots, vec![(0.0, "she shakes her body.".to_string())]);
+        assert_eq!(input.style, "film look: 35mm anamorphic, soft grain");
+        assert!(input.extra.contains(&"Camera: slow push-in.".to_string()));
+        // Cuts without a video, or no action: the one-request writer.
+        assert!(parse(&TAKE.replace("one take", "2 cuts")).is_none());
+        assert!(parse(&TAKE.replace(": she shakes her body.", ".")).is_none());
+
+        let mut asked = Vec::new();
+        let answer = |step: Step, messages: &[ChatMessage], _: &GenParams| -> Result<ChatResult, ()> {
+            asked.push((step, messages[1].content.clone()));
+            let content = match step {
+                Step::Subjects => "<Subject 1> is the woman in <Picture 1>, a 25-year-old adult woman with long black \
+                                   hair. She has a full figure, and wears a white ribbed top and a white pencil skirt.\n\
+                                   Place: an outdoor paved walkway beside red walls."
+                    .to_string(),
+                // Only one of the two phrases.
+                Step::Shot(..) => "A medium shot. The woman shakes her body from side to side, causing her breasts to \
+                                   jiggle side to side, then slows down."
+                    .to_string(),
+                Step::Summary => "The target video shows <Subject 1>, dressed in her white ribbed top and white pencil \
+                                  skirt, shaking her body on a paved walkway, in one continuous take of 6 seconds."
+                    .to_string(),
+                Step::Sound => "Soft wind.".to_string(),
+            };
+            Ok(ChatResult { content, ..ChatResult::default() })
+        };
+        let result = write(&input, &[], &GenParams::prompt_writer(), answer).expect("written");
+        let steps: Vec<Step> = asked.iter().map(|(s, _)| *s).collect();
+        assert_eq!(steps, [Step::Subjects, Step::Shot(1, 1), Step::Summary, Step::Sound]);
+        let take = &asked[1].1;
+        assert!(take.contains("What happens in the take (6 seconds): she shakes her body."), "{take}");
+        assert!(
+            take.contains("\"causing her breasts to jiggle side to side\"; \"breasts bounce, shake, jiggle and sway\"")
+        );
+        assert!(!take.contains("bounce up and down"), "a hint quoting another phrase is left out: {take}");
+        assert!(take.contains(&format!("About {} words.", take_words(6))));
+        let p = &result.content;
+        assert!(p.contains("Preserve her exact identity, face, hairstyle, body proportions,"), "{p}");
+        assert!(p.contains("in one continuous take of 6 seconds."), "{p}");
+        assert!(p.contains("breasts bounce, shake, jiggle and sway"), "the missing phrase is added: {p}");
+        assert!(!p.contains("<Video 1>"), "{p}");
+        assert!(p.contains("[Shot 1] A medium shot. <Subject 1>, the woman from <Picture 1>,"), "{p}");
+        assert_eq!(p.matches("[Shot ").count(), 2, "one shot (and the retention line): {p}");
+    }
+
+    #[test]
+    fn a_take_summary_always_says_who_and_how_long() {
+        let begin = "The target video shows <Subject 1>, dressed in her white top,";
+        let end = "in one continuous take of 6 seconds.";
+        assert_eq!(
+            take_summary("The target video shows <Subject 1>, dressed in her white top, dancing on the path.", begin, end, "x"),
+            "[reference generation] The target video shows <Subject 1>, dressed in her white top, dancing on the path, \
+             in one continuous take of 6 seconds."
+        );
+        assert_eq!(
+            take_summary("Sure! Here it is", begin, end, "she shakes her body."),
+            "[reference generation] The target video shows <Subject 1>, dressed in her white top, shakes her body, in \
+             one continuous take of 6 seconds."
+        );
     }
 }

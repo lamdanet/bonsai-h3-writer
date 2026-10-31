@@ -107,6 +107,10 @@ Turn a request into a prompt, laid out like Motion.
   - *Own wording*: the request text, editable, with "Rebuild from form" after you edit it. **Write
     sends what you see**: the form, or your own wording. A text that still has template blanks
     (`<person 1, look, clothes>`, `<...>`) is not sent - Bonsai would make up a scene.
+- **One take** (no cuts) from the form is written part by part: her subject line (ending "Preserve
+  her exact identity, face, hairstyle, body proportions, <her clothes>."), the take from start to
+  end with every chosen LoRA phrase, and a summary that says "in one continuous take of N seconds".
+  With cuts, dialogue or your own wording it is one request.
 - **Right**: the prompt (monospace, editable, re-checked while you edit; Bonsai's reasoning above it
   when thinking is on), Copy, Save .txt, word count and score; below, the **Check** (issues, **Fix
   from check**, **Fix...**, Stop Bonsai) and the **Checklist** (before you render).

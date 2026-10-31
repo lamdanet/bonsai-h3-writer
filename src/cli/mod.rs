@@ -2605,11 +2605,17 @@ fn run_prompt_job(
 ) -> CliResult {
     if prompt.dry_run {
         if let Some(input) = job.by_sections() {
-            ctx.note(format!(
-                "Written section by section in {} requests: the subjects, each shot alone, the soundscape (--one-call: \
-                 one request).",
-                input.shots.len() + 2
-            ));
+            let note = match input.video {
+                true => format!(
+                    "Written section by section in {} requests: the subjects, each shot alone, the soundscape \
+                     (--one-call: one request).",
+                    input.shots.len() + 2
+                ),
+                false => "Written section by section in 4 requests: the subjects, the take, the summary, the \
+                          soundscape (--one-call: one request)."
+                    .to_string(),
+            };
+            ctx.note(note);
             return print_dry_run(ctx, job, &sections::subjects_messages(&input, &job.images));
         }
         // A focused fix: the first request (the second needs its answer).
@@ -2791,7 +2797,7 @@ fn print_dry_run(ctx: &Ctx, job: &WriteJob, messages: &[ChatMessage]) -> CliResu
             images: job.images.len(),
             messages: messages.len(),
             steps: job.by_sections().map_or(if job.focused.is_some() { 2 } else { 1 }, |i| {
-                u8::try_from(i.shots.len() + 2).unwrap_or(u8::MAX)
+                u8::try_from(i.shots.len() + if i.video { 2 } else { 3 }).unwrap_or(u8::MAX)
             }),
             save_history: job.save_history,
         })?;

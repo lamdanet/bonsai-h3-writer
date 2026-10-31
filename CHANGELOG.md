@@ -306,6 +306,14 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Fixed
 
+- **Write's one-take prompts are written part by part**, like Motion's: her subject line with the
+  "Preserve her exact identity, ..." sentence, one take of ~320-420 words that tells the action
+  from start to end without her looks again, every chosen LoRA phrase in it, and a summary that ends
+  "in one continuous take of N seconds". In one request Bonsai had padded the take with her hair and
+  nails, dropped one LoRA's phrase and never said the clip's length.
+- A LoRA hint that quotes a phrase not chosen for the prompt is left out (it brought that phrase
+  back), and a chosen trigger still missing after writing is added in a sentence of its own, so
+  `lora-trigger-missing` no longer happens on a written prompt.
 - Motion's Write was blocked at every start by "ffmpeg is finding the video's shots" while only
   the stills of known shots were made.
 - Motion showed Write's warnings ("The action is empty", "send to Bonsai").
