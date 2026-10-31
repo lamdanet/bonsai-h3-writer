@@ -47,6 +47,9 @@ pub mod icons {
     pub const STAR: &str = ph::STAR;
     pub const POWER: &str = ph::POWER;
     pub const IMAGE: &str = ph::IMAGE;
+    pub const FILE_TEXT: &str = ph::FILE_TEXT;
+    pub const FILM_STRIP: &str = ph::FILM_STRIP;
+    pub const PAPERCLIP: &str = ph::PAPERCLIP;
     pub const THINK: &str = ph::LIGHTBULB;
     pub const SEARCH: &str = ph::MAGNIFYING_GLASS;
     pub const NOTE: &str = ph::NOTE_PENCIL;

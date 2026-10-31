@@ -63,8 +63,9 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
   while ComfyUI holds the VRAM, and has a **Free GPU for ComfyUI** button. A power switch at the
   top right turns Bonsai on or off at any time. It only stops the Bonsai on its own address
   (port 8080), never another program's `llama-server`.
-- **Replaces Bonsai's web UI**: chat with image attachments, thinking levels, sampling settings, a
-  context usage bar, the live server log and a GPU monitor, all without a browser.
+- **Replaces Bonsai's web UI**: chat with pictures, videos and text files (long pastes become
+  file chips), thinking levels, sampling settings, a context usage bar, the live server log and a
+  GPU monitor, all without a browser.
 - **A modern dark interface**: an icon sidebar with the workspaces (the menu behind the logo), a
   top bar with the workspace's title and the Bonsai switch, tool panels on the left and right of
   the editors as rounded cards, the Inter font with Phosphor icons, an accent colour of your
@@ -357,10 +358,18 @@ into the people, the place, objects and the style, and press **Run**.
 Talk to Bonsai directly, as in its web UI.
 
 - Conversations on the left (new, rename, delete), saved automatically.
-- Messages with role, collapsible reasoning and copy; Enter sends, Shift+Enter adds a line;
-  attach images; Stop.
-- Right panel: system prompt (none, H3 r2v, H3 f2v or your own), generation settings, a context
-  usage bar (prompt tokens of the context size), regenerate and clear.
+- Messages with role, collapsible reasoning and copy; Enter sends, Shift+Enter adds a line; Stop.
+- **Attach** (or drop on the window) pictures, videos and text files:
+  - **Text files** (.txt, .md, .json, .srt ...) show as a chip with their lines and words, not in
+    the message box; Bonsai gets their text with the file name. A paste of 2,500 characters or more
+    (a whole H3 prompt) becomes such a chip too ("Pasted text 1.txt"). In a sent message the file
+    folds open to its text.
+  - **Videos** (mp4, mov, webm ...): ffmpeg finds the shots and each shot goes to Bonsai as one
+    picture of three frames in time order, with the video's length and shot times (at most 12
+    shots, ~1,100 tokens each). Needs ffmpeg, as for reference videos.
+- Right panel: system prompt (none, H3 r2v, H3 f2v or your own; **Load from a text file...**
+  makes a .txt your own), generation settings, a context usage bar (prompt tokens of the context
+  size, and what the attachments add), regenerate and clear.
 
 ### Library
 

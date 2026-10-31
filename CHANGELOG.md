@@ -10,6 +10,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Chat takes videos and text files, like Bonsai's web UI.** Attach (or drop) a text file and it
+  shows as a chip with its lines and words while Bonsai gets its text; a paste of 2,500 characters
+  or more (a whole prompt) becomes a "Pasted text" chip instead of filling the message box. A video
+  is scanned by ffmpeg and sent as one picture per shot (three frames each) with its length and shot
+  times. The system prompt can be loaded from a text file. Sent files fold open to their text.
 - **Fix shows options before it changes the prompt.** A fix (typed, from the library, Fix from check
   or Write's Fix card) is thought through first (thinking on, shown live): the fix spelled right,
   what the scene does now and what you most likely mean; then three options from Bonsai, worked

@@ -32,11 +32,15 @@ use super::theme::{self, Palette};
 use super::util;
 use super::widgets::{self, icons};
 
+mod attach;
+
+pub use attach::{ChatFile, ChatVideo};
+
 /// Title of a conversation that has not been named yet (replaced by the first message).
 const DEFAULT_TITLE: &str = "New chat";
 const INPUT_HINT: &str = "Message Bonsai... (Enter to send, Shift+Enter for a new line)";
-const ATTACH_TOOLTIP: &str =
-    "Add pictures for Bonsai's vision input (~1,100 tokens each).\nYou can also drop image files on the window.";
+const ATTACH_TOOLTIP: &str = "Add pictures (~1,100 tokens each), videos (one picture per shot) or text files.\n\
+                              You can also drop files on the window; a long paste becomes a text file.";
 const INPUT_ID: &str = "bh3-chat-input";
 const RENAME_ID: &str = "bh3-chat-rename";
 /// Widest message column; wider areas centre it.
@@ -49,9 +53,14 @@ const TOKENS_PER_IMAGE: u64 = 1_100;
 const ROW_H: f32 = 38.0;
 /// Files the image loader can show as thumbnails.
 const PREVIEW_EXTS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
-/// Files Bonsai's vision input accepts (see `ImageAttachment::from_file`).
-const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 /// Shown in the message box with `BH3_DEMO=1` (screenshots only).
+/// A long paste shown as a file chip with `BH3_DEMO=1`.
+const DEMO_PASTE: &str = "subject_definitions:
+<Subject 1> is the woman in <Picture 1>.
+
+summary:
+[reference                           generation] The target video shows <Subject 1> reading by a rainy window.
+";
 const DEMO_INPUT: &str = "Good. Now make it 10 s: add a slow push-in while she turns the page, keep the rain sound.";
 
 const ROW_SELECTED: Color32 = Color32::from_rgb(36, 54, 98);
@@ -164,6 +173,12 @@ pub struct ChatEntry {
     /// Pictures sent with a user message (read again for every request).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<PathBuf>,
+    /// Text files (and long pastes) sent with a user message; their text is kept here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ChatFile>,
+    /// Videos sent with a user message, as one still per shot.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub videos: Vec<ChatVideo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timings: Option<Timings>,
     /// Why the answer failed (shown as a red card).
@@ -195,6 +210,8 @@ impl Default for ChatEntry {
             content: String::new(),
             reasoning: String::new(),
             images: Vec::new(),
+            files: Vec::new(),
+            videos: Vec::new(),
             timings: None,
             error: None,
             stopped: false,
@@ -292,6 +309,12 @@ impl Conversation {
             if !entry.images.is_empty() {
                 let names: Vec<String> = entry.images.iter().map(|p| file_name(p)).collect();
                 out.push_str(&format!("[pictures: {}]\n", names.join(", ")));
+            }
+            for file in &entry.files {
+                out.push_str(&format!("[file {}]\n{}\n[end of {}]\n", file.name, file.text.trim_end(), file.name));
+            }
+            for video in &entry.videos {
+                out.push_str(&format!("[video: {}, {}]\n", video.name(), video.size_note()));
             }
             if let Some(error) = &entry.error {
                 out.push_str(&format!("[error: {error}]\n"));
@@ -455,6 +478,10 @@ pub struct ChatState {
     selected: Option<String>,
     input: String,
     attachments: Vec<PathBuf>,
+    /// Text files and long pastes waiting to be sent.
+    files: Vec<ChatFile>,
+    /// Videos waiting to be sent (scanning, or ready).
+    videos: Vec<attach::PendingVideo>,
     running: Option<Running>,
     rename: Option<Rename>,
     confirm: Option<Confirm>,
@@ -539,6 +566,9 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
 }
 
 pub fn on_event(app: &mut AppState, ev: &Event) {
+    if attach::on_event(app, ev) {
+        return;
+    }
     let Some(job) = app.chat.running.as_ref().map(|r| r.job) else {
         return;
     };
@@ -622,6 +652,7 @@ fn ensure_loaded(app: &mut AppState) {
     }
     if demo_mode() && app.chat.input.is_empty() {
         app.chat.input = DEMO_INPUT.to_string();
+        app.chat.files.push(ChatFile { name: "Pasted text 1.txt".to_string(), text: DEMO_PASTE.to_string() });
     }
     app.chat.scroll_to_bottom = true;
 }
@@ -736,7 +767,12 @@ fn send_message(app: &mut AppState) {
         return;
     }
     let text = app.chat.input.trim().to_string();
-    if text.is_empty() && app.chat.attachments.is_empty() {
+    if text.is_empty() && !has_attachments(&app.chat) {
+        return;
+    }
+    if let Some(video) = app.chat.videos.iter().find(|v| v.ready.is_none()) {
+        let message = format!("Still finding the shots of {}: send when it is ready.", file_name(&video.path));
+        app.toast(ToastKind::Info, message);
         return;
     }
     if let Some(missing) = app.chat.attachments.iter().find(|p| !p.is_file()) {
@@ -752,16 +788,28 @@ fn send_message(app: &mut AppState) {
     let Some(id) = app.chat.selected.clone() else {
         return;
     };
+    if app.chat.conv(&id).is_none() {
+        return;
+    }
     let images = std::mem::take(&mut app.chat.attachments);
+    let files = std::mem::take(&mut app.chat.files);
+    let videos: Vec<ChatVideo> = std::mem::take(&mut app.chat.videos).into_iter().filter_map(|v| v.ready).collect();
     let Some(conv) = app.chat.conv_mut(&id) else {
-        app.chat.attachments = images;
         return;
     };
     if conv.title.trim().is_empty() || conv.title == DEFAULT_TITLE {
         let title = bh3::history::title_from(&text);
-        conv.title = if title.is_empty() { "Pictures".to_string() } else { title };
+        conv.title = if !title.is_empty() {
+            title
+        } else if let Some(video) = videos.first() {
+            video.name()
+        } else if let Some(file) = files.first() {
+            file.name.clone()
+        } else {
+            "Pictures".to_string()
+        };
     }
-    conv.messages.push(ChatEntry::user(text, images));
+    conv.messages.push(ChatEntry { files, videos, ..ChatEntry::user(text, images) });
     app.chat.input.clear();
     start_answer(app, &id);
 }
@@ -815,13 +863,28 @@ fn build_request(conv: &Conversation, library: &Library) -> (Vec<ChatMessage>, V
         let message = match entry.role {
             Role::User => {
                 let mut images = Vec::new();
+                let mut parts: Vec<String> = entry.files.iter().map(ChatFile::block).collect();
+                // Pictures are numbered across the whole request (the video notes name them).
+                let before = out.iter().map(|m| m.images.len()).sum::<usize>();
+                for video in &entry.videos {
+                    parts.push(video.note(before + images.len() + 1));
+                    for path in &video.stills {
+                        match ImageAttachment::from_file(path) {
+                            Ok(image) => images.push(image),
+                            Err(e) => problems.push(format!("{e:#}")),
+                        }
+                    }
+                }
                 for path in &entry.images {
                     match ImageAttachment::from_file(path) {
                         Ok(image) => images.push(image),
                         Err(e) => problems.push(format!("{e:#}")),
                     }
                 }
-                ChatMessage::user(entry.content.trim()).with_images(images)
+                if !entry.content.trim().is_empty() {
+                    parts.push(entry.content.trim().to_string());
+                }
+                ChatMessage::user(parts.join("\n\n")).with_images(images)
             }
             Role::Assistant => {
                 if entry.error.is_some() || entry.content.trim().is_empty() {
@@ -886,7 +949,43 @@ fn retry_without_pictures(app: &mut AppState, id: &str) {
 
 /// Remove the pictures of every message (the files stay); returns how many were removed.
 fn drop_pictures(conv: &mut Conversation) -> usize {
-    conv.messages.iter_mut().map(|m| std::mem::take(&mut m.images).len()).sum()
+    conv.messages
+        .iter_mut()
+        .map(|m| {
+            let stills: usize = std::mem::take(&mut m.videos).iter().map(|v| v.stills.len()).sum();
+            std::mem::take(&mut m.images).len() + stills
+        })
+        .sum()
+}
+
+/// "1 picture  ·  2 files  ·  1 video, 3 shots  ·  about +4,500 tokens" of the message box (empty
+/// without attachments).
+fn attachments_note(chat: &ChatState) -> String {
+    let mut parts = Vec::new();
+    let pictures = chat.attachments.len();
+    if pictures > 0 {
+        parts.push(format!("{pictures} picture{}", plural(pictures)));
+    }
+    let files = chat.files.len();
+    if files > 0 {
+        parts.push(format!("{files} file{}", plural(files)));
+    }
+    let shots: usize = chat.videos.iter().filter_map(|v| v.ready.as_ref()).map(|v| v.stills.len()).sum();
+    let videos = chat.videos.len();
+    if videos > 0 {
+        parts.push(format!("{videos} video{}, {shots} shot{}", plural(videos), plural(shots)));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    let tokens = (pictures + shots) as u64 * TOKENS_PER_IMAGE + attach::files_tokens(&chat.files);
+    parts.push(format!("about +{} tokens", fmt_int(tokens)));
+    parts.join("  ·  ")
+}
+
+/// The message box has pictures, files or videos to send.
+fn has_attachments(chat: &ChatState) -> bool {
+    !chat.attachments.is_empty() || !chat.files.is_empty() || !chat.videos.is_empty()
 }
 
 fn start_rename(app: &mut AppState, id: &str) {
@@ -981,22 +1080,14 @@ fn add_attachment(app: &mut AppState, path: PathBuf) {
     }
 }
 
-/// Image files dropped on the window are attached.
+/// Files dropped on the window are attached (pictures, videos, text files).
 fn take_dropped_files(app: &mut AppState, ctx: &egui::Context) {
     let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
     if dropped.is_empty() {
         return;
     }
-    let mut skipped = 0;
-    for path in dropped {
-        if has_ext(&path, &IMAGE_EXTS) {
-            add_attachment(app, path);
-        } else {
-            skipped += 1;
-        }
-    }
-    if skipped > 0 {
-        app.toast(ToastKind::Warn, "Only pictures can be attached (png, jpg, webp, gif, bmp).");
+    for path in dropped.into_iter().filter(|p| p.is_file()) {
+        attach::add_path(app, path);
     }
 }
 
@@ -1229,6 +1320,8 @@ struct PanelActions {
     use_as_default: bool,
     reset: bool,
     open_write: bool,
+    /// A system prompt file could not be read.
+    error: Option<String>,
 }
 
 fn n_panel(app: &mut AppState, ui: &mut Ui) {
@@ -1242,7 +1335,7 @@ fn n_panel(app: &mut AppState, ui: &mut Ui) {
     let mut params = conv.params.clone();
     let timings = conv.last_timings().cloned();
     let n_ctx = app.status.props.as_ref().map(|p| p.n_ctx).filter(|n| *n > 0);
-    let pending_images = app.chat.attachments.len();
+    let pending = attachments_note(&app.chat);
     let defaults = app.config.chat_params.clone();
     let mut actions = PanelActions::default();
 
@@ -1254,7 +1347,7 @@ fn n_panel(app: &mut AppState, ui: &mut Ui) {
             generation_panel(ui, &mut params, &defaults, &mut actions);
         });
         widgets::panel(ui, "chat-context", "Context", true, |ui| {
-            context_panel(ui, timings.as_ref(), n_ctx, pending_images);
+            context_panel(ui, timings.as_ref(), n_ctx, &pending);
         });
     });
 
@@ -1272,6 +1365,9 @@ fn n_panel(app: &mut AppState, ui: &mut Ui) {
             conv.params = params;
             mark_dirty(app, &id);
         }
+    }
+    if let Some(error) = actions.error.take() {
+        app.toast(ToastKind::Error, error);
     }
     if actions.open_write {
         // `show` stops running once Write is shown: save the preset just picked now.
@@ -1303,6 +1399,19 @@ fn system_panel(
             custom_draft.clone_from(text);
         }
         *system = kind.choice(custom_draft);
+    }
+    let load = ui
+        .button(format!("{} Load from a text file...", icons::FILE_TEXT))
+        .on_hover_text("Use a .txt (or .md) file as this chat's system prompt (Custom)");
+    if load.clicked() {
+        match attach::pick_system_file() {
+            Some(Ok(text)) => {
+                custom_draft.clone_from(&text);
+                *system = SystemChoice::Custom(text);
+            }
+            Some(Err(e)) => actions.error = Some(format!("{e:#}")),
+            None => {}
+        }
     }
     ui.add_space(2.0);
     match system {
@@ -1413,7 +1522,7 @@ fn seed_field(ui: &mut Ui, seed: &mut Option<i64>) -> Response {
     resp
 }
 
-fn context_panel(ui: &mut Ui, timings: Option<&Timings>, n_ctx: Option<u32>, pending_images: usize) {
+fn context_panel(ui: &mut Ui, timings: Option<&Timings>, n_ctx: Option<u32>, pending: &str) {
     let used = timings.map(|t| u64::from(t.prompt_n) + u64::from(t.cache_n) + u64::from(t.predicted_n)).unwrap_or(0);
     match n_ctx {
         Some(n) => {
@@ -1465,17 +1574,10 @@ fn context_panel(ui: &mut Ui, timings: Option<&Timings>, n_ctx: Option<u32>, pen
         ),
         None => hint(ui, "No answer in this chat yet."),
     }
-    if pending_images > 0 {
-        hint(
-            ui,
-            &format!(
-                "{pending_images} attached picture{}: about +{} tokens.",
-                plural(pending_images),
-                fmt_int(pending_images as u64 * TOKENS_PER_IMAGE)
-            ),
-        );
+    if !pending.is_empty() {
+        hint(ui, &format!("Attached: {pending}."));
     }
-    hint(ui, "Each image ~1,100 tokens. Start a new chat when it is nearly full.");
+    hint(ui, "A picture or video shot is ~1,100 tokens, text ~4 characters a token. Start a new chat when it is full.");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1623,7 +1725,7 @@ fn messages_area(app: &mut AppState, ui: &mut Ui, id: &str) {
         return;
     };
     let system_text = conv.system.text(&app.library);
-    let pictures = conv.messages.iter().any(|m| !m.images.is_empty());
+    let pictures = conv.messages.iter().any(|m| !m.images.is_empty() || !m.videos.is_empty());
     let mut actions = Vec::new();
     egui::ScrollArea::vertical().id_salt(("chat-messages", id)).stick_to_bottom(true).auto_shrink([false, false]).show(
         ui,
@@ -1804,6 +1906,10 @@ fn message_card(ui: &mut Ui, entry: &ChatEntry, card: &CardCtx<'_>) -> Option<Ca
         }
         if let Some(error) = &entry.error {
             ui.add(Label::new(RichText::new(error).color(Palette::ERR)).selectable(true).wrap());
+        }
+        attach::sent_files(ui, &entry.files, (card.conv_id, card.index));
+        if let Some(path) = attach::sent_videos(ui, &entry.videos) {
+            action = Some(CardAction::OpenImage(path));
         }
         if !entry.images.is_empty() {
             if let Some(path) = thumbnails(ui, &entry.images, 72.0) {
@@ -2005,6 +2111,14 @@ fn footer_text(entry: &ChatEntry) -> (String, Option<String>) {
                 let n = entry.images.len();
                 text.push_str(&format!("  ·  {n} picture{}", plural(n)));
             }
+            if !entry.files.is_empty() {
+                let n = entry.files.len();
+                text.push_str(&format!("  ·  {n} file{}", plural(n)));
+            }
+            if !entry.videos.is_empty() {
+                let n = entry.videos.len();
+                text.push_str(&format!("  ·  {n} video{}", plural(n)));
+            }
             (text, None)
         }
         Role::Assistant => match &entry.timings {
@@ -2038,24 +2152,47 @@ fn footer_text(entry: &ChatEntry) -> (String, Option<String>) {
 }
 
 fn input_area(app: &mut AppState, ui: &mut Ui) {
-    if !app.chat.attachments.is_empty() {
-        if let Some(index) = attachment_strip(ui, &app.chat.attachments) {
-            app.chat.attachments.remove(index);
+    if has_attachments(&app.chat) {
+        let mut remove_file = None;
+        let mut remove_video = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, file) in app.chat.files.iter().enumerate() {
+                if attach::file_chip(ui, file) {
+                    remove_file = Some(i);
+                }
+            }
+            for (i, video) in app.chat.videos.iter().enumerate() {
+                if attach::video_chip(ui, video) {
+                    remove_video = Some(i);
+                }
+            }
+        });
+        if let Some(i) = remove_file {
+            app.chat.files.remove(i);
         }
-        let n = app.chat.attachments.len();
-        let mut note =
-            format!("{n} picture{} attached  ·  about +{} tokens", plural(n), fmt_int(n as u64 * TOKENS_PER_IMAGE));
-        let no_vision = app.status.props.as_ref().is_some_and(|p| !p.vision);
+        if let Some(i) = remove_video {
+            app.chat.videos.remove(i);
+        }
+        if !app.chat.attachments.is_empty() {
+            if let Some(index) = attachment_strip(ui, &app.chat.attachments) {
+                app.chat.attachments.remove(index);
+            }
+        }
+        let note = attachments_note(&app.chat);
+        let pictures = app.chat.attachments.len() + app.chat.videos.len();
+        let no_vision = pictures > 0 && app.status.props.as_ref().is_some_and(|p| !p.vision);
+        let mut note = note;
         if no_vision {
             note.push_str("  ·  the running Bonsai has no vision projector: pictures will fail");
         }
-        if n > 0 {
+        if !note.is_empty() {
             ui.label(RichText::new(note).small().color(if no_vision { Palette::WARN } else { Palette::TEXT_DIM }));
         }
         ui.add_space(4.0);
     }
 
     let input_id = Id::new(INPUT_ID);
+    attach::take_long_pastes(ui, input_id, &mut app.chat.files);
     // Enter sends: take the key before the text box sees it, so no new line is added. Not while
     // the confirmation popup is open (there Enter confirms), and the Enter that commits an IME
     // composition is only taken.
@@ -2090,18 +2227,19 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
             (r.conv_id != selected).then(|| app.chat.conv(&r.conv_id).map(|c| c.title.clone()).unwrap_or_default());
         (r.phase.clone(), (app.time - r.started).max(0.0) as u64, elsewhere)
     });
-    let can_send = running.is_none() && (!app.chat.input.trim().is_empty() || !app.chat.attachments.is_empty());
+    let scanning = app.chat.videos.iter().any(|v| v.ready.is_none());
+    let can_send = running.is_none() && !scanning && (!app.chat.input.trim().is_empty() || has_attachments(&app.chat));
     let params = app.chat.conv(&selected).map(|c| c.params.clone()).unwrap_or_else(GenParams::chat);
     let ready = app.bonsai_ready();
     let auto_start = app.config.auto_start;
-    let mut attach = false;
+    let mut open_attach = false;
     let mut stop = false;
     ui.horizontal(|ui| {
         let attach_button = ui
-            .add(egui::Button::new(format!("{} Attach images", icons::IMAGE)).min_size(egui::vec2(0.0, 28.0)))
+            .add(egui::Button::new(format!("{} Attach", icons::PAPERCLIP)).min_size(egui::vec2(0.0, 28.0)))
             .on_hover_text(ATTACH_TOOLTIP);
         if attach_button.clicked() {
-            attach = true;
+            open_attach = true;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if running.is_some() {
@@ -2118,7 +2256,11 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
                     })
                     .inner
                     .on_hover_text("Send the message (Enter or Ctrl+Enter)")
-                    .on_disabled_hover_text("Type a message or attach a picture first");
+                    .on_disabled_hover_text(if scanning {
+                        "Wait until the video's shots are found"
+                    } else {
+                        "Type a message or attach a file first"
+                    });
                 if resp.clicked() {
                     send = true;
                 }
@@ -2164,9 +2306,9 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
         });
     });
 
-    if attach {
-        for path in util::pick_images("Attach images") {
-            add_attachment(app, path);
+    if open_attach {
+        for path in attach::pick_files() {
+            attach::add_path(app, path);
         }
     }
     if stop {
@@ -2240,7 +2382,7 @@ fn drop_overlay(ui: &Ui) {
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
-        "Drop pictures to attach them",
+        "Drop pictures, videos or text files to attach them",
         FontId::proportional(18.0),
         Palette::TEXT,
     );
@@ -2555,6 +2697,48 @@ mod tests {
         assert_eq!(messages[0].content, "look\n\nand now?");
         assert!(messages[0].images.is_empty());
         assert!(can_regenerate(&conv));
+    }
+
+    #[test]
+    fn files_and_videos_go_before_the_words_with_pictures_numbered_across_the_chat() {
+        let dir = std::env::temp_dir().join(format!("bh3-chat-test-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let still = |name: &str| {
+            let path = dir.join(name);
+            image::RgbImage::new(8, 8).save(&path).unwrap();
+            path
+        };
+        let (photo, a, b) = (still("photo.png"), still("a.png"), still("b.png"));
+        let video = ChatVideo {
+            path: dir.join("dance.mp4"),
+            length_s: 4.0,
+            starts: vec![0.0, 2.0],
+            stills: vec![a, b],
+            portrait: true,
+            dropped: 0,
+        };
+        let conv = Conversation {
+            messages: vec![
+                ChatEntry::user("this one".into(), vec![photo.clone()]),
+                ChatEntry { role: Role::Assistant, content: "ok".into(), ..ChatEntry::default() },
+                ChatEntry {
+                    files: vec![ChatFile { name: "prompt.txt".into(), text: "she turns".into() }],
+                    videos: vec![video],
+                    ..ChatEntry::user("match it".into(), vec![photo])
+                },
+            ],
+            ..Conversation::default()
+        };
+        let (messages, problems) = build_request(&conv, &Library::builtin());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(problems.is_empty(), "{problems:?}");
+        let last = &messages[2];
+        assert!(last
+            .content
+            .starts_with("<file name=\"prompt.txt\">\nshe turns\n</file>\n\n<video name=\"dance.mp4\""));
+        assert!(last.content.contains("Pictures 2-3 are its 2 shots"), "{}", last.content);
+        assert!(last.content.ends_with("</video>\n\nmatch it"), "{}", last.content);
+        assert_eq!(last.images.len(), 3, "two shots, then the picture");
     }
 
     #[test]
