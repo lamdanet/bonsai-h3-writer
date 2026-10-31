@@ -6,6 +6,23 @@ prompt. This guide is for you to read: Bonsai never sees it. Bonsai's own rules 
 Library item **System prompt - r2v video rules**: the app adds them to the r2v system prompt only
 when the request has a reference video, so requests without one do not spend tokens on them.
 
+## Quick start (5 steps)
+1. **Close ComfyUI** (or let it idle with no model loaded): Bonsai needs ~7.7 GB of the 8 GB of
+   graphics memory. The Motion page warns when other programs hold it.
+2. **Motion** (first in the sidebar): drop **her picture** on the left - best one that also shows the
+   place - and drop the **video** whose moves she should copy. The app finds the video's shots.
+3. Her feet not in the picture? Click her **shoes** in the yellow box (or type them in Notes).
+4. **LoRAs**: tick the ones you load in ComfyUI. The app lists the files in ComfyUI's LoRA folder;
+   one without trigger words asks for its description: **Edit**, paste the Civitai page, **Find
+   triggers** (or **Ask Bonsai**), Add, Save. Only the phrases that fit a shot's movement go in.
+5. Press the big button (**Start Bonsai and write** / **Describe and write** / **Write the
+   prompts**): it describes what has no text yet, then writes. The tabs on the right are the three
+   prompts - **With the video**, **Without the video**, **One clip per shot** - each with Copy;
+   **Save** keeps all of them in a folder with a README. The **In ComfyUI** line says the duration and
+   files to load. Afterwards **Stop Bonsai** (under Check) frees the GPU for ComfyUI.
+
+The rest of this guide explains each step and what to correct.
+
 ## 1. What you need
 - **The video.** Give the app the **original** file: it only reads the cut times (in seconds) and
   takes stills, so any frame rate works, and the original gives sharper stills. ComfyUI needs a
@@ -29,11 +46,14 @@ when the request has a reference video, so requests without one do not spend tok
 All three are `[reference generation]` with a `<Video 1> (...): weak_reference - ...` retention line.
 
 ## 3. Step by step (the Motion workspace)
-The **Motion** workspace (top bar) has only what this needs: her picture, the video card, LoRAs and
-Write - no Text tab or templates. The video is only there: Write has no video card and never sends
-it (the other roles, Same person and Camera only, are in a Video node in Nodes).
+The **Motion** workspace (first in the sidebar) has only what this needs: her picture, the video
+card, LoRAs and notes on the left, the prompts on the right, and one button on top. It has its own
+form, prompt and draft - nothing typed on Write shows up here. The video is only there: Write has no
+video card and never sends it (the other roles, Same person and Camera only, are in a Video node in
+Nodes).
 
-1. **Picture.** Add reference -> your woman, role **Person** or **Person + place**. Bonsai describes
+1. **Picture.** Drop your woman's picture on the left (or Add a picture), role **Person** or
+   **Person + place**. Bonsai describes
    her in a fixed order: her age as a number, her hair and how it is worn (loose, ponytail, bun)
    and the bangs, skin, eyes and lips, her figure, each garment (a dress, or a top and a skirt)
    with its knit, fit, sleeves, neckline, buttons and length, the shoes or "feet not visible", the
@@ -43,8 +63,9 @@ it (the other roles, Same person and Camera only, are in a Video node in Nodes).
    shoes in Notes ("white high heels"), or she may take the video woman's bare feet.
    On the Motion page a new picture is **Person + place** by itself (the video's place is never used,
    so the place comes from her picture); a Person picture shows "No place yet" with a **Use Person +
-   place** button. With **Person + place** she is the one subject, `<Subject 1>`, which ends "She wears this exact
-   outfit, fully dressed, in every shot."; the place is told in the summary and the shots.
+   place** button. With **Person + place** she is the one subject, `<Subject 1>`, which ends "Preserve her
+   exact identity, face, hairstyle, body proportions, <her clothes>."; the place is told in the
+   summary and the shots.
 2. **Video.** Reference video card -> **Add a video** (or drop it on the card).
    ffmpeg finds the cuts in under a second, each shot gets one still of three frames, and the clip
    length is set to the longest that fits the video (11.75 s -> 11 s, real 11.54 s; **Use N s**
@@ -160,7 +181,7 @@ Tested in the app with an 11.75 s clip of a woman in a pink bikini posing by a l
 photo of another woman in a white ribbed top and pencil skirt on a campus path. Goal: the woman
 from the photo does exactly the clip's moves, on her own path, with jiggle.
 
-**1. Write workspace, mode r2v.** Add reference -> the photo, role **Person + place** (it shows the
+**1. Motion workspace.** Drop the photo on the left: it becomes **Person + place** (it shows the
 path too). Bonsai writes (~15 s):
 > a young woman with long straight black hair and fair skin ... She wears a white short-sleeved
 > ribbed top with a deep V-neckline and a row of small white buttons, the fabric stretched over a
@@ -185,7 +206,10 @@ length goes to 11 s. Bonsai describes the six shots (~3.5 min).
 | 5 | Medium shot from the thighs up, at a three-quarter angle, eye level ... pivots her torso to the right, turning her head to look over her shoulder | the camera is low: *low angle looking up, sky behind her* |
 | 6 | Medium shot from the thighs up, from behind (rear view), eye level, steady framing. ... hips sway gently from side to side | right |
 
-**4. LoRAs panel:** Use **Breastplay jiggle** and **Slop bounce**.
+**4. LoRAs card:** tick **Breastplay jiggle** and **Slop bounce**. The card says which phrase goes
+into which shot: the sway shots get "causing her breasts to jiggle side to side", a shot that sways
+and raises its arms gets "breasts bounce, shake, jiggle and sway"; "bounce up and down" stays out
+when no shot is a step or a jump.
 
 **5. Write prompt.** What Bonsai gets (Text tab), shortened:
 ```text

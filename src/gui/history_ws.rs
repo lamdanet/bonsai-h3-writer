@@ -663,7 +663,7 @@ fn table(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             .max_scroll_height(f32::INFINITY)
             .column(Column::exact(22.0))
             .column(Column::exact(112.0))
-            .column(Column::exact(38.0))
+            .column(Column::exact(54.0))
             .column(Column::remainder().at_least(120.0).clip(true))
             .column(Column::exact(50.0))
             .column(Column::exact(56.0));
@@ -711,14 +711,14 @@ fn table(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                     });
                     row.col(|ui| {
                         let color = if is_selected { Palette::TEXT } else { mode_color(entry.mode) };
-                        ui.label(RichText::new(entry.mode.as_str()).color(color));
+                        ui.label(RichText::new(kind(entry)).color(color));
                     });
                     row.col(|ui| {
                         if entry.parent_id.is_some() {
                             ui.label(RichText::new(icons::FIX).color(dim))
                                 .on_hover_text("Follow-up fix of an earlier prompt");
                         }
-                        ui.add(Label::new(RichText::new(&entry.title).color(Palette::TEXT)).truncate());
+                        ui.add(Label::new(RichText::new(shown_title(entry)).color(Palette::TEXT)).truncate());
                     });
                     row.col(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| match entry.lint_score {
@@ -782,11 +782,37 @@ fn header_cell(ui: &mut Ui, st: &HistoryState, by: SortBy, label: &str, tip: &st
     clicked.then_some(Action::Sort(by))
 }
 
+/// Written on the Motion page (from a request with a reference video).
+fn is_motion(entry: &HistoryEntry) -> bool {
+    entry.spec.as_ref().and_then(|s| s.used_video()).is_some_and(|v| v.path.is_some())
+}
+
+/// The kind shown in the list: "motion" for the Motion page's prompts, else the mode.
+fn kind(entry: &HistoryEntry) -> &'static str {
+    if is_motion(entry) {
+        "motion"
+    } else {
+        entry.mode.as_str()
+    }
+}
+
+/// The title shown: a Motion prompt by its picture and video ("076 kosato + motionref 26Jz6 · 6
+/// shots"), others by their own title (her description starts them all alike).
+fn shown_title(entry: &HistoryEntry) -> String {
+    let stem = |p: &std::path::Path| p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let Some(spec) = entry.spec.as_ref().filter(|_| is_motion(entry)) else { return entry.title.clone() };
+    let picture = spec.refs.iter().find_map(|r| r.image_path.as_deref()).map(stem).unwrap_or_else(|| "her picture".into());
+    let video = spec.video.as_ref().and_then(|v| v.path.as_deref()).map(stem).unwrap_or_default();
+    let shots = spec.video.as_ref().map_or(0, |v| v.shots.len());
+    let fix = if entry.parent_id.is_some() { "Fix: " } else { "" };
+    format!("{fix}{picture} + {video} · {shots} shots")
+}
+
 fn row_menu(ui: &mut Ui, entry: &HistoryEntry, actions: &mut Vec<Action>) {
     ui.set_min_width(180.0);
     let id = entry.id.clone();
     let items = [
-        ("Open in Write", "Enter", Action::Open(id.clone())),
+        (if is_motion(entry) { "Open in Motion" } else { "Open in Write" }, "Enter", Action::Open(id.clone())),
         ("Open in Fix", "", Action::OpenFix(id.clone())),
         ("Copy prompt", "Ctrl+C", Action::CopyPrompt(id.clone())),
         ("Copy request", "", Action::CopyRequest(id.clone())),
@@ -816,6 +842,7 @@ fn preview_area(app: &mut AppState, ui: &mut Ui) {
     let st = &app.history;
     let entry = st.selected_entry();
     let has = entry.is_some();
+    let page = if entry.is_some_and(is_motion) { "Motion" } else { "Write" };
     let starred = entry.is_some_and(|e| e.starred);
     let id = entry.map(|e| e.id.clone()).unwrap_or_default();
     widgets::area_header(ui, "Preview", |ui| {
@@ -838,8 +865,8 @@ fn preview_area(app: &mut AppState, ui: &mut Ui) {
             actions.push(Action::OpenFix(id.clone()));
         }
         let open = ui
-            .add_enabled(has, egui::Button::new(format!("{} Open in Write", icons::WRITE)))
-            .on_hover_text("Edit the request or fix the prompt in the Write workspace (Enter or double-click)");
+            .add_enabled(has, egui::Button::new(format!("{} Open in {page}", icons::WRITE)))
+            .on_hover_text(format!("Edit the request or fix the prompt on the {page} page (Enter or double-click)"));
         if open.clicked() {
             actions.push(Action::Open(id.clone()));
         }
@@ -890,7 +917,7 @@ fn preview_body(
         if entry.starred {
             ui.label(RichText::new(icons::STAR).color(STAR));
         }
-        ui.add(Label::new(RichText::new(&entry.title).strong().size(14.5).color(Palette::TEXT)).truncate());
+        ui.add(Label::new(RichText::new(shown_title(entry)).strong().size(14.5).color(Palette::TEXT)).truncate());
     });
     ui.add_space(2.0);
     meta_line(ui, entry, parent_title, actions);
