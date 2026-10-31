@@ -8,7 +8,8 @@
 //!   `UNDERSTOOD:`, `CHANGE: where | now | will be` (one per place), `KEEP:`, up to two `OTHER:`
 //!   and an optional `QUESTION:`.
 //! - [`parse`]: those lines into a [`FixPlan`] (lenient: list marks, bold, missing parts).
-//! - [`revise_messages`]: the conversation so far plus what the user agreed to and wants changed.
+//! - [`revise_messages`]: the conversation so far plus what the user agreed to and wants changed;
+//!   [`reread_messages`] when the user picked another meaning (the changes are planned anew).
 
 use crate::gen::{ChatMessage, GenParams, ThinkingMode};
 
@@ -16,7 +17,7 @@ use crate::gen::{ChatMessage, GenParams, ThinkingMode};
 pub const SYSTEM: &str = "You help fix a prompt for the MiniMax H3 video model. You get the prompt and the user's \
 fix. The fix may be short, vague or say the thing the wrong way: work out what the user wants for the clip. Do not \
 rewrite the prompt. Answer only in these lines, in plain text, with no other text:
-UNDERSTOOD: what the user wants, in one sentence in your own words.
+UNDERSTOOD: the most likely meaning, as what happens in the clip, in one concrete sentence.
 CHANGE: where in the prompt (the section name or [Shot N]) | the words it says now, quoted from the prompt | the \
 new words, written out in full
 (one CHANGE line per place, 1 to 6 lines; change only what the fix needs, keep the rest of the prompt's words. \
@@ -27,8 +28,10 @@ short fix is worked out, not copied. Move the body part the user names itself: h
 move, not only the fingers. Touch the summary only when the clip's action changes, and never add sounds, music or \
 other sections the fix does not ask for)
 KEEP: what stays as it is, in one sentence.
-OTHER: another way to read the fix, in one sentence (up to 2 OTHER lines, only when the fix could mean something \
-else; leave them out when it is clear)
+OTHER: another meaning, written like UNDERSTOOD as what happens in the clip (\"Her hands rise to her chest and \
+...\", never \"The user might mean ...\")
+(always 2 or 3 OTHER lines, each clearly different from UNDERSTOOD and from each other: a different body part, \
+size, speed, direction or moment in the clip)
 QUESTION: one short question when something is unclear (leave this line out when nothing is).";
 
 /// One place the fix changes.
@@ -76,10 +79,41 @@ pub fn revise_messages(history: &[ChatMessage], answer: &str, agreed: &str, chan
         c => c.to_string(),
     };
     out.push(ChatMessage::user(format!(
-        "What I agree with so far:\n{}\n\nWhat I want changed: {change}\nThink again and answer in the same lines.",
+        "What I agree with so far:\n{}\n\nWhat I want changed: {change}\nThink again and answer in the same lines, \
+         with 2 or 3 OTHER meanings again.",
         agreed.trim()
     )));
     out
+}
+
+/// The next round when the user picked another meaning than the one the changes were planned for:
+/// only the meaning goes back (not the old changes), and the changes are planned for it.
+pub fn reread_messages(history: &[ChatMessage], answer: &str, meaning: &str, change: &str) -> Vec<ChatMessage> {
+    let mut out = history.to_vec();
+    out.push(ChatMessage::assistant(answer.trim()));
+    let mut text = format!(
+        "That is not what I mean. I mean: {}\nPlan the fix again for this meaning: UNDERSTOOD says it, the CHANGE \
+         lines make it happen (forget the changes above), then KEEP and 2 or 3 OTHER meanings.",
+        meaning.trim()
+    );
+    if !change.trim().is_empty() {
+        text.push_str(&format!("\nAlso: {}", change.trim()));
+    }
+    out.push(ChatMessage::user(text));
+    out
+}
+
+/// A meaning without a lead-in such as "The user might mean" (said as what happens in the clip).
+fn meaning(text: &str) -> String {
+    let lower = text.to_lowercase();
+    for lead in ["the user might mean ", "the user may mean ", "the user might want ", "the user may want ", "maybe "] {
+        if lower.starts_with(lead) {
+            let rest = text[lead.len()..].trim_start_matches("that ").trim();
+            let mut chars = rest.chars();
+            return chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect());
+        }
+    }
+    text.to_string()
 }
 
 /// The plan in Bonsai's answer (`None` without an UNDERSTOOD or CHANGE line).
@@ -97,14 +131,14 @@ pub fn parse(answer: &str) -> Option<FixPlan> {
             "UNDERSTOOD" => plan.understood = rest.to_string(),
             "CHANGE" => plan.changes.push(change(rest)),
             "KEEP" => plan.keep = rest.to_string(),
-            "OTHER" if !rest.eq_ignore_ascii_case("none") => plan.others.push(rest.to_string()),
+            "OTHER" if !rest.eq_ignore_ascii_case("none") => plan.others.push(meaning(rest)),
             "QUESTION" if !rest.eq_ignore_ascii_case("none") => plan.question = rest.to_string(),
             _ => {}
         }
     }
     plan.changes.retain(|c| !c.will.is_empty());
     plan.changes.truncate(8);
-    plan.others.truncate(2);
+    plan.others.truncate(3);
     (!plan.understood.is_empty() || !plan.changes.is_empty()).then_some(plan)
 }
 
@@ -228,5 +262,19 @@ QUESTION: none";
         let next = revise_messages(&first, "UNDERSTOOD: x", "Meaning: x", "only in shot 3");
         assert_eq!(next.len(), 4);
         assert!(next[3].content.contains("What I want changed: only in shot 3"));
+        // Another meaning picked: only the meaning goes back, the old changes are forgotten.
+        let other = reread_messages(&first, "UNDERSTOOD: x\nCHANGE: a | b | c", "Her hands rise to her chest.", "");
+        assert!(other[3].content.contains("I mean: Her hands rise to her chest."));
+        assert!(other[3].content.contains("forget the changes above"));
+    }
+
+    #[test]
+    fn other_meanings_lose_their_lead_in() {
+        let plan = parse(
+            "UNDERSTOOD: Her hands shake with her body.\nCHANGE: [Shot 1] | a | b\nOTHER: The user might mean her \
+             hands should be raised.\nOTHER: Her hands clap.\nOTHER: Her hands wave.\nOTHER: Too many.",
+        )
+        .unwrap();
+        assert_eq!(plan.others, vec!["Her hands should be raised.", "Her hands clap.", "Her hands wave."]);
     }
 }

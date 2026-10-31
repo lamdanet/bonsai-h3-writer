@@ -46,6 +46,8 @@ pub(super) struct Planning {
     change: String,
     error: Option<String>,
     rounds: usize,
+    /// The reading the changes were planned for.
+    planned_for: String,
 }
 
 impl Planning {
@@ -64,6 +66,7 @@ impl Planning {
             change: String::new(),
             error: None,
             rounds: 0,
+            planned_for: String::new(),
         }
     }
 
@@ -95,6 +98,13 @@ impl Planning {
         fix_plan::agreed_fix(&self.fix, &self.reading_text(), &self.ticked(), keep)
     }
 
+    /// Another reading than the one the changes were planned for is chosen: the changes do not
+    /// fit it, Plan this reading asks for its changes.
+    fn other_reading(&self) -> bool {
+        let chosen = self.reading_text();
+        self.plan.is_some() && !chosen.trim().is_empty() && !same_text(&chosen, &self.planned_for)
+    }
+
     /// A new plan: its readings first, then the earlier ones not said again; Bonsai's new reading
     /// (made with the user's choice) is chosen.
     fn take_plan(&mut self, plan: FixPlan, answer: &str) {
@@ -111,6 +121,7 @@ impl Planning {
         self.reading = 0;
         self.answer = answer.to_string();
         self.changes = plan.changes.iter().map(|c| (true, c.clone())).collect();
+        self.planned_for = plan.understood.clone();
         self.plan = Some(plan);
         self.rounds += 1;
         self.change.clear();
@@ -162,7 +173,10 @@ pub(super) fn again(app: &mut AppState) {
         return;
     }
     let Some(p) = app.fix.planning.as_mut().filter(|p| p.job.is_none()) else { return };
-    let messages = if p.plan.is_some() {
+    let messages = if p.other_reading() {
+        // Another meaning: its own changes, not the old ones.
+        fix_plan::reread_messages(&p.messages, &p.answer, &p.reading_text(), &p.change)
+    } else if p.plan.is_some() {
         fix_plan::revise_messages(&p.messages, &p.answer, &p.agreed(), &p.change)
     } else {
         fix_plan::first_messages(app.fix.versions.get(p.from).map_or("", |v| v.prompt.as_str()), &p.fix)
@@ -357,9 +371,34 @@ fn plan_body(ui: &mut Ui, p: &mut Planning) {
                 .color(Palette::TEXT_DIM),
         );
     }
-    for (i, (on, change)) in p.changes.iter_mut().enumerate() {
-        change_card(ui, i, on, change);
+    // The changes were planned for another reading than the chosen one: say so, dim them.
+    let stale = p.other_reading();
+    if stale {
+        callout(ui, Palette::WARN, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(icons::WARN).color(Palette::WARN));
+                ui.label(
+                    RichText::new("These changes are for Bonsai's reading, not the one you picked.")
+                        .color(Palette::TEXT),
+                );
+            });
+            ui.label(
+                RichText::new("Plan this reading: Bonsai works out the changes for what you picked.")
+                    .small()
+                    .color(Palette::TEXT_DIM),
+            );
+        });
+        ui.add_space(6.0);
     }
+    ui.scope(|ui| {
+        if stale {
+            ui.multiply_opacity(0.4);
+            ui.disable();
+        }
+        for (i, (on, change)) in p.changes.iter_mut().enumerate() {
+            change_card(ui, i, on, change);
+        }
+    });
     if !plan.keep.is_empty() {
         ui.add_space(4.0);
         callout(ui, Palette::OK, |ui| {
@@ -476,7 +515,36 @@ fn footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<PlanAc
     }
     let why = if busy { Some("Wait for Bonsai's plan") } else { blocked };
     let ticked = p.changes.iter().filter(|(on, _)| *on).count();
+    let stale = p.other_reading();
     ui.horizontal_wrapped(|ui| {
+        if stale {
+            // The picked reading has no changes yet: planning it is the next step.
+            let plan_it = egui::Button::new(
+                RichText::new(format!("{} Plan this reading", icons::RESTART))
+                    .font(theme::semibold(13.5))
+                    .color(Color32::WHITE),
+            )
+            .fill(theme::accent(ui.ctx()))
+            .stroke(Stroke::NONE)
+            .min_size(egui::vec2(0.0, 30.0));
+            let plan_it = ui
+                .add_enabled(why.is_none(), plan_it)
+                .on_hover_text("Bonsai works out the changes for the reading you picked")
+                .on_disabled_hover_text(why.unwrap_or_default());
+            if plan_it.clicked() {
+                act = Some(PlanAct::Again);
+            }
+            let raw = ui
+                .add_enabled(why.is_none(), egui::Button::new("Fix as I wrote it").min_size(egui::vec2(0.0, 30.0)))
+                .on_hover_text("Skip the plan: send the fix as you wrote it");
+            if raw.clicked() {
+                act = Some(PlanAct::AsWritten);
+            }
+            if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(0.0, 30.0))).clicked() {
+                act = Some(PlanAct::Cancel);
+            }
+            return;
+        }
         let ready = why.is_none() && p.plan.is_some() && ticked > 0;
         let apply = egui::Button::new(
             RichText::new(format!("{} Fix with this plan", icons::FIX))
@@ -544,6 +612,10 @@ QUESTION: Should her hands stay at hip height, or rise to her chest as the shake
     if let Some(plan) = fix_plan::parse(second) {
         p.take_plan(plan, second);
     }
+    // `BH3_FIX_PLAN_DEMO=other`: another reading picked (the changes are for Bonsai's).
+    if std::env::var("BH3_FIX_PLAN_DEMO").as_deref() == Ok("other") {
+        p.reading = 1;
+    }
     fs.planning = Some(p);
 }
 
@@ -569,5 +641,11 @@ mod tests {
         p.reading = p.readings.len();
         p.own = "Her hands sway side to side".into();
         assert_eq!(p.reading_text(), "Her hands sway side to side");
+        // The changes were planned for "Her hands shake": another reading makes them stale.
+        assert!(p.other_reading());
+        p.reading = 0;
+        assert!(!p.other_reading());
+        p.reading = 1;
+        assert!(p.other_reading(), "an earlier reading has no changes of its own");
     }
 }
