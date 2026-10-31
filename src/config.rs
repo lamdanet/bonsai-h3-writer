@@ -96,6 +96,9 @@ pub struct AppConfig {
     pub fix_method: FixMethod,
     /// Thinking of both requests of a two-step fix.
     pub fix_steps_thinking: ThinkingMode,
+    /// The Fix workspace shows options for a fix before it changes the prompt (off: it fixes at
+    /// once, as `bh3 fix` does).
+    pub fix_plan_first: bool,
     /// Defaults for free chat.
     pub chat_params: GenParams,
     /// Last prompt mode used.
@@ -200,6 +203,7 @@ impl Default for AppConfig {
             fix_max_tokens: DEFAULT_FIX_MAX_TOKENS,
             fix_method: FixMethod::TwoSteps,
             fix_steps_thinking: DEFAULT_FIX_STEPS_THINKING,
+            fix_plan_first: true,
             chat_params: GenParams::chat(),
             last_mode: Mode::R2v,
             default_duration: 6,

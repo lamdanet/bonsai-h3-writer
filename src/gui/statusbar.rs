@@ -349,7 +349,7 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
             ("Delete", "Remove"),
             ("Ctrl+Enter", "Run"),
         ],
-        Workspace::Fix => &[("Ctrl+Enter", "Plan the fix"), ("Esc", "Cancel")],
+        Workspace::Fix => &[("Ctrl+Enter", "Fix"), ("Esc", "Cancel")],
         Workspace::Camera => &[("Drag", "Turn the view"), ("Scroll", "Zoom"), ("Double-click", "Reset")],
         Workspace::Review => &[("Space", "Play / pause"), ("Left / Right", "One frame"), ("Enter", "Add the note")],
         Workspace::Chat => &[("Enter", "Send"), ("Shift+Enter", "New line"), ("Esc", "Stop")],

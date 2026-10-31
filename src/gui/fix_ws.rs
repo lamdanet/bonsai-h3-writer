@@ -407,7 +407,11 @@ pub fn open_from_write(app: &mut AppState, fix: Option<String>) {
     // A fix from Write is planned first, like one typed here.
     if let Some(fix) = fix {
         let from = app.fix.selected;
-        planning::start(app, from, fix);
+        if app.config.fix_plan_first {
+            planning::start(app, from, fix);
+        } else {
+            start_fix(app, from, fix, None, None);
+        }
     }
 }
 
@@ -668,8 +672,6 @@ struct Actions {
     show_job: bool,
     /// Plan this fix of this version.
     send: Option<(usize, String)>,
-    /// Make this fix of this version without a plan.
-    send_now: Option<(usize, String)>,
     /// What the plan view asked for.
     plan: Option<planning::PlanAct>,
     cancel: bool,
@@ -722,6 +724,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
                 thinking: &mut c.fix_thinking,
                 steps_thinking: &mut c.fix_steps_thinking,
                 max_tokens: &mut c.fix_max_tokens,
+                plan_first: &mut c.fix_plan_first,
             };
             let bonsai = app.status.props.as_ref().map(|p| (p.vision, p.n_ctx));
             tools(ui, &mut app.fix, &app.library, settings, blocked.as_deref(), bonsai, &mut acts)
@@ -808,13 +811,13 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
     if acts.scan_video {
         scan_shown_video(app);
     }
-    // A fix is planned first; "Fix now" and "Fix as I wrote it" skip the plan.
+    // With "Show options first" a fix is planned first; "Fix as I wrote it" skips the options.
     if let Some((from, fix)) = acts.send {
-        planning::start(app, from, fix);
-    }
-    if let Some((from, fix)) = acts.send_now {
-        planning::cancel(app);
-        start_fix(app, from, fix, None, None);
+        if app.config.fix_plan_first {
+            planning::start(app, from, fix);
+        } else {
+            start_fix(app, from, fix, None, None);
+        }
     }
     match acts.plan {
         Some(planning::PlanAct::Apply | planning::PlanAct::AsWritten) => {
@@ -1379,6 +1382,8 @@ struct FixSettings<'a> {
     /// Thinking of a two-step fix.
     steps_thinking: &'a mut ThinkingMode,
     max_tokens: &'a mut u32,
+    /// Show options for a fix before it changes the prompt.
+    plan_first: &'a mut bool,
 }
 
 /// `bonsai`: whether the running Bonsai sees pictures, and its context size.
@@ -1448,26 +1453,23 @@ fn tools(
                 blocked
             };
             ui.add_space(4.0);
+            let plan_first = *settings.plan_first;
             thinking_settings(ui, settings, acts);
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let send =
-                    widgets::primary_button(ui, &format!("{} Plan the fix of v{}", icons::FIX, index + 1), why.is_none())
-                        .on_hover_text(
-                            "Bonsai first says what it understood and what it would change; you agree, edit or plan again, then it fixes (Ctrl+Enter in the field)",
-                        )
-                        .on_disabled_hover_text(why.unwrap_or_default());
-                if send.clicked() {
-                    acts.send = Some((index, fs.fix_text.clone()));
-                }
-                let now = ui
-                    .add_enabled(why.is_none(), egui::Button::new("Fix now"))
-                    .on_hover_text(format!("Skip the plan: make v{} from v{} at once", fs.versions.len() + 1, index + 1))
-                    .on_disabled_hover_text(why.unwrap_or_default());
-                if now.clicked() {
-                    acts.send_now = Some((index, fs.fix_text.clone()));
-                }
-            });
+            let (label, tip) = if plan_first {
+                (
+                    format!("{} Options for this fix", icons::FIX),
+                    "Bonsai offers three ways to do it, each with the words it changes; you pick one (Ctrl+Enter in the field)",
+                )
+            } else {
+                (format!("{} Fix v{}", icons::FIX, index + 1), "Makes a new version at once (Ctrl+Enter in the field)")
+            };
+            let send = widgets::primary_button(ui, &label, why.is_none())
+                .on_hover_text(tip)
+                .on_disabled_hover_text(why.unwrap_or_default());
+            if send.clicked() {
+                acts.send = Some((index, fs.fix_text.clone()));
+            }
             let earlier = fs.fixes_of(index).len();
             let note = match earlier {
                 0 => "The new version is written from this one.".to_string(),
@@ -1708,6 +1710,12 @@ fn lora_card(
 
 /// How a fix is sent, how much Bonsai thinks for it, and its token budget.
 fn thinking_settings(ui: &mut Ui, settings: FixSettings<'_>, acts: &mut Actions) {
+    let options = ui
+        .checkbox(settings.plan_first, "Show options first")
+        .on_hover_text("Bonsai offers three ways to do the fix, with the words each changes, before anything changes");
+    if options.changed() {
+        acts.save_config = true;
+    }
     let methods = [FixMethod::TwoSteps, FixMethod::OneStep].map(|m| (m, m.label()));
     if widgets::enum_buttons(ui, settings.method, &methods) {
         acts.save_config = true;

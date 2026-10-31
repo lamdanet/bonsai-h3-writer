@@ -1,26 +1,30 @@
-//! Fix plans before it changes the prompt ([`bh3::fix_plan`]): a fix (typed, from the library,
-//! Fix from check, Match the video ...) first asks Bonsai what it understood and where it would
-//! change what. The centre shows the plan as cards, like Write's plan:
-//!
-//! - **What you meant**: Bonsai's reading, its other readings and the readings of earlier rounds
-//!   (they stay, so one can always be picked again), and "In my words" to type your own.
-//! - **Changes**: per place the words now (struck through) and the new words to edit, ticked.
-//! - What stays, Bonsai's question, and a field to say what to change for **Plan again**.
-//!
-//! **Fix with this plan** writes the prompt again with the ticked changes as its edit list (the
-//! second step of a two-step fix, whatever the fix setting) and every other word kept; **Fix as I
-//! wrote it** skips the plan. Changing the LoRAs in the LoRAs card is not planned (it says exactly
-//! what to do).
+//! Fix plans before it changes the prompt ([`bh3::fix_plan`]), unless "Show options first" is off
+//! in the Your fix card: a fix (typed, from the library, Fix from check, Write's Fix card) asks
+//! Bonsai for three ways to carry it out. The centre shows them as cards like Write's plan: a short
+//! name, what you will see and how it differs; the picked one opens to show its changes (the words
+//! now struck through, the new words to edit). **Fix with this** writes the prompt with that
+//! option's changes only (the second step of a two-step fix, whatever the fix setting) and every
+//! other word kept: one round is enough. Options of earlier rounds stay with their changes;
+//! **In my words** and "Not quite?" ask Bonsai again. **Fix as I wrote it** skips the plan.
+//! Changing the LoRAs in the LoRAs card is not planned (it says exactly what to do).
 
-use bh3::fix_plan::{self, FixChange, FixPlan};
+use bh3::fix_plan::{self, FixChange, FixOption, FixPlan};
 use bh3::gen::ChatMessage;
 
 use super::*;
 
-/// Readings kept to choose from (Bonsai's newest first).
-const MAX_READINGS: usize = 5;
+/// Options kept to choose from (the newest round's first).
+const MAX_OPTIONS: usize = 7;
 /// The plan's column is no wider than this (long lines are hard to read).
 const COLUMN: f32 = 780.0;
+
+/// An option to pick, with its changes ticked (and their new words as edited).
+struct Choice {
+    option: FixOption,
+    ticked: Vec<bool>,
+    /// The round it came in (1, 2 ...).
+    round: usize,
+}
 
 /// A fix being planned.
 pub(super) struct Planning {
@@ -33,21 +37,16 @@ pub(super) struct Planning {
     messages: Vec<ChatMessage>,
     answer: String,
     plan: Option<FixPlan>,
-    /// Each change, ticked to make it, with the new words as edited.
-    changes: Vec<(bool, FixChange)>,
-    /// What the fix may mean: Bonsai's newest reading first, then its others and those of
-    /// earlier rounds.
-    readings: Vec<String>,
-    /// The reading chosen: an index into `readings`, or `readings.len()` for `own`.
-    reading: usize,
-    /// The reading in the user's words.
+    /// The options, the newest round's first.
+    choices: Vec<Choice>,
+    /// The option picked: an index into `choices`, or `choices.len()` for `own`.
+    chosen: usize,
+    /// What the user means, in their words.
     own: String,
-    /// What the user wants changed in the plan (or the answer to its question).
+    /// What to change in the plan (or the answer to its question).
     change: String,
     error: Option<String>,
     rounds: usize,
-    /// The reading the changes were planned for.
-    planned_for: String,
 }
 
 impl Planning {
@@ -59,14 +58,12 @@ impl Planning {
             messages,
             answer: String::new(),
             plan: None,
-            changes: Vec::new(),
-            readings: Vec::new(),
-            reading: 0,
+            choices: Vec::new(),
+            chosen: 0,
             own: String::new(),
             change: String::new(),
             error: None,
             rounds: 0,
-            planned_for: String::new(),
         }
     }
 
@@ -74,56 +71,55 @@ impl Planning {
         self.job.map(|(id, _)| id)
     }
 
-    /// The reading chosen.
-    fn reading_text(&self) -> String {
-        match self.readings.get(self.reading) {
-            Some(r) => r.clone(),
-            None => self.own.trim().to_string(),
-        }
+    /// "In my words" is picked.
+    fn own_chosen(&self) -> bool {
+        self.chosen >= self.choices.len()
     }
 
+    /// The picked option's ticked changes.
     fn ticked(&self) -> Vec<FixChange> {
-        self.changes.iter().filter(|(on, _)| *on).map(|(_, c)| c.clone()).collect()
+        let Some(c) = self.choices.get(self.chosen) else { return Vec::new() };
+        c.option.changes.iter().zip(&c.ticked).filter(|(_, on)| **on).map(|(ch, _)| ch.clone()).collect()
     }
 
-    /// The agreed changes as the edit list the prompt is written with.
+    fn keep(&self) -> &str {
+        self.plan.as_ref().map_or("", |p| p.keep.as_str())
+    }
+
+    /// The picked option's changes as the edit list the prompt is written with.
     pub(super) fn edits(&self) -> String {
-        let keep = self.plan.as_ref().map_or("", |p| p.keep.as_str());
-        fix_plan::edit_list(&self.ticked(), keep)
+        fix_plan::edit_list(&self.ticked(), self.keep())
     }
 
-    /// The fix with what was agreed.
+    /// The fix with the option picked.
     pub(super) fn agreed(&self) -> String {
-        let keep = self.plan.as_ref().map_or("", |p| p.keep.as_str());
-        fix_plan::agreed_fix(&self.fix, &self.reading_text(), &self.ticked(), keep)
+        let picked = self.choices.get(self.chosen).map_or(String::new(), |c| {
+            format!("{} - {}", c.option.title.trim(), c.option.looks.trim()).trim_matches([' ', '-']).to_string()
+        });
+        fix_plan::agreed_fix(&self.fix, &picked, &self.ticked(), self.keep())
     }
 
-    /// Another reading than the one the changes were planned for is chosen: the changes do not
-    /// fit it, Plan this reading asks for its changes.
-    fn other_reading(&self) -> bool {
-        let chosen = self.reading_text();
-        self.plan.is_some() && !chosen.trim().is_empty() && !same_text(&chosen, &self.planned_for)
-    }
-
-    /// A new plan: its readings first, then the earlier ones not said again; Bonsai's new reading
-    /// (made with the user's choice) is chosen.
+    /// A new plan: its options first, then those of earlier rounds not offered again; its first
+    /// option is picked.
     fn take_plan(&mut self, plan: FixPlan, answer: &str) {
-        let mut readings: Vec<String> =
-            std::iter::once(plan.understood.clone()).chain(plan.others.iter().cloned()).collect();
-        for old in std::mem::take(&mut self.readings) {
-            if !readings.iter().any(|r| same_text(r, &old)) {
-                readings.push(old);
+        self.rounds += 1;
+        let round = self.rounds;
+        let mut choices: Vec<Choice> = plan
+            .options
+            .iter()
+            .map(|o| Choice { option: o.clone(), ticked: vec![true; o.changes.len()], round })
+            .collect();
+        for old in std::mem::take(&mut self.choices) {
+            let again = choices.iter().any(|c| same_text(&c.option.title, &old.option.title));
+            if !again {
+                choices.push(old);
             }
         }
-        readings.retain(|r| !r.trim().is_empty());
-        readings.truncate(MAX_READINGS);
-        self.readings = readings;
-        self.reading = 0;
+        choices.truncate(MAX_OPTIONS);
+        self.choices = choices;
+        self.chosen = 0;
         self.answer = answer.to_string();
-        self.changes = plan.changes.iter().map(|c| (true, c.clone())).collect();
-        self.planned_for = plan.understood.clone();
         self.plan = Some(plan);
-        self.rounds += 1;
         self.change.clear();
     }
 }
@@ -137,11 +133,11 @@ fn same_text(a: &str, b: &str) -> bool {
 
 /// What the plan view asked for.
 pub(super) enum PlanAct {
-    /// Make the fix with the agreed plan.
+    /// Make the fix with the option picked.
     Apply,
     /// Make the fix as written, without the plan.
     AsWritten,
-    /// Ask Bonsai again with the change.
+    /// Ask Bonsai again (what to change, or the user's own words).
     Again,
     Cancel,
 }
@@ -166,20 +162,20 @@ pub(super) fn start(app: &mut AppState, from: usize, fix: String) {
     app.fix.show_job = false;
 }
 
-/// The next round with what the user agreed and wants changed.
+/// The next round: the user's own words, or the option picked with what to change.
 pub(super) fn again(app: &mut AppState) {
     if let Some(why) = write::bonsai_blocked(app) {
         app.toast(ToastKind::Warn, why);
         return;
     }
     let Some(p) = app.fix.planning.as_mut().filter(|p| p.job.is_none()) else { return };
-    let messages = if p.other_reading() {
-        // Another meaning: its own changes, not the old ones.
-        fix_plan::reread_messages(&p.messages, &p.answer, &p.reading_text(), &p.change)
-    } else if p.plan.is_some() {
-        fix_plan::revise_messages(&p.messages, &p.answer, &p.agreed(), &p.change)
-    } else {
+    let messages = if p.plan.is_none() {
         fix_plan::first_messages(app.fix.versions.get(p.from).map_or("", |v| v.prompt.as_str()), &p.fix)
+    } else if p.own_chosen() {
+        fix_plan::reread_messages(&p.messages, &p.answer, &p.own, &p.change)
+    } else {
+        let picked = p.choices.get(p.chosen).map_or(String::new(), |c| fix_plan::option_text(&c.option, &p.ticked()));
+        fix_plan::revise_messages(&p.messages, &p.answer, &picked, &p.change)
     };
     p.messages = messages.clone();
     p.error = None;
@@ -206,7 +202,9 @@ pub(super) fn on_event(fs: &mut FixState, ev: &Event) -> bool {
             p.job = None;
             match fix_plan::parse(&result.content) {
                 Some(plan) => p.take_plan(plan, &result.content),
-                None => p.error = Some("Bonsai's answer was not a plan: plan again, or fix as you wrote it".into()),
+                None => {
+                    p.error = Some("Bonsai's answer had no option to pick: plan again, or fix as you wrote it".into());
+                }
             }
             true
         }
@@ -232,17 +230,16 @@ pub(super) fn on_event(fs: &mut FixState, ev: &Event) -> bool {
 pub(super) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str>) -> Option<PlanAct> {
     let mut act = None;
     let title = match p.rounds {
-        0 | 1 => format!("Plan  ·  fix of v{}", p.from + 1),
-        n => format!("Plan  ·  fix of v{}  ·  round {n}", p.from + 1),
+        0 | 1 => format!("Options  ·  fix of v{}", p.from + 1),
+        n => format!("Options  ·  fix of v{}  ·  round {n}", p.from + 1),
     };
     widgets::area_header(ui, &title, |ui| {
-        if ui.small_button(icons::CLOSE).on_hover_text("Close the plan: the prompt stays as it is (Esc)").clicked() {
+        if ui.small_button(icons::CLOSE).on_hover_text("Close: the prompt stays as it is (Esc)").clicked() {
             act = Some(PlanAct::Cancel);
         }
         if let Some((_, started)) = p.job {
             let secs = widgets::fmt_secs((now - started).max(0.0) as u64);
-            let what = if p.rounds == 0 { "Bonsai is reading your fix" } else { "Bonsai is thinking again" };
-            ui.label(RichText::new(format!("{what}... {secs}")).color(Palette::TEXT_DIM));
+            ui.label(RichText::new(format!("Bonsai is working out options... {secs}")).color(Palette::TEXT_DIM));
             ui.add(egui::Spinner::new().size(14.0).color(theme::accent(ui.ctx())));
         }
     });
@@ -250,31 +247,33 @@ pub(super) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str
         egui::Frame::new().inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
             column(ui, |ui| {
                 fix_quote(ui, &p.fix, Some(p.from));
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Nothing is changed yet: check the plan, then fix.")
-                        .small()
-                        .color(Palette::TEXT_FAINT),
-                );
+                if let Some(plan) = p.plan.as_ref().filter(|pl| !pl.understood.is_empty()) {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("Bonsai understood: {}", plan.understood))
+                            .small()
+                            .color(Palette::TEXT_DIM),
+                    );
+                }
                 if let Some(error) = &p.error {
                     ui.add_space(6.0);
                     write::icon_line(ui, icons::WARN, Palette::ERR, error);
                 }
                 if p.plan.is_some() {
-                    plan_body(ui, p);
+                    options(ui, p);
                 } else if p.job.is_some() {
                     ui.add_space(10.0);
                     callout(ui, Palette::INFO, |ui| {
                         ui.label(
                             RichText::new(
-                                "Bonsai reads your fix with the prompt and works out what you mean and where the \
-                                 prompt has to change.",
+                                "Bonsai reads your fix with the prompt and works out three ways to do it, each with \
+                                 the words it would change.",
                             )
                             .color(Palette::TEXT_DIM),
                         );
                     });
                 }
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 act = footer(ui, p, blocked).or(act.take());
             });
         });
@@ -308,156 +307,156 @@ fn callout(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// What the fix means, the question, the changes and what stays.
-fn plan_body(ui: &mut Ui, p: &mut Planning) {
+/// The options, In my words, the question and what stays.
+fn options(ui: &mut Ui, p: &mut Planning) {
     let Some(plan) = p.plan.clone() else { return };
     ui.add_space(10.0);
-    widgets::section_label(ui, "What you meant");
+    widgets::section_label(ui, "Pick one");
     ui.add_space(2.0);
-    for i in 0..p.readings.len() {
-        let badge = match i {
-            0 => Some(("Bonsai's reading", Palette::INFO)),
-            i if i <= plan.others.len() => Some(("Or", Palette::TEXT_DIM)),
-            _ => Some(("Earlier", Palette::TEXT_FAINT)),
+    let rounds = p.rounds;
+    for i in 0..p.choices.len() {
+        let selected = p.chosen == i;
+        let c = &mut p.choices[i];
+        let badge = match (i, c.round == rounds) {
+            (0, true) => Some(("Most likely", Palette::OK)),
+            (_, false) => Some(("Earlier", Palette::TEXT_FAINT)),
+            _ => None,
         };
-        let text = p.readings[i].clone();
-        if choice_card(ui, ("fix-reading", i), p.reading == i, badge, |ui| {
-            ui.add(egui::Label::new(RichText::new(&text).color(Palette::TEXT)).wrap());
-        }) {
-            p.reading = i;
+        if option_card(ui, i, c, selected, badge) {
+            p.chosen = i;
         }
     }
-    let own = p.readings.len();
-    let mut typed = false;
-    let picked = choice_card(ui, ("fix-reading", own), p.reading == own, None, |ui| {
-        ui.label(RichText::new("In my words").strong().color(Palette::TEXT));
-        typed = ui
-            .add(
+    // In my words: Bonsai plans it in a new round.
+    let own = p.choices.len();
+    let selected = p.chosen == own;
+    let mut picked = false;
+    card(
+        ui,
+        selected,
+        ("fix-own", 0),
+        &mut picked,
+        |ui| {
+            ui.label(RichText::new("None of these - in my words").strong().color(Palette::TEXT));
+            ui.label(RichText::new("Bonsai makes options for what you write.").small().color(Palette::TEXT_DIM));
+        },
+        |ui| {
+            let edit = ui.add(
                 TextEdit::singleline(&mut p.own)
                     .id_salt("fix-plan-own")
                     .desired_width(f32::INFINITY)
-                    .hint_text("e.g. Her hands shake side to side with her body, not only her fingers"),
-            )
-            .changed();
-    });
-    if picked || typed {
-        p.reading = own;
+                    .hint_text("e.g. Her hands shake side to side at her hips, in time with her body"),
+            );
+            edit.changed() || edit.gained_focus()
+        },
+    );
+    if picked {
+        p.chosen = own;
     }
     if !plan.question.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         callout(ui, Palette::INFO, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(icons::INFO).color(Palette::INFO));
                 ui.label(RichText::new(&plan.question).color(Palette::TEXT));
             });
-            ui.label(
-                RichText::new("Answer it in \"What to change\" below and plan again.")
-                    .small()
-                    .color(Palette::TEXT_FAINT),
-            );
         });
     }
-    ui.add_space(12.0);
-    let ticked = p.changes.iter().filter(|(on, _)| *on).count();
-    let head = match p.changes.len() {
-        0 => "Changes  ·  none found".to_string(),
-        n => format!("Changes  ·  {ticked} of {n} ticked"),
-    };
-    widgets::section_label(ui, &head);
-    ui.add_space(2.0);
-    if p.changes.is_empty() {
-        ui.label(
-            RichText::new("Bonsai found no place to change: say where in \"What to change\", or fix as you wrote it.")
-                .color(Palette::TEXT_DIM),
-        );
-    }
-    // The changes were planned for another reading than the chosen one: say so, dim them.
-    let stale = p.other_reading();
-    if stale {
-        callout(ui, Palette::WARN, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(icons::WARN).color(Palette::WARN));
-                ui.label(
-                    RichText::new("These changes are for Bonsai's reading, not the one you picked.")
-                        .color(Palette::TEXT),
-                );
-            });
-            ui.label(
-                RichText::new("Plan this reading: Bonsai works out the changes for what you picked.")
-                    .small()
-                    .color(Palette::TEXT_DIM),
-            );
-        });
-        ui.add_space(6.0);
-    }
-    ui.scope(|ui| {
-        if stale {
-            ui.multiply_opacity(0.4);
-            ui.disable();
-        }
-        for (i, (on, change)) in p.changes.iter_mut().enumerate() {
-            change_card(ui, i, on, change);
-        }
-    });
     if !plan.keep.is_empty() {
         ui.add_space(4.0);
-        callout(ui, Palette::OK, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(icons::CHECK).color(Palette::OK));
-                ui.label(RichText::new(format!("Stays: {}", plan.keep)).color(Palette::TEXT));
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(icons::CHECK).small().color(Palette::OK));
+            ui.label(RichText::new(format!("Stays: {}", plan.keep)).small().color(Palette::TEXT_DIM));
         });
     }
 }
 
-/// A card to choose (Write's plan style): accent when chosen. True when clicked.
-fn choice_card(
+/// A card to pick: `head` is always shown and picks it when clicked; `body` (with widgets of its
+/// own) shows under it, and returns true when using it should pick the card.
+fn card(
     ui: &mut Ui,
-    id: (&str, usize),
     selected: bool,
-    badge: Option<(&str, Color32)>,
-    add: impl FnOnce(&mut Ui),
-) -> bool {
+    id: (&str, usize),
+    picked: &mut bool,
+    head: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui) -> bool,
+) {
     let accent = theme::accent(ui.ctx());
-    let fill = if selected { accent.gamma_multiply(0.16) } else { Palette::WIDGET.gamma_multiply(0.5) };
+    let fill = if selected { accent.gamma_multiply(0.14) } else { Palette::WIDGET.gamma_multiply(0.5) };
     let stroke = if selected { accent } else { Palette::OUTLINE };
-    let shown = egui::Frame::new()
+    let mut head_rect = egui::Rect::NOTHING;
+    egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                let mark = if selected { icons::CHECK } else { icons::CIRCLE };
-                ui.label(RichText::new(mark).color(if selected { accent } else { Palette::TEXT_FAINT }));
-                ui.vertical(|ui| {
-                    if let Some((text, color)) = badge {
-                        widgets::badge(ui, text, color);
-                    }
-                    add(ui);
-                });
-            });
-        });
-    let resp = ui.interact(shown.response.rect, ui.id().with(id), Sense::click());
-    ui.add_space(4.0);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-}
-
-/// One change: its place, the words now (struck through) and the new words, with a tick.
-fn change_card(ui: &mut Ui, i: usize, on: &mut bool, change: &mut FixChange) {
-    let accent = theme::accent(ui.ctx());
-    egui::Frame::new()
-        .fill(Palette::PANEL_BODY)
-        .stroke(Stroke::new(1.0_f32, if *on { Palette::OUTLINE } else { Palette::OUTLINE.gamma_multiply(0.5) }))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let shown = ui.horizontal_top(|ui| {
+                let mark = if selected { icons::CHECK } else { icons::CIRCLE };
+                ui.label(RichText::new(mark).color(if selected { accent } else { Palette::TEXT_FAINT }));
+                ui.vertical(|ui| head(ui));
+            });
+            head_rect = shown.response.rect;
+            if body(ui) {
+                *picked = true;
+            }
+        });
+    // The head (not the body's own widgets) picks the card.
+    let resp = ui.interact(head_rect, ui.id().with(id), Sense::click());
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *picked = true;
+    }
+    ui.add_space(6.0);
+}
+
+/// One option: its name, what you will see, and - when picked - its changes.
+fn option_card(ui: &mut Ui, i: usize, c: &mut Choice, selected: bool, badge: Option<(&str, Color32)>) -> bool {
+    let mut picked = false;
+    let (title, looks) = (c.option.title.clone(), c.option.looks.clone());
+    card(
+        ui,
+        selected,
+        ("fix-option", i),
+        &mut picked,
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&title).font(theme::semibold(14.0)).color(Palette::TEXT));
+                if let Some((text, color)) = badge {
+                    widgets::badge(ui, text, color);
+                }
+            });
+            if !looks.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&looks).color(Palette::TEXT_DIM)).wrap());
+            }
+        },
+        |ui| {
+            if selected {
+                ui.add_space(6.0);
+                let several = c.option.changes.len() > 1;
+                for (j, (change, on)) in c.option.changes.iter_mut().zip(c.ticked.iter_mut()).enumerate() {
+                    change_row(ui, (i, j), change, on, several);
+                }
+            }
+            false
+        },
+    );
+    picked
+}
+
+/// One change of the picked option: the place, the words now struck through, the new words.
+fn change_row(ui: &mut Ui, id: (usize, usize), change: &mut FixChange, on: &mut bool, tick: bool) {
+    egui::Frame::new()
+        .fill(Palette::PANEL_BODY)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.checkbox(on, "").on_hover_text("Make this change");
-                let place = if change.place.is_empty() { format!("Change {}", i + 1) } else { change.place.clone() };
-                widgets::badge(ui, &place, accent);
+                if tick {
+                    ui.checkbox(on, "").on_hover_text("Make this change");
+                }
+                let place = if change.place.is_empty() { "Change".to_string() } else { change.place.clone() };
+                widgets::badge(ui, &place, theme::accent(ui.ctx()));
                 if !*on {
                     ui.label(RichText::new("left out").small().italics().color(Palette::TEXT_FAINT));
                 }
@@ -465,119 +464,94 @@ fn change_card(ui: &mut Ui, i: usize, on: &mut bool, change: &mut FixChange) {
             if !*on {
                 ui.multiply_opacity(0.45);
             }
-            let label_w = 46.0;
+            let label_w = 40.0;
             if !change.now.is_empty() {
-                ui.add_space(4.0);
+                ui.add_space(2.0);
                 ui.horizontal_top(|ui| {
                     ui.add_sized(
-                        [label_w, 18.0],
+                        [label_w, 16.0],
                         egui::Label::new(RichText::new("Now").small().color(Palette::TEXT_FAINT)),
                     );
-                    let now = RichText::new(&change.now).strikethrough().color(Palette::TEXT_DIM);
+                    let now = RichText::new(&change.now).small().strikethrough().color(Palette::TEXT_DIM);
                     ui.add(egui::Label::new(now).wrap());
                 });
             }
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.horizontal_top(|ui| {
-                ui.add_sized([label_w, 18.0], egui::Label::new(RichText::new("New").small().color(Palette::OK)));
+                ui.add_sized([label_w, 16.0], egui::Label::new(RichText::new("New").small().color(Palette::OK)));
                 ui.add_enabled(
                     *on,
                     TextEdit::multiline(&mut change.will)
-                        .id_salt(("fix-plan-will", i))
+                        .id_salt(("fix-plan-will", id))
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
             });
         });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 }
 
-/// What to change, then the buttons.
+/// "Not quite?" and the buttons.
 fn footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<PlanAct> {
     let mut act = None;
     let busy = p.job.is_some();
-    if p.plan.is_some() || p.error.is_some() {
-        widgets::section_label(ui, "What to change");
-        ui.add_space(2.0);
-        let hint = if p.plan.as_ref().is_some_and(|pl| !pl.question.is_empty()) {
-            "Answer the question, or say what to change"
-        } else {
-            "e.g. Only in the last shot. / Bigger moves. / Keep the smile, add the laugh after it."
-        };
-        ui.add(
-            TextEdit::multiline(&mut p.change)
-                .id_salt("fix-plan-change")
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .hint_text(hint),
-        );
-        ui.add_space(8.0);
+    let why = if busy { Some("Wait for Bonsai's options") } else { blocked };
+    let own = p.own_chosen() && p.plan.is_some();
+    if p.plan.is_some() && !own {
+        // Change the picked option a little and get new options.
+        ui.horizontal(|ui| {
+            let hint = if p.plan.as_ref().is_some_and(|pl| !pl.question.is_empty()) {
+                "Not quite? Answer the question or say what to change"
+            } else {
+                "Not quite? e.g. bigger moves, only at the end"
+            };
+            let button_w = 120.0;
+            ui.add(
+                TextEdit::singleline(&mut p.change)
+                    .id_salt("fix-plan-change")
+                    .desired_width((ui.available_width() - button_w).max(120.0))
+                    .hint_text(hint),
+            );
+            let again = ui
+                .add_enabled(why.is_none(), egui::Button::new(format!("{} Plan again", icons::RESTART)))
+                .on_hover_text("Bonsai makes new options from the one you picked and what you wrote")
+                .on_disabled_hover_text(why.unwrap_or_default());
+            if again.clicked() {
+                act = Some(PlanAct::Again);
+            }
+        });
+        ui.add_space(10.0);
     }
-    let why = if busy { Some("Wait for Bonsai's plan") } else { blocked };
-    let ticked = p.changes.iter().filter(|(on, _)| *on).count();
-    let stale = p.other_reading();
+    let ticked = p.ticked().len();
     ui.horizontal_wrapped(|ui| {
-        if stale {
-            // The picked reading has no changes yet: planning it is the next step.
-            let plan_it = egui::Button::new(
-                RichText::new(format!("{} Plan this reading", icons::RESTART))
-                    .font(theme::semibold(13.5))
-                    .color(Color32::WHITE),
+        let (label, ready, tip) = if own {
+            (
+                format!("{} Make options for my words", icons::RESTART),
+                why.is_none() && !p.own.trim().is_empty(),
+                "Bonsai makes options for what you wrote",
             )
+        } else {
+            (
+                format!("{} Fix with this", icons::FIX),
+                why.is_none() && ticked > 0,
+                "Writes in the picked option's changes; every other word stays",
+            )
+        };
+        let primary = egui::Button::new(RichText::new(label).font(theme::semibold(13.5)).color(Color32::WHITE))
             .fill(theme::accent(ui.ctx()))
             .stroke(Stroke::NONE)
             .min_size(egui::vec2(0.0, 30.0));
-            let plan_it = ui
-                .add_enabled(why.is_none(), plan_it)
-                .on_hover_text("Bonsai works out the changes for the reading you picked")
-                .on_disabled_hover_text(why.unwrap_or_default());
-            if plan_it.clicked() {
-                act = Some(PlanAct::Again);
-            }
-            let raw = ui
-                .add_enabled(why.is_none(), egui::Button::new("Fix as I wrote it").min_size(egui::vec2(0.0, 30.0)))
-                .on_hover_text("Skip the plan: send the fix as you wrote it");
-            if raw.clicked() {
-                act = Some(PlanAct::AsWritten);
-            }
-            if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(0.0, 30.0))).clicked() {
-                act = Some(PlanAct::Cancel);
-            }
-            return;
-        }
-        let ready = why.is_none() && p.plan.is_some() && ticked > 0;
-        let apply = egui::Button::new(
-            RichText::new(format!("{} Fix with this plan", icons::FIX))
-                .font(theme::semibold(13.5))
-                .color(Color32::WHITE),
-        )
-        .fill(theme::accent(ui.ctx()))
-        .stroke(Stroke::NONE)
-        .min_size(egui::vec2(0.0, 30.0));
-        let apply = ui
-            .add_enabled(ready, apply)
-            .on_hover_text(format!("Makes v{} with the ticked changes; every other word stays", p.from + 2))
-            .on_disabled_hover_text(match why {
-                Some(w) => w,
-                None if p.plan.is_none() => "No plan yet",
-                None => "Tick at least one change",
-            });
-        if apply.clicked() {
-            act = Some(PlanAct::Apply);
-        }
-        let again = ui
-            .add_enabled(
-                why.is_none(),
-                egui::Button::new(format!("{} Plan again", icons::RESTART)).min_size(egui::vec2(0.0, 30.0)),
-            )
-            .on_hover_text("Bonsai thinks again with your choice and what to change")
-            .on_disabled_hover_text(why.unwrap_or_default());
-        if again.clicked() {
-            act = Some(PlanAct::Again);
+        let resp = ui.add_enabled(ready, primary).on_hover_text(tip).on_disabled_hover_text(match why {
+            Some(w) => w,
+            None if own => "Write what you mean first",
+            None => "Pick an option",
+        });
+        if resp.clicked() {
+            act = Some(if own { PlanAct::Again } else { PlanAct::Apply });
         }
         let raw = ui
             .add_enabled(why.is_none(), egui::Button::new("Fix as I wrote it").min_size(egui::vec2(0.0, 30.0)))
-            .on_hover_text("Skip the plan: send the fix as you wrote it")
+            .on_hover_text("Skip the options: send the fix as you wrote it")
             .on_disabled_hover_text(why.unwrap_or_default());
         if raw.clicked() {
             act = Some(PlanAct::AsWritten);
@@ -589,32 +563,29 @@ fn footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<PlanAc
     act
 }
 
-/// `BH3_FIX_PLAN_DEMO=1` (screenshots): a plan as Bonsai gives it, in its second round.
+/// `BH3_FIX_PLAN_DEMO=1` (screenshots): options as Bonsai gives them.
 pub(super) fn demo(fs: &mut FixState) {
     if fs.planning.is_some() || std::env::var("BH3_FIX_PLAN_DEMO").is_err() || fs.versions.is_empty() {
         return;
     }
-    let first = "UNDERSTOOD: Her hands should move more.
-CHANGE: [Shot 1] | her arms swinging loosely at her sides | her fingers splaying and curling
-OTHER: Her hands move with the shake, side to side.";
-    let second = "UNDERSTOOD: Her hands and forearms shake side to side in time with her torso, not only her fingers.
+    let answer = "UNDERSTOOD: Her hands should move with the shake.
+OPTION: Hands shake at her hips | Her hands stay low at her hips and shake side to side with her body - the \
+smallest change.
 CHANGE: [Shot 1] | her arms swinging loosely at her sides | her hands held loosely at hip height and shaking side \
-to side in quick small beats with her torso, her forearms swinging with each shake and her elbows bent, the hands \
-staying in the shake's rhythm as it builds and stopping with it at the end
-CHANGE: [Shot 1] | her body freezing in a slight lean to the left | her body freezing in a slight lean to the left, \
-her hands stopping at her hips
-KEEP: Her looks, the place, the camera, the summary and the soundscape.
-QUESTION: Should her hands stay at hip height, or rise to her chest as the shake builds?";
+to side in quick small beats with her torso, her forearms swinging with each shake and her elbows bent
+OPTION: Hands pump at her chest | Her hands rise in front of her chest and pump up and down with each shake - \
+bigger and more visible.
+CHANGE: [Shot 1] | her arms swinging loosely at her sides | her hands rising in front of her chest, elbows out, \
+pumping up and down in time with each shake of her torso
+CHANGE: summary | shaking her torso, hips, and hair | shaking her torso, hips, hair and hands
+OPTION: Arms swing wide | Her arms swing out wide to the sides and back with the shake - the whole arm moves, not \
+only the hands.
+CHANGE: [Shot 1] | her arms swinging loosely at her sides | her arms swinging out wide to both sides and back in \
+time with the shake, her hands loose at the ends
+KEEP: Her looks, the place, the camera and the soundscape.";
     let mut p = Planning::new(fs.selected, "make her hands move with the shake".to_string(), None, Vec::new());
-    if let Some(plan) = fix_plan::parse(first) {
-        p.take_plan(plan, first);
-    }
-    if let Some(plan) = fix_plan::parse(second) {
-        p.take_plan(plan, second);
-    }
-    // `BH3_FIX_PLAN_DEMO=other`: another reading picked (the changes are for Bonsai's).
-    if std::env::var("BH3_FIX_PLAN_DEMO").as_deref() == Ok("other") {
-        p.reading = 1;
+    if let Some(plan) = fix_plan::parse(answer) {
+        p.take_plan(plan, answer);
     }
     fs.planning = Some(p);
 }
@@ -623,29 +594,32 @@ QUESTION: Should her hands stay at hip height, or rise to her chest as the shake
 mod tests {
     use super::*;
 
+    fn plan(titles: &[&str]) -> FixPlan {
+        let mut text = String::from("UNDERSTOOD: hands move\n");
+        for t in titles {
+            text.push_str(&format!("OPTION: {t} | looks\nCHANGE: [Shot 1] | a | {t} words\n"));
+        }
+        fix_plan::parse(&text).unwrap()
+    }
+
     #[test]
-    fn readings_of_earlier_rounds_stay_to_choose() {
+    fn options_of_earlier_rounds_stay_with_their_changes() {
         let mut p = Planning::new(0, "make her hands move".into(), None, Vec::new());
-        let first =
-            fix_plan::parse("UNDERSTOOD: Her hands move more.\nCHANGE: [Shot 1] | a | b\nOTHER: Her hands shake.")
-                .unwrap();
-        p.take_plan(first, "");
-        assert_eq!(p.readings, vec!["Her hands move more.".to_string(), "Her hands shake.".to_string()]);
-        p.reading = 1;
-        // Bonsai's new reading says the chosen one again: it is not listed twice; the first stays.
-        let second = fix_plan::parse("UNDERSTOOD: Her hands shake\nCHANGE: [Shot 1] | a | c").unwrap();
-        p.take_plan(second, "");
-        assert_eq!(p.readings, vec!["Her hands shake".to_string(), "Her hands move more.".to_string()]);
-        assert_eq!(p.reading, 0);
+        p.take_plan(plan(&["At the hips", "At the chest", "Wide"]), "");
+        assert_eq!(p.choices.len(), 3);
+        p.chosen = 2;
+        assert_eq!(p.ticked()[0].will, "Wide words");
+        // The next round offers one option again: it is not listed twice; the others stay.
+        p.take_plan(plan(&["Wide", "Clapping"]), "");
+        let titles: Vec<&str> = p.choices.iter().map(|c| c.option.title.as_str()).collect();
+        assert_eq!(titles, vec!["Wide", "Clapping", "At the hips", "At the chest"]);
+        assert_eq!(p.chosen, 0);
+        // An earlier option still has its own changes.
+        p.chosen = 3;
+        assert_eq!(p.ticked()[0].will, "At the chest words");
+        assert!(p.agreed().contains("At the chest"));
         // In my words.
-        p.reading = p.readings.len();
-        p.own = "Her hands sway side to side".into();
-        assert_eq!(p.reading_text(), "Her hands sway side to side");
-        // The changes were planned for "Her hands shake": another reading makes them stale.
-        assert!(p.other_reading());
-        p.reading = 0;
-        assert!(!p.other_reading());
-        p.reading = 1;
-        assert!(p.other_reading(), "an earlier reading has no changes of its own");
+        p.chosen = p.choices.len();
+        assert!(p.own_chosen() && p.ticked().is_empty());
     }
 }

@@ -261,12 +261,11 @@ video's cameras. It follows the Motion page's prompt (else Write's) and its real
 
 Fix a prompt step by step: every fix becomes a version, so nothing a fix changed is lost.
 
-- **A fix is planned first**: Bonsai says what it understood (and other ways to read the fix),
-  and lists each place it would change - the words there now and the new words, written out in
-  full - and what stays, maybe with a question. Untick or edit a change, pick another reading,
-  or say what to change and **Plan again**. **Fix with this plan** writes in only the ticked
-  changes and keeps every other word; **Fix as I wrote it** (or **Fix now** under your fix) skips
-  the plan.
+- **Options first**: Bonsai offers three ways to do the fix, each with a short name, what you will
+  see and how it differs, and its own changes (the words now struck through, the new words to
+  edit). Pick one and **Fix with this**: only its changes are written in, every other word stays.
+  "Not quite?" or **In my words** gets new options (earlier ones stay to pick); **Fix as I wrote
+  it** skips them. Untick **Show options first** in Your fix to fix at once.
 - **Where the prompt comes from**: Write (**Fix this prompt**, or **Fix from check**, which sends
   the check's problems at once), History (**Open in Fix**: the entry and the fixes before it
   that History still has become the versions) or pasted on the empty page, also cut off.

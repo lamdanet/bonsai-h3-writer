@@ -1,38 +1,41 @@
-//! Planning a fix before the prompt is changed: Bonsai says what it understood of the user's fix
-//! (which may be short, vague or say the thing the wrong way), lists each place it would change
-//! with what it says now and what it will say, what stays, other ways to read the fix and maybe a
-//! question. The user ticks, edits or asks for another round; the agreed plan then goes with the
-//! fix ([`FixPlan::agreed_fix`]), so the rewrite does what was agreed and nothing else.
+//! Planning a fix before the prompt is changed: Bonsai offers three ways to carry out the user's
+//! fix (which may be short, vague or say the thing the wrong way), each with a short name, what
+//! the viewer will see and how it differs from the others, and its own changes to the prompt (the
+//! words there now and the new words). The user picks one (or edits its new words) and the prompt
+//! is written with that option's changes only ([`edit_list`]); one round is enough. Asking again
+//! (with what to change, or the user's own meaning) gives three new options.
 //!
 //! - [`first_messages`]: the prompt and the fix, with [`SYSTEM`], which asks for fixed lines:
-//!   `UNDERSTOOD:`, `CHANGE: where | now | will be` (one per place), `KEEP:`, up to two `OTHER:`
-//!   and an optional `QUESTION:`.
-//! - [`parse`]: those lines into a [`FixPlan`] (lenient: list marks, bold, missing parts).
-//! - [`revise_messages`]: the conversation so far plus what the user agreed to and wants changed;
-//!   [`reread_messages`] when the user picked another meaning (the changes are planned anew).
+//!   `UNDERSTOOD:`, then per option `OPTION: name | what you see` and its `CHANGE: where | now |
+//!   new` lines, `KEEP:` and an optional `QUESTION:`.
+//! - [`parse`]: those lines into a [`FixPlan`] (lenient: list marks, bold, numbered keys, changes
+//!   before any OPTION line).
+//! - [`revise_messages`]: the conversation so far, the option the user picked and what to
+//!   change; [`reread_messages`] when the user says in their own words what they mean.
 
 use crate::gen::{ChatMessage, GenParams, ThinkingMode};
 
 /// The fix planner's rules.
 pub const SYSTEM: &str = "You help fix a prompt for the MiniMax H3 video model. You get the prompt and the user's \
-fix. The fix may be short, vague or say the thing the wrong way: work out what the user wants for the clip. Do not \
-rewrite the prompt. Answer only in these lines, in plain text, with no other text:
-UNDERSTOOD: the most likely meaning, as what happens in the clip, in one concrete sentence.
-CHANGE: where in the prompt (the section name or [Shot N]) | the words it says now, quoted from the prompt | the \
-new words, written out in full
-(one CHANGE line per place, 1 to 6 lines; change only what the fix needs, keep the rest of the prompt's words. \
-Where the prompt already says something the fix goes against, that is the place: quote those words and replace \
-them - never add new words next to old ones that say the opposite. Write the new words as fully as the rest of \
-the prompt, one to three sentences: which body part moves, which way, how far, how fast and in time with what; a \
-short fix is worked out, not copied. Move the body part the user names itself: hands means the hands and forearms \
-move, not only the fingers. Touch the summary only when the clip's action changes, and never add sounds, music or \
-other sections the fix does not ask for)
+fix. The fix may be short, vague or say the thing the wrong way. Do not rewrite the prompt: offer 3 different ways \
+to carry out the fix, the most likely first. Answer only in these lines, in plain text, with no other text:
+UNDERSTOOD: what the user asked for, in a few plain words.
+Then for each of the 3 options:
+OPTION: a short name of 2 to 5 words | what the viewer will see in the clip with this option and how it differs \
+from the other options, in one short plain sentence
+CHANGE: where in the prompt (the section name or [Shot N]) | the words there now, quoted from the prompt | the new \
+words, written out in full
+(1 to 3 CHANGE lines under each OPTION.)
 KEEP: what stays as it is, in one sentence.
-OTHER: another meaning, written like UNDERSTOOD as what happens in the clip (\"Her hands rise to her chest and \
-...\", never \"The user might mean ...\")
-(always 2 or 3 OTHER lines, each clearly different from UNDERSTOOD and from each other: a different body part, \
-size, speed, direction or moment in the clip)
-QUESTION: one short question when something is unclear (leave this line out when nothing is).";
+QUESTION: one short question, only when something important is unclear (else leave this line out).
+Rules for the options: they must look clearly different in the clip - where the body part is, how big or fast \
+the movement is, or when in the clip it happens; no option repeats another in other words. Rules for the CHANGE \
+lines: change only what the fix needs and keep the rest of the prompt's words. Where the prompt already says \
+something the option goes against, quote those words and replace them - never add new words next to old ones that \
+say the opposite. Write the new words as fully as the rest of the prompt, one to three sentences: which body part \
+moves, which way, how far, how fast and in time with what. Move the body part the user names itself: hands means \
+the hands and forearms move, not only the fingers. Touch the summary only when the clip's action changes, and \
+never add sounds, music or other sections the fix does not ask for.";
 
 /// One place the fix changes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,20 +48,30 @@ pub struct FixChange {
     pub will: String,
 }
 
+/// One way to carry out the fix.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FixOption {
+    /// A short name ("Hands at the hips").
+    pub title: String,
+    /// What the viewer will see and how it differs from the other options.
+    pub looks: String,
+    pub changes: Vec<FixChange>,
+}
+
 /// Bonsai's plan for a fix.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FixPlan {
+    /// What the user asked for, in a few words.
     pub understood: String,
-    pub changes: Vec<FixChange>,
+    /// The ways to carry it out, the most likely first.
+    pub options: Vec<FixOption>,
     pub keep: String,
-    /// Other ways to read the fix.
-    pub others: Vec<String>,
     pub question: String,
 }
 
-/// Generation settings of a plan: thinking off, a little room, not too free.
+/// Generation settings of a plan: thinking off, room for three options with their changes.
 pub fn params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Off, temperature: 0.3, max_tokens: 900, ..GenParams::prompt_writer() }
+    GenParams { thinking: ThinkingMode::Off, temperature: 0.4, max_tokens: 1500, ..GenParams::prompt_writer() }
 }
 
 /// The first request: the rules, the prompt and the fix.
@@ -69,31 +82,30 @@ pub fn first_messages(prompt: &str, fix: &str) -> Vec<ChatMessage> {
     ]
 }
 
-/// The next round: `history`, Bonsai's last answer, what the user agreed to so far and what to
-/// change (an answer to the question, another reading, a place to leave alone ...).
-pub fn revise_messages(history: &[ChatMessage], answer: &str, agreed: &str, change: &str) -> Vec<ChatMessage> {
+/// The next round: `history`, Bonsai's last answer, the option the user picked (as edited) and
+/// what to change.
+pub fn revise_messages(history: &[ChatMessage], answer: &str, picked: &str, change: &str) -> Vec<ChatMessage> {
     let mut out = history.to_vec();
     out.push(ChatMessage::assistant(answer.trim()));
     let change = match change.trim() {
-        "" => "Check the plan again.".to_string(),
+        "" => "Give me 3 other options.".to_string(),
         c => c.to_string(),
     };
     out.push(ChatMessage::user(format!(
-        "What I agree with so far:\n{}\n\nWhat I want changed: {change}\nThink again and answer in the same lines, \
-         with 2 or 3 OTHER meanings again.",
-        agreed.trim()
+        "The option closest to what I want:\n{}\n\nWhat I want changed: {change}\nThink again and answer in the same \
+         lines, with 3 options again (the first one is this option changed as I asked).",
+        picked.trim()
     )));
     out
 }
 
-/// The next round when the user picked another meaning than the one the changes were planned for:
-/// only the meaning goes back (not the old changes), and the changes are planned for it.
+/// The next round when the user says in their own words what they mean.
 pub fn reread_messages(history: &[ChatMessage], answer: &str, meaning: &str, change: &str) -> Vec<ChatMessage> {
     let mut out = history.to_vec();
     out.push(ChatMessage::assistant(answer.trim()));
     let mut text = format!(
-        "That is not what I mean. I mean: {}\nPlan the fix again for this meaning: UNDERSTOOD says it, the CHANGE \
-         lines make it happen (forget the changes above), then KEEP and 2 or 3 OTHER meanings.",
+        "None of these is what I mean. I mean: {}\nPlan the fix again for this, in the same lines: 3 options with \
+         their own changes, the first one exactly what I mean (forget the changes above).",
         meaning.trim()
     );
     if !change.trim().is_empty() {
@@ -103,20 +115,7 @@ pub fn reread_messages(history: &[ChatMessage], answer: &str, meaning: &str, cha
     out
 }
 
-/// A meaning without a lead-in such as "The user might mean" (said as what happens in the clip).
-fn meaning(text: &str) -> String {
-    let lower = text.to_lowercase();
-    for lead in ["the user might mean ", "the user may mean ", "the user might want ", "the user may want ", "maybe "] {
-        if lower.starts_with(lead) {
-            let rest = text[lead.len()..].trim_start_matches("that ").trim();
-            let mut chars = rest.chars();
-            return chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect());
-        }
-    }
-    text.to_string()
-}
-
-/// The plan in Bonsai's answer (`None` without an UNDERSTOOD or CHANGE line).
+/// The plan in Bonsai's answer (`None` without an option that changes something).
 pub fn parse(answer: &str) -> Option<FixPlan> {
     let mut plan = FixPlan::default();
     for raw in crate::writer::after_think(answer).lines() {
@@ -129,17 +128,53 @@ pub fn parse(answer: &str) -> Option<FixPlan> {
         let key = key.trim().to_ascii_uppercase();
         match key.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("") {
             "UNDERSTOOD" => plan.understood = rest.to_string(),
-            "CHANGE" => plan.changes.push(change(rest)),
+            "OPTION" => {
+                let (title, looks) = rest.split_once('|').unwrap_or((rest, ""));
+                plan.options.push(FixOption {
+                    title: title.trim().trim_matches(['"', '*']).to_string(),
+                    looks: meaning(looks.trim()),
+                    changes: Vec::new(),
+                });
+            }
+            "CHANGE" => {
+                let c = change(rest);
+                if c.will.is_empty() {
+                    continue;
+                }
+                if plan.options.is_empty() {
+                    plan.options.push(FixOption { title: "Bonsai's plan".to_string(), ..FixOption::default() });
+                }
+                if let Some(option) = plan.options.last_mut() {
+                    option.changes.push(c);
+                }
+            }
             "KEEP" => plan.keep = rest.to_string(),
-            "OTHER" if !rest.eq_ignore_ascii_case("none") => plan.others.push(meaning(rest)),
             "QUESTION" if !rest.eq_ignore_ascii_case("none") => plan.question = rest.to_string(),
             _ => {}
         }
     }
-    plan.changes.retain(|c| !c.will.is_empty());
-    plan.changes.truncate(8);
-    plan.others.truncate(3);
-    (!plan.understood.is_empty() || !plan.changes.is_empty()).then_some(plan)
+    plan.options.retain(|o| !o.changes.is_empty());
+    for o in &mut plan.options {
+        o.changes.truncate(4);
+        if o.title.is_empty() {
+            o.title = o.looks.split_whitespace().take(5).collect::<Vec<_>>().join(" ");
+        }
+    }
+    plan.options.truncate(4);
+    (!plan.options.is_empty()).then_some(plan)
+}
+
+/// A description without a lead-in such as "The user might mean" (said as what happens).
+fn meaning(text: &str) -> String {
+    let lower = text.to_lowercase();
+    for lead in ["the user might mean ", "the user may mean ", "the user might want ", "the user may want ", "maybe "] {
+        if lower.starts_with(lead) {
+            let rest = text[lead.len()..].trim_start_matches("that ").trim();
+            let mut chars = rest.chars();
+            return chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect());
+        }
+    }
+    text.to_string()
 }
 
 /// `where | now | will be` (two parts: where and what it will say).
@@ -154,12 +189,21 @@ fn change(rest: &str) -> FixChange {
     FixChange { place: place.to_string(), now: now.to_string(), will: will.to_string() }
 }
 
-/// The fix as agreed: the user's words, what it means and each change to make, so the rewrite
-/// does that and leaves everything else. `reading`: what the fix means (Bonsai's or another one).
-pub fn agreed_fix(fix: &str, reading: &str, changes: &[FixChange], keep: &str) -> String {
+/// An option as the user picked it, for the next round.
+pub fn option_text(option: &FixOption, changes: &[FixChange]) -> String {
+    let mut out = format!("{}: {}", option.title.trim(), option.looks.trim());
+    for c in changes {
+        out.push_str(&format!("\n- In {}: \"{}\" becomes: {}", c.place.trim(), c.now.trim(), c.will.trim()));
+    }
+    out
+}
+
+/// The fix as agreed: the user's words, the option picked and each change to make, so the
+/// rewrite does that and leaves everything else (kept with the version, and the fix's text).
+pub fn agreed_fix(fix: &str, picked: &str, changes: &[FixChange], keep: &str) -> String {
     let mut out = fix.trim().to_string();
-    if !reading.trim().is_empty() {
-        out.push_str(&format!("\nMeaning: {}", reading.trim()));
+    if !picked.trim().is_empty() {
+        out.push_str(&format!("\nAs: {}", picked.trim()));
     }
     if !changes.is_empty() {
         out.push_str("\nMake exactly these changes:");
@@ -205,39 +249,47 @@ pub fn edit_list(changes: &[FixChange], keep: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_plan_is_read_from_its_lines() {
-        let answer = "**UNDERSTOOD:** She should laugh at the end instead of smiling.
-- CHANGE: [Shot 3] | she smiles softly | she laughs, head tipped back
-CHANGE: summary | ends with a smile | ends with her laughing
-KEEP: Her looks, the camera and the other shots.
-OTHER: She laughs through the whole clip.
-OTHER: none
+    const ANSWER: &str = "**UNDERSTOOD:** Her hands should move with the shake.
+OPTION 1: Hands at her hips | Her hands stay low at her hips and shake side to side with her body - the smallest change.
+- CHANGE: [Shot 1] | her arms swinging loosely at her sides | her hands held at hip height, shaking side to side \
+with her torso
+OPTION 2: Hands up at her chest | The user might mean her hands rise in front of her chest and pump up and down - \
+the biggest change.
+CHANGE: [Shot 1] | her arms swinging loosely at her sides | her hands rising in front of her chest, pumping up and \
+down with each shake
+CHANGE: summary | shaking her torso, hips, and hair | shaking her torso, hips, hair and hands
+OPTION 3: Arms swinging wide | Her arms swing wide out to the sides in time with the shake.
+KEEP: Her looks, the place and the camera.
 QUESTION: none";
-        let plan = parse(answer).unwrap();
-        assert_eq!(plan.understood, "She should laugh at the end instead of smiling.");
-        assert_eq!(plan.changes.len(), 2);
+
+    #[test]
+    fn options_come_with_their_own_changes() {
+        let plan = parse(ANSWER).unwrap();
+        assert_eq!(plan.understood, "Her hands should move with the shake.");
+        // Option 3 has no change: it is left out.
+        assert_eq!(plan.options.len(), 2);
+        assert_eq!(plan.options[0].title, "Hands at her hips");
+        assert_eq!(plan.options[0].changes.len(), 1);
         assert_eq!(
-            plan.changes[0],
-            FixChange {
-                place: "[Shot 3]".into(),
-                now: "she smiles softly".into(),
-                will: "she laughs, head tipped back".into()
-            }
+            plan.options[1].looks, "Her hands rise in front of her chest and pump up and down - the biggest change.",
+            "the lead-in goes"
         );
-        assert_eq!(plan.keep, "Her looks, the camera and the other shots.");
-        assert_eq!(plan.others, vec!["She laughs through the whole clip.".to_string()]);
+        assert_eq!(plan.options[1].changes[1].place, "summary");
+        assert_eq!(plan.keep, "Her looks, the place and the camera.");
         assert!(plan.question.is_empty());
         assert!(parse("I can not help with that.").is_none());
+        // Changes without an OPTION line are one option.
+        let bare = parse("UNDERSTOOD: x\nCHANGE: [Shot 3] | she smiles | she laughs").unwrap();
+        assert_eq!(bare.options[0].title, "Bonsai's plan");
     }
 
     #[test]
     fn the_agreed_fix_says_what_to_change_and_nothing_else() {
         let changes = vec![FixChange { place: "[Shot 3]".into(), now: "she smiles".into(), will: "she laughs".into() }];
-        let text = agreed_fix("make her laugh", "She laughs at the end.", &changes, "Everything else.");
+        let text = agreed_fix("make her laugh", "Laugh at the end", &changes, "Everything else.");
         assert_eq!(
             text,
-            "make her laugh\nMeaning: She laughs at the end.\nMake exactly these changes:\n- In [Shot 3]: instead of \
+            "make her laugh\nAs: Laugh at the end\nMake exactly these changes:\n- In [Shot 3]: instead of \
              \"she smiles\", she laughs\nKeep: Everything else.\nChange nothing else."
         );
     }
@@ -259,22 +311,11 @@ QUESTION: none";
     #[test]
     fn a_new_round_carries_the_conversation() {
         let first = first_messages("PROMPT", "make her laugh");
-        let next = revise_messages(&first, "UNDERSTOOD: x", "Meaning: x", "only in shot 3");
+        let next = revise_messages(&first, "UNDERSTOOD: x", "Laugh at the end: ...", "only in shot 3");
         assert_eq!(next.len(), 4);
         assert!(next[3].content.contains("What I want changed: only in shot 3"));
-        // Another meaning picked: only the meaning goes back, the old changes are forgotten.
-        let other = reread_messages(&first, "UNDERSTOOD: x\nCHANGE: a | b | c", "Her hands rise to her chest.", "");
-        assert!(other[3].content.contains("I mean: Her hands rise to her chest."));
-        assert!(other[3].content.contains("forget the changes above"));
-    }
-
-    #[test]
-    fn other_meanings_lose_their_lead_in() {
-        let plan = parse(
-            "UNDERSTOOD: Her hands shake with her body.\nCHANGE: [Shot 1] | a | b\nOTHER: The user might mean her \
-             hands should be raised.\nOTHER: Her hands clap.\nOTHER: Her hands wave.\nOTHER: Too many.",
-        )
-        .unwrap();
-        assert_eq!(plan.others, vec!["Her hands should be raised.", "Her hands clap.", "Her hands wave."]);
+        let mine = reread_messages(&first, "UNDERSTOOD: x", "Her hands rise to her chest.", "");
+        assert!(mine[3].content.contains("I mean: Her hands rise to her chest."));
+        assert!(mine[3].content.contains("forget the changes above"));
     }
 }
