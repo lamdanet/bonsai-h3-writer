@@ -13,8 +13,8 @@ use eframe::egui::{self, Align, Color32, Key, Layout, RichText};
 use super::theme::{self, Palette};
 use super::widgets::{self, icons};
 use super::{
-    camera_ws, chat, fix_ws, history_ws, library_ws, models_ws, nodes_ws, review_ws, server_ws, settings, setup,
-    statusbar, topbar, write,
+    camera_ws, chat, fix_ws, history_ws, library_ws, lora_panel, models_ws, nodes_ws, review_ws, server_ws, settings,
+    setup, statusbar, topbar, write,
 };
 
 /// Area id of the toasts (a foreground layer that does not take Esc).
@@ -175,6 +175,8 @@ pub struct AppState {
     pub motion: write::WriteState,
     /// The page with a prompt shown last (Write or Motion): Fix takes its prompt.
     pub prompt_page: Workspace,
+    /// The LoRAs ComfyUI has and the saved ones (Write's and Motion's LoRAs cards).
+    pub loras: lora_panel::LoraLibrary,
     /// The Nodes canvas.
     pub nodes: nodes_ws::NodesState,
     /// The versions of the prompt being fixed.
@@ -377,6 +379,7 @@ impl BonsaiApp {
             write: write::WriteState::default(),
             motion: write::WriteState::motion_page(),
             prompt_page: Workspace::Motion,
+            loras: lora_panel::LoraLibrary::default(),
             nodes: nodes_ws::NodesState::default(),
             fix: fix_ws::FixState::default(),
             review: review_ws::ReviewState::default(),
@@ -433,6 +436,7 @@ impl BonsaiApp {
                 Event::ShutdownComplete => {}
                 other => {
                     write::on_event(&mut self.state, &other);
+                    lora_panel::on_event(&mut self.state, &other);
                     nodes_ws::on_event(&mut self.state, &other);
                     fix_ws::on_event(&mut self.state, &other);
                     review_ws::on_event(&mut self.state, &other);

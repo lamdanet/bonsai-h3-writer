@@ -39,7 +39,15 @@ pub(super) struct FormsCache {
 const SHOES: [&str; 4] = ["white high heels", "black high heels", "white sneakers", "barefoot"];
 
 /// The whole page (the central area of the window).
-pub(super) fn page(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, status: &StatusSnapshot, view: &View, acts: &mut Actions) {
+pub(super) fn page(
+    ui: &mut Ui,
+    ws: &mut WriteState,
+    loras: &mut LoraLibrary,
+    config: &AppConfig,
+    status: &StatusSnapshot,
+    view: &View,
+    acts: &mut Actions,
+) {
     egui::TopBottomPanel::top("motion-steps")
         .frame(egui::Frame::new().fill(Palette::HEADER).inner_margin(Margin::symmetric(12, 8)))
         .show_separator_line(false)
@@ -55,7 +63,7 @@ pub(super) fn page(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, status:
     ui.painter().rect_filled(right, CornerRadius::ZERO, Palette::REGION);
     let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("motion-inputs").max_rect(left));
     lui.set_clip_rect(left.intersect(ui.clip_rect()));
-    inputs(&mut lui, ws, view.now, acts);
+    inputs(&mut lui, ws, loras, view.now, acts);
     let drag = ui.interact(handle, ui.id().with("motion-split"), Sense::drag());
     let line = if drag.hovered() || drag.dragged() { theme::accent(ui.ctx()) } else { Palette::GAP };
     ui.painter().rect_filled(handle.shrink2(egui::vec2(1.5, 0.0)), CornerRadius::ZERO, line);
@@ -359,8 +367,12 @@ pub(super) fn run_pipeline(app: &mut AppState) {
 // Inputs
 // ---------------------------------------------------------------------------------------------
 
-fn inputs(ui: &mut Ui, ws: &mut WriteState, now: f64, acts: &mut Actions) {
-    ScrollArea::vertical().id_salt("motion-inputs-scroll").auto_shrink([false, false]).show(ui, |ui| {
+fn inputs(ui: &mut Ui, ws: &mut WriteState, loras: &mut LoraLibrary, now: f64, acts: &mut Actions) {
+    let mut area = ScrollArea::vertical().id_salt("motion-inputs-scroll").auto_shrink([false, false]);
+    if let Some(offset) = scroll_env() {
+        area = area.vertical_scroll_offset(offset);
+    }
+    area.show(ui, |ui| {
         ui.add_space(6.0);
         let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
         let events = references_panel(ui, &mut ws.spec, &dv, true);
@@ -379,7 +391,8 @@ fn inputs(ui: &mut Ui, ws: &mut WriteState, now: f64, acts: &mut Actions) {
         let view = ws.video_work.view(now);
         let spec = &mut ws.spec;
         acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view, true));
-        lora_panel(ui, &mut ws.spec, &ws.saved_loras, &mut ws.lora_delete, acts);
+        let uses = lora_panel::uses_of(&ws.form_to_send());
+        lora_panel::card(ui, loras, &mut ws.spec.loras, &uses, "motion", &mut acts.lora);
         let has_notes = !ws.spec.notes.trim().is_empty();
         widgets::panel(ui, "motion-notes", "Notes", has_notes, |ui| {
             ui.add(
@@ -401,6 +414,12 @@ fn inputs(ui: &mut Ui, ws: &mut WriteState, now: f64, acts: &mut Actions) {
         }
         ui.add_space(8.0);
     });
+}
+
+/// `BH3_MOTION_SCROLL=<points>` (screenshots): the inputs column scrolled this far down.
+fn scroll_env() -> Option<f32> {
+    static OFFSET: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| std::env::var("BH3_MOTION_SCROLL").ok().and_then(|v| v.trim().parse().ok()))
 }
 
 /// Her feet are not in her picture: pick her shoes (they go into the notes), else a render takes

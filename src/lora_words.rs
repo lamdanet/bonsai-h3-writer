@@ -22,6 +22,9 @@ use regex::Regex;
 use crate::gen::ChatMessage;
 use crate::lora::{clean_trigger, Lora};
 
+/// What each earlier shot with the same trigger takes off its fit ([`shot_plan`]): six swaying
+/// shots all got the same phrase without it.
+const REPEAT_COST: f32 = 0.35;
 /// Longest phrase (in words) taken as a trigger: longer ones are example prompts.
 const MAX_TRIGGER_WORDS: usize = 16;
 /// At most this many phrases come out of one `a/b/c` expansion.
@@ -346,15 +349,15 @@ const MOVES: &[(&str, &[&str])] = &[
     (
         "sideways",
         &[
-            "sway", "swing", "side", "turn", "twist", "rotat", "spin", "rock", "wiggl", "shimm", "shak", "pivot", "circl",
-            "roll", "swivel", "left", "right", "wave", "sashay",
+            "sway", "swing", "sideways", "turn", "twist", "rotat", "spin", "rock", "wiggl", "shimm", "shak", "pivot",
+            "circl", "swivel", "sashay",
         ],
     ),
     (
         "up-down",
         &[
-            "bounc", "jump", "hop", "step", "walk", "run", "squat", "bob", "rais", "lift", "kneel", "sit", "stand", "rise",
-            "rising", "bend", "dip", "drop", "stomp", "march", "skip", "leap", "up", "down", "lower", "crouch", "climb",
+            "bounc", "jump", "hop", "step", "walk", "run", "squat", "bob", "rais", "lift", "rise", "rising", "bend", "dip",
+            "drop", "stomp", "march", "skip", "leap", "lower", "crouch", "climb", "stood", "kneeling down",
         ],
     ),
     (
@@ -368,16 +371,25 @@ const MOVES: &[(&str, &[&str])] = &[
 const PLAIN: &[&str] = &[
     "a", "an", "the", "her", "his", "she", "he", "woman", "man", "girl", "and", "or", "to", "of", "with", "while", "as",
     "causing", "in", "on", "at", "is", "are", "be", "it", "its", "their", "they", "breast", "breasts", "chest", "body",
+    "side", "sides", "up", "down", "into", "from", "over",
 ];
 
+/// Phrases of a kind of movement that its single words miss ("side" alone is "at her sides").
+const MOVE_PHRASES: &[(usize, &str)] =
+    &[(0, "side to side"), (0, "from side"), (0, "left and right"), (1, "up and down"), (1, "rises and falls")];
+
+/// The kinds of movement `text` names, with how many words of each.
 fn moves_of(text: &str) -> Vec<(usize, usize)> {
     let words = word_set(text);
+    let lower = text.to_lowercase();
     let mut out = Vec::new();
     for (k, (_, starts)) in MOVES.iter().enumerate() {
-        let n = words
-            .iter()
-            .filter(|w| starts.iter().any(|s| if s.len() <= 3 { w.as_str() == *s } else { w.starts_with(s) }))
-            .count();
+        let phrases: usize = MOVE_PHRASES.iter().filter(|(pk, _)| *pk == k).map(|(_, p)| lower.matches(p).count()).sum();
+        let n = phrases
+            + words
+                .iter()
+                .filter(|w| starts.iter().any(|s| if s.len() <= 3 { w.as_str() == *s } else { w.starts_with(s) }))
+                .count();
         if n > 0 {
             out.push((k, n));
         }
@@ -385,19 +397,21 @@ fn moves_of(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// How well `trigger` fits a movement described in `text` (0 = no sign either way): kinds of
-/// movement both name (averaged over the trigger's kinds, so a trigger that names every kind is
-/// no better everywhere), and shared content words.
+/// How well `trigger` fits a movement described in `text` (0 = no sign either way): the share of
+/// the text's movement words that are of the trigger's kinds (averaged over those kinds, so a
+/// trigger that names every kind is no better everywhere; 3 = all of them), and shared content
+/// words. A shot that sways and also raises its arms fits a sway phrase and a bounce phrase alike.
 pub fn fit(trigger: &str, text: &str) -> f32 {
     let own = moves_of(trigger);
     let there = moves_of(text);
+    let total: usize = there.iter().map(|(_, n)| n).sum();
     let mut score = 0.0;
-    if !own.is_empty() {
-        let hits: f32 = own
+    if !own.is_empty() && total > 0 {
+        let share: f32 = own
             .iter()
-            .map(|(k, _)| there.iter().find(|(t, _)| t == k).map_or(0.0, |(_, n)| (*n).min(3) as f32))
+            .map(|(k, _)| there.iter().find(|(t, _)| t == k).map_or(0.0, |(_, n)| *n as f32 / total as f32))
             .sum();
-        score += hits / own.len() as f32;
+        score += 3.0 * share / own.len() as f32;
     }
     let text_words = word_set(text);
     let shared = word_set(trigger)
@@ -418,8 +432,9 @@ fn candidates(loras: &[Lora]) -> Vec<(usize, String)> {
 }
 
 /// One trigger per shot (`shots`: what happens in each): the one that fits the shot's movement
-/// best (ties go to the trigger used least, so without any sign they take turns), then every LoRA
-/// gets at least one shot when there are enough shots. `None` for every shot without usable triggers.
+/// best, less [`REPEAT_COST`] for each shot it already has (so a phrase that fits nearly as well
+/// gets a turn, and without any sign they take turns), then every LoRA gets at least one shot when
+/// there are enough shots. `None` for every shot without usable triggers.
 pub fn shot_plan(loras: &[Lora], shots: &[&str]) -> Vec<Option<String>> {
     let cands = candidates(loras);
     if cands.is_empty() {
@@ -428,11 +443,9 @@ pub fn shot_plan(loras: &[Lora], shots: &[&str]) -> Vec<Option<String>> {
     let mut uses = vec![0usize; cands.len()];
     let mut plan: Vec<usize> = Vec::with_capacity(shots.len());
     for shot in shots {
+        let score = |c: usize, uses: &[usize]| fit(&cands[c].1, shot) - REPEAT_COST * uses[c] as f32;
         let best = (0..cands.len())
-            .max_by(|&a, &b| {
-                let (fa, fb) = (fit(&cands[a].1, shot), fit(&cands[b].1, shot));
-                fa.total_cmp(&fb).then(uses[b].cmp(&uses[a])).then(b.cmp(&a))
-            })
+            .max_by(|&a, &b| score(a, &uses).total_cmp(&score(b, &uses)).then(uses[b].cmp(&uses[a])).then(b.cmp(&a)))
             .unwrap_or(0);
         uses[best] += 1;
         plan.push(best);

@@ -38,7 +38,8 @@ use bh3::history::HistoryEntry;
 use bh3::lengths;
 use bh3::library::{Library, Template};
 use bh3::lint::{self, LintContext, LintIssue, LintReport, Severity};
-use bh3::lora::{self, Lora, LoraList};
+#[cfg(test)]
+use bh3::lora::Lora;
 use bh3::request::{
     self, CameraPreset, DialogueLine, RefImage, RefRole, RequestSpec, StylePreset, IMAGE_SECONDS, IMAGE_TOKENS,
 };
@@ -54,6 +55,7 @@ use eframe::egui::{
 use serde::{Deserialize, Serialize};
 
 use super::app::{AppState, ToastKind, Workspace};
+use super::lora_panel::{self, LoraEvent, LoraLibrary};
 use super::theme::{self, Palette};
 use super::util;
 use super::video_panel::{self, VideoEvent, VideoSlot, VideoWork};
@@ -292,12 +294,6 @@ pub struct WriteState {
     describes: Vec<DescribeJob>,
     /// Failures and offers of finished describes, per picture and role.
     describe_notes: HashMap<(PathBuf, RefRole), DescribeNote>,
-    /// The saved LoRAs (`loras.json`), offered in the LoRAs panel.
-    saved_loras: LoraList,
-    /// Why `loras.json` could not be read (then nothing is saved over it).
-    loras_error: Option<String>,
-    /// A saved LoRA whose Delete was clicked once (the second click deletes it).
-    lora_delete: Option<String>,
     /// The jobs behind the Reference video card.
     video_work: VideoWork,
     /// The Motion page's other forms of the prompt.
@@ -341,6 +337,11 @@ impl FormsView {
 }
 
 impl WriteState {
+    /// The form (the LoRAs card updates the LoRA copies of both pages).
+    pub(super) fn spec_mut(&mut self) -> &mut RequestSpec {
+        &mut self.spec
+    }
+
     /// The Motion page's state: an r2v form with the Builder (never an edited text) and its own
     /// draft (`motion_draft.json`).
     pub fn motion_page() -> Self {
@@ -917,10 +918,8 @@ struct Actions {
     refs: Vec<RefEvent>,
     /// The Tips panel's "Describe pictures automatically" changed.
     auto_describe_changed: bool,
-    /// Save the form's LoRA at this index to the saved LoRAs.
-    save_lora: Option<usize>,
-    /// Delete the saved LoRA with this name.
-    delete_lora: Option<String>,
+    /// What the LoRAs card asked for.
+    lora: Vec<LoraEvent>,
     /// What the Reference video card asked for.
     video: Vec<VideoEvent>,
     /// Copy a form of the prompt: (what it is, its text).
@@ -1159,12 +1158,14 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
     if motion {
         motion_page::run_pipeline(app);
     }
+    let hints = lora_hints(&app.write.spec);
+    lora_panel::prepare(app, &hints);
     let view = view_of(app);
     if motion {
-        let (ws, config, status) = (&mut app.write, &app.config, &app.status);
+        let (ws, loras, config, status) = (&mut app.write, &mut app.loras, &app.config, &app.status);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1)))
-            .show(ctx, |ui| motion_page::page(ui, ws, config, status, &view, &mut acts));
+            .show(ctx, |ui| motion_page::page(ui, ws, loras, config, status, &view, &mut acts));
         apply_actions(app, ctx, acts, &view);
         return;
     }
@@ -1196,7 +1197,7 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
 
     egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1))).show(
         ctx,
-        |ui| centre(ui, &mut app.write, &app.config, &view, &mut acts),
+        |ui| centre(ui, &mut app.write, &mut app.loras, &app.config, &view, &mut acts),
     );
 
     apply_actions(app, ctx, acts, &view);
@@ -1474,15 +1475,6 @@ fn init_page(app: &mut AppState) {
     };
     ws.text = ws.form_to_send().build_text();
     ws.text_from_form = true;
-    match LoraList::load_from(&lora::list_path()) {
-        Ok(list) => ws.saved_loras = list,
-        Err(e) => {
-            let err = format!("{e:#}");
-            ws.loras_error = Some(err.clone());
-            app.toast(ToastKind::Error, format!("Saved LoRAs could not be read ({err}): fix or delete loras.json"));
-        }
-    }
-    let ws = &mut app.write;
     if widgets::demo_mode() {
         load_demo(app);
         return;
@@ -1670,11 +1662,10 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
     }
     apply_ref_events(app, std::mem::take(&mut acts.refs));
     video_panel::apply_events(app, VideoSlot::Write, std::mem::take(&mut acts.video));
-    if let Some(index) = acts.save_lora {
-        save_lora(app, index);
-    }
-    if let Some(name) = acts.delete_lora.take() {
-        delete_lora(app, &name);
+    let lora_events = std::mem::take(&mut acts.lora);
+    if !lora_events.is_empty() {
+        let hints = lora_hints(&app.write.spec);
+        lora_panel::apply(app, lora_events, &hints);
     }
     if acts.auto_describe_changed {
         app.write.config_dirty = true;
@@ -1959,12 +1950,8 @@ fn cancel_job(app: &mut AppState) {
     app.cancel(id);
 }
 
-/// Copy and Show for one form of the prompt (right to left: Show, then Copy).
-
-/// The form shown from the Prompt forms card, in a window of its own.
-
-/// Save the prompt on the Motion page in all its forms into a new folder chosen by the user
-/// (default: `prompt_sets` in the config folder), with a README.
+/// Save the prompt on the Motion page in all its forms into a new folder with a README: in
+/// `prompt_sets` in the config folder, or (`pick`) in a folder the user chooses.
 fn save_prompt_set(app: &mut AppState, pick: bool) {
     let ws = &app.write;
     if variants::parts(&ws.prompt).is_none() {
@@ -2126,7 +2113,7 @@ fn bullet(ui: &mut Ui, text: &str) {
 // Centre: Request + Prompt areas
 // ---------------------------------------------------------------------------------------------
 
-fn centre(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, acts: &mut Actions) {
+fn centre(ui: &mut Ui, ws: &mut WriteState, loras: &mut LoraLibrary, config: &AppConfig, view: &View, acts: &mut Actions) {
     let total_h = ui.available_height();
     let max_h = (total_h - 150.0).max(201.0);
     egui::TopBottomPanel::top("write-request-area")
@@ -2135,13 +2122,13 @@ fn centre(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, act
         .default_height((total_h * 0.5).round().clamp(200.0, max_h))
         .height_range(200.0..=max_h)
         .frame(egui::Frame::new().fill(Palette::REGION).outer_margin(Margin { bottom: 2, ..Margin::ZERO }))
-        .show_inside(ui, |ui| request_area(ui, ws, view, acts));
+        .show_inside(ui, |ui| request_area(ui, ws, loras, view, acts));
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION))
         .show_inside(ui, |ui| prompt_area(ui, ws, config, view, acts));
 }
 
-fn request_area(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
+fn request_area(ui: &mut Ui, ws: &mut WriteState, loras: &mut LoraLibrary, view: &View, acts: &mut Actions) {
     let warnings = ws.form_to_send().warnings();
     request_header(ui, ws, &warnings);
     egui::TopBottomPanel::bottom("write-request-actions")
@@ -2151,7 +2138,7 @@ fn request_area(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Action
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 6, bottom: 0 }))
         .show_inside(ui, |ui| match ws.tab {
-            RequestTab::Builder => builder(ui, ws, &warnings, view.now, acts),
+            RequestTab::Builder => builder(ui, ws, loras, &warnings, view.now, acts),
             RequestTab::Text => text_tab(ui, ws),
         });
 }
@@ -2327,6 +2314,14 @@ fn give_place(spec: &mut RequestSpec, events: &[RefEvent]) {
     }
 }
 
+/// Paths that may lie inside a ComfyUI (pictures and the video in its input folder): its LoRA
+/// folder is found from them.
+fn lora_hints(spec: &RequestSpec) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = spec.refs.iter().filter_map(|r| r.image_path.clone()).collect();
+    out.extend(spec.video.as_ref().and_then(|v| v.path.clone()));
+    out
+}
+
 /// What the Motion page still needs before it can write (`None`: nothing).
 fn motion_missing(spec: &RequestSpec) -> Option<&'static str> {
     if !spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty()) {
@@ -2403,7 +2398,7 @@ fn place_notice(ui: &mut Ui, r: &mut RefImage, index: usize) -> Option<RefEvent>
 
 // --- Builder ---------------------------------------------------------------------------------
 
-fn builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f64, acts: &mut Actions) {
+fn builder(ui: &mut Ui, ws: &mut WriteState, loras: &mut LoraLibrary, warnings: &[String], now: f64, acts: &mut Actions) {
     ScrollArea::vertical().id_salt("write-builder-scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(2.0);
         if ws.edited {
@@ -2415,7 +2410,8 @@ fn builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f64, acts
         shot_panel(ui, &mut ws.spec, false);
         look_panel(ui, &mut ws.spec);
         dialogue_panel(ui, &mut ws.spec);
-        lora_panel(ui, &mut ws.spec, &ws.saved_loras, &mut ws.lora_delete, acts);
+        let uses = lora_panel::uses_of(&ws.form_to_send());
+        lora_panel::card(ui, loras, &mut ws.spec.loras, &uses, "write", &mut acts.lora);
         widgets::panel(ui, "write-notes", "Notes", true, |ui| {
             ui.add(
                 TextEdit::multiline(&mut ws.spec.notes)
@@ -3195,211 +3191,6 @@ pub(super) fn dialogue_panel(ui: &mut Ui, spec: &mut RequestSpec) {
             );
         });
     });
-}
-
-/// What a LoRA card asked for.
-enum LoraAction {
-    Save,
-    Remove,
-}
-
-fn lora_panel(
-    ui: &mut Ui,
-    spec: &mut RequestSpec,
-    saved: &LoraList,
-    pending_delete: &mut Option<String>,
-    acts: &mut Actions,
-) {
-    let title = match spec.loras.len() {
-        0 => "LoRAs".to_string(),
-        n => format!("LoRAs  ·  {n}"),
-    };
-    widgets::panel(ui, "write-loras", &title, true, |ui| {
-        let mut remove = None;
-        for (i, l) in spec.loras.iter_mut().enumerate() {
-            let saved_one = saved.find(&l.name).filter(|_| !l.name.trim().is_empty());
-            match lora_card(ui, i, l, saved_one) {
-                Some(LoraAction::Save) => acts.save_lora = Some(i),
-                Some(LoraAction::Remove) => remove = Some(i),
-                None => {}
-            }
-            ui.add_space(4.0);
-        }
-        if let Some(i) = remove {
-            spec.loras.remove(i);
-        }
-        ui.horizontal(|ui| {
-            let add = ui.button(format!("{} New LoRA", icons::ADD)).on_hover_text("Add a LoRA and its trigger words");
-            if add.clicked() {
-                spec.loras.push(Lora::new("", vec![String::new()], ""));
-            }
-            ui.label(
-                RichText::new("Trigger words go into the prompt word for word and are checked")
-                    .small()
-                    .color(Palette::TEXT_DIM),
-            );
-        });
-        if saved.loras.is_empty() {
-            return;
-        }
-        widgets::section_label(ui, "Saved LoRAs");
-        for s in &saved.loras {
-            ui.horizontal(|ui| {
-                let used = spec.loras.iter().any(|l| l.is_named(&s.name));
-                let label = if used { "In use" } else { "Use" };
-                let resp = ui.add_enabled(!used, egui::Button::new(label)).on_hover_text("Add it to this request");
-                if resp.clicked() {
-                    spec.loras.push(s.clone());
-                }
-                ui.label(RichText::new(s.label()).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if pending_delete.as_deref().is_some_and(|name| s.is_named(name)) {
-                        if ui.button(RichText::new("Delete").color(Palette::ERR)).clicked() {
-                            acts.delete_lora = Some(s.name.clone());
-                            *pending_delete = None;
-                        }
-                        if ui.button("Keep").clicked() {
-                            *pending_delete = None;
-                        }
-                    } else if widgets::icon_button(ui, icons::TRASH, "Delete this saved LoRA").clicked() {
-                        *pending_delete = Some(s.name.clone());
-                    }
-                    let triggers = trigger_list(s);
-                    ui.add(egui::Label::new(RichText::new(&triggers).color(Palette::TEXT_DIM)).truncate())
-                        .on_hover_text(triggers);
-                });
-            });
-        }
-    });
-}
-
-/// One LoRA of the request: name, state badge, Save / Remove, its triggers and its hint.
-fn lora_card(ui: &mut Ui, index: usize, l: &mut Lora, saved: Option<&Lora>) -> Option<LoraAction> {
-    let mut action = None;
-    egui::Frame::new()
-        .fill(CARD_FILL)
-        .stroke(Stroke::new(1.0_f32, CARD_LINE))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::same(6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut l.name)
-                        .id_salt(("write-lora-name", index))
-                        .desired_width(160.0)
-                        .hint_text("LoRA name"),
-                );
-                let (text, color, tip) = lora_state(l, saved);
-                widgets::badge(ui, text, color).on_hover_text(tip);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let remove = "Remove it from this request (a saved LoRA stays saved)";
-                    if widgets::icon_button(ui, icons::TRASH, remove).clicked() {
-                        action = Some(LoraAction::Remove);
-                    }
-                    let save = "Save it to your LoRAs (also used by bh3 --lora and MCP)";
-                    if widgets::icon_button(ui, icons::SAVE, save).clicked() {
-                        action = Some(LoraAction::Save);
-                    }
-                });
-            });
-            let mut remove_trigger = None;
-            for (t, trigger) in l.triggers.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 30.0).max(80.0);
-                    ui.add(
-                        TextEdit::singleline(trigger)
-                            .id_salt(("write-lora-trigger", index, t))
-                            .desired_width(width)
-                            .hint_text("trigger words, exactly as the LoRA expects them"),
-                    );
-                    if widgets::icon_button(ui, icons::REMOVE, "Remove this trigger").clicked() {
-                        remove_trigger = Some(t);
-                    }
-                });
-            }
-            if let Some(t) = remove_trigger {
-                l.triggers.remove(t);
-            }
-            ui.horizontal(|ui| {
-                if ui.button(format!("{} Trigger", icons::ADD)).on_hover_text("Add a trigger phrase").clicked() {
-                    l.triggers.push(String::new());
-                }
-                ui.add(
-                    TextEdit::singleline(&mut l.hint)
-                        .id_salt(("write-lora-hint", index))
-                        .desired_width(f32::INFINITY)
-                        .hint_text("how to use it, for Bonsai (optional), e.g. tie the movement to her steps"),
-                );
-            });
-        });
-    action
-}
-
-/// Badge of a LoRA card: saved as it is, changed since it was saved, or only in this request.
-fn lora_state(l: &Lora, saved: Option<&Lora>) -> (&'static str, Color32, &'static str) {
-    match saved {
-        Some(s) if s.clean_triggers() == l.clean_triggers() && s.hint.trim() == l.hint.trim() => {
-            ("saved", Palette::OK, "Saved in your LoRAs")
-        }
-        Some(_) => ("changed", Palette::WARN, "Differs from the saved LoRA: Save updates it"),
-        None => ("this request", Palette::TEXT_DIM, "Only in this request: Save keeps it for later"),
-    }
-}
-
-/// `"a"; "b"` (or a note when there are none).
-fn trigger_list(l: &Lora) -> String {
-    let triggers: Vec<String> = l.clean_triggers().iter().map(|t| format!("\"{t}\"")).collect();
-    if triggers.is_empty() {
-        "no trigger words".to_string()
-    } else {
-        triggers.join("; ")
-    }
-}
-
-/// Save the form's LoRA `index` to `loras.json` (replacing the saved one with its name). Its name
-/// and triggers are tidied in the form too, so the card shows "saved".
-fn save_lora(app: &mut AppState, index: usize) {
-    let ws = &mut app.write;
-    let Some(l) = ws.spec.loras.get_mut(index) else { return };
-    let name = l.name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let result = if name.is_empty() {
-        Err((ToastKind::Warn, "Give the LoRA a name before saving it".to_string()))
-    } else if l.clean_triggers().is_empty() {
-        Err((ToastKind::Warn, format!("Add the trigger words of \"{name}\" before saving it")))
-    } else if let Some(err) = &ws.loras_error {
-        Err((ToastKind::Error, format!("Saved LoRAs could not be read ({err}): fix or delete loras.json first")))
-    } else {
-        *l = Lora { name: name.clone(), triggers: l.clean_triggers(), hint: l.hint.trim().to_string(), ..l.clone() };
-        let mut list = ws.saved_loras.clone();
-        let replaced = list.upsert(l.clone());
-        match list.save() {
-            Ok(()) => {
-                ws.saved_loras = list;
-                let what = if replaced { "Updated" } else { "Saved" };
-                Ok(format!("{what} the LoRA \"{name}\""))
-            }
-            Err(e) => Err((ToastKind::Error, format!("Could not save the LoRA: {e:#}"))),
-        }
-    };
-    match result {
-        Ok(text) => app.toast(ToastKind::Info, text),
-        Err((kind, text)) => app.toast(kind, text),
-    }
-}
-
-/// Delete the saved LoRA `name` (requests that use it keep their copy).
-fn delete_lora(app: &mut AppState, name: &str) {
-    let ws = &mut app.write;
-    let mut list = ws.saved_loras.clone();
-    let Some(removed) = list.remove(name) else { return };
-    match list.save() {
-        Ok(()) => {
-            ws.saved_loras = list;
-            app.toast(ToastKind::Info, format!("Deleted the saved LoRA \"{}\"", removed.label()));
-        }
-        Err(e) => app.toast(ToastKind::Error, format!("Could not delete the LoRA: {e:#}")),
-    }
 }
 
 // --- Text tab --------------------------------------------------------------------------------
@@ -4476,13 +4267,6 @@ mod tests {
     #[test]
     fn lora_cards_show_whether_they_are_saved() {
         let saved = Lora::new("Wind", vec!["hair blowing in the wind".into()], "subtle");
-        let same = Lora { triggers: vec![" hair  blowing in the wind ".into(), String::new()], ..saved.clone() };
-        assert_eq!(lora_state(&same, Some(&saved)).0, "saved");
-        let changed = Lora { hint: "strong".into(), ..saved.clone() };
-        assert_eq!(lora_state(&changed, Some(&saved)).0, "changed");
-        assert_eq!(lora_state(&saved, None).0, "this request");
-        assert_eq!(trigger_list(&saved), "\"hair blowing in the wind\"");
-        assert_eq!(trigger_list(&Lora::default()), "no trigger words");
 
         let mut ws = fresh();
         ws.spec.loras = vec![saved];

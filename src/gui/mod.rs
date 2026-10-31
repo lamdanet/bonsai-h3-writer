@@ -8,6 +8,7 @@ pub mod chat;
 pub mod fix_ws;
 pub mod history_ws;
 pub mod library_ws;
+pub mod lora_panel;
 pub mod markdown;
 pub mod models_ws;
 pub mod nodes_ws;

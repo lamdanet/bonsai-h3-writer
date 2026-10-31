@@ -253,7 +253,8 @@ pub fn file_facts(path: &Path) -> FileFacts {
                 take_list(&mut facts, &tag, "the file's training tags");
             }
         }
-        for key in ["modelspec.description", "ss_usage_hint", "ss_training_comment", "notes"] {
+        // Not the trainers' notes ("Epoch 1 training via Civitai Spine Controller").
+        for key in ["modelspec.description", "ss_usage_hint"] {
             if let Some(text) = meta.get(key).filter(|t| !t.trim().is_empty() && t.trim() != "None") {
                 push_plain(&mut facts, text);
             }
@@ -448,7 +449,7 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         // A safetensors file with metadata: 8-byte length, then the JSON header.
         let header = serde_json::json!({
-            "__metadata__": {"ss_tag_frequency": "{\"1_BBWBOUNCE\": {\"BBWBOUNCE\": 1}}", "notes": "Use at 0.8"}
+            "__metadata__": {"ss_tag_frequency": "{\"1_BBWBOUNCE\": {\"BBWBOUNCE\": 1}}", "ss_usage_hint": "Use at 0.8", "notes": "Epoch 1"}
         })
         .to_string();
         let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
