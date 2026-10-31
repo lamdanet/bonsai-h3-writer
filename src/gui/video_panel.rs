@@ -172,7 +172,8 @@ impl VideoWork {
     pub fn view(&self, now: f64) -> VideoView<'_> {
         VideoView {
             now,
-            scanning: self.scan.as_ref().map(|s| s.started),
+            // Stills of known shots are made quietly: the card keeps its shots meanwhile.
+            scanning: self.scan.as_ref().filter(|s| !s.stills_only).map(|s| s.started),
             error: self.error.as_deref(),
             no_ffmpeg: self.no_ffmpeg,
             stills: &self.stills,

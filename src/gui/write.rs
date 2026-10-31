@@ -60,6 +60,10 @@ use super::video_panel::{self, VideoEvent, VideoSlot, VideoWork};
 use super::widgets::{self, icons};
 
 /// Thumbnail size of a reference picture.
+mod motion_page;
+
+use motion_page::{FormsCache, MotionTab};
+
 const THUMB: f32 = 104.0;
 /// Box around one reference (an inset darker than the card it sits in).
 const CARD_FILL: Color32 = Color32::from_rgb(19, 21, 26);
@@ -298,6 +302,11 @@ pub struct WriteState {
     video_work: VideoWork,
     /// The Motion page's other forms of the prompt.
     forms: FormsView,
+    /// Motion's main button was pressed: what has no text yet is described, then the prompt is
+    /// written ([`motion_page::run_pipeline`]).
+    write_when_ready: bool,
+    /// That run already asked Bonsai to describe the shots (once).
+    pipeline_described: bool,
 }
 
 /// The Motion page's other forms of the prompt ([`variants`]): without the video, and one
@@ -306,13 +315,21 @@ pub struct WriteState {
 struct FormsView {
     /// Length of each single-take clip (0: [`FormsView::DEFAULT_CLIP_S`]).
     clip_s: u32,
-    /// The form shown in its window: what it is, its text and its check.
-    shown: Option<(String, String, LintReport)>,
+    /// The output tab shown.
+    tab: MotionTab,
+    /// The forms of the prompt on screen (made again when it changes).
+    cache: Option<FormsCache>,
+    /// The folder of the prompt set saved last.
+    last_set: Option<PathBuf>,
+    /// Width of the inputs column as a part of the page (0: [`FormsView::DEFAULT_SPLIT`]).
+    split: f32,
 }
 
 impl FormsView {
     /// 5 s: long enough for a shot's move and a hold (the clips that matched the video best).
     const DEFAULT_CLIP_S: u32 = 5;
+    /// The inputs take 42 % of the Motion page.
+    const DEFAULT_SPLIT: f32 = 0.42;
 
     fn clip_seconds(&self) -> u32 {
         if self.clip_s == 0 {
@@ -908,8 +925,15 @@ struct Actions {
     video: Vec<VideoEvent>,
     /// Copy a form of the prompt: (what it is, its text).
     copy_form: Option<(String, String)>,
-    /// Save the prompt in all its forms into a new folder.
+    /// Save the prompt in all its forms into a new folder (in the prompt sets folder, or one picked).
     save_set: bool,
+    save_set_pick: bool,
+    /// Open the prompt sets folder / a folder.
+    open_sets: bool,
+    open_path: Option<PathBuf>,
+    /// Motion's main button: describe what is missing, then write; or stop that.
+    start_pipeline: bool,
+    stop_pipeline: bool,
 }
 
 /// A reference card event that needs the service (handled in `apply_actions`).
@@ -988,20 +1012,7 @@ fn view_of(app: &AppState) -> View {
     let blanks = if ws.sends_text() { request::template_blanks(&ws.text) } else { Vec::new() };
     let describing = if ws.sends_text() { None } else { ws.describing_ref() };
     let video_busy = ws.motion && ws.video_work.busy();
-    let motion_missing = match ws.motion {
-        false => None,
-        true if !ws.spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty()) => {
-            Some("Add her picture first (step 1)")
-        }
-        // Without a place in the prompt, H3 took the video's lake and grass in a render.
-        true if motion_without_place(&ws.spec).is_some() => {
-            Some("Her picture gives no place yet: click \"Use Person + place\" under it (step 1)")
-        }
-        true if ws.spec.video.as_ref().and_then(|v| v.path.as_ref()).is_none() => {
-            Some("Add the reference video (step 2)")
-        }
-        true => None,
-    };
+    let motion_missing = if ws.motion { motion_missing(&ws.spec) } else { None };
     let (can_write, hint) = if empty {
         (
             false,
@@ -1144,9 +1155,20 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
             app.write.undo = None;
         }
     }
-    let view = view_of(app);
 
-    if !motion {
+    if motion {
+        motion_page::run_pipeline(app);
+    }
+    let view = view_of(app);
+    if motion {
+        let (ws, config, status) = (&mut app.write, &app.config, &app.status);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1)))
+            .show(ctx, |ui| motion_page::page(ui, ws, config, status, &view, &mut acts));
+        apply_actions(app, ctx, acts, &view);
+        return;
+    }
+    {
         egui::SidePanel::left("write-left")
             .resizable(true)
             .default_width(250.0)
@@ -1174,14 +1196,8 @@ fn show_view(app: &mut AppState, ctx: &egui::Context, motion: bool) {
 
     egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::GAP).inner_margin(Margin::same(1))).show(
         ctx,
-        |ui| match motion {
-            true => motion_centre(ui, &mut app.write, &app.config, &view, &mut acts),
-            false => centre(ui, &mut app.write, &app.config, &view, &mut acts),
-        },
+        |ui| centre(ui, &mut app.write, &app.config, &view, &mut acts),
     );
-    if motion {
-        forms_window(ctx, &mut app.write, &mut acts);
-    }
 
     apply_actions(app, ctx, acts, &view);
 }
@@ -1483,6 +1499,12 @@ fn init_page(app: &mut AppState) {
         // Only the Builder, in r2v, and no Write-only fields (Motion has no place to show them).
         ws.spec = motion_only(&ws.spec);
         ws.tab = RequestTab::Builder;
+        // `BH3_MOTION_TAB=without|clips` (screenshots): open on that output tab.
+        ws.forms.tab = match std::env::var("BH3_MOTION_TAB").as_deref() {
+            Ok("without") => MotionTab::WithoutVideo,
+            Ok("clips") => MotionTab::Clips,
+            _ => MotionTab::WithVideo,
+        };
     }
     ws.draft.saved = serde_json::to_string_pretty(&ws.snapshot()).unwrap_or_default();
     ws.draft.path = Some(path);
@@ -1613,7 +1635,7 @@ fn load_demo(app: &mut AppState) {
 /// `AppState::esc_free`), Ctrl+S save .txt, Ctrl+Shift+C copy the prompt (Ctrl+C too when
 /// nothing is being edited).
 fn read_shortcuts(app: &AppState, ctx: &egui::Context, acts: &mut Actions) {
-    let esc_cancels = app.write.job.is_some() && app.esc_free;
+    let esc_cancels = (app.write.job.is_some() || app.write.write_when_ready) && app.esc_free;
     let nothing_focused = ctx.memory(|m| m.focused().is_none());
     let label_selected = egui::text_selection::LabelSelectionState::load(ctx).has_selection();
     ctx.input_mut(|i| {
@@ -1642,6 +1664,9 @@ fn read_shortcuts(app: &AppState, ctx: &egui::Context, acts: &mut Actions) {
 fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, view: &View) {
     if acts.cancel {
         cancel_job(app);
+        if app.write.write_when_ready {
+            acts.stop_pipeline = true;
+        }
     }
     apply_ref_events(app, std::mem::take(&mut acts.refs));
     video_panel::apply_events(app, VideoSlot::Write, std::mem::take(&mut acts.video));
@@ -1656,6 +1681,18 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
     }
     if let Some(id) = acts.cancel_background {
         app.cancel(id);
+    }
+    if acts.stop_pipeline {
+        app.write.write_when_ready = false;
+        video_panel::apply_events(app, VideoSlot::Write, vec![VideoEvent::CancelDescribes]);
+    }
+    if app.write.motion && acts.submit && !view.running && !app.write.write_when_ready {
+        // Ctrl+Enter on Motion is its main button.
+        acts.submit = false;
+        acts.start_pipeline = motion_missing(&app.write.spec).is_none();
+    }
+    if acts.start_pipeline && !view.running {
+        motion_page::start(app);
     }
     if acts.submit && !view.running {
         if view.can_write {
@@ -1701,8 +1738,18 @@ fn apply_actions(app: &mut AppState, ctx: &egui::Context, mut acts: Actions, vie
         ctx.copy_text(text);
         app.toast(ToastKind::Info, format!("{what} copied to the clipboard"));
     }
-    if acts.save_set && !view.running {
-        save_prompt_set(app);
+    if (acts.save_set || acts.save_set_pick) && !view.running {
+        save_prompt_set(app, acts.save_set_pick);
+    }
+    if acts.open_sets {
+        let dir = bh3::config::config_dir().join("prompt_sets");
+        let _ = std::fs::create_dir_all(&dir);
+        acts.open_path = Some(dir);
+    }
+    if let Some(dir) = acts.open_path.take() {
+        if let Err(e) = util::open_path(&dir) {
+            app.toast(ToastKind::Error, format!("Could not open {}: {e:#}", dir.display()));
+        }
     }
     if let Some(ws) = acts.open {
         app.workspace = ws;
@@ -1913,59 +1960,12 @@ fn cancel_job(app: &mut AppState) {
 }
 
 /// Copy and Show for one form of the prompt (right to left: Show, then Copy).
-fn form_buttons(ui: &mut Ui, what: &str, text: String, ctx: &LintContext, ws: &mut WriteState, acts: &mut Actions) {
-    if ui.small_button("Show").on_hover_text(format!("{what}, with its check")).clicked() {
-        let report = lint::lint(&text, ctx);
-        ws.forms.shown = Some((what.to_string(), text.clone(), report));
-    }
-    if ui.small_button(format!("{} Copy", icons::COPY)).on_hover_text(format!("Copy {}", what.to_lowercase())).clicked()
-    {
-        acts.copy_form = Some((what.to_string(), text));
-    }
-}
 
 /// The form shown from the Prompt forms card, in a window of its own.
-fn forms_window(ctx: &egui::Context, ws: &mut WriteState, acts: &mut Actions) {
-    let Some((what, text, report)) = ws.forms.shown.as_ref() else { return };
-    let mut open = true;
-    egui::Window::new(what.as_str())
-        .id(egui::Id::new("motion-form-window"))
-        .open(&mut open)
-        .default_size([560.0, 620.0])
-        .collapsible(false)
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                widgets::badge(ui, &format!("score {}", report.score), score_color(report))
-                    .on_hover_text(report.summary());
-                ui.label(RichText::new(format!("{} words", word_count(text))).color(Palette::TEXT_DIM));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(format!("{} Copy", icons::COPY)).clicked() {
-                        acts.copy_form = Some((what.clone(), text.clone()));
-                    }
-                });
-            });
-            for issue in report.issues.iter().filter(|i| i.severity != Severity::Info) {
-                icon_line(ui, icons::WARN, Palette::WARN, issue.message.trim());
-            }
-            ui.separator();
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let mut shown = text.as_str();
-                ui.add(
-                    TextEdit::multiline(&mut shown)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(24),
-                );
-            });
-        });
-    if !open {
-        ws.forms.shown = None;
-    }
-}
 
 /// Save the prompt on the Motion page in all its forms into a new folder chosen by the user
 /// (default: `prompt_sets` in the config folder), with a README.
-fn save_prompt_set(app: &mut AppState) {
+fn save_prompt_set(app: &mut AppState, pick: bool) {
     let ws = &app.write;
     if variants::parts(&ws.prompt).is_none() {
         app.toast(ToastKind::Warn, "The prompt has no [Shot N] lines to make clips from");
@@ -1973,7 +1973,13 @@ fn save_prompt_set(app: &mut AppState) {
     }
     let base = bh3::config::config_dir().join("prompt_sets");
     let _ = std::fs::create_dir_all(&base);
-    let Some(parent) = util::pick_folder("Save the prompt set in this folder", Some(&base)) else { return };
+    let parent = match pick {
+        true => match util::pick_folder("Save the prompt set in this folder", Some(&base)) {
+            Some(dir) => dir,
+            None => return,
+        },
+        false => base,
+    };
     let spec = ws.form_to_send();
     let title = spec.title();
     let stamp = chrono::Local::now().format("%Y-%m-%d %H%M");
@@ -1989,7 +1995,8 @@ fn save_prompt_set(app: &mut AppState) {
     let triggers = ws.prompt_context().lora_triggers;
     match variants::save_set(&dir, &ws.prompt, &facts, &triggers) {
         Ok(files) => {
-            app.toast(ToastKind::Ok, format!("Saved the prompt set: {} files in {}", files.len(), dir.display()))
+            app.toast(ToastKind::Ok, format!("Saved the prompt set: {} files in {}", files.len(), dir.display()));
+            app.write.forms.last_set = Some(dir);
         }
         Err(e) => app.toast(ToastKind::Error, format!("Could not save the prompt set: {e:#}")),
     }
@@ -2298,29 +2305,6 @@ pub(super) fn motion_only(spec: &RequestSpec) -> RequestSpec {
     }
 }
 
-/// What ComfyUI must get for the prompt to fit: the clip length, the motion video and the
-/// pictures (`None` without a video).
-fn comfy_settings(spec: &RequestSpec) -> Option<String> {
-    let v = spec.used_video()?;
-    let video = v.path.as_ref()?;
-    // Its length and shots too: two trims of one clip had the same file name (9.98 s, 5 shots
-    // and 11.75 s, 6 shots), and the prompt was written from the other one.
-    let facts = match (v.length_s, v.shots.len()) {
-        (Some(len), n) if n > 0 => format!("{len:.2} s, {} - ", plural(n, "shot", "shots")),
-        (Some(len), _) => format!("{len:.2} s - "),
-        _ => String::new(),
-    };
-    let mut parts = vec![
-        format!("duration {} (real {} s)", spec.duration_s, lengths::format_real(spec.duration_s as f32)),
-        format!("motion video {} ({facts}or its 24 fps copy)", file_name(video)),
-    ];
-    for (i, r) in spec.refs.iter().enumerate().take(request::max_refs(spec.mode)) {
-        if let Some(path) = &r.image_path {
-            parts.push(format!("Picture {} {}", i + 1, file_name(path)));
-        }
-    }
-    Some(parts.join(" · "))
-}
 
 /// A picture gives the place: a place picture, or her picture as "Person + place".
 fn has_place(refs: &[RefImage]) -> bool {
@@ -2340,6 +2324,20 @@ fn give_place(spec: &mut RequestSpec, events: &[RefEvent]) {
                 r.role = RefRole::PersonAndPlace;
             }
         }
+    }
+}
+
+/// What the Motion page still needs before it can write (`None`: nothing).
+fn motion_missing(spec: &RequestSpec) -> Option<&'static str> {
+    if !spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty()) {
+        Some("Add her picture: drop it on the left, or click the empty picture")
+    } else if motion_without_place(spec).is_some() {
+        // Without a place in the prompt, H3 took the video's lake and grass in a render.
+        Some("Her picture gives no place yet: click \"Use Person + place\" under it")
+    } else if spec.video.as_ref().and_then(|v| v.path.as_ref()).is_none() {
+        Some("Add the reference video: drop it on the left, or click Choose video")
+    } else {
+        None
     }
 }
 
@@ -2397,175 +2395,11 @@ fn place_notice(ui: &mut Ui, r: &mut RefImage, index: usize) -> Option<RefEvent>
     event
 }
 
-/// The Write-only fields that hold something (not sent from Motion).
-fn motion_unused(spec: &RequestSpec) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    for (name, used) in [
-        ("action", !spec.action.trim().is_empty()),
-        ("place", !spec.place.trim().is_empty()),
-        ("outfit", !spec.outfit.trim().is_empty()),
-        ("other people", !spec.extra_people.trim().is_empty()),
-        ("camera", spec.camera != CameraPreset::Auto),
-        ("dialogue", spec.dialogue.iter().any(|d| !d.words.trim().is_empty())),
-    ] {
-        if used {
-            out.push(name);
-        }
-    }
-    out
-}
 
-fn motion_header(ui: &mut Ui, ws: &WriteState, warnings: &[String]) {
-    let summary = request_summary(&ws.form_to_send());
-    widgets::area_header(ui, "Motion request", |ui| {
-        if !warnings.is_empty() {
-            let text = format!("{} {}", icons::WARN, warnings.len());
-            widgets::badge(ui, &text, Palette::WARN).on_hover_text(warnings.join("\n"));
-        }
-        ui.add(egui::Label::new(RichText::new(summary).color(Palette::TEXT_DIM)).truncate());
-    });
-}
 
-/// Two columns: the setup (Write on top, then her picture, the video and its shots, LoRAs) and
-/// the prompt at full height.
-fn motion_centre(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, acts: &mut Actions) {
-    let total_w = ui.available_width();
-    egui::SidePanel::left("motion-setup")
-        .resizable(true)
-        .show_separator_line(false)
-        .default_width((total_w * 0.56).round())
-        .width_range(420.0..=(total_w - 320.0).max(421.0))
-        .frame(egui::Frame::new().fill(Palette::REGION).outer_margin(Margin { right: 2, ..Margin::ZERO }))
-        .show_inside(ui, |ui| motion_setup(ui, ws, view, acts));
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(Palette::REGION))
-        .show_inside(ui, |ui| prompt_area(ui, ws, config, view, acts));
-}
 
-fn motion_setup(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
-    let warnings = ws.form_to_send().warnings();
-    motion_header(ui, ws, &warnings);
-    egui::TopBottomPanel::top("motion-actions")
-        .exact_height(ACTION_BAR_H)
-        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::symmetric(10, 8)))
-        .show_inside(ui, |ui| action_bar(ui, ws, view, acts));
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 2, bottom: 0 }))
-        .show_inside(ui, |ui| motion_builder(ui, ws, &warnings, view.now, acts));
-}
 
-/// The steps as chips: done ones ticked, with what they hold.
-fn motion_steps(ui: &mut Ui, ws: &WriteState, acts: &mut Actions) {
-    let spec = &ws.spec;
-    let picture = spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty());
-    let video = spec.video.as_ref().filter(|v| v.path.is_some());
-    let shots = video.map_or(0, |v| v.shots.len());
-    let described = video.map_or(0, |v| v.shots.iter().filter(|s| !s.description.trim().is_empty()).count());
-    let loras = spec.loras.iter().filter(|l| !l.clean_triggers().is_empty()).count();
-    let steps = [
-        ("1 Her picture + place".to_string(), picture && motion_without_place(spec).is_none()),
-        (
-            match shots {
-                0 => "2 Video".to_string(),
-                n => format!("2 Video · {n} shots"),
-            },
-            video.is_some(),
-        ),
-        (format!("3 Shot texts · {described}/{shots}"), shots > 0 && described == shots),
-        (
-            match loras {
-                0 => "4 LoRAs (optional)".to_string(),
-                n => format!("4 LoRAs · {n}"),
-            },
-            loras > 0,
-        ),
-    ];
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        for (text, done) in steps {
-            let (icon, color) = if done { (icons::CHECK, Palette::OK) } else { (icons::CIRCLE, Palette::TEXT_DIM) };
-            egui::Frame::new()
-                .fill(Palette::WIDGET.gamma_multiply(0.6))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(8, 3))
-                .show(ui, |ui| ui.label(RichText::new(format!("{icon} {text}")).small().color(color)));
-        }
-        let guide = ui.small_button(format!("{} Guide", icons::BOOK));
-        if guide.on_hover_text("How to build a motion prompt from a video (Library)").clicked() {
-            acts.video.push(VideoEvent::OpenGuide);
-        }
-    });
-}
 
-/// Step 1 her picture, step 2 the video and its shots, step 3 LoRAs, then notes.
-fn motion_builder(ui: &mut Ui, ws: &mut WriteState, warnings: &[String], now: f64, acts: &mut Actions) {
-    ScrollArea::vertical().id_salt("motion-builder-scroll").auto_shrink([false, false]).show(ui, |ui| {
-        ui.add_space(2.0);
-        motion_steps(ui, ws, acts);
-        ui.add_space(4.0);
-        if let Some(settings) = comfy_settings(&ws.spec) {
-            let tip = "The prompt has one [Shot N] for each of the video's shots inside this length. A longer \
-                       duration or another video leaves shots without words, and H3 copies the video's place and \
-                       person there (an 11.5 s render with a 6-shot video did, from a 9 s prompt).";
-            ui.scope(|ui| icon_line(ui, icons::INFO, Palette::TEXT_DIM, &format!("In ComfyUI: {settings}")))
-                .response
-                .on_hover_text(tip);
-        }
-        ui.add_space(4.0);
-        let unused = motion_unused(&ws.spec);
-        if !unused.is_empty() {
-            icon_line(
-                ui,
-                icons::INFO,
-                Palette::TEXT_DIM,
-                &format!("Not sent from here: the {} typed in Write.", unused.join(", ")),
-            );
-            ui.add_space(4.0);
-        }
-        let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
-        let events = references_panel(ui, &mut ws.spec, &dv, true);
-        give_place(&mut ws.spec, &events);
-        acts.refs.extend(events);
-        if let Some(index) = motion_without_place(&ws.spec) {
-            if let Some(event) = place_notice(ui, &mut ws.spec.refs[index], index) {
-                acts.refs.push(event);
-            }
-            ui.add_space(6.0);
-        }
-        let no_shoes = motion_without_shoes(&ws.spec);
-        if no_shoes {
-            icon_line(
-                ui,
-                icons::WARN,
-                Palette::WARN,
-                "Her feet are not in her picture: write her shoes in Notes below (e.g. \"white high heels\") - \
-                 without them a render took the video woman's bare feet.",
-            );
-            ui.add_space(6.0);
-        }
-        let view = ws.video_work.view(now);
-        let spec = &mut ws.spec;
-        acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view, true));
-        lora_panel(ui, &mut ws.spec, &ws.saved_loras, &mut ws.lora_delete, acts);
-        widgets::panel(ui, "motion-notes", "Notes", no_shoes, |ui| {
-            ui.add(
-                TextEdit::multiline(&mut ws.spec.notes)
-                    .id_salt("motion-notes")
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Anything else for Bonsai, for every shot"),
-            );
-        });
-        if !warnings.is_empty() {
-            let title = format!("Warnings  ·  {}", warnings.len());
-            widgets::panel(ui, "motion-warnings", &title, true, |ui| {
-                for warning in warnings {
-                    icon_line(ui, icons::WARN, Palette::WARN, warning);
-                }
-            });
-        }
-    });
-}
 
 // --- Builder ---------------------------------------------------------------------------------
 
@@ -2727,11 +2561,12 @@ fn references_panel(ui: &mut Ui, spec: &mut RequestSpec, dv: &DescribeView<'_>, 
             Some(RefAction::Event(event)) => events.push(event),
             _ => {}
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let full = refs.len() >= max;
             let label = match (mode, refs.len()) {
                 (Mode::F2v, 0) => "Add first frame",
                 (Mode::F2v, _) => "Add last frame",
+                (Mode::R2v, _) if motion => "Add a picture",
                 (Mode::R2v, _) => "Add reference",
             };
             let resp = ui.add_enabled(!full, egui::Button::new(format!("{} {label}", icons::ADD)));
@@ -2743,11 +2578,11 @@ fn references_panel(ui: &mut Ui, spec: &mut RequestSpec, dv: &DescribeView<'_>, 
                 let role = new_ref_role(mode, refs);
                 refs.push(RefImage { role, ..RefImage::default() });
             }
-            ui.label(
-                RichText::new("Order = the Load Image order in ComfyUI · drop pictures here from Explorer")
-                    .small()
-                    .color(Palette::TEXT_DIM),
-            );
+            let tip = match motion {
+                true => "e.g. a picture of the place · drop pictures here",
+                false => "Order = the Load Image order in ComfyUI · drop pictures here from Explorer",
+            };
+            ui.label(RichText::new(tip).small().color(Palette::TEXT_DIM));
         });
     });
     events
@@ -2811,7 +2646,7 @@ fn ref_card(
     dv: &DescribeView<'_>,
     motion: bool,
 ) -> (Option<RefAction>, Rect) {
-    let name = ref_name(mode, index);
+    let name = if motion { format!("Picture {}", index + 1) } else { ref_name(mode, index) };
     let unused = index >= request::max_refs(mode);
     let mut action = None;
     let shown = egui::Frame::new()
@@ -2869,13 +2704,19 @@ fn ref_card(
                     let describing = dv.job(r).is_some();
                     let hint =
                         if describing { "Bonsai is looking at the picture..." } else { role_hint(mode, index, r.role) };
-                    ui.add(
-                        TextEdit::multiline(&mut r.description)
-                            .id_salt(("write-ref-desc", index))
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY)
-                            .hint_text(hint),
-                    );
+                    let editor = TextEdit::multiline(&mut r.description)
+                        .id_salt(("write-ref-desc", index))
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(hint);
+                    if motion {
+                        // Five lines; the rest scrolls (a long description pushed the video off screen).
+                        ScrollArea::vertical().id_salt(("motion-ref-desc", index)).max_height(98.0).show(ui, |ui| {
+                            ui.add(editor);
+                        });
+                    } else {
+                        ui.add(editor);
+                    }
                     if let Some(event) = describe_row(ui, index, r, dv) {
                         action = Some(RefAction::Event(event));
                     }
@@ -3759,9 +3600,6 @@ impl RightPanel<'_> {
                 self.generation(ui);
             }
             self.check(ui);
-            if self.ws.motion {
-                self.forms(ui);
-            }
             self.fix(ui);
             if !self.ws.motion {
                 self.checklist(ui);
@@ -4004,96 +3842,6 @@ impl RightPanel<'_> {
                 if resp.clicked() {
                     acts.open_fix = Some(Some(fix));
                 }
-            }
-        });
-    }
-
-    /// The prompt's other forms: without the video, one single take per cut, and the set saved.
-    fn forms(&mut self, ui: &mut Ui) {
-        let ws = &mut *self.ws;
-        let acts = &mut *self.acts;
-        let parts = variants::parts(&ws.prompt).filter(|_| !self.view.running);
-        let title = match &parts {
-            Some(p) => format!("Prompt forms  ·  {} shots", p.shots.len()),
-            None => "Prompt forms".to_string(),
-        };
-        widgets::panel(ui, "motion-forms", &title, true, |ui| {
-            let Some(parts) = parts else {
-                let text = "Once the prompt is written it also comes without the video and as one clip per cut.";
-                ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
-                return;
-            };
-            let ctx = ws.prompt_context();
-            let with_video = variants::uses_video(&ws.prompt);
-            let about = if with_video {
-                "The prompt above uses the video (motion transfer). The same shots also come:"
-            } else {
-                "The prompt above uses no video. Its shots also come as one clip each:"
-            };
-            ui.label(RichText::new(about).small().color(Palette::TEXT_DIM));
-            ui.add_space(2.0);
-            if with_video {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Without the video").strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let text = variants::without_video(&ws.prompt).unwrap_or_default();
-                        let fctx = LintContext { video: None, ..ctx.clone() };
-                        form_buttons(ui, "The prompt without the video", text, &fctx, ws, acts);
-                    });
-                });
-                ui.label(
-                    RichText::new("Picture-only r2v, same duration: the moves in order; cuts can land a little late.")
-                        .small()
-                        .color(Palette::TEXT_FAINT),
-                );
-                ui.add_space(4.0);
-            }
-            let clip_s = ws.forms.clip_seconds();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("One clip per cut").strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut chosen = clip_s;
-                    egui::ComboBox::from_id_salt("motion-clip-s")
-                        .width(64.0)
-                        .selected_text(format!("{chosen} s"))
-                        .show_ui(ui, |ui| {
-                            for s in 3..=8 {
-                                ui.selectable_value(&mut chosen, s, format!("{s} s"));
-                            }
-                        })
-                        .response
-                        .on_hover_text("The length of every clip (5 s fits a move and a hold)");
-                    ws.forms.clip_s = chosen;
-                    ui.label(RichText::new("each").small().color(Palette::TEXT_DIM));
-                });
-            });
-            let clips = variants::single_takes(&ws.prompt, clip_s, &ctx.lora_triggers).unwrap_or_default();
-            let cctx = LintContext { video: None, duration_s: Some(clip_s as f32), ..ctx.clone() };
-            for (i, clip) in clips.into_iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let start = parts.shots.get(i).map_or(0.0, |s| s.start_s);
-                    ui.label(format!("Cut {}", i + 1));
-                    let from = format!("from {}", lengths::shot_timestamp(start));
-                    ui.label(RichText::new(from).small().color(Palette::TEXT_FAINT));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        form_buttons(ui, &format!("Cut {} ({clip_s} s)", i + 1), clip, &cctx, ws, acts);
-                    });
-                });
-            }
-            ui.label(
-                RichText::new(
-                    "Each a single take: the move once at natural speed, then a still hold. Render them with the \
-                     same settings and join them in order.",
-                )
-                .small()
-                .color(Palette::TEXT_FAINT),
-            );
-            ui.add_space(4.0);
-            let save = egui::Button::new(format!("{} Save prompt set...", icons::SAVE)).min_size(egui::vec2(0.0, 26.0));
-            let tip = "Write the prompt with the video, without it and one clip per cut into a new folder, with a \
-                       README that says how to render each";
-            if ui.add(save).on_hover_text(tip).clicked() {
-                acts.save_set = true;
             }
         });
     }
@@ -4838,7 +4586,6 @@ mod tests {
         ws.spec.dialogue.push(DialogueLine { speaker: "she".into(), words: "Hi".into() });
         ws.spec.notes = "soft light".into();
         ws.spec.loras.push(Lora::new("Wind", vec!["hair blowing in the wind".into()], ""));
-        assert_eq!(motion_unused(&ws.spec), ["action", "dialogue"]);
         ws.motion = true;
         let sent = ws.form_to_send();
         assert!(sent.action.is_empty() && sent.dialogue.is_empty(), "Write-only fields stay home");
@@ -4874,13 +4621,13 @@ mod tests {
         assert_eq!(ws.request_lint_context().video.map(|v| v.shot_starts.len()), Some(2));
         // What ComfyUI must get for the prompt to fit.
         ws.spec.refs[0].image_path = Some("her.jpg".into());
-        assert_eq!(
-            comfy_settings(&ws.spec).as_deref(),
-            Some(
-                "duration 6 (real 6.58 s) · motion video dance.mp4 (9.98 s, 2 shots - or its 24 fps copy) · Picture 1 \
-                 her.jpg"
-            )
-        );
+        let rows: Vec<String> =
+            motion_page::comfy_rows(&ws.spec).unwrap().into_iter().map(|(l, v, _)| format!("{l}: {v}")).collect();
+        assert_eq!(rows, vec![
+            "duration: 6 (renders 6.58 s)",
+            "motion video: dance.mp4 (9.98 s, 2 shots)",
+            "Picture 1: her.jpg"
+        ]);
 
         // A prompt written from a request with the video opens on the Motion page, others on Write.
         let mut entry = HistoryEntry::new(Mode::R2v, "request", "prompt");

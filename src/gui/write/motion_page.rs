@@ -1,0 +1,803 @@
+//! The Motion page: her picture and another person's video in, the prompt in three forms out.
+//!
+//! - Top: the steps (her picture, the video, the shot texts, the prompt) and one button that does
+//!   what is missing - starts Bonsai when asked, describes her picture and the shots - and then
+//!   writes ([`run_pipeline`]).
+//! - Left: the inputs - her picture, the video and its shots, LoRAs, notes.
+//! - Right: the prompt as tabs - with the video, without it, one clip per shot - each with its score
+//!   and Copy, what ComfyUI needs, and the check.
+
+use std::hash::{Hash, Hasher};
+
+use super::*;
+
+/// The output tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(super) enum MotionTab {
+    #[default]
+    WithVideo,
+    WithoutVideo,
+    Clips,
+}
+
+/// One single-take clip of a shot ([`variants::single_takes`]).
+pub(super) struct Clip {
+    pub start_s: f32,
+    pub end_s: f32,
+    pub text: String,
+    pub report: LintReport,
+}
+
+/// The prompt's other forms, made once per prompt and clip length (not on every frame).
+pub(super) struct FormsCache {
+    key: u64,
+    pub without: Option<(String, LintReport)>,
+    pub clips: Vec<Clip>,
+}
+
+/// Shoes offered when her picture shows no feet (written into the notes).
+const SHOES: [&str; 4] = ["white high heels", "black high heels", "white sneakers", "barefoot"];
+
+/// The whole page (the central area of the window).
+pub(super) fn page(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, status: &StatusSnapshot, view: &View, acts: &mut Actions) {
+    egui::TopBottomPanel::top("motion-steps")
+        .frame(egui::Frame::new().fill(Palette::HEADER).inner_margin(Margin::symmetric(12, 8)))
+        .show_separator_line(false)
+        .show_inside(ui, |ui| top_bar(ui, ws, config, status, view, acts));
+    // Two columns split by a handle; each is clipped, so wide content can not push the other.
+    let full = ui.available_rect_before_wrap();
+    let split = if ws.forms.split > 0.0 { ws.forms.split } else { FormsView::DEFAULT_SPLIT }.clamp(0.30, 0.60);
+    let left_w = (full.width() * split).round().max(320.0).min(full.width() - 360.0);
+    let left = Rect::from_min_max(full.min, egui::pos2(full.min.x + left_w, full.max.y));
+    let handle = Rect::from_min_max(egui::pos2(left.max.x, full.min.y), egui::pos2(left.max.x + 5.0, full.max.y));
+    let right = Rect::from_min_max(egui::pos2(handle.max.x, full.min.y), full.max);
+    ui.painter().rect_filled(left, CornerRadius::ZERO, Palette::REGION);
+    ui.painter().rect_filled(right, CornerRadius::ZERO, Palette::REGION);
+    let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("motion-inputs").max_rect(left));
+    lui.set_clip_rect(left.intersect(ui.clip_rect()));
+    inputs(&mut lui, ws, view.now, acts);
+    let drag = ui.interact(handle, ui.id().with("motion-split"), Sense::drag());
+    let line = if drag.hovered() || drag.dragged() { theme::accent(ui.ctx()) } else { Palette::GAP };
+    ui.painter().rect_filled(handle.shrink2(egui::vec2(1.5, 0.0)), CornerRadius::ZERO, line);
+    if drag.dragged() {
+        ws.forms.split = ((left_w + drag.drag_delta().x) / full.width()).clamp(0.30, 0.60);
+    }
+    drag.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let mut rui = ui.new_child(egui::UiBuilder::new().id_salt("motion-outputs").max_rect(right));
+    rui.set_clip_rect(right.intersect(ui.clip_rect()));
+    outputs(&mut rui, ws, config, view, acts);
+    ui.allocate_rect(full, Sense::hover());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Steps and the main button
+// ---------------------------------------------------------------------------------------------
+
+/// What the main button would do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Run {
+    /// Bonsai is stopped and does not start by itself: start it, then the rest.
+    StartAndWrite,
+    /// Pictures or shots have no text yet: describe them, then write.
+    DescribeAndWrite,
+    Write,
+    WriteAgain,
+}
+
+fn run_kind(ws: &WriteState, config: &AppConfig, status: &StatusSnapshot) -> Run {
+    let stopped = matches!(status.state, ServerState::Stopped | ServerState::Failed(_));
+    if stopped && !config.auto_start && status.install_ok {
+        Run::StartAndWrite
+    } else if !missing_texts(ws).is_empty() {
+        Run::DescribeAndWrite
+    } else if !ws.prompt.trim().is_empty() {
+        Run::WriteAgain
+    } else {
+        Run::Write
+    }
+}
+
+/// What has no text yet: her picture(s) and the shots inside the clip.
+fn missing_texts(ws: &WriteState) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if ws.spec.refs.iter().any(|r| r.image_path.is_some() && !r.send_image && r.description.trim().is_empty()) {
+        out.push("her picture");
+    }
+    if shot_counts(ws).1 > shot_counts(ws).0 {
+        out.push("the shots");
+    }
+    out
+}
+
+/// (shots with text, shots) of the video inside the clip's length.
+fn shot_counts(ws: &WriteState) -> (usize, usize) {
+    let Some(v) = ws.spec.video.as_ref().filter(|v| v.path.is_some()) else { return (0, 0) };
+    let real = lengths::real_seconds(ws.spec.duration_s.max(1) as f32);
+    let shots = v.shots_within(real);
+    (shots.iter().filter(|s| !s.description.trim().is_empty()).count(), shots.len())
+}
+
+fn top_bar(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, status: &StatusSnapshot, view: &View, acts: &mut Actions) {
+    let missing = motion_missing(&ws.spec);
+    let busy = ws.job.is_some() || ws.write_when_ready;
+    let run = run_kind(ws, config, status);
+    ui.horizontal(|ui| {
+        let button_w = 236.0;
+        let chips_w = (ui.available_width() - button_w - 12.0).max(120.0);
+        ui.allocate_ui_with_layout(egui::vec2(chips_w, 30.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.horizontal_wrapped(|ui| step_chips(ui, ws, view));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.allocate_ui(egui::vec2(button_w, 34.0), |ui| {
+                if busy {
+                    let cancel = egui::Button::new(format!("{} Cancel (Esc)", icons::STOP))
+                        .min_size(egui::vec2(button_w, 34.0));
+                    let cancelling = ws.job.as_ref().is_some_and(|j| j.cancel_requested);
+                    if ui.add_enabled(!cancelling, cancel).on_hover_text("Stop: nothing more is described or written").clicked() {
+                        acts.cancel = true;
+                        acts.stop_pipeline = true;
+                    }
+                } else {
+                    let label = match run {
+                        Run::StartAndWrite => "Start Bonsai and write",
+                        Run::DescribeAndWrite => "Describe and write",
+                        Run::Write => "Write the prompts",
+                        Run::WriteAgain => "Write again",
+                    };
+                    let enabled = missing.is_none() && (view.can_run || run == Run::StartAndWrite);
+                    let tip = match run {
+                        Run::StartAndWrite => {
+                            "Start Bonsai (~7.7 GB of graphics memory: close ComfyUI first), describe what has no text \
+                             yet, then write the prompt with the video, without it and one clip per shot (Ctrl+Enter)"
+                        }
+                        Run::DescribeAndWrite => {
+                            "Bonsai describes what has no text yet (~18 s her picture, ~35 s a shot), then writes the \
+                             prompt (Ctrl+Enter)"
+                        }
+                        _ => "Write the prompt with the video, without it and one clip per shot (Ctrl+Enter)",
+                    };
+                    let why = missing.map_or_else(
+                        || view.hint.as_ref().map_or_else(String::new, |h| h.text.clone()),
+                        str::to_string,
+                    );
+                    if widgets::primary_button(ui, label, enabled).on_hover_text(tip).on_disabled_hover_text(why).clicked() {
+                        acts.start_pipeline = true;
+                    }
+                }
+            });
+        });
+    });
+    // What is going on, or what is missing, in one line.
+    let line = if ws.write_when_ready && ws.job.is_none() {
+        Some((pipeline_status(ws, view.now), Palette::TEXT_DIM))
+    } else if let Some(job) = &ws.job {
+        Some((job.status_text(view.now), Palette::TEXT_DIM))
+    } else if let Some(text) = missing {
+        Some((text.to_string(), Palette::TEXT_DIM))
+    } else if let Some(undo) = &ws.undo {
+        Some((undo.message.clone(), Palette::INFO))
+    } else {
+        view.hint.as_ref().filter(|h| h.color != Palette::WARN || run != Run::StartAndWrite).map(|h| (h.text.clone(), h.color))
+    };
+    if let Some((text, color)) = line {
+        ui.horizontal(|ui| {
+            if busy {
+                ui.add(egui::Spinner::new().size(13.0).color(theme::accent(ui.ctx())));
+            }
+            ui.add(egui::Label::new(RichText::new(text).small().color(color)).truncate());
+            if ws.undo.is_some() && !busy {
+                if ui.small_button("Undo").clicked() {
+                    acts.undo = true;
+                }
+                if ui.small_button(icons::CLOSE).on_hover_text("Hide").clicked() {
+                    acts.dismiss_undo = true;
+                }
+            }
+        });
+    }
+}
+
+/// The four steps as chips: done (tick), running (spinner text) or to do.
+fn step_chips(ui: &mut Ui, ws: &WriteState, view: &View) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let picture = ws.spec.refs.iter().any(|r| r.image_path.is_some() || !r.description.trim().is_empty());
+    let picture_text = ws.spec.refs.iter().any(|r| !r.description.trim().is_empty() || r.send_image);
+    let describing_picture = ws.describing_ref().is_some();
+    let no_place = motion_without_place(&ws.spec).is_some();
+    let video = ws.spec.video.as_ref().filter(|v| v.path.is_some());
+    let scanning = ws.video_work.scan.as_ref().is_some_and(|s| !s.stills_only);
+    let (described, shots) = shot_counts(ws);
+    let describing_shots = ws.video_work.live().count();
+    let steps: [(String, Step); 4] = [
+        (
+            match (picture, describing_picture, no_place) {
+                (false, ..) => "Her picture".to_string(),
+                (_, true, _) => "Her picture: describing".to_string(),
+                (_, _, true) => "Her picture: no place".to_string(),
+                _ => "Her picture".to_string(),
+            },
+            match (picture, describing_picture, picture_text && !no_place) {
+                (false, ..) => Step::Todo,
+                (_, true, _) => Step::Running,
+                (_, _, true) => Step::Done,
+                _ => Step::Warn,
+            },
+        ),
+        (
+            match (video, scanning) {
+                (None, _) => "Video".to_string(),
+                (_, true) => "Video: finding shots".to_string(),
+                (Some(_), false) => format!("Video · {}", plural(shots, "shot", "shots")),
+            },
+            match (video, scanning) {
+                (None, _) => Step::Todo,
+                (_, true) => Step::Running,
+                _ => Step::Done,
+            },
+        ),
+        (
+            format!("Shot texts {described}/{shots}"),
+            match (shots, describing_shots) {
+                (0, _) => Step::Todo,
+                (_, n) if n > 0 => Step::Running,
+                _ if described == shots => Step::Done,
+                _ => Step::Todo,
+            },
+        ),
+        (
+            match (&ws.job, &ws.lint) {
+                (Some(job), _) => format!("Prompt: {}", job.status_text(view.now).to_lowercase()),
+                (None, Some(report)) => format!("Prompt · score {}", report.score),
+                _ => "Prompt".to_string(),
+            },
+            match (&ws.job, &ws.lint) {
+                (Some(_), _) => Step::Running,
+                (None, Some(report)) if report.errors() == 0 => Step::Done,
+                (None, Some(_)) => Step::Warn,
+                _ => Step::Todo,
+            },
+        ),
+    ];
+    for (i, (text, step)) in steps.into_iter().enumerate() {
+        if i > 0 {
+            ui.label(RichText::new(icons::RIGHT).small().color(Palette::TEXT_FAINT));
+        }
+        let (icon, color) = match step {
+            Step::Done => (icons::CHECK, Palette::OK),
+            Step::Running => (icons::RESTART, theme::accent(ui.ctx())),
+            Step::Warn => (icons::WARN, Palette::WARN),
+            Step::Todo => (icons::CIRCLE, Palette::TEXT_DIM),
+        };
+        egui::Frame::new()
+            .fill(Palette::WIDGET.gamma_multiply(0.6))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(10, 4))
+            .show(ui, |ui| ui.label(RichText::new(format!("{icon}  {text}")).color(color)));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Done,
+    Running,
+    Warn,
+    Todo,
+}
+
+/// What the main button's run is waiting for.
+fn pipeline_status(ws: &WriteState, now: f64) -> String {
+    if let Some(name) = ws.describing_ref() {
+        return format!("Bonsai is describing her picture ({name}), then the shots, then it writes");
+    }
+    let n = ws.video_work.live().count();
+    if n > 0 {
+        let (done, all) = shot_counts(ws);
+        let left = all.saturating_sub(done);
+        let secs = left as u64 * 35;
+        return format!("Describing the shots: {done}/{all} done, about {} left, then it writes", widgets::fmt_secs(secs));
+    }
+    let _ = now;
+    "Waiting for Bonsai...".to_string()
+}
+
+/// The main button: clear old failures, start Bonsai when the button said so, and let
+/// [`run_pipeline`] describe what is missing and write.
+pub(super) fn start(app: &mut AppState) {
+    let run = run_kind(&app.write, &app.config, &app.status);
+    let ws = &mut app.write;
+    ws.describe_notes.retain(|_, n| !matches!(n, DescribeNote::Failed(_)));
+    ws.video_work.error = None;
+    ws.write_when_ready = true;
+    ws.pipeline_described = false;
+    if run == Run::StartAndWrite {
+        app.send(Command::StartServer);
+    }
+    run_pipeline(app);
+}
+
+/// Each frame while the main button's run is on: describe her picture, then the shots without
+/// text (once), then write. A failed describe stops it with a message.
+pub(super) fn run_pipeline(app: &mut AppState) {
+    let ws = &app.write;
+    if !ws.write_when_ready || ws.job.is_some() {
+        return;
+    }
+    let failed = ws.describe_notes.values().find_map(|n| match n {
+        DescribeNote::Failed(e) => Some(e.clone()),
+        DescribeNote::Offer(_) => None,
+    });
+    if let Some(error) = failed.or_else(|| ws.video_work.error.clone()) {
+        app.write.write_when_ready = false;
+        app.toast(ToastKind::Error, format!("Stopped before writing: {error}"));
+        return;
+    }
+    if ws.describing_ref().is_some() || ws.video_work.busy() {
+        return;
+    }
+    let undescribed =
+        ws.spec.refs.iter().position(|r| r.image_path.is_some() && !r.send_image && r.description.trim().is_empty());
+    if let Some(index) = undescribed {
+        start_describe(app, index, false);
+        return;
+    }
+    let (described, shots) = shot_counts(ws);
+    if described < shots {
+        if ws.pipeline_described {
+            app.write.write_when_ready = false;
+            app.toast(ToastKind::Warn, "Some shots still have no text: describe them or type what happens");
+            return;
+        }
+        app.write.pipeline_described = true;
+        video_panel::describe_all(app, VideoSlot::Write, false, false);
+        return;
+    }
+    app.write.write_when_ready = false;
+    submit(app);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Inputs
+// ---------------------------------------------------------------------------------------------
+
+fn inputs(ui: &mut Ui, ws: &mut WriteState, now: f64, acts: &mut Actions) {
+    ScrollArea::vertical().id_salt("motion-inputs-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_space(6.0);
+        let dv = DescribeView { now, jobs: &ws.describes, notes: &ws.describe_notes };
+        let events = references_panel(ui, &mut ws.spec, &dv, true);
+        give_place(&mut ws.spec, &events);
+        acts.refs.extend(events);
+        if let Some(index) = motion_without_place(&ws.spec) {
+            if let Some(event) = place_notice(ui, &mut ws.spec.refs[index], index) {
+                acts.refs.push(event);
+            }
+            ui.add_space(6.0);
+        }
+        if motion_without_shoes(&ws.spec) {
+            shoes_picker(ui, &mut ws.spec.notes);
+            ui.add_space(6.0);
+        }
+        let view = ws.video_work.view(now);
+        let spec = &mut ws.spec;
+        acts.video.extend(video_panel::video_panel(ui, &mut spec.video, &mut spec.duration_s, &view, true));
+        lora_panel(ui, &mut ws.spec, &ws.saved_loras, &mut ws.lora_delete, acts);
+        let has_notes = !ws.spec.notes.trim().is_empty();
+        widgets::panel(ui, "motion-notes", "Notes", has_notes, |ui| {
+            ui.add(
+                TextEdit::multiline(&mut ws.spec.notes)
+                    .id_salt("motion-notes")
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Anything else for Bonsai, for every shot (e.g. her shoes)"),
+            );
+        });
+        let warnings = motion_warnings(&ws.form_to_send());
+        if !warnings.is_empty() {
+            let title = format!("Warnings  ·  {}", warnings.len());
+            widgets::panel(ui, "motion-warnings", &title, true, |ui| {
+                for warning in &warnings {
+                    icon_line(ui, icons::WARN, Palette::WARN, warning);
+                }
+            });
+        }
+        ui.add_space(8.0);
+    });
+}
+
+/// Her feet are not in her picture: pick her shoes (they go into the notes), else a render takes
+/// the video woman's bare feet.
+fn shoes_picker(ui: &mut Ui, notes: &mut String) {
+    egui::Frame::new()
+        .fill(Palette::WARN.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0_f32, Palette::WARN.gamma_multiply(0.40)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!(
+                    "{} Her feet are not in her picture. Her shoes? (else a render takes the video woman's bare feet)",
+                    icons::WARN
+                ))
+                .color(Palette::WARN),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for shoes in SHOES {
+                    if ui.button(shoes).on_hover_text("Goes into the notes; change it there").clicked() {
+                        let sentence = match shoes {
+                            "barefoot" => "She is barefoot.".to_string(),
+                            s => format!("She wears {s}."),
+                        };
+                        if !notes.trim().is_empty() {
+                            notes.push(' ');
+                        }
+                        notes.push_str(&sentence);
+                    }
+                }
+            });
+        });
+}
+
+/// The form's warnings that mean something on this page: no "action is empty" (the shots are
+/// the action), no "has no description" (the main button describes) and no LoRA words (the LoRA
+/// card says it).
+fn motion_warnings(spec: &RequestSpec) -> Vec<String> {
+    spec.warnings()
+        .into_iter()
+        .filter(|w| {
+            !(w.contains("The action is empty")
+                || w.contains("has no description")
+                || w.contains("no trigger words")
+                || w.contains("picture(s) sent to Bonsai"))
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Outputs
+// ---------------------------------------------------------------------------------------------
+
+fn outputs(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, acts: &mut Actions) {
+    refresh_forms(ws, view.running);
+    let clips = ws.forms.cache.as_ref().map_or(0, |c| c.clips.len());
+    // Tabs and the tools of the shown form.
+    egui::Frame::new().fill(Palette::HEADER).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let tabs = [
+                (MotionTab::WithVideo, "With the video".to_string()),
+                (MotionTab::WithoutVideo, "Without the video".to_string()),
+                (MotionTab::Clips, format!("One clip per shot · {clips}")),
+            ];
+            for (tab, label) in tabs {
+                let selected = ws.forms.tab == tab;
+                let text = RichText::new(label).color(if selected { Palette::TEXT } else { Palette::TEXT_DIM });
+                if ui.selectable_label(selected, text).clicked() {
+                    ws.forms.tab = tab;
+                }
+            }
+        });
+        ui.add_space(2.0);
+        ui.horizontal(|ui| tab_tools(ui, ws, view, acts));
+    });
+    egui::TopBottomPanel::bottom("motion-output-foot")
+        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 10, right: 6, top: 4, bottom: 6 }))
+        .show_separator_line(true)
+        .show_inside(ui, |ui| foot(ui, ws, view, acts));
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin { left: 8, right: 2, top: 6, bottom: 4 }))
+        .show_inside(ui, |ui| match ws.forms.tab {
+            MotionTab::WithVideo => {
+                if config.show_reasoning && !ws.reasoning.trim().is_empty() {
+                    steps_section(ui, ws, view.running);
+                }
+                prompt_editor(ui, ws, config.monospace_prompts, view.running);
+            }
+            MotionTab::WithoutVideo => without_tab(ui, ws, config, view),
+            MotionTab::Clips => clips_tab(ui, ws, config, view, acts),
+        });
+}
+
+/// Copy, score and words of the tab shown, then Save and the set saved last.
+fn tab_tools(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
+    let idle = !view.running;
+    let has_prompt = !ws.prompt.trim().is_empty();
+    let (text, report) = match ws.forms.tab {
+        MotionTab::WithVideo => (Some(ws.prompt.clone()), ws.lint.clone()),
+        MotionTab::WithoutVideo => match ws.forms.cache.as_ref().and_then(|c| c.without.clone()) {
+            Some((t, r)) => (Some(t), Some(r)),
+            None => (None, None),
+        },
+        MotionTab::Clips => (None, None),
+    };
+    if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
+        let copy = ui.button(format!("{} Copy", icons::COPY)).on_hover_text("Copy this prompt for ComfyUI (Ctrl+Shift+C)");
+        if copy.clicked() {
+            let what = match ws.forms.tab {
+                MotionTab::WithoutVideo => "The prompt without the video",
+                _ => "The prompt",
+            };
+            acts.copy_form = Some((what.to_string(), text.clone()));
+        }
+        if let Some(report) = report.as_ref().filter(|_| idle) {
+            widgets::badge(ui, &format!("score {}", report.score), score_color(report)).on_hover_text(report.summary());
+        }
+        ui.label(RichText::new(format!("{} words", thousands(word_count(&text) as u64))).small().color(Palette::TEXT_DIM));
+    }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let menu = ui.add_enabled_ui(has_prompt && idle, |ui| {
+            ui.menu_button(format!("{} Save", icons::SAVE), |ui| {
+                if ui.button("Save the set (all forms + README)").clicked() {
+                    acts.save_set = true;
+                    ui.close_menu();
+                }
+                if ui.button("Save the set in a folder...").clicked() {
+                    acts.save_set_pick = true;
+                    ui.close_menu();
+                }
+                if ui.button("Save this prompt as .txt...").clicked() {
+                    acts.save_txt = true;
+                    ui.close_menu();
+                }
+                if ui.button("Open the saved sets").clicked() {
+                    acts.open_sets = true;
+                    ui.close_menu();
+                }
+            })
+        });
+        menu.response.on_hover_text("Save the prompt in all its forms (a folder with a README), or as one .txt");
+        if let Some(dir) = &ws.forms.last_set {
+            let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let open = ui.small_button(format!("{} {name}", icons::FOLDER)).on_hover_text("Open the set saved last");
+            if open.clicked() {
+                acts.open_path = Some(dir.clone());
+            }
+        }
+    });
+}
+
+/// How the prompt was written (the section writer's log), folded.
+fn steps_section(ui: &mut Ui, ws: &WriteState, running: bool) {
+    let steps = ws.reasoning.matches(", ").count() + 1;
+    let title = if running { "How it is being written".to_string() } else { format!("How it was written · {steps} steps") };
+    egui::CollapsingHeader::new(RichText::new(title).small().color(Palette::TEXT_DIM))
+        .id_salt("motion-steps-log")
+        .default_open(false)
+        .show(ui, |ui| {
+            ScrollArea::vertical().id_salt("motion-steps-scroll").max_height(110.0).show(ui, |ui| {
+                ui.label(RichText::new(&ws.reasoning).size(12.0).color(Palette::TEXT_DIM));
+            });
+        });
+}
+
+fn without_tab(ui: &mut Ui, ws: &WriteState, config: &AppConfig, view: &View) {
+    let Some((text, report)) = ws.forms.cache.as_ref().and_then(|c| c.without.as_ref()).filter(|_| !view.running) else {
+        empty_note(ui, "Once the prompt is written, it also comes without the video: the same shots for a picture-only render.");
+        return;
+    };
+    ui.label(
+        RichText::new(
+            "For a render without the motion video: the same shots and moves, from her picture only (r2v, same \
+             duration). The cuts can land a little late.",
+        )
+        .small()
+        .color(Palette::TEXT_DIM),
+    );
+    issues_brief(ui, report);
+    ScrollArea::vertical().id_salt("motion-without-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        read_only(ui, text, config.monospace_prompts);
+    });
+}
+
+fn clips_tab(ui: &mut Ui, ws: &mut WriteState, config: &AppConfig, view: &View, acts: &mut Actions) {
+    let clip_s = ws.forms.clip_seconds();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Each shot as its own clip, the move once and then a still hold. Render them with the same settings and join them in order.").small().color(Palette::TEXT_DIM));
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Clip length").color(Palette::TEXT_DIM));
+        let mut chosen = clip_s;
+        egui::ComboBox::from_id_salt("motion-clip-s")
+            .width(64.0)
+            .selected_text(format!("{chosen} s"))
+            .show_ui(ui, |ui| {
+                for s in 3..=8 {
+                    ui.selectable_value(&mut chosen, s, format!("{s} s"));
+                }
+            })
+            .response
+            .on_hover_text("The length of every clip in ComfyUI (5 s fits a move and a hold)");
+        ws.forms.clip_s = chosen;
+    });
+    let Some(cache) = ws.forms.cache.as_ref().filter(|c| !c.clips.is_empty() && !view.running) else {
+        empty_note(ui, "Once the prompt is written, each of its shots also comes as a clip of its own.");
+        return;
+    };
+    ScrollArea::vertical().id_salt("motion-clips-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        for (i, clip) in cache.clips.iter().enumerate() {
+            widgets::card_frame().inner_margin(Margin::same(8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Clip {}", i + 1)).font(theme::semibold(13.5)).color(Palette::TEXT));
+                    let span = format!(
+                        "shot {} of the video, {}-{}",
+                        i + 1,
+                        lengths::shot_timestamp(clip.start_s),
+                        lengths::shot_timestamp(clip.end_s)
+                    );
+                    ui.label(RichText::new(span).small().color(Palette::TEXT_DIM));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button(format!("{} Copy", icons::COPY)).clicked() {
+                            acts.copy_form = Some((format!("Clip {} ({clip_s} s)", i + 1), clip.text.clone()));
+                        }
+                        widgets::badge(ui, &format!("score {}", clip.report.score), score_color(&clip.report))
+                            .on_hover_text(clip.report.summary());
+                    });
+                });
+                read_only(ui, &clip.text, config.monospace_prompts);
+            });
+            ui.add_space(6.0);
+        }
+    });
+}
+
+fn empty_note(ui: &mut Ui, text: &str) {
+    ui.add_space(20.0);
+    ui.vertical_centered(|ui| ui.label(RichText::new(text).color(Palette::TEXT_DIM)));
+}
+
+/// Errors and warnings of a form, one line each.
+fn issues_brief(ui: &mut Ui, report: &LintReport) {
+    for issue in report.issues.iter().filter(|i| i.severity != Severity::Info) {
+        icon_line(ui, icons::WARN, widgets::severity_color(issue.severity), issue.message.trim());
+    }
+}
+
+/// Text to read and select, not to edit.
+fn read_only(ui: &mut Ui, text: &str, monospace: bool) {
+    let mut shown = text;
+    let style = if monospace { egui::TextStyle::Monospace } else { egui::TextStyle::Body };
+    ui.add(TextEdit::multiline(&mut shown).font(style).desired_width(f32::INFINITY).desired_rows(4));
+}
+
+/// Under the tabs: what ComfyUI needs, then the check of the prompt with the video.
+fn foot(ui: &mut Ui, ws: &mut WriteState, view: &View, acts: &mut Actions) {
+    if let Some(rows) = comfy_rows(&ws.spec) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("In ComfyUI").font(theme::semibold(13.0)).color(Palette::TEXT));
+            for (label, value, copy) in rows {
+                ui.label(RichText::new(label).small().color(Palette::TEXT_DIM));
+                let resp = ui.add(egui::Label::new(RichText::new(&value).small().color(Palette::TEXT)).sense(Sense::click()));
+                if resp.on_hover_text(format!("Click to copy \"{copy}\"")).clicked() {
+                    acts.copy_form = Some((label.to_string(), copy));
+                }
+                ui.add_space(8.0);
+            }
+        })
+        .response
+        .on_hover_text(
+            "The prompt has one [Shot N] for each of the video's shots inside this length: another length or video \
+             leaves shots without words, and H3 copies the video's place and person there.",
+        );
+        ui.add_space(2.0);
+    }
+    let Some(report) = ws.lint.as_ref().filter(|_| !view.running) else { return };
+    let errors = report.errors();
+    let warnings = report.warnings();
+    let hints = report.issues.len() - errors - warnings;
+    let color = score_color(report);
+    let verdict = if errors > 0 {
+        "fix the errors before rendering"
+    } else if warnings > 0 {
+        "usable - see the warnings"
+    } else {
+        "ready for ComfyUI"
+    };
+    let title = format!(
+        "Check  ·  score {} - {verdict}  ·  {}, {}, {}",
+        report.score,
+        plural(errors, "error", "errors"),
+        plural(warnings, "warning", "warnings"),
+        plural(hints, "hint", "hints")
+    );
+    let mut jump = None;
+    egui::CollapsingHeader::new(RichText::new(title).color(color))
+        .id_salt("motion-check")
+        .default_open(errors + warnings > 0)
+        .show(ui, |ui| {
+            ScrollArea::vertical().id_salt("motion-check-scroll").max_height(140.0).show(ui, |ui| {
+                let mut issues: Vec<&LintIssue> = report.issues.iter().collect();
+                issues.sort_by_key(|i| (i.severity, i.line.unwrap_or(usize::MAX)));
+                for (i, issue) in issues.into_iter().enumerate() {
+                    if issue_row(ui, i, issue) {
+                        jump = issue.line;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if let Some(fix) = writer::fix_from_report(report) {
+                    if ui.button(format!("{} Fix from check", icons::FIX)).on_hover_text("Fix the errors and warnings in the Fix workspace").clicked() {
+                        acts.open_fix = Some(Some(fix));
+                    }
+                }
+                if ui.button(format!("{} Fix...", icons::FIX)).on_hover_text("Open the prompt in the Fix workspace: every fix becomes a version").clicked() {
+                    acts.open_fix = Some(None);
+                }
+                if ui.small_button(format!("{} Stop Bonsai", icons::POWER)).on_hover_text("Free the graphics memory for ComfyUI").clicked() {
+                    acts.stop_server = true;
+                }
+            });
+        });
+    if jump.is_some() {
+        ws.forms.tab = MotionTab::WithVideo;
+        ws.jump_to_line = jump;
+    }
+}
+
+/// What ComfyUI must get, as (label, shown value, copied value): the duration, the motion video
+/// and the pictures (`None` without a video).
+pub(super) fn comfy_rows(spec: &RequestSpec) -> Option<Vec<(&'static str, String, String)>> {
+    let v = spec.used_video()?;
+    let video = v.path.as_ref()?;
+    let mut rows = vec![(
+        "duration",
+        format!("{} (renders {} s)", spec.duration_s, lengths::format_real(spec.duration_s as f32)),
+        spec.duration_s.to_string(),
+    )];
+    // Its length and shots too: two trims of one clip had the same file name.
+    let facts = match (v.length_s, v.shots.len()) {
+        (Some(len), n) if n > 0 => format!(" ({len:.2} s, {})", plural(n, "shot", "shots")),
+        (Some(len), _) => format!(" ({len:.2} s)"),
+        _ => String::new(),
+    };
+    rows.push(("motion video", format!("{}{facts}", file_name(video)), file_name(video)));
+    for (i, r) in spec.refs.iter().enumerate().take(request::max_refs(spec.mode)) {
+        if let Some(path) = &r.image_path {
+            const LABELS: [&str; 9] =
+                ["Picture 1", "Picture 2", "Picture 3", "Picture 4", "Picture 5", "Picture 6", "Picture 7", "Picture 8", "Picture 9"];
+            rows.push((LABELS[i.min(8)], file_name(path), file_name(path)));
+        }
+    }
+    Some(rows)
+}
+
+/// Make the prompt's other forms again when the prompt, the clip length or its LoRA words changed.
+fn refresh_forms(ws: &mut WriteState, running: bool) {
+    if running {
+        return;
+    }
+    let ctx = ws.prompt_context();
+    let clip_s = ws.forms.clip_seconds();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    ws.prompt.hash(&mut hasher);
+    clip_s.hash(&mut hasher);
+    ctx.lora_triggers.hash(&mut hasher);
+    let key = hasher.finish();
+    if ws.forms.cache.as_ref().is_some_and(|c| c.key == key) {
+        return;
+    }
+    let Some(parts) = variants::parts(&ws.prompt) else {
+        ws.forms.cache = Some(FormsCache { key, without: None, clips: Vec::new() });
+        return;
+    };
+    let without = variants::uses_video(&ws.prompt)
+        .then(|| variants::without_video(&ws.prompt))
+        .flatten()
+        .map(|text| {
+            let report = lint::lint(&text, &LintContext { video: None, ..ctx.clone() });
+            (text, report)
+        });
+    let real = ctx.duration_s.map_or(f32::INFINITY, lengths::real_seconds);
+    let cctx = LintContext { video: None, duration_s: Some(clip_s as f32), ..ctx.clone() };
+    let clips = variants::single_takes(&ws.prompt, clip_s, &ctx.lora_triggers)
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let start_s = parts.shots.get(i).map_or(0.0, |s| s.start_s);
+            let end_s = parts.shots.get(i + 1).map_or(real, |s| s.start_s);
+            let report = lint::lint(&text, &cctx);
+            Clip { start_s, end_s: if end_s.is_finite() { end_s } else { start_s }, text, report }
+        })
+        .collect();
+    ws.forms.cache = Some(FormsCache { key, without, clips });
+}
