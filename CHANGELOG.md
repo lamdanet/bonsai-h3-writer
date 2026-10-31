@@ -10,6 +10,18 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Motion page, redone after an expert review and a first-time-user review.** One button that does
+  what is missing (Start Bonsai and write / Describe and write / Write the prompts), the steps above
+  it, inputs and outputs in two columns, the prompt with the video, without it and one clip per shot
+  as tabs with Copy and score, Save to a set folder in one click, ComfyUI values to copy, the check
+  folded at the bottom, shoe quick picks, a warning when ComfyUI holds the graphics memory.
+- **LoRAs from ComfyUI.** The LoRAs card lists the LoRA files in ComfyUI's folders with a tick each;
+  saved triggers are matched to files, a file's own trigger words (training tags, Civitai sidecars)
+  are offered, and a LoRA without any asks for its description. Edit reads trigger phrases out of a
+  pasted Civitai page at once or with Bonsai, and splits a pasted template sentence into phrases.
+  `bh3 loras found`, `bh3 loras triggers`, setting `lora_dirs`.
+- **Only the triggers that fit.** A LoRA's phrases are not all forced in: each shot gets the phrase
+  that fits its movement, a prompt without shots the phrase that fits the action (plus keywords).
 - **Camera workspace.** Each shot's camera of a prompt in 3D: a figure facing the front, every
   shot's camera placed from its words (distance from the shot size, angle from the facing, low /
   eye-level / high), pull-backs, push-ins, arcs, pans and tracks moving along the timeline, the
@@ -253,6 +265,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Changed
 
+- **Write and Motion are separate pages** with their own form, prompt and draft
+  (`motion_draft.json`; the old shared draft is split once). Write's action, length, LoRAs and
+  prompt no longer spill into Motion. History opens a prompt on its page ("Open in Motion"; Motion
+  prompts show as `motion` with their picture and video), Fix takes and returns a prompt by page.
+- The app opens on the page used last (Motion the first time, now first in the sidebar);
+  Ctrl+1..9. Write's button starts Bonsai when it is off.
+- Review reopens the last review, else takes Motion's prompt and video, and offers the newest
+  render in ComfyUI's output folder. Camera follows the latest prompt with its real clip length.
+- A prompt with N video shots may have ~110 words a shot before `description-long`.
+- Setup says in plain words what Bonsai is; the motion guide starts with a 5-step quick start.
+
 - **Write sends the tab you see.** An edited Text tab was sent even with the Builder open, so an
   old template went out instead of the picture and video on screen, and Bonsai made up two people
   on a city street. Now the Builder sends the form and the Text tab its wording; a request with
@@ -276,6 +299,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   write it ..."), so a fix from the check asks for it.
 
 ### Fixed
+
+- Motion's Write was blocked at every start by "ffmpeg is finding the video's shots" while only
+  the stills of known shots were made.
+- Motion showed Write's warnings ("The action is empty", "send to Bonsai").
+- Area headers drew the word count over the title in narrow windows.
 
 - **A fix of a fix lost the earlier fixes.** Each follow-up sent only the original request, the
   latest prompt and the new fix, so when a fix came back cut off and the next one asked for the

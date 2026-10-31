@@ -711,7 +711,34 @@ bh3 loras show <NAME>                                     # one LoRA and the req
 bh3 loras add <NAME> --trigger TEXT [--trigger TEXT]... [--hint TEXT]   # save (replaces the same name)
 bh3 loras remove <NAME>
 bh3 loras path                                            # where loras.json is
+bh3 loras found                                           # the LoRA files in ComfyUI's folders, their saved LoRA and the triggers their files name
+bh3 loras triggers [--file PATH]                          # the trigger phrases in a description (a Civitai page), from a file or stdin
 ```
+
+`loras found` looks in ComfyUI's LoRA folders: Comfy Desktop's model paths
+(`%APPDATA%\Comfy Desktop\instance-model-paths\*.yaml`) and installs, `extra_model_paths.yaml`,
+the `models\loras` above ffmpeg's path, and `lora_dirs` in the settings. For each file it prints the
+saved LoRA that belongs to it, or the trigger words the file's metadata (`modelspec.trigger_phrase`,
+a short `ss_tag_frequency`) or a Civitai sidecar (`.civitai.info`, `.metadata.json`, `.json`) names,
+or "no trigger words yet".
+
+`loras triggers` reads trigger phrases out of a pasted description: `Trigger words: ...` lines and
+the short lines under a `Trigger Words` heading, quoted phrases, template sentences with a
+placeholder (`The woman <insert action here>, causing her breasts to jiggle side to side/bounce up
+and down` gives `causing her breasts to jiggle side to side` and `causing her breasts to bounce up
+and down`) and `a/b` choices.
+
+```powershell
+Get-Clipboard | bh3 loras triggers
+```
+
+**Only the triggers that fit go in.** A request does not force every trigger of a LoRA into the
+prompt: with a reference video each shot gets the one phrase that fits its movement (the share of
+its sway / up-down / hands / hips words; a phrase used already counts a little less, so a close
+second gets a turn; every LoRA gets at least one shot), without one the phrase that fits the action
+best plus every one-word keyword. The request lines, the per-shot plan and the check
+(`lora_triggers`) hold just those. A trigger with a placeholder, `a/b` choices or more than 16
+words is never used word for word.
 
 A LoRA loaded next to H3 in ComfyUI only works when the prompt holds its trigger words word for
 word. Save a LoRA once (here or in the app's Write form, LoRAs panel; both use `loras.json` in

@@ -125,14 +125,25 @@ Turn a request into a prompt.
 
 ### Motion
 
-A motion prompt from her picture and another person's video, with nothing else on the page:
-**1** her picture (a new picture is Person + place, so it also gives the place), **2** the
-reference video card (shots, cut times, Describe shots, ffmpeg), **3** LoRAs, notes, and **Write
-prompt**. No Text tab, no templates. The reference video is only here: Write neither shows nor
-sends it, and a prompt written with a video opens here from History, Nodes and Fix. It is the same
-form as Write otherwise - the picture and LoRAs show in both - but only those parts are sent from
-Motion: an action, dialogue, place, outfit or camera typed in Write is not (the page says when
-there is one). The prompt, its check, Copy and Fix are as in Write.
+Her picture and another person's video in, the prompt in three forms out. The page the app
+opens on (first in the sidebar; afterwards the page used last).
+
+- **Top: the steps and one button.** Her picture · Video · Shot texts 6/6 · Prompt, each ticked,
+  running or to do, and one button that does what is missing: **Start Bonsai and write** (when
+  Bonsai is off and does not start by itself), **Describe and write** (her picture or shots have no
+  text yet: Bonsai describes them, then writes), **Write the prompts** / **Write again**. Ctrl+Enter
+  is the same button, Esc stops it. A line under it says what runs or what is missing, and warns
+  when other programs (ComfyUI) hold the graphics memory.
+- **Left: the inputs** - her picture (a short card; the description scrolls), shoe quick picks when
+  her feet are not in the picture, the reference video card, LoRAs, notes. **Right: the outputs** as
+  tabs - **With the video**, **Without the video**, **One clip per shot** - each with Copy, its
+  score and words; **Save** keeps the set (all forms + README) in `prompt_sets`, or in a folder you
+  pick, or one prompt as .txt. Under the tabs, **In ComfyUI** (click a value to copy it) and the
+  folded **Check** (Fix from check, Fix..., Stop Bonsai). Drag the line between the columns.
+- **Its own page**: Motion has its own form, prompt and draft (`motion_draft.json`); nothing typed
+  on Write shows up here, and Write never shows Motion's prompt. The reference video is only here:
+  Write neither shows nor sends it, and a prompt written with a video opens here from History,
+  Nodes and Fix.
 
 - **Her place is required**: the video's place is never used, so Write waits until her picture
   gives one (Person + place, or a place picture); a picture still set to Person shows **Use Person
@@ -153,12 +164,11 @@ there is one). The prompt, its check, Copy and Fix are as in Write.
   comes from Settings / `ffmpeg_path`, `BH3_FFMPEG` or the PATH (`winget install ffmpeg`;
   ComfyUI's venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to
   choose it.
-- **Prompt forms** (right side): the same shots **without the video** (picture-only r2v, same
-  duration) and as **one clip per cut** - each shot a single take of 3-8 s (5 s by default): the
-  move once at natural speed, then a still hold, to render one by one and join. Copy or Show each
-  (Show has its check); **Save prompt set...** writes the prompt with the video, without it, the
-  clips and a README into a new folder (default `prompt_sets` in the config folder). `bh3 forms`
-  does the same on the command line. Tested: with the video the motion and the cut timing match
+- **The three forms**: the same shots **without the video** (picture-only r2v, same duration) and
+  as **one clip per shot** - each shot a single take of 3-8 s (5 s by default): the move once at
+  natural speed, then a still hold, to render one by one and join; each clip says which part of
+  the video it is (`shot 2 of the video, 00:03.042-00:04.625`). `bh3 forms` does the same on the
+  command line. Tested: with the video the motion and the cut timing match
   best; without it one 11 s clip makes the moves in order but its cuts land 0.3-0.9 s late; one
   clip per cut keeps every move whole.
 - **Section by section**, always: Bonsai writes the subjects, then each shot alone with its notes,
@@ -174,9 +184,35 @@ there is one). The prompt, its check, Copy and Fix are as in Write.
   Settings > Prompt writing > Video prompts decides whether a motion request is written section by
   section.
 
+### LoRAs (Write and Motion)
+
+The LoRAs card lists the LoRA files ComfyUI has - found in its `models\loras` folders (Comfy
+Desktop's model paths, `extra_model_paths.yaml`, the folders above her picture or ffmpeg, and
+`lora_dirs` in the settings) - with a tick each: nobody types a name. Each row says what it has:
+
+- **trigger phrases** (saved ones are matched to their file: "Slop bounce" is `H3_slop_bounce`) -
+  and when ticked, **which phrase goes into which shot**: of a LoRA's phrases only those that fit
+  go in, one per shot, the one that fits the shot's movement ("jiggle side to side" for a sway,
+  "bounce up and down" for a step or a jump; a phrase is not used when no shot fits it);
+- trigger words its **file** names (training tags such as `BBWBOUNCE`, Civitai sidecars:
+  `.civitai.info`, `.metadata.json`, `.json`);
+- **needs no trigger words** (a speed or quality LoRA: nothing goes into the prompt);
+- **no trigger words yet** - Edit and paste its description.
+
+**Edit**: the phrases one per line, a hint, "needs no trigger words", and its **description** -
+paste the whole Civitai page or README: **Find triggers** reads "Trigger words: ..." lines, the
+lines under a "Trigger Words" heading, quoted phrases and template sentences ("The woman <insert
+action here>, causing her breasts to jiggle side to side/bounce up and down" gives both phrases) at
+once; **Ask Bonsai** reads it with Bonsai (only phrases whose words are in the text are kept). Tick
+the found phrases, Add, Save. A trigger that can not go into a prompt word for word (a pasted
+template or a/b choices) is flagged with **Split into phrases**. `bh3 loras found` and `bh3 loras
+triggers` do the same on the command line.
+
 ### Review
 
-A render beside its reference video, shot by shot.
+A render beside its reference video, shot by shot. The first visit opens the review of last time;
+without one, Motion's prompt and video wait for a render, and **Open the newest render** opens the
+newest video in ComfyUI's `output` folder.
 
 - **Open a render** (or drop it): ComfyUI saved the prompt it was made from and the files it read
   in the video, so the prompt fills in and the motion video is found in ComfyUI's `input` folder
@@ -196,8 +232,10 @@ A render beside its reference video, shot by shot.
 
 ### Camera
 
-Each shot's camera of a prompt in 3D (the Motion page's prompt on the first visit; *Take Motion's
-prompt*, *Take Review's prompt* or paste one).
+Each shot's camera of a prompt in 3D, to see before rendering whether the words ask for the
+video's cameras. It follows the Motion page's prompt (else Write's) and its real clip length;
+*Take Review's prompt* or a pasted one stops that. Cameras at the same place share one label
+("1·3·5").
 
 - The `[Shot N]` lines are read into cameras - shot size, facing, height, move - the same way the
   Review workspace reads them, and drawn around a 1.65 m figure that faces the front: the shot size

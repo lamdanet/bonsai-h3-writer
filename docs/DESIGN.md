@@ -317,22 +317,30 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   orange once) for the active workspace, focused fields and the main action.
 - Every action reachable by mouse; important ones also by shortcut (Ctrl+Enter write/send,
   Esc cancel, Ctrl+S save, Ctrl+C copy prompt when not editing). Global ones live in `gui/topbar.rs`:
-  Ctrl+1..8 workspaces, Ctrl+PageDown/PageUp next/previous workspace, Ctrl+Plus/Minus/0 zoom (egui's
+  Ctrl+1..9 workspaces, Ctrl+PageDown/PageUp next/previous workspace, Ctrl+Plus/Minus/0 zoom (egui's
   own keyboard zoom is turned off; the app's zoom is saved as `ui_scale`, 0.75-2.0).
 - Screenshot check: `BH3_SCREENSHOT=out.png BH3_WORKSPACE=write cargo run` saves a PNG after ~45
   frames and exits (`BH3_SETUP=1` shows the setup dialog, `BH3_SETUP=0` hides it).
   `BH3_REVIEW=render.mp4` opens a render in the Review workspace at start (with
-  `BH3_SCREENSHOT_FRAMES=260`, so its frames are decoded first).
+  `BH3_SCREENSHOT_FRAMES=260`, so its frames are decoded first). `BH3_WINDOW=1536x800` sets the
+  window size (a 1920x1080 laptop at 125 %), `BH3_MOTION_TAB=without|clips` opens Motion on that
+  output tab, `BH3_MOTION_SCROLL=<points>` scrolls Motion's inputs, `BH3_LORA_EDIT=<name>` opens
+  that LoRA's editor.
 
 ### Workspaces
-- **Motion** - a second view of Write's form (`write::show_motion`, `WriteState::motion`): the
-  steps and its settings on the left, her picture, the video card, LoRAs and notes in the request
-  area, Write's prompt and right panels. It forces r2v and the Builder, and sends
-  `write::motion_only` (pictures, video, LoRAs, length, style, notes): the Write-only fields stay
-  home, because hidden fields must not change what is written. The video is Motion's own: Write
-  has no video card and `WriteState::form_to_send` leaves it out (also of the Text tab's text and
-  the check), and `WriteState::page` opens work written with a video on Motion (History, Nodes and
-  Fix's "Open in Write" / "Use in Write").
+- **Motion** - its own page with its own state: `AppState::motion` is a second `WriteState`
+  (`WriteState::motion_page`, draft `motion_draft.json`); `write::on_motion` swaps it into
+  `app.write` so both pages run the same code on their own state (events, drafts and the activity
+  line go to both; job ids keep them apart). `write::motion_page` lays it out: the steps and one
+  button on top (`run_pipeline`: start Bonsai when asked, describe her picture and the shots
+  without text once, then `submit`), two clipped columns split by a handle (inputs; outputs as tabs
+  - with the video, without it, one clip per shot - made once per prompt in `FormsCache`), the
+  ComfyUI values and the folded check below. It sends `write::motion_only` (pictures, video,
+  LoRAs, length, style, notes). The video is Motion's own: Write has no video card and
+  `WriteState::form_to_send` leaves it out; `write::open_entry` and `write::show_fixed` put work
+  written with a video on Motion. The LoRAs card (`gui::lora_panel`, shared `AppState::loras`)
+  lists ComfyUI's LoRA files (`bh3::lora_scan`) and reads triggers from descriptions
+  (`bh3::lora_words`).
 - **Write** - left: Mode (r2v / f2v), Templates (click fills the text request), Quick tips +
   "Describe pictures automatically". Centre top: **Request** area with tabs *Builder* (References
   list: role, description (auto-described from the picture, with state row: describing + Cancel /
