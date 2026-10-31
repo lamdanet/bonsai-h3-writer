@@ -13,8 +13,8 @@ use eframe::egui::{self, Align, Color32, Key, Layout, RichText};
 use super::theme::{self, Palette};
 use super::widgets::{self, icons};
 use super::{
-    chat, fix_ws, history_ws, library_ws, models_ws, nodes_ws, review_ws, server_ws, settings, setup, statusbar,
-    topbar, write,
+    camera_ws, chat, fix_ws, history_ws, library_ws, models_ws, nodes_ws, review_ws, server_ws, settings, setup,
+    statusbar, topbar, write,
 };
 
 /// Area id of the toasts (a foreground layer that does not take Esc).
@@ -27,6 +27,7 @@ pub enum Workspace {
     Write,
     Motion,
     Review,
+    Camera,
     Nodes,
     Fix,
     History,
@@ -37,11 +38,12 @@ pub enum Workspace {
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 10] {
+    pub fn all() -> [Workspace; 11] {
         [
             Workspace::Write,
             Workspace::Motion,
             Workspace::Review,
+            Workspace::Camera,
             Workspace::Nodes,
             Workspace::Fix,
             Workspace::History,
@@ -56,6 +58,7 @@ impl Workspace {
             Workspace::Write => "Write",
             Workspace::Motion => "Motion",
             Workspace::Review => "Review",
+            Workspace::Camera => "Camera",
             Workspace::Nodes => "Nodes",
             Workspace::Fix => "Fix",
             Workspace::Chat => "Chat",
@@ -71,6 +74,7 @@ impl Workspace {
             Workspace::Write => icons::WRITE,
             Workspace::Motion => icons::MOTION,
             Workspace::Review => icons::REVIEW,
+            Workspace::Camera => icons::CAMERA,
             Workspace::Nodes => icons::NODES,
             Workspace::Fix => icons::FIX,
             Workspace::Chat => icons::CHAT,
@@ -86,6 +90,7 @@ impl Workspace {
             Workspace::Write => "Write an H3 prompt from pictures and a shot",
             Workspace::Motion => "Her picture + another person's video: a motion prompt",
             Workspace::Review => "A render beside its reference video: what each shot got wrong",
+            Workspace::Camera => "Each shot's camera in 3D: where it stands, how high, how it moves",
             Workspace::Nodes => "Build a prompt as a graph of pictures, people and a shot",
             Workspace::Fix => "Fix a prompt: every fix becomes a version",
             Workspace::Chat => "Talk with Bonsai",
@@ -101,6 +106,7 @@ impl Workspace {
             "write" => Some(Workspace::Write),
             "motion" => Some(Workspace::Motion),
             "review" => Some(Workspace::Review),
+            "camera" | "cameras" | "3d" => Some(Workspace::Camera),
             "nodes" | "node" => Some(Workspace::Nodes),
             "fix" => Some(Workspace::Fix),
             "chat" => Some(Workspace::Chat),
@@ -171,6 +177,8 @@ pub struct AppState {
     pub fix: fix_ws::FixState,
     /// A render, its reference video and the notes on it.
     pub review: review_ws::ReviewState,
+    /// The prompt whose cameras the Camera workspace shows.
+    pub camera: camera_ws::CameraState,
     pub chat: chat::ChatState,
     pub history: history_ws::HistoryState,
     pub library_ws: library_ws::LibraryState,
@@ -366,6 +374,7 @@ impl BonsaiApp {
             nodes: nodes_ws::NodesState::default(),
             fix: fix_ws::FixState::default(),
             review: review_ws::ReviewState::default(),
+            camera: camera_ws::CameraState::default(),
             chat: chat::ChatState::default(),
             history: history_ws::HistoryState::default(),
             library_ws: library_ws::LibraryState::default(),
@@ -618,6 +627,7 @@ impl eframe::App for BonsaiApp {
             Workspace::Write => write::show(&mut self.state, ctx),
             Workspace::Motion => write::show_motion(&mut self.state, ctx),
             Workspace::Review => review_ws::show(&mut self.state, ctx),
+            Workspace::Camera => camera_ws::show(&mut self.state, ctx),
             Workspace::Nodes => nodes_ws::show(&mut self.state, ctx),
             Workspace::Fix => fix_ws::show(&mut self.state, ctx),
             Workspace::Chat => chat::show(&mut self.state, ctx),

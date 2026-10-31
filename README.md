@@ -194,6 +194,21 @@ A render beside its reference video, shot by shot.
   The review (notes, prompt, reference, findings) is kept per render (`reviews` in the config
   folder) and comes back when the render is opened again.
 
+### Camera
+
+Each shot's camera of a prompt in 3D (the Motion page's prompt on the first visit; *Take Motion's
+prompt*, *Take Review's prompt* or paste one).
+
+- The `[Shot N]` lines are read into cameras - shot size, facing, height, move - the same way the
+  Review workspace reads them, and drawn around a 1.65 m figure that faces the front: the shot size
+  sets the distance (close-up, waist up, thighs up, full body fill a 2:3 frame), the facing the
+  angle around her (front, three-quarter, side, behind), the height a low, eye-level or high
+  camera. A pull-back or push-in moves in the first part of the shot, an arc, pan or track across
+  it; moving cameras show their path.
+- Drag to turn the view, scroll to zoom, double-click to reset (Front, Side, Top, 3/4 presets).
+  The timeline plays the cameras through the clip; the inset shows what the camera of the moment
+  frames. A shot whose words name no camera stands at eye level in front - a hint to name it.
+
 ### Fix
 
 Fix a prompt step by step: every fix becomes a version, so nothing a fix changed is lost.

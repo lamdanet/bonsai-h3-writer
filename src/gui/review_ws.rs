@@ -107,6 +107,11 @@ pub struct ReviewState {
 }
 
 impl ReviewState {
+    /// The prompt the render is reviewed against.
+    pub(super) fn prompt_text(&self) -> &str {
+        &self.prompt
+    }
+
     fn shots(&mut self) -> (Vec<variants::Shot>, Vec<Spec>) {
         if self.parsed.as_ref().is_none_or(|(p, ..)| *p != self.prompt) {
             let shots = variants::parts(&self.prompt).map(|p| p.shots).unwrap_or_default();

@@ -3,6 +3,7 @@
 //! and a status bar.
 
 pub mod app;
+pub mod camera_ws;
 pub mod chat;
 pub mod fix_ws;
 pub mod history_ws;

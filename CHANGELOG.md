@@ -10,6 +10,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Camera workspace.** Each shot's camera of a prompt in 3D: a figure facing the front, every
+  shot's camera placed from its words (distance from the shot size, angle from the facing, low /
+  eye-level / high), pull-backs, push-ins, arcs, pans and tracks moving along the timeline, the
+  inset showing what the camera frames. Drag to orbit, scroll to zoom.
 - **Review workspace.** Open a render: the prompt and the motion video come from ComfyUI's
   metadata in the video (the motion video from the `input` folder next to `output`). A player
   with the reference video in step beside it, a timeline with the prompt's shots and notes, Space
