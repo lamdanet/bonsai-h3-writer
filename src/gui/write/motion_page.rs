@@ -1200,3 +1200,86 @@ fn refresh_forms(ws: &mut WriteState, running: bool) {
         .collect();
     ws.forms.cache = Some(FormsCache { key, without, clips });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(motion: bool) -> WriteState {
+        let mut ws =
+            WriteState { spec: default_spec(Mode::R2v, 11), motion, initialized: true, ..WriteState::default() };
+        ws.sync_text();
+        ws
+    }
+
+    fn picture(path: &str, description: &str) -> RefImage {
+        RefImage {
+            role: RefRole::PersonAndPlace,
+            image_path: Some(path.into()),
+            description: description.into(),
+            ..RefImage::default()
+        }
+    }
+
+    fn video(described: &[bool]) -> vid::RefVideo {
+        vid::RefVideo {
+            path: Some("dance.mp4".into()),
+            length_s: Some(11.75),
+            shots: described
+                .iter()
+                .enumerate()
+                .map(|(i, d)| vid::VideoShot {
+                    start_s: i as f32 * 2.0,
+                    description: if *d { "she sways".into() } else { String::new() },
+                    ..vid::VideoShot::default()
+                })
+                .collect(),
+            ..vid::RefVideo::default()
+        }
+    }
+
+    #[test]
+    fn the_main_button_does_what_is_missing() {
+        let mut ws = page(true);
+        ws.spec.refs = vec![picture("her.jpg", "")];
+        ws.spec.video = Some(video(&[true, false]));
+        let ready = StatusSnapshot { state: ServerState::Ready, install_ok: true, ..StatusSnapshot::default() };
+        let stopped = StatusSnapshot { install_ok: true, ..StatusSnapshot::default() };
+        let manual = AppConfig { auto_start: false, ..AppConfig::default() };
+        let auto = AppConfig { auto_start: true, ..AppConfig::default() };
+        assert_eq!(run_kind(&ws, &manual, &stopped), Run::StartAndWrite);
+        assert_eq!(run_kind(&ws, &auto, &stopped), Run::DescribeAndWrite, "auto-start needs no start");
+        assert_eq!(missing_texts(&ws), vec!["the pictures", "the shots"]);
+        ws.spec.refs[0].description = "a woman on a path".into();
+        ws.spec.video = Some(video(&[true, true]));
+        assert_eq!(run_kind(&ws, &manual, &ready), Run::Write);
+        ws.prompt = "subject_definitions: ...".into();
+        assert_eq!(run_kind(&ws, &manual, &ready), Run::WriteAgain);
+        // Write never waits for a video's shots, even one left in an old draft.
+        let mut write = page(false);
+        write.spec.video = Some(video(&[false]));
+        assert_eq!(shot_counts(&write), (0, 0));
+    }
+
+    #[test]
+    fn each_page_says_what_it_still_needs() {
+        let mut motion = page(true);
+        assert!(page_missing(&motion).is_some_and(|m| m.starts_with("Add her picture")));
+        motion.spec.refs = vec![picture("her.jpg", "a woman on a path")];
+        assert!(page_missing(&motion).is_some_and(|m| m.starts_with("Add the reference video")));
+        motion.spec.video = Some(video(&[true]));
+        assert_eq!(page_missing(&motion), None);
+
+        let mut write = page(false);
+        assert!(page_missing(&write).is_some_and(|m| m.starts_with("Say what happens")));
+        write.spec.action = "she walks to the window".into();
+        assert_eq!(page_missing(&write), None);
+        // Own wording with template blanks is not sent.
+        write.tab = RequestTab::Text;
+        write.edited = true;
+        write.text = "Ref 1: <person 1, look, clothes>. 6 s: she waves.".into();
+        assert!(page_missing(&write).is_some());
+        write.text.clear();
+        assert!(page_missing(&write).is_some_and(|m| m.starts_with("Type your request")));
+    }
+}
