@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Nodes work more like ComfyUI**:
+  - **Pan:** middle-mouse drag pans anywhere, also over nodes.
+  - **Search:** double-click the empty canvas to search for a node.
+  - **Undo:** Ctrl+Z / Ctrl+Y undo and redo graph changes.
+  - **Copy and paste:** Ctrl+C / Ctrl+V copy and paste nodes with their wires.
+  - **Workflow menu:** New, templates (photo to prompt, photo + motion video, two people, photo as the first frame), Open and Save as.
 - **Motion page, redone after an expert review and a first-time-user review.** One button that does
   what is missing (Start Bonsai and write / Describe and write / Write the prompts), the steps above
   it, inputs and outputs in two columns, the prompt with the video, without it and one clip per shot
