@@ -15,7 +15,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   - **Search:** double-click the empty canvas to search for a node.
   - **Undo:** Ctrl+Z / Ctrl+Y undo and redo graph changes.
   - **Copy and paste:** Ctrl+C / Ctrl+V copy and paste nodes with their wires.
+  - **Select all:** Ctrl+A selects every node.
+  - **Bypass and mute:** Ctrl+B bypasses a node (left out; its inputs go on where the pins fit), Ctrl+M mutes it (left out with its wires).
+  - **Titles and colours:** right-click a node, or its Properties, for its own title and colour.
+  - **Groups:** Ctrl+G groups the selected nodes. Drag the bar to move the group with its nodes, drag the corner to resize it, double-click to rename it, right-click for colour, fit and remove.
+  - **Minimap:** the Map in the canvas corner shows the whole graph and the part on screen; click or drag in it to go there.
   - **Workflow menu:** New, templates (photo to prompt, photo + motion video, two people, photo as the first frame), Open and Save as.
+  - **Fewer describes:** a person taken whole from one picture is one describe, not one per aspect.
 - **Motion page, redone after an expert review and a first-time-user review.** One button that does
   what is missing (Start Bonsai and write / Describe and write / Write the prompts), the steps above
   it, inputs and outputs in two columns, the prompt with the video, without it and one clip per shot

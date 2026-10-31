@@ -313,7 +313,9 @@ into the people, the place, objects and the style, and press **Run**.
 - Nothing happens while you wire. **Run** (Ctrl+Enter) checks the graph and lists what is
   missing, has Bonsai describe the wired aspects and the video's shots that have no text yet
   (pictures it saw before come from the description cache), then writes the prompt into the Prompt node, live, with its
-  check score. The running node has a green outline, a failed one a red outline; **Cancel**
+  check score. A person who takes two or more of face, hair, body, outfit and pose from one
+  picture is one look at the whole person, not one per aspect (Properties shows it as **Whole
+  person**; an aspect you type yourself still wins). The running node has a green outline, a failed one a red outline; **Cancel**
   stops the run. The prompt is saved to History; **Open in Write** checks and fixes it there.
 - The graph becomes the same form the Builder makes, so Bonsai gets the request it is tuned for
   and the prompt follows the guide like one from Write: one `Ref N: ... (role).` line per
@@ -324,10 +326,23 @@ into the people, the place, objects and the style, and press **Run**.
   so Open in Write opens it in the Builder. In ComfyUI, load the pictures in the same Ref order.
 - Right panel: the selected node's Properties (the aspect descriptions, editable, with
   Re-describe; all Shot settings) and the request the graph makes.
-- Right-click the canvas to add a node, drop a wire on empty space to add a node that fits,
-  Delete removes the selected nodes. The mouse wheel zooms; drag the empty canvas to move
-  around; **Fit** (or `.`, as in ComfyUI) shows the whole graph, as when the workspace opens.
-  Each kind of node has its own colour and icon in its header. The canvas is saved in `nodes.json` in the config folder.
+- Right-click the canvas to add a node, double-click it to search for one, drop a wire on empty
+  space to add a node that fits, Delete removes the selected nodes. The mouse wheel zooms;
+  middle-drag (anywhere) or drag the empty canvas to move around; **Fit** (or `.`, as in ComfyUI)
+  shows the whole graph, as when the workspace opens; the **Map** in the corner shows it all,
+  click or drag in it to go there.
+- As in ComfyUI: Ctrl+A selects every node, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+C / Ctrl+V copy
+  and paste nodes with their wires. **Ctrl+B bypasses** a node (left out of the run; what is
+  wired into it goes on where the pins fit) and **Ctrl+M mutes** it (left out with its wires).
+  Right-click a node (or its Properties) for its own title and colour.
+- **Groups:** Ctrl+G puts a group around the selected nodes (or right-click the canvas, Add a
+  group). Drag its title bar to move it with its nodes, drag the corner to resize it,
+  double-click the bar to rename it; right-click the bar for its colour, Fit to its nodes and
+  Remove.
+- The **Workflow** menu: New, templates (photo to prompt, photo + motion video, two people, photo
+  as the first frame), Open and Save as (`.json`).
+  Each kind of node has its own colour and icon in its header. The canvas is saved in `nodes.json`
+  in the config folder.
 
 ### Chat
 
