@@ -13,7 +13,9 @@
 //! and look, a saved-LoRA picker, the prompt). The right panel holds the selected node's
 //! Properties (all Shot settings, the aspect descriptions with Re-describe) and the request.
 //! Right-click the canvas: add menu; drop a wire on empty space: add a node that fits; Delete:
-//! remove the selected nodes; the mouse wheel zooms ([`wheel_zoom`]). The canvas is saved in
+//! remove the selected nodes; the mouse wheel zooms ([`wheel_zoom`]). Like ComfyUI ([`comfy`]):
+//! middle-drag pans, double-click opens the node search, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+C /
+//! Ctrl+V copy and paste nodes, and the Workflow menu has New, templates, Open and Save as. The canvas is saved in
 //! `nodes.json` in the config folder (a broken file is kept aside).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -70,9 +72,15 @@ const ADD_KINDS: [(&str, &str); 9] = [
     ("Prompt", "The output: Run writes the prompt of the Shot wired into it and shows it here"),
 ];
 
+mod comfy;
+
+use comfy::{Comfy, Flow};
+
 #[derive(Default)]
 pub struct NodesState {
     loaded: bool,
+    /// Pan, search, undo, copy and paste, workflows ([`comfy`]).
+    comfy: Comfy,
     snarl: Snarl<NodeKind>,
     /// Aspects being described.
     describes: Vec<NodeDescribe>,
@@ -103,6 +111,13 @@ pub struct NodesState {
     lora_choices: Vec<Lora>,
     /// The jobs behind each Video node's card.
     video_work: HashMap<NodeId, VideoWork>,
+}
+
+impl NodesState {
+    /// The node search box is open.
+    fn comfy_searching(&self) -> bool {
+        self.comfy.searching()
+    }
 }
 
 /// Fit the view to the graph (Fit button, `.`, and when the workspace is first shown).
@@ -197,6 +212,8 @@ enum Act {
     Fit,
     /// What a Video node's card (or its Choose button) asked for.
     Video(NodeId, Vec<VideoEvent>),
+    /// The Workflow menu.
+    Flow(Flow),
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -365,6 +382,8 @@ fn snarl_style() -> SnarlStyle {
         wire_width: Some(2.5),
         pin_placement: Some(PinPlacement::Edge),
         collapsible: Some(true),
+        // A double-click opens the node search (as in ComfyUI); Fit centres the view.
+        centering: Some(false),
         ..SnarlStyle::new()
     }
 }
@@ -1102,7 +1121,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             acts: Vec::new(),
             rects: Vec::new(),
         };
-        ns.canvas_rect = Some(ui.max_rect());
+        ns.canvas_rect = Some(ui.available_rect_before_wrap());
         ns.snarl.show(&mut viewer, &snarl_style(), CANVAS, ui);
         ns.canvas_id = Some(ui.id());
         acts.append(&mut viewer.acts);
@@ -1110,7 +1129,57 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         ns.node_rects = viewer.rects;
     });
 
+    // ComfyUI's canvas: middle-drag pan, double-click search, undo, copy and paste.
+    let frame = ctx.cumulative_pass_nr();
+    let ns = &mut app.nodes;
+    comfy::pan(ns, ctx);
+    let searching = ns.comfy_searching();
+    if !searching {
+        comfy::open_search(ns, ctx, frame);
+    }
+    if let Some((index, at)) = comfy::search(ns, ctx, frame) {
+        ns.snarl.insert_node(at, new_node(index));
+    }
+    comfy::track(ns, ctx);
     let typing = ctx.memory(|m| m.focused().is_some());
+    if !typing {
+        let (undo, redo) = ctx.input_mut(|i| {
+            let redo = i.consume_key(egui::Modifiers::COMMAND, Key::Y)
+                || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z);
+            (i.consume_key(egui::Modifiers::COMMAND, Key::Z), redo)
+        });
+        if undo || redo {
+            let done = comfy::step(&mut app.nodes, redo);
+            if !done {
+                app.toast(ToastKind::Info, if redo { "Nothing to redo" } else { "Nothing to undo" });
+            }
+        }
+        // Ctrl+C / Ctrl+V arrive as Copy / Paste events.
+        let (copy, pasted) = ctx.input_mut(|i| {
+            let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+            let pasted = i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(text) if text.trim_start().starts_with("bh3-nodes:") => Some(text.clone()),
+                _ => None,
+            });
+            if copy && !selected.is_empty() {
+                i.events.retain(|e| !matches!(e, egui::Event::Copy));
+            }
+            if pasted.is_some() {
+                i.events.retain(|e| !matches!(e, egui::Event::Paste(_)));
+            }
+            (copy, pasted)
+        });
+        if copy {
+            if let Some(text) = comfy::copy(&app.nodes, &selected) {
+                ctx.copy_text(text);
+                app.toast(ToastKind::Info, format!("Copied {} node(s): Ctrl+V pastes them", selected.len()));
+            }
+        }
+        if let Some(text) = pasted {
+            let at = comfy::paste_point(&app.nodes, ctx);
+            comfy::paste(&mut app.nodes, &text, at);
+        }
+    }
     if !typing && !selected.is_empty() && ctx.input(|i| i.key_pressed(Key::Delete)) {
         acts.push(Act::Remove(selected.clone()));
     }
@@ -1240,8 +1309,9 @@ fn left_panel(ui: &mut Ui, acts: &mut Vec<Act>) {
         "Drag from an output (Face, Outfit, Pose ...) to the node that uses it.",
         "Wire people and places into the Shot and the Shot into a Prompt node.",
         "Run (Ctrl+Enter): Bonsai describes what the wires need, then writes the prompt.",
-        "Right-click the canvas to add a node; drop a wire on empty space to add a matching one.",
-        "Mouse wheel zooms; drag the empty canvas to move around.",
+        "Double-click the canvas to search nodes; right-click it for the add menu; drop a wire on empty space to          add a matching one.",
+        "Mouse wheel zooms; middle-drag (or drag the empty canvas) moves around; Shift+drag selects.",
+        "Ctrl+Z / Ctrl+Y undo and redo; Ctrl+C / Ctrl+V copy and paste nodes; Workflow: templates, open, save.",
     ] {
         ui.label(RichText::new(format!("• {tip}")).small().color(Palette::TEXT_DIM));
     }
@@ -1255,6 +1325,7 @@ fn run_bar(ui: &mut Ui, ns: &NodesState, now: f64, start_first: bool, acts: &mut
         if fit.clicked() {
             acts.push(Act::Fit);
         }
+        comfy::menu(ui, acts);
         if ns.run.is_some() {
             if ui.button(format!("{} Cancel", icons::STOP)).on_hover_text("Stop the run").clicked() {
                 acts.push(Act::Cancel);
@@ -1623,9 +1694,46 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Vec<Act>, selected: &[No
             Act::Cancel => cancel_run(app),
             Act::OpenInWrite(node) => open_in_write(app, node),
             Act::Fit => app.nodes.fit = Fit::Requested,
+            Act::Flow(flow) => workflow(app, flow),
         }
     }
     cancel_stale(app);
+}
+
+/// New, a template, Open or Save as from the Workflow menu (a replaced graph comes back with Ctrl+Z).
+fn workflow(app: &mut AppState, flow: Flow) {
+    if app.nodes.run.is_some() && !matches!(flow, Flow::SaveAs) {
+        app.toast(ToastKind::Warn, "A run is going: cancel it first");
+        return;
+    }
+    let replace = |app: &mut AppState, snarl: Snarl<NodeKind>, what: String| {
+        app.nodes.snarl = snarl;
+        app.nodes.fit = Fit::Requested;
+        app.nodes.failed.clear();
+        app.nodes.run_error = None;
+        app.toast(ToastKind::Info, format!("{what} - Ctrl+Z brings back the graph before"));
+    };
+    match flow {
+        Flow::New => replace(app, starter(), "A new graph".to_string()),
+        Flow::Template(i) => {
+            let name = comfy::TEMPLATES.get(i).map_or("Template", |t| t.0);
+            replace(app, comfy::template(i), format!("Template: {name}"));
+        }
+        Flow::Open => match comfy::open_file() {
+            Some(Ok((path, snarl))) => replace(app, snarl, format!("Opened {}", file_label(&path))),
+            Some(Err(e)) => app.toast(ToastKind::Error, format!("Could not open the workflow: {e}")),
+            None => {}
+        },
+        Flow::SaveAs => match comfy::save_file(&app.nodes.snarl) {
+            Some(Ok(path)) => app.toast(ToastKind::Ok, format!("Saved {}", file_label(&path))),
+            Some(Err(e)) => app.toast(ToastKind::Error, format!("Could not save the workflow: {e}")),
+            None => {}
+        },
+    }
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// A new node to the right of the selected one, else in the middle of what the canvas shows (to
