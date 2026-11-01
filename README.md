@@ -392,6 +392,25 @@ page (headings, lists, tables); **Edit** shows their text. Save (Ctrl+S), Revert
 built-in, Copy, and a token count while Bonsai runs. Edited items get a badge; your versions are
 stored separately, so the built-in texts are never lost.
 
+### LoRAs
+
+A page of its own for your LoRAs and their trigger words, connected to nothing else.
+
+- **Your LoRAs** (left): the saved LoRAs with their trigger phrases and descriptions - the same
+  `loras.json` list the LoRAs cards of Motion and Write pick from. Tick the ones to put into the
+  rules; click one to edit it, or **New LoRA**.
+- **Edit** (middle): name, trigger phrases (one per line, word for word), what each phrase is for,
+  and the description (its Civitai page). **Read the phrases** finds the trigger phrases in the
+  description at once; **Copy a question for Bonsai** lets Bonsai find them in Chat - paste its
+  answer under *Bonsai's answer* and **Read the answer** adds them. Save, Delete.
+- **Rules for Bonsai's chat** (right): **Copy the rules**, paste them into Chat, paste your prompt
+  of any format below *The prompt:* and send. They list the ticked LoRAs with their phrases, what
+  each is for and their descriptions, and tell Bonsai: use a phrase only where the prompt already
+  shows what it is for (else leave that part, or the whole prompt, unchanged); the phrases of one
+  LoRA never go together; never add a movement just to use one; word for word; replace words
+  that say the same instead of adding beside them; keep every other word, line and the format.
+  Templates with placeholders (`<insert action here>`, `a/b`) stay out.
+
 ### History
 
 Every written prompt is saved with its request, settings, timings and check score (unless you turn

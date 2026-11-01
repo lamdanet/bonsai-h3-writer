@@ -308,6 +308,14 @@ pub fn ask_messages(name: &str, description: &str) -> Vec<ChatMessage> {
     vec![ChatMessage::system(ASK_SYSTEM), ChatMessage::user(format!("{about}Description:\n{}", description.trim()))]
 }
 
+/// [`ask_messages`] as one message to paste into a chat: the instructions, then the LoRA and its
+/// description (the answer goes through [`parse_answer`]).
+pub fn ask_text(name: &str, description: &str) -> String {
+    let name = name.trim();
+    let about = if name.is_empty() { String::new() } else { format!("LoRA: {name}\n") };
+    format!("{ASK_SYSTEM}\n\n{about}Description:\n{}\n", description.trim())
+}
+
 /// Bonsai's answer to [`ask_messages`]: the triggers (only phrases whose words are all in
 /// `description`, so nothing made up gets in) and the hint.
 pub fn parse_answer(answer: &str, description: &str) -> (Vec<String>, String) {

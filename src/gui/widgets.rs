@@ -51,6 +51,7 @@ pub mod icons {
     pub const FILM_STRIP: &str = ph::FILM_STRIP;
     pub const PAPERCLIP: &str = ph::PAPERCLIP;
     pub const TUNE: &str = ph::SLIDERS_HORIZONTAL;
+    pub const LORAS: &str = ph::SPARKLE;
     pub const THINK: &str = ph::LIGHTBULB;
     pub const SEARCH: &str = ph::MAGNIFYING_GLASS;
     pub const NOTE: &str = ph::NOTE_PENCIL;

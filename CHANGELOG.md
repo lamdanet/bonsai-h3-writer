@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **LoRAs workspace**: the saved LoRAs with their trigger phrases and descriptions, edited there
+  (the same `loras.json` the LoRAs cards of Motion and Write use), phrases read from a pasted
+  description at once or by Bonsai (a question to copy into Chat and its answer pasted back), and
+  rules to copy into Bonsai's chat with a prompt of any format: a phrase only where the prompt
+  shows what it is for, one LoRA's phrases never together, nothing added for a phrase, word for
+  word, replace and do not append, everything else and the format kept.
 - **Thinking and temperature per picture describe** (Write and Motion). A sliders button on each
   picture card, and on the reference video card for its shots, sets Bonsai's Thinking (Off, Low,
   Medium, High), Temperature and Max tokens (auto by default) when it describes the picture, with Reset and "Describe again with

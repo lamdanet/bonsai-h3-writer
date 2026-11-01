@@ -230,6 +230,13 @@ pub fn uses_of(form: &RequestSpec) -> Vec<String> {
         .collect()
 }
 
+/// Read the saved LoRAs once (the LoRAs workspace; the cards also scan ComfyUI's files).
+pub fn load_saved(app: &mut AppState) {
+    if let Some(err) = app.loras.load() {
+        app.toast(ToastKind::Error, err);
+    }
+}
+
 /// Read the saved LoRAs and ComfyUI's files the first time the card is shown.
 pub fn prepare(app: &mut AppState, hints: &[PathBuf]) {
     if let Some(err) = app.loras.load() {

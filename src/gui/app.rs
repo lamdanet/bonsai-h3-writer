@@ -34,12 +34,14 @@ pub enum Workspace {
     History,
     Chat,
     Library,
+    /// LoRA trigger phrases: a message for Bonsai's chat that adds them to a prompt.
+    Loras,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 11] {
+    pub fn all() -> [Workspace; 12] {
         [
             Workspace::Motion,
             Workspace::Write,
@@ -50,6 +52,7 @@ impl Workspace {
             Workspace::History,
             Workspace::Chat,
             Workspace::Library,
+            Workspace::Loras,
             Workspace::Server,
             Workspace::Settings,
         ]
@@ -64,6 +67,7 @@ impl Workspace {
             Workspace::Fix => "Fix",
             Workspace::Chat => "Chat",
             Workspace::Library => "Library",
+            Workspace::Loras => "LoRAs",
             Workspace::History => "History",
             Workspace::Server => "Bonsai",
             Workspace::Settings => "Settings",
@@ -80,6 +84,7 @@ impl Workspace {
             Workspace::Fix => icons::FIX,
             Workspace::Chat => icons::CHAT,
             Workspace::Library => icons::LIBRARY,
+            Workspace::Loras => icons::LORAS,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
             Workspace::Settings => icons::SETTINGS,
@@ -96,6 +101,7 @@ impl Workspace {
             Workspace::Fix => "Fix a prompt: every fix becomes a version",
             Workspace::Chat => "Talk with Bonsai",
             Workspace::Library => "System prompts, templates, fixes and guides",
+            Workspace::Loras => "Your LoRAs, their trigger phrases, and rules to paste into Bonsai's chat",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The Bonsai server, its models and the GPU",
             Workspace::Settings => "Look, prompt writing and the Bonsai server",
@@ -112,6 +118,7 @@ impl Workspace {
             "fix" => Some(Workspace::Fix),
             "chat" => Some(Workspace::Chat),
             "library" => Some(Workspace::Library),
+            "loras" | "lora" => Some(Workspace::Loras),
             "history" => Some(Workspace::History),
             "server" | "bonsai" | "models" => Some(Workspace::Server),
             "settings" => Some(Workspace::Settings),
@@ -189,6 +196,8 @@ pub struct AppState {
     pub chat: chat::ChatState,
     pub history: history_ws::HistoryState,
     pub library_ws: library_ws::LibraryState,
+    /// The LoRAs workspace.
+    pub loras_ws: super::loras_ws::LorasState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -388,6 +397,7 @@ impl BonsaiApp {
             chat: chat::ChatState::default(),
             history: history_ws::HistoryState::default(),
             library_ws: library_ws::LibraryState::default(),
+            loras_ws: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -656,6 +666,7 @@ impl eframe::App for BonsaiApp {
             Workspace::Fix => fix_ws::show(&mut self.state, ctx),
             Workspace::Chat => chat::show(&mut self.state, ctx),
             Workspace::Library => library_ws::show(&mut self.state, ctx),
+            Workspace::Loras => super::loras_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),
             Workspace::Settings => settings::show(&mut self.state, ctx),
