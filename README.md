@@ -414,6 +414,24 @@ A page of its own for your LoRAs and their trigger words, connected to nothing e
   that say the same instead of adding beside them; keep every other word, line and the format.
   Templates with placeholders (`<insert action here>`, `a/b`) stay out.
 
+### Convert
+
+A copy of an original video as a ComfyUI input for the H3 workflows, like the
+`motionref - ... (24fps 512x768).mp4` files: H3 reads reference video at 24 fps, and a full-size
+clip costs ComfyUI several GB of RAM to decode.
+
+- **Original video**: Choose or drop it; ffmpeg reads its length, size and frame rate.
+- **Part**: the whole video or a start and end; **Find shots** lists its shots (ffmpeg's cuts)
+  with a still each, **Use this shot** keeps just that one (a motion reference of one shot).
+- **For ComfyUI**: size 512x768 (portrait) or 768x512 (landscape, picked from the video) or your
+  own; how the picture fills it - **Crop to fill** (default: the overhang is cut off evenly),
+  **Black bars**, or **Stretch** (squeezes the person when the shape differs); frame rate (24,
+  what H3 reads); keep the sound; quality (x264 CRF, 14 by default).
+- **Save as**: ComfyUI's input folder, found from its model folders (another one is remembered),
+  and the name of the earlier copies (`motionref - <name>[ <start>-<end>s] (24fps 512x768).mp4`),
+  or your own. **Convert** runs ffmpeg with a progress bar and Cancel; then **Show in folder** and
+  **Copy the name** (for the workflow's video loader).
+
 ### History
 
 Every written prompt is saved with its request, settings, timings and check score (unless you turn

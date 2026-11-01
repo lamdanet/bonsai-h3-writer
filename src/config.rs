@@ -120,6 +120,9 @@ pub struct AppConfig {
     /// ([`crate::lora_scan::lora_dirs`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lora_dirs: Vec<PathBuf>,
+    /// Where the Convert page saves its copies (`None`: ComfyUI's input folder, found).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub convert_dir: Option<PathBuf>,
     /// The last page shown, opened again at start ("write", "motion", ...; empty: Motion).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub last_workspace: String,
@@ -212,6 +215,7 @@ impl Default for AppConfig {
             video_sections: true,
             ffmpeg_path: None,
             lora_dirs: Vec::new(),
+            convert_dir: None,
             last_workspace: String::new(),
             show_reasoning: true,
             ui_scale: 1.0,

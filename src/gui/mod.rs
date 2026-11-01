@@ -5,6 +5,7 @@
 pub mod app;
 pub mod camera_ws;
 pub mod chat;
+pub mod convert_ws;
 pub mod fix_ws;
 pub mod history_ws;
 pub mod library_ws;

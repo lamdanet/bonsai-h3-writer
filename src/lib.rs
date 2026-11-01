@@ -30,6 +30,7 @@ pub mod server;
 pub mod service;
 pub mod variants;
 pub mod video;
+pub mod video_prep;
 pub mod writer;
 
 pub use gen::{ChatMessage, GenParams, ImageAttachment, Mode, Role, ThinkingMode};

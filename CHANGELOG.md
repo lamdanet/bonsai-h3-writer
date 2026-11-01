@@ -10,6 +10,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Convert workspace**: a ComfyUI input copy of an original video, as the motion references were
+  made by hand before - 24 fps, 512x768 or 768x512 (or your own size; crop to fill, black bars or
+  stretch), the whole video or one shot picked from ffmpeg's cuts with its still, with the sound,
+  x264 CRF 14 - saved into ComfyUI's input folder (found from its model folders) under the same
+  `motionref - ... (24fps 512x768).mp4` name, with progress and Cancel (`bh3::video_prep`).
 - **LoRAs workspace**: the saved LoRAs with their trigger phrases and descriptions, edited there
   (the same `loras.json` the LoRAs cards of Motion and Write use), phrases read from a pasted
   description at once or by Bonsai with High thinking (Ask Bonsai, or a question to copy into Chat
