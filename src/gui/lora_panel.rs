@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use bh3::config::AppConfig;
-use bh3::gen::{ChatMessage, GenParams, ThinkingMode};
+use bh3::gen::ChatMessage;
 use bh3::lora::{self, Lora, LoraList};
 use bh3::lora_scan::{self, FileFacts, LoraFile};
 use bh3::lora_words;
@@ -535,7 +535,7 @@ fn editor_ui(
                     }
                     let ask = ui.add_enabled(has_text && ed.asking.is_none(), egui::Button::new(format!("{} Ask Bonsai", icons::THINK)));
                     if ask
-                        .on_hover_text("Bonsai reads the description and lists its trigger phrases (~20 s; only phrases from the text are kept)")
+                        .on_hover_text("Bonsai reads the description with High thinking and lists its trigger phrases (1-3 min, the GPU runs hot; only phrases from the text are kept)")
                         .clicked()
                     {
                         events.push(LoraEvent::Ask { name: ed.draft.name.clone(), description: ed.draft.description.clone() });
@@ -626,12 +626,7 @@ pub fn apply(app: &mut AppState, events: Vec<LoraEvent>, hints: &[PathBuf]) {
                 if stopped && !app.config.auto_start && app.status.install_ok {
                     app.send(Command::StartServer);
                 }
-                let params = GenParams {
-                    thinking: ThinkingMode::Off,
-                    temperature: 0.2,
-                    max_tokens: 600,
-                    ..GenParams::default()
-                };
+                let params = lora_words::ask_params();
                 let messages: Vec<ChatMessage> = lora_words::ask_messages(&name, &description);
                 let id = app.submit(JobKind::Chat { messages, params });
                 if let Some(ed) = app.loras.editor.as_mut() {
@@ -704,6 +699,11 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
     match ev {
         Event::ChatDone { id, result } if *id == asking => {
             ed.asking = None;
+            if lora_words::ran_out(&result.content, &result.finish_reason) {
+                let text = "Bonsai's thinking used every token before it answered: try again".to_string();
+                ed.note = Some((text, Palette::WARN));
+                return;
+            }
             let (triggers, hint) = lora_words::parse_answer(&result.content, &ed.draft.description);
             let have: Vec<String> = ed.triggers.lines().map(lora::clean_trigger).collect();
             let new: Vec<(String, bool)> =

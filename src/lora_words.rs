@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use crate::gen::ChatMessage;
+use crate::gen::{ChatMessage, GenParams, ThinkingMode};
 use crate::lora::{clean_trigger, Lora};
 
 /// What each earlier shot with the same trigger takes off its fit ([`shot_plan`]): six swaying
@@ -300,6 +300,22 @@ Rules:
 - Leave out placeholders like <insert action here> and the words before them.
 - One TRIGGER line per phrase, at most 8; one HINT line.
 - If the description names no trigger words, answer only: NONE";
+
+/// Most new tokens of [`ask_params`]: High thinking reasons for thousands of tokens before the
+/// few TRIGGER lines.
+pub const ASK_MAX_TOKENS: u32 = 8_000;
+
+/// Settings of [`ask_messages`]: High thinking (the user asked for it: a description says which
+/// phrase is for what in many ways, and reading it right matters more than speed), temperature
+/// 0.2, room for the thinking.
+pub fn ask_params() -> GenParams {
+    GenParams { thinking: ThinkingMode::High, temperature: 0.2, max_tokens: ASK_MAX_TOKENS, ..GenParams::default() }
+}
+
+/// Why an answer to [`ask_messages`] has nothing to read: the thinking used every token.
+pub fn ran_out(content: &str, finish_reason: &str) -> bool {
+    content.trim().is_empty() && finish_reason == "length"
+}
 
 /// The messages that ask Bonsai for the triggers of a LoRA from its description.
 pub fn ask_messages(name: &str, description: &str) -> Vec<ChatMessage> {
@@ -644,5 +660,15 @@ mod tests {
         let k = lora("K", &["BBWBOUNCE", "bouncing breasts", "jiggling breasts"]);
         assert_eq!(chosen(&k, "she jiggles"), vec!["BBWBOUNCE", "jiggling breasts"]);
         assert_eq!(shot_plan(&[lora("T", &["The woman <action>, x y"])], &["a"]), vec![None]);
+    }
+
+    #[test]
+    fn descriptions_are_read_with_high_thinking_and_room_for_it() {
+        let p = ask_params();
+        assert_eq!((p.thinking, p.max_tokens), (ThinkingMode::High, ASK_MAX_TOKENS));
+        assert!(ran_out("", "length") && !ran_out("TRIGGER: x", "length") && !ran_out("", "stop"));
+        let text = ask_text("Sway", "Trigger: her hips sway");
+        assert!(text.starts_with("You read the description of a LoRA"));
+        assert!(text.ends_with("LoRA: Sway\nDescription:\nTrigger: her hips sway\n"));
     }
 }

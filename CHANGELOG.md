@@ -12,7 +12,8 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 - **LoRAs workspace**: the saved LoRAs with their trigger phrases and descriptions, edited there
   (the same `loras.json` the LoRAs cards of Motion and Write use), phrases read from a pasted
-  description at once or by Bonsai (a question to copy into Chat and its answer pasted back), and
+  description at once or by Bonsai with High thinking (Ask Bonsai, or a question to copy into Chat
+  and its answer pasted back; the LoRAs card's Ask Bonsai thinks High too), and
   rules to copy into Bonsai's chat with a prompt of any format: a phrase only where the prompt
   shows what it is for, one LoRA's phrases never together, nothing added for a phrase, word for
   word, replace and do not append, everything else and the format kept.

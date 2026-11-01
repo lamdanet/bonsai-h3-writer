@@ -466,6 +466,7 @@ impl BonsaiApp {
                     review_ws::on_event(&mut self.state, &other);
                     chat::on_event(&mut self.state, &other);
                     library_ws::on_event(&mut self.state, &other);
+                    super::loras_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);

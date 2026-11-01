@@ -224,7 +224,8 @@ Desktop's model paths, `extra_model_paths.yaml`, the folders above her picture o
 paste the whole Civitai page or README: **Find triggers** reads "Trigger words: ..." lines, the
 lines under a "Trigger Words" heading, quoted phrases and template sentences ("The woman <insert
 action here>, causing her breasts to jiggle side to side/bounce up and down" gives both phrases) at
-once; **Ask Bonsai** reads it with Bonsai (only phrases whose words are in the text are kept). Tick
+once; **Ask Bonsai** reads it with Bonsai, with High thinking (1-3 minutes, the GPU runs hot; only
+phrases whose words are in the text are kept). Tick
 the found phrases, Add, Save. A trigger that can not go into a prompt word for word (a pasted
 template or a/b choices) is flagged with **Split into phrases**. `bh3 loras found` and `bh3 loras
 triggers` do the same on the command line.
@@ -401,8 +402,10 @@ A page of its own for your LoRAs and their trigger words, connected to nothing e
   rules; click one to edit it, or **New LoRA**.
 - **Edit** (middle): name, trigger phrases (one per line, word for word), what each phrase is for,
   and the description (its Civitai page). **Read the phrases** finds the trigger phrases in the
-  description at once; **Copy a question for Bonsai** lets Bonsai find them in Chat - paste its
-  answer under *Bonsai's answer* and **Read the answer** adds them. Save, Delete.
+  description at once; **Ask Bonsai (High thinking)** has Bonsai read it, thinking it through
+  (1-3 minutes, the GPU runs hot; Cancel stops it), and adds the phrases it finds and what each is
+  for; **Copy a question for Bonsai** does the same through Chat (set Thinking to High there) -
+  paste its answer under *Bonsai's answer* and **Read the answer** adds them. Save, Delete.
 - **Rules for Bonsai's chat** (right): **Copy the rules**, paste them into Chat, paste your prompt
   of any format below *The prompt:* and send. They list the ticked LoRAs with their phrases, what
   each is for and their descriptions, and tell Bonsai: use a phrase only where the prompt already

@@ -7,7 +7,8 @@
 //! - Centre: the LoRA being edited: name, trigger phrases (one per line), what each phrase is for,
 //!   its description (its Civitai page). The phrases are read from the description at once
 //!   ([`lora_words::from_description`]) or by Bonsai, through a question to paste into Chat
-//!   ([`lora_words::ask_text`]) whose answer is pasted back ([`lora_words::parse_answer`]).
+//!   ([`lora_words::ask_text`]) whose answer is pasted back ([`lora_words::parse_answer`]), or
+//!   asked here with High thinking ([`lora_words::ask_params`]) and read in when it answers.
 //! - Right: the rules ([`rules`]), for a prompt of any format: the ticked LoRAs with their phrases,
 //!   what each is for and their descriptions; a phrase only where the prompt shows what it is for,
 //!   one phrase of a LoRA at a time, nothing added just to use one, word for word, replace and do
@@ -15,6 +16,8 @@
 
 use bh3::lora::{self, Lora};
 use bh3::lora_words;
+use bh3::server::ServerState;
+use bh3::service::{Command, Event, JobId, JobKind};
 use eframe::egui::{self, Margin, RichText, ScrollArea, TextEdit, Ui};
 
 use super::app::{AppState, ToastKind};
@@ -51,6 +54,8 @@ struct Draft {
     answer: String,
     /// What the last Read found ("2 new phrases", "none").
     note: Option<String>,
+    /// Bonsai reads the description (High thinking): its job and `AppState::time` it started.
+    asking: Option<(JobId, f64)>,
 }
 
 impl Draft {
@@ -176,6 +181,9 @@ struct Acts {
     new: bool,
     save: bool,
     delete: bool,
+    /// Ask Bonsai about the description (High thinking).
+    ask: bool,
+    cancel_ask: bool,
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
@@ -193,6 +201,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let ticked: Vec<Lora> =
         saved.iter().filter(|l| app.loras_ws.ticked.iter().any(|n| l.is_named(n))).cloned().collect();
     let text = rules(&ticked);
+    let now = app.time;
     let mut acts = Acts::default();
 
     let st = &mut app.loras_ws;
@@ -218,7 +227,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         |ui| {
             ScrollArea::vertical().id_salt("loras-editor-scroll").auto_shrink([false, false]).show(ui, |ui| {
                 match st.editor.as_mut() {
-                    Some(d) => editor(ui, d, &mut st.delete_armed, &saved, &mut acts),
+                    Some(d) => editor(ui, d, &mut st.delete_armed, &saved, now, &mut acts),
                     None => {
                         ui.label(RichText::new("No saved LoRAs yet: click New LoRA.").color(Palette::TEXT_DIM));
                     }
@@ -231,6 +240,12 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         ctx.copy_text(text);
         app.toast(ToastKind::Ok, note);
     }
+    if acts.cancel_ask || acts.open.is_some() || acts.new {
+        // Another LoRA in the editor: its question would land in the wrong one.
+        if let Some((job, _)) = app.loras_ws.editor.as_mut().and_then(|d| d.asking.take()) {
+            app.cancel(job);
+        }
+    }
     if let Some(l) = acts.open {
         app.loras_ws.editor = Some(Draft::of(&l));
         app.loras_ws.delete_armed = false;
@@ -238,6 +253,9 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     if acts.new {
         app.loras_ws.editor = Some(Draft::default());
         app.loras_ws.delete_armed = false;
+    }
+    if acts.ask {
+        ask(app);
     }
     if acts.save {
         save(app);
@@ -301,7 +319,7 @@ fn list(ui: &mut Ui, saved: &[Lora], ticked: &mut Vec<String>, editing: Option<&
     }
 }
 
-fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], acts: &mut Acts) {
+fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], now: f64, acts: &mut Acts) {
     ui.set_max_width(ui.available_width().min(760.0));
     let title = match &d.original {
         Some(name) => format!("Edit \"{name}\""),
@@ -361,10 +379,23 @@ fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], a
             let added = d.add_phrases(found);
             d.note = Some(if added == 0 { "No new phrase found.".into() } else { format!("{added} phrase(s) added.") });
         }
+        let asking = d.asking.is_some();
         let ask = ui
-            .add_enabled(has, egui::Button::new(format!("{} Copy a question for Bonsai", icons::COPY)))
-            .on_hover_text("Paste it into Bonsai's chat; then paste its answer below");
+            .add_enabled(has && !asking, egui::Button::new(format!("{} Ask Bonsai (High thinking)", icons::THINK)))
+            .on_hover_text(
+                "Bonsai reads the description with High thinking: which phrases trigger the LoRA and what each is \
+                 for. 1-3 minutes, the GPU runs hot; only phrases from the text are kept.",
+            );
         if ask.clicked() {
+            acts.ask = true;
+        }
+        let copy = ui
+            .add_enabled(has, egui::Button::new(format!("{} Copy a question for Bonsai", icons::COPY)))
+            .on_hover_text(
+                "For Chat instead: paste it there (set Thinking to High in Chat's Generation panel), then paste its \
+                 answer below",
+            );
+        if copy.clicked() {
             let text = lora_words::ask_text(&d.name, &d.description);
             acts.copy = Some((text, "Copied: paste it into Bonsai's chat, then its answer under Bonsai's answer."));
         }
@@ -372,6 +403,18 @@ fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], a
             ui.label(RichText::new(note).small().color(Palette::TEXT_DIM));
         }
     });
+    if let Some((_, started)) = d.asking {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(14.0));
+            let secs = widgets::fmt_secs((now - started).max(0.0) as u64);
+            ui.label(
+                RichText::new(format!("Bonsai is thinking it through... {secs}")).small().color(Palette::TEXT_DIM),
+            );
+            if ui.small_button("Cancel").clicked() {
+                acts.cancel_ask = true;
+            }
+        });
+    }
     ui.add_space(4.0);
     ui.label(RichText::new("Bonsai's answer").small().color(Palette::TEXT_DIM));
     ui.add(
@@ -420,6 +463,57 @@ fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], a
     });
     if taken {
         ui.label(RichText::new("Another LoRA already has this name.").small().color(Palette::WARN));
+    }
+}
+
+/// Ask Bonsai for the phrases of the editor's description, with High thinking (Bonsai is started
+/// when it is stopped and auto-start is off).
+fn ask(app: &mut AppState) {
+    let Some(d) = app.loras_ws.editor.as_ref() else { return };
+    if d.asking.is_some() || d.description.trim().is_empty() {
+        return;
+    }
+    let messages = lora_words::ask_messages(&d.name, &d.description);
+    let stopped = matches!(app.status.state, ServerState::Stopped | ServerState::Failed(_));
+    if stopped && !app.config.auto_start && app.status.install_ok {
+        app.send(Command::StartServer);
+    }
+    let job = app.submit(JobKind::Chat { messages, params: lora_words::ask_params() });
+    let now = app.time;
+    if let Some(d) = app.loras_ws.editor.as_mut() {
+        d.asking = Some((job, now));
+        d.note = None;
+    }
+}
+
+/// Bonsai's answer about a description: into the answer box, its phrases and hint read in.
+pub fn on_event(app: &mut AppState, ev: &Event) {
+    let Some(d) = app.loras_ws.editor.as_mut() else { return };
+    let Some((job, _)) = d.asking else { return };
+    match ev {
+        Event::ChatDone { id, result } if *id == job => {
+            d.asking = None;
+            if lora_words::ran_out(&result.content, &result.finish_reason) {
+                d.note = Some("Bonsai's thinking used every token before it answered: ask again.".into());
+                return;
+            }
+            d.answer = result.content.trim().to_string();
+            let (found, hint) = lora_words::parse_answer(&d.answer, &d.description);
+            let added = d.add_phrases(found);
+            if !hint.is_empty() && d.hint.trim().is_empty() {
+                d.hint = hint;
+            }
+            d.note = Some(match added {
+                0 => "Bonsai found no new phrase.".to_string(),
+                n => format!("Bonsai found {n} new phrase(s): check them, then Save."),
+            });
+        }
+        Event::JobFailed { id, error } if *id == job => {
+            d.asking = None;
+            d.note = Some(format!("Bonsai could not answer: {error}"));
+        }
+        Event::JobCancelled(id) if *id == job => d.asking = None,
+        _ => {}
     }
 }
 
