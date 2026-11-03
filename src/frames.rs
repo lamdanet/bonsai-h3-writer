@@ -225,10 +225,18 @@ impl FrameNotes {
         out
     }
 
-    /// The explanations of `kept` as JSON: frame number from 1, shot from 1, time, and the three
-    /// tracks (`character`, `camera`, `environment`, with `short` for a short one) or, for older
-    /// notes, `details` and `changed`.
-    pub fn json(&self, kept: &[usize], cuts: &Cuts) -> String {
+    /// The explanations of `kept` as JSON: the video (path, rate, frame count, size, length) and
+    /// per frame its number from 1, shot from 1, time, the picture's [`frame_code`] (`code`, from
+    /// `code_of`, so a load can check the frames are the same) and the three tracks (`character`,
+    /// `camera`, `environment`, with `short` for a short one) or, for older notes, `details` and
+    /// `changed`.
+    pub fn json(
+        &self,
+        kept: &[usize],
+        cuts: &Cuts,
+        info: Option<&VideoInfo>,
+        code_of: impl Fn(usize) -> Option<u64>,
+    ) -> String {
         let frames: Vec<serde_json::Value> = kept
             .iter()
             .filter_map(|i| self.notes.get(i).map(|n| (i, n)))
@@ -238,6 +246,9 @@ impl FrameNotes {
                     "shot": cuts.shot_index(*i) + 1,
                     "time_s": (self.time_of(*i) * 1000.0).round() / 1000.0,
                 });
+                if let Some(code) = code_of(*i) {
+                    v["code"] = serde_json::Value::from(code_text(code));
+                }
                 let fields = [
                     ("character", &n.character),
                     ("camera", &n.camera),
@@ -256,9 +267,214 @@ impl FrameNotes {
                 v
             })
             .collect();
-        let doc = serde_json::json!({ "video": self.video, "fps": self.fps, "rate": self.rate, "frames": frames });
+        let mut doc = serde_json::json!({
+            "format": EXPORT_FORMAT,
+            "video": self.video,
+            "fps": self.fps,
+            "rate": self.rate,
+            "frames_total": self.count,
+            "side": self.side,
+        });
+        if let Some(i) = info {
+            doc["width"] = serde_json::Value::from(i.width);
+            doc["height"] = serde_json::Value::from(i.height);
+            doc["length_s"] = serde_json::Value::from((i.length_s * 1000.0).round() / 1000.0);
+        }
+        doc["frames"] = serde_json::Value::from(frames);
         serde_json::to_string_pretty(&doc).unwrap_or_default()
     }
+}
+
+/// The JSON layout [`FrameNotes::json`] writes (2: with the video's facts and the frame codes).
+pub const EXPORT_FORMAT: u32 = 2;
+/// Two frame codes this close (differing bits) are the same picture (another size, another encode).
+pub const CODE_TOLERANCE: u32 = 10;
+
+/// A frame picture's fingerprint: its 8x8 grey average hash (the same picture at another size or
+/// after a re-encode gives nearly the same code; another picture a far one). `None` when the file
+/// cannot be read.
+pub fn frame_code(path: &Path) -> Option<u64> {
+    let small = image::open(path).ok()?.resize_exact(8, 8, image::imageops::FilterType::Triangle).to_luma8();
+    let px: Vec<u32> = small.pixels().map(|p| u32::from(p[0])).collect();
+    let mean = px.iter().sum::<u32>() / px.len().max(1) as u32;
+    Some(px.iter().enumerate().fold(0u64, |code, (k, &v)| if v > mean { code | (1 << k) } else { code }))
+}
+
+pub fn code_text(code: u64) -> String {
+    format!("{code:016x}")
+}
+
+pub fn codes_match(a: u64, b: u64) -> bool {
+    (a ^ b).count_ones() <= CODE_TOLERANCE
+}
+
+/// One frame of a saved JSON.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportFrame {
+    /// Frame index (0-based).
+    pub index: usize,
+    pub shot: Option<usize>,
+    pub code: Option<u64>,
+    pub note: FrameNote,
+}
+
+/// A JSON the Frames page saved, read back.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Export {
+    pub video: PathBuf,
+    pub fps: f32,
+    pub rate: Option<u32>,
+    pub frames_total: Option<usize>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub length_s: Option<f32>,
+    pub frames: Vec<ExportFrame>,
+}
+
+impl Export {
+    /// The cuts its shot numbers give (a cut where the shot number goes up), when it has them.
+    pub fn cuts(&self) -> Vec<usize> {
+        self.frames
+            .windows(2)
+            .filter(|w| matches!((w[0].shot, w[1].shot), (Some(a), Some(b)) if b > a))
+            .map(|w| w[1].index)
+            .collect()
+    }
+}
+
+/// Read a JSON the Frames page saved (any format: the frame codes and the video's facts are
+/// optional).
+pub fn parse_export(text: &str) -> anyhow::Result<Export> {
+    let v: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).context("this is not a JSON file")?;
+    let list = v
+        .get("frames")
+        .and_then(|f| f.as_array())
+        .context("this is not the JSON the Frames page saves (no \"frames\" list)")?;
+    let text_of = |f: &serde_json::Value, k: &str| f.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let mut frames: Vec<ExportFrame> = Vec::new();
+    for f in list {
+        let Some(number) = f.get("frame").and_then(|n| n.as_u64()).filter(|n| *n > 0) else { continue };
+        let note = FrameNote {
+            character: text_of(f, "character"),
+            camera: text_of(f, "camera"),
+            environment: text_of(f, "environment"),
+            details: text_of(f, "details"),
+            changed: text_of(f, "changed"),
+            short: f.get("short").and_then(|s| s.as_bool()).unwrap_or(false),
+            edited: false,
+        };
+        if note.lines().is_empty() {
+            continue;
+        }
+        let code = f.get("code").and_then(|c| c.as_str()).and_then(|c| u64::from_str_radix(c, 16).ok());
+        let shot = f.get("shot").and_then(|s| s.as_u64()).map(|s| s as usize);
+        frames.push(ExportFrame { index: number as usize - 1, shot, code, note });
+    }
+    if frames.is_empty() {
+        anyhow::bail!("the JSON has no explained frames");
+    }
+    frames.sort_by_key(|f| f.index);
+    frames.dedup_by_key(|f| f.index);
+    let num = |k: &str| v.get(k).and_then(|x| x.as_f64());
+    Ok(Export {
+        video: v.get("video").and_then(|p| p.as_str()).map(PathBuf::from).unwrap_or_default(),
+        fps: num("fps").unwrap_or(0.0) as f32,
+        rate: v.get("rate").and_then(|r| r.as_u64()).map(|r| r as u32),
+        frames_total: num("frames_total").map(|n| n as usize),
+        width: num("width").map(|n| n as u32),
+        height: num("height").map(|n| n as u32),
+        length_s: num("length_s").map(|n| n as f32),
+        frames,
+    })
+}
+
+/// How well a saved JSON fits the video it is loaded for.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Check {
+    /// What does not fit the video (frame count, rate, size, frames past its end).
+    pub problems: Vec<String>,
+    /// Frames whose picture code matches, and the ones (indexes) whose does not.
+    pub matched: usize,
+    pub mismatched: Vec<usize>,
+    /// Frames without a code (an older JSON) or whose picture could not be read.
+    pub unchecked: usize,
+}
+
+impl Check {
+    /// Everything fits.
+    pub fn ok(&self) -> bool {
+        self.problems.is_empty() && self.mismatched.is_empty()
+    }
+
+    /// One line for the page.
+    pub fn summary(&self) -> String {
+        let total = self.matched + self.mismatched.len() + self.unchecked;
+        match (self.mismatched.is_empty(), self.matched, self.unchecked) {
+            (true, m, 0) if m == total => format!("All {total} frames match the video."),
+            (true, 0, _) => {
+                format!("{total} frames: this JSON has no frame codes, so only the count and rate are checked.")
+            }
+            (true, m, u) => format!("{m} frames match; {u} could not be checked."),
+            (false, _, _) => format!(
+                "{} of {total} frames do not match the video: frame {}.",
+                self.mismatched.len(),
+                frame_ranges(&self.mismatched)
+            ),
+        }
+    }
+}
+
+/// `120-138, 140` (frame numbers from 1) of indexes.
+pub fn frame_ranges(frames: &[usize]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut k = 0;
+    while k < frames.len() {
+        let start = frames[k];
+        let mut end = start;
+        while k + 1 < frames.len() && frames[k + 1] == end + 1 {
+            k += 1;
+            end = frames[k];
+        }
+        out.push(if end > start { format!("{}-{}", start + 1, end + 1) } else { format!("{}", start + 1) });
+        k += 1;
+    }
+    out.join(", ")
+}
+
+/// Check `export` against the video it is loaded for: `info` and its decoded frames' `count` and
+/// `fps`, and each frame's picture code (`code_of`) against the one saved.
+pub fn check_export(
+    export: &Export,
+    info: &VideoInfo,
+    count: usize,
+    fps: f32,
+    code_of: impl Fn(usize) -> Option<u64>,
+) -> Check {
+    let mut check = Check::default();
+    if let Some(total) = export.frames_total.filter(|t| *t != count) {
+        check.problems.push(format!("The JSON is for a video of {total} frames; this one has {count}."));
+    }
+    if export.fps > 0.0 && fps > 0.0 && (export.fps - fps).abs() > 0.05 {
+        check.problems.push(format!("The JSON's video is {:.2} fps; this one is {fps:.2} fps.", export.fps));
+    }
+    if let (Some(w), Some(h)) = (export.width, export.height) {
+        if (w, h) != (info.width, info.height) {
+            check.problems.push(format!("The JSON's video is {w}x{h}; this one is {}x{}.", info.width, info.height));
+        }
+    }
+    let past: Vec<usize> = export.frames.iter().map(|f| f.index).filter(|&i| i >= count).collect();
+    if !past.is_empty() {
+        check.problems.push(format!("Frame {} is past the end of this video.", frame_ranges(&past)));
+    }
+    for f in export.frames.iter().filter(|f| f.index < count) {
+        match (f.code, code_of(f.index)) {
+            (Some(saved), Some(now)) if codes_match(saved, now) => check.matched += 1,
+            (Some(_), Some(_)) => check.mismatched.push(f.index),
+            _ => check.unchecked += 1,
+        }
+    }
+    check
 }
 
 /// A video's cuts and the shots left out, saved per video ([`cuts_path`]). Frames are indexes of
@@ -1060,7 +1276,7 @@ mod tests {
         assert!(text.starts_with("clip.mp4: frames 1 to 3 (every frame, 30 fps)"));
         assert!(text.contains("Frame 2 · 0.03 s\nDetails: She waves.\nChanged: Hand up."));
         assert!(text.contains("Frame 3 · 0.07 s\nChanged: Hand down."));
-        let json: serde_json::Value = serde_json::from_str(&n.json(&[0, 1, 2], &Cuts::new(3))).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&n.json(&[0, 1, 2], &Cuts::new(3), None, |_| None)).unwrap();
         assert_eq!(json["frames"][0]["frame"], 2);
         assert_eq!(json["frames"][0]["changed"], "Hand up.");
         assert_eq!(json["frames"].as_array().map(Vec::len), Some(2));
@@ -1072,6 +1288,65 @@ mod tests {
         let b = notes_path(Path::new("clip.mp4"), 512, Some(12));
         assert!(a.ends_with("frame-notes-512-all.json"));
         assert!(b.ends_with("frame-notes-512-12fps.json"));
+    }
+
+    #[test]
+    fn frame_codes_match_the_same_picture_at_another_size() {
+        let dir = std::env::temp_dir().join(format!("bh3-frames-code-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = image::GrayImage::from_fn(120, 180, |x, y| image::Luma([((x * 2 + y) % 256) as u8]));
+        let other = image::GrayImage::from_fn(120, 180, |x, y| image::Luma([(255 - (x * 2 + y) % 256) as u8]));
+        let (a, b, c) = (dir.join("a.png"), dir.join("b.jpg"), dir.join("c.png"));
+        picture.save(&a).unwrap();
+        image::DynamicImage::ImageLuma8(picture)
+            .resize(40, 60, image::imageops::FilterType::Triangle)
+            .save(&b)
+            .unwrap();
+        other.save(&c).unwrap();
+        let (ca, cb, cc) = (frame_code(&a).unwrap(), frame_code(&b).unwrap(), frame_code(&c).unwrap());
+        assert!(codes_match(ca, cb), "{}", (ca ^ cb).count_ones());
+        assert!(!codes_match(ca, cc));
+        assert_eq!(code_text(0xab), "00000000000000ab");
+        assert!(frame_code(&dir.join("missing.png")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_json_reads_back_and_is_checked_against_the_video() {
+        let mut n =
+            FrameNotes { video: PathBuf::from("clip.mp4"), count: 6, fps: 30.0, side: 512, ..Default::default() };
+        for i in [1, 2, 4] {
+            n.notes.insert(i, FrameNote { character: format!("c{i}"), camera: "Wide.".into(), ..Default::default() });
+        }
+        n.notes.get_mut(&2).unwrap().short = true;
+        let mut cuts = Cuts::new(6);
+        cuts.add(3);
+        let info = VideoInfo { length_s: 0.2, fps: 30.0, width: 480, height: 720 };
+        let text = n.json(&[0, 1, 2, 3, 4, 5], &cuts, Some(&info), |i| Some(i as u64 * 0xffff));
+        let e = parse_export(&text).unwrap();
+        assert_eq!((e.frames_total, e.width, e.height, e.fps), (Some(6), Some(480), Some(720), 30.0));
+        assert_eq!(e.frames.iter().map(|f| f.index).collect::<Vec<_>>(), vec![1, 2, 4]);
+        assert_eq!((e.frames[1].note.short, e.frames[0].note.character.as_str()), (true, "c1"));
+        assert_eq!(e.cuts(), vec![4]);
+        // The same video: all match.
+        let same = check_export(&e, &info, 6, 30.0, |i| Some(i as u64 * 0xffff));
+        assert!(same.ok());
+        assert_eq!(same.summary(), "All 3 frames match the video.");
+        // Another picture at frame 5, and another frame count.
+        let other = check_export(&e, &info, 8, 30.0, |i| Some(if i == 4 { u64::MAX } else { i as u64 * 0xffff }));
+        assert!(!other.ok());
+        assert_eq!(other.mismatched, vec![4]);
+        assert_eq!(other.problems, vec!["The JSON is for a video of 6 frames; this one has 8.".to_string()]);
+        assert_eq!(other.summary(), "1 of 3 frames do not match the video: frame 5.");
+        // An older JSON (no codes, no facts) is checked by its frames only.
+        let old = r#"{"video":"clip.mp4","fps":30.0,"rate":null,"frames":[
+            {"frame":2,"details":"She stands.","changed":"First frame"},{"frame":9,"changed":"x"}]}"#;
+        let e = parse_export(old).unwrap();
+        let c = check_export(&e, &info, 6, 30.0, |_| Some(1));
+        assert_eq!(c.problems, vec!["Frame 9 is past the end of this video.".to_string()]);
+        assert_eq!((c.matched, c.unchecked), (0, 1));
+        assert!(parse_export("{\"frames\": []}").is_err() && parse_export("nope").is_err());
+        assert_eq!(frame_ranges(&[0, 1, 2, 5, 7, 8]), "1-3, 6, 8-9");
     }
 
     #[test]
@@ -1148,8 +1423,28 @@ mod tests {
         assert!(text.contains("=== Shot 1 (frames 1 to 3) ===\n\nFrame 2"));
         assert!(text.contains("=== Shot 2 (frames 4 to 6) ===\n\nFrame 5"));
         assert!(!n.text(&[0, 1], &Cuts::new(6)).contains("==="));
-        let json: serde_json::Value = serde_json::from_str(&n.json(&[1, 4], &c)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&n.json(&[1, 4], &c, None, |_| None)).unwrap();
         assert_eq!((json["frames"][0]["shot"].as_u64(), json["frames"][1]["shot"].as_u64()), (Some(1), Some(2)));
+    }
+
+    /// Live: the saved notes of a video exported as JSON with real frame codes, as Copy and save >
+    /// .json writes it. `BH3_FRAMES_VIDEO=<file> BH3_FRAMES_OUT=<json> cargo test --lib frames:: --
+    /// --ignored` (`BH3_FRAMES_RATE`, `BH3_CONFIG_DIR` optional).
+    #[test]
+    #[ignore]
+    fn live_export() {
+        let video = PathBuf::from(std::env::var("BH3_FRAMES_VIDEO").expect("BH3_FRAMES_VIDEO"));
+        let out = PathBuf::from(std::env::var("BH3_FRAMES_OUT").expect("BH3_FRAMES_OUT"));
+        let rate = std::env::var("BH3_FRAMES_RATE").ok().and_then(|v| v.parse::<u32>().ok());
+        let ffmpeg = video::require_ffmpeg(crate::config::AppConfig::load().ffmpeg_path.as_deref()).unwrap();
+        let (info, frames) = decode(&ffmpeg, &video, DEFAULT_SIDE).unwrap();
+        let rate = effective_rate(frames.fps, rate);
+        let notes = FrameNotes::load(&video, &frames, DEFAULT_SIDE, rate);
+        let cuts = Cuts::load(&video, frames.count);
+        let kept = kept_frames(frames.count, frames.fps, rate);
+        let text = notes.json(&kept, &cuts, Some(&info), |i| frame_code(&frames.frame(i)));
+        std::fs::write(&out, text).unwrap();
+        println!("{} notes exported to {}", notes.notes.len(), out.display());
     }
 
     /// Live: one request of real frames. `BH3_FRAMES_VIDEO=<file> cargo test --lib frames:: -- --ignored
