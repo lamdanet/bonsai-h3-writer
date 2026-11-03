@@ -432,6 +432,40 @@ clip costs ComfyUI several GB of RAM to decode.
   or your own. **Convert** runs ffmpeg with a progress bar and Cancel; then **Show in folder** and
   **Copy the name** (for the workflow's video loader).
 
+### Frames
+
+Every frame of a video explained by Bonsai: what is visible in it and what changed since the
+frame before, so the whole motion is written down instead of guessed from a few stills. Not
+connected to the other workspaces: copy or save what it wrote.
+
+- **Video**: Choose or drop it; ffmpeg decodes every frame once (small JPEGs, reused next time).
+- **Frame rate**: the video's own (every frame) or 24 / 16 / 12 / 8 / 6 / Other; at a lower rate
+  the frame nearest each step is kept, as ffmpeg's `fps` filter does (11.75 s at 30 fps: 352
+  frames; at 12 fps: 141). **Play a real copy at 12 fps** makes a copy at that rate with its sound
+  and opens it in your video player.
+- **Player**: the original beside the video at the chosen rate (each kept frame held until the
+  next, so you see what the rate loses), Play (Space), one kept frame back / on (Left / Right),
+  speed 1x, 1/2x, 1/4x, and the shown frame's explanation under it.
+- **Range**: the whole video, a start and end, or one shot from **Find shots**.
+- **Bonsai**: frame size (384 / 512 / 768 px, the longest side), frames per request (6 by default),
+  **Full details** on every frame or only on every Nth (the frames between get only what changed:
+  faster), and **Pause when hot** (waits between requests from 87 °C until 75 °C; off by default).
+  The estimate says how many requests and about how long (one request of 6 frames takes ~45 s on
+  the RTX 4060 laptop, and the GPU runs at ~88 °C).
+- Each request shows Bonsai a run of frames and the kept frame before them (with the last details
+  written), and tells it what the pixels say changed between them (how much of the picture, and
+  where, or that a frame is a repeat). Each frame gets **Details** (the whole pose, head, face,
+  each arm, hand, the torso, hips, legs, the clothing, the camera, background and light) and
+  **Changed**. Thinking is off.
+- **Explain / Continue / Stop**: progress, time left, the GPU temperature. The explanations are
+  saved after every request, per video, frame size and rate: Stop (or a crash) loses at most the
+  request on its way, and Continue goes on with the first frame not explained.
+- **Frame cards**, 24 a page: the picture (click: show it in the player), Details and Changed to
+  edit, **Explain again**. **Copy all**, **Save .txt** or **.json**.
+
+Small moves between frames 1/30 s apart are hard for Bonsai to see at 512 px; a bigger frame size
+or a lower rate (bigger steps) shows more of them.
+
 ### History
 
 Every written prompt is saved with its request, settings, timings and check score (unless you turn
@@ -834,6 +868,8 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `history\` | one `<id>.json` per written prompt |
 | `chats\` | the saved Chat conversations |
 | `descriptions\` | Bonsai's picture descriptions, one `<sha256>-<role>-<asked>.json` per picture, role and instruction |
+| `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`) and the Frames page's explanations (`frame-notes-<size>-<rate>.json`) |
+| `frames_preview\` | the Frames page's copies at another frame rate (safe to delete) |
 | `server.log` | Bonsai's console output when the app starts it |
 
 Set the environment variable `BH3_CONFIG_DIR` to use another folder, for example for a portable

@@ -25,6 +25,11 @@ const BAR_HEIGHT: f32 = 44.0;
 const SIDEBAR_WIDTH: f32 = 72.0;
 /// Size of a sidebar entry.
 const NAV_ITEM: egui::Vec2 = egui::vec2(60.0, 50.0);
+/// In a window too short for every entry they get lower, down to this; under
+/// [`NAV_LABEL_MIN`] only the icon is drawn (the tooltip names it).
+const NAV_ITEM_MIN_H: f32 = 32.0;
+const NAV_LABEL_MIN: f32 = 46.0;
+const NAV_GAP: f32 = 4.0;
 /// UI scale limits (the Settings slider uses the same) and the step of View > Zoom.
 pub const SCALE_MIN: f32 = 0.75;
 pub const SCALE_MAX: f32 = 2.0;
@@ -78,7 +83,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .resizable(false)
         .frame(egui::Frame::new().fill(Palette::BAR).inner_margin(Margin::symmetric(6, 10)))
         .show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = NAV_GAP;
             ui.vertical_centered(|ui| {
                 if let Some(a) = app_menu(ui, app) {
                     action = Some(a);
@@ -86,17 +91,20 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             });
             ui.add_space(10.0);
             let full = ui.available_rect_before_wrap();
+            // Every entry at full height when they fit (Settings and a gap above it included).
+            let count = Workspace::all().len() as f32;
+            let item_h = ((full.height() - NAV_GAP * (count + 1.0)) / count).clamp(NAV_ITEM_MIN_H, NAV_ITEM.y);
             // Settings sits at the bottom, the other workspaces from the top.
             let mut bottom = ui.new_child(
                 UiBuilder::new().id_salt("bh3-sidebar-bottom").max_rect(full).layout(Layout::bottom_up(Align::Center)),
             );
-            nav_item(&mut bottom, app, Workspace::Settings);
+            nav_item(&mut bottom, app, Workspace::Settings, item_h);
             let mut top = ui.new_child(
                 UiBuilder::new().id_salt("bh3-sidebar-top").max_rect(full).layout(Layout::top_down(Align::Center)),
             );
-            top.spacing_mut().item_spacing.y = 4.0;
+            top.spacing_mut().item_spacing.y = NAV_GAP;
             for ws in Workspace::all().into_iter().filter(|w| *w != Workspace::Settings) {
-                nav_item(&mut top, app, ws);
+                nav_item(&mut top, app, ws, item_h);
             }
         });
     egui::TopBottomPanel::top("bh3-topbar")
@@ -424,12 +432,14 @@ pub fn set_scale(app: &mut AppState, scale: f32) {
 
 // --- sidebar ---------------------------------------------------------------------------------
 
-/// One workspace in the sidebar: its icon over its name. The active one has an accent-tinted
-/// background, a filled icon in the accent colour and a bar on the left edge.
-fn nav_item(ui: &mut Ui, app: &mut AppState, ws: Workspace) {
+/// One workspace in the sidebar, `height` high: its icon over its name (only the icon when it is
+/// lower than [`NAV_LABEL_MIN`]). The active one has an accent-tinted background, a filled icon in
+/// the accent colour and a bar on the left edge.
+fn nav_item(ui: &mut Ui, app: &mut AppState, ws: Workspace, height: f32) {
     let ctx = ui.ctx().clone();
     let accent = theme::accent(&ctx);
-    let (rect, response) = ui.allocate_exact_size(NAV_ITEM, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(NAV_ITEM.x, height), Sense::click());
+    let labelled = height >= NAV_LABEL_MIN;
     let active = ws == app.workspace;
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -438,7 +448,7 @@ fn nav_item(ui: &mut Ui, app: &mut AppState, ws: Workspace) {
             painter.rect_filled(rect, CornerRadius::same(10), accent.gamma_multiply(0.16));
             let bar = Rect::from_center_size(
                 egui::pos2(rect.left() - 4.5, rect.center().y),
-                egui::vec2(3.0, NAV_ITEM.y - 22.0),
+                egui::vec2(3.0, (height - 22.0).max(10.0)),
             );
             painter.rect_filled(bar, CornerRadius::same(2), accent);
         } else if hot > 0.0 {
@@ -450,22 +460,19 @@ fn nav_item(ui: &mut Ui, app: &mut AppState, ws: Workspace) {
             let color = if response.hovered() { Palette::TEXT } else { Palette::TEXT_DIM };
             (FontId::proportional(21.0), color)
         };
-        painter.text(
-            rect.center() - egui::vec2(0.0, 8.0),
-            egui::Align2::CENTER_CENTER,
-            ws.icon(),
-            icon_font,
-            icon_color,
-        );
-        let label_color = if active { Palette::TEXT } else { Palette::TEXT_FAINT };
-        let label_font = if active { theme::semibold(10.5) } else { FontId::proportional(10.5) };
-        painter.text(
-            rect.center() + egui::vec2(0.0, 13.0),
-            egui::Align2::CENTER_CENTER,
-            ws.label(),
-            label_font,
-            label_color,
-        );
+        let icon_at = if labelled { rect.center() - egui::vec2(0.0, 8.0) } else { rect.center() };
+        painter.text(icon_at, egui::Align2::CENTER_CENTER, ws.icon(), icon_font, icon_color);
+        if labelled {
+            let label_color = if active { Palette::TEXT } else { Palette::TEXT_FAINT };
+            let label_font = if active { theme::semibold(10.5) } else { FontId::proportional(10.5) };
+            painter.text(
+                rect.center() + egui::vec2(0.0, 13.0),
+                egui::Align2::CENTER_CENTER,
+                ws.label(),
+                label_font,
+                label_color,
+            );
+        }
     }
     let index = Workspace::all().iter().position(|w| *w == ws).unwrap_or(0);
     let tip = format!("{} ({})", ws.label(), workspace_shortcut_text(&ctx, index));

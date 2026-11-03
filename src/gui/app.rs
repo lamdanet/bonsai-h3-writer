@@ -38,12 +38,14 @@ pub enum Workspace {
     Loras,
     /// A ComfyUI input copy of a video (24 fps, small, a part, with sound).
     Convert,
+    /// Every frame of a video explained by Bonsai, and the video at another frame rate.
+    Frames,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 13] {
+    pub fn all() -> [Workspace; 14] {
         [
             Workspace::Motion,
             Workspace::Write,
@@ -56,6 +58,7 @@ impl Workspace {
             Workspace::Library,
             Workspace::Loras,
             Workspace::Convert,
+            Workspace::Frames,
             Workspace::Server,
             Workspace::Settings,
         ]
@@ -72,6 +75,7 @@ impl Workspace {
             Workspace::Library => "Library",
             Workspace::Loras => "LoRAs",
             Workspace::Convert => "Convert",
+            Workspace::Frames => "Frames",
             Workspace::History => "History",
             Workspace::Server => "Bonsai",
             Workspace::Settings => "Settings",
@@ -90,6 +94,7 @@ impl Workspace {
             Workspace::Library => icons::LIBRARY,
             Workspace::Loras => icons::LORAS,
             Workspace::Convert => icons::FILM_STRIP,
+            Workspace::Frames => icons::FRAMES,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
             Workspace::Settings => icons::SETTINGS,
@@ -108,6 +113,7 @@ impl Workspace {
             Workspace::Library => "System prompts, templates, fixes and guides",
             Workspace::Loras => "Your LoRAs, their trigger phrases, and rules to paste into Bonsai's chat",
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
+            Workspace::Frames => "Every frame of a video explained by Bonsai, and the video at another frame rate",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The Bonsai server, its models and the GPU",
             Workspace::Settings => "Look, prompt writing and the Bonsai server",
@@ -126,6 +132,7 @@ impl Workspace {
             "library" => Some(Workspace::Library),
             "loras" | "lora" => Some(Workspace::Loras),
             "convert" | "prep" => Some(Workspace::Convert),
+            "frames" | "frame" => Some(Workspace::Frames),
             "history" => Some(Workspace::History),
             "server" | "bonsai" | "models" => Some(Workspace::Server),
             "settings" => Some(Workspace::Settings),
@@ -207,6 +214,8 @@ pub struct AppState {
     pub loras_ws: super::loras_ws::LorasState,
     /// The Convert workspace.
     pub convert: super::convert_ws::ConvertState,
+    /// The Frames workspace.
+    pub frames: super::frames_ws::FramesState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -408,6 +417,7 @@ impl BonsaiApp {
             library_ws: library_ws::LibraryState::default(),
             loras_ws: Default::default(),
             convert: Default::default(),
+            frames: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -478,6 +488,7 @@ impl BonsaiApp {
                     library_ws::on_event(&mut self.state, &other);
                     super::loras_ws::on_event(&mut self.state, &other);
                     super::convert_ws::on_event(&mut self.state, &other);
+                    super::frames_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);
@@ -680,6 +691,7 @@ impl eframe::App for BonsaiApp {
             Workspace::Library => library_ws::show(&mut self.state, ctx),
             Workspace::Loras => super::loras_ws::show(&mut self.state, ctx),
             Workspace::Convert => super::convert_ws::show(&mut self.state, ctx),
+            Workspace::Frames => super::frames_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),
             Workspace::Settings => settings::show(&mut self.state, ctx),

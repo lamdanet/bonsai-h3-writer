@@ -10,6 +10,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Frames workspace**: every frame of a video explained by Bonsai - Details (pose, each body part,
+  clothing, camera, background, light) and what Changed since the frame before - at the video's
+  own rate or a lower one (24 / 16 / 12 / 8 / 6 / other: the frame nearest each step), with a
+  player that shows the original beside the video at that rate (speed 1x, 1/2x, 1/4x) and a real
+  copy at that rate for the system player. Bonsai sees a run of frames (6 by default) and the one
+  before them, with what the pixels say changed between them; full details on every frame or every
+  Nth, Pause when hot (optional), progress and time left, explanations saved after every request
+  (per video, size and rate) to continue later, editable cards with Explain again, Copy and Save
+  as .txt or .json (`bh3::frames`).
+- **Sidebar**: the entries get lower in a window too short for all of them (only the icon under
+  46 px), so the last ones no longer run into Settings.
 - **Convert workspace**: a ComfyUI input copy of an original video, as the motion references were
   made by hand before - 24 fps, 512x768 or 768x512 (or your own size; crop to fill, black bars or
   stretch), the whole video or one shot picked from ffmpeg's cuts with its still, with the sound,

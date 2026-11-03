@@ -7,6 +7,7 @@ pub mod camera_ws;
 pub mod chat;
 pub mod convert_ws;
 pub mod fix_ws;
+pub mod frames_ws;
 pub mod history_ws;
 pub mod library_ws;
 pub mod lora_panel;
