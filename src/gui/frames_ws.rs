@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bh3::frames::{self, Batch, Cuts, FrameNotes};
+use bh3::frames::{self, Batch, Check, Cuts, Export, FrameNotes};
 use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use bh3::video::{self, PlayFrames, VideoInfo};
@@ -75,6 +75,50 @@ type CopyShared = Arc<Mutex<(f32, Option<Result<(), String>>)>>;
 /// ffmpeg's cut times when it is done.
 type Found = Arc<Mutex<Option<Result<Vec<f32>, String>>>>;
 
+/// What the page was on, saved as it changes and reopened at the next start (the explanations and
+/// cuts have their own files, saved as they come).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Session {
+    video: PathBuf,
+    side: u32,
+    /// The rate asked for (`None`: the video's own).
+    rate: Option<u32>,
+    range: (usize, usize),
+    looping: bool,
+    pos_s: f32,
+    page: usize,
+}
+
+fn session_path() -> PathBuf {
+    bh3::config::config_dir().join("frames_session.json")
+}
+
+/// Loading a saved JSON: its video is found (or asked for), decoded, checked, then loaded.
+struct Import {
+    export: Export,
+    json: PathBuf,
+    stage: Stage,
+}
+
+enum Stage {
+    /// The JSON's video is not where it was: Find the video.
+    FindVideo,
+    Decoding,
+    /// Checked; `existing` explanations are saved for the video at this rate.
+    Review {
+        check: Check,
+        existing: usize,
+    },
+}
+
+/// What to do with a checked JSON.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Take {
+    Replace,
+    Merge,
+    Cancel,
+}
+
 pub struct FramesState {
     src: Option<PathBuf>,
     info: Option<VideoInfo>,
@@ -90,6 +134,11 @@ pub struct FramesState {
     env_find: bool,
     /// `BH3_FRAMES_RANGE=<a>-<b>`: the range once the frames are ready (frame numbers from 1).
     env_range: Option<(usize, usize)>,
+    /// The last session, put back once its video's frames are ready.
+    restore: Option<Session>,
+    /// The session as last saved, and when.
+    session_saved: Option<(Session, f64)>,
+    import: Option<Import>,
     /// Longest side of the frames (px).
     side: u32,
     choice: RateChoice,
@@ -142,6 +191,9 @@ impl Default for FramesState {
             env_start: false,
             env_find: false,
             env_range: None,
+            restore: None,
+            session_saved: None,
+            import: None,
             side: frames::DEFAULT_SIDE,
             choice: RateChoice::Original,
             custom_rate: 10,
@@ -263,6 +315,38 @@ impl FramesState {
         self.frames.as_ref().map_or(0, |f| f.index_at(self.pos_s))
     }
 
+    /// The session to save (once a video's frames are open).
+    fn session(&self) -> Option<Session> {
+        self.frames.as_ref()?;
+        Some(Session {
+            video: self.src.clone()?,
+            side: self.side,
+            rate: self.asked_rate(),
+            range: self.range,
+            looping: self.looping,
+            pos_s: (self.pos_s * 10.0).round() / 10.0,
+            page: self.page,
+        })
+    }
+
+    /// Look at `rate` frames a second (`None`: the video's own).
+    fn set_rate(&mut self, rate: Option<u32>) {
+        self.choice = match rate {
+            None => RateChoice::Original,
+            Some(r) if frames::RATE_PRESETS.contains(&r) => RateChoice::Preset(r),
+            Some(r) => {
+                self.custom_rate = r;
+                RateChoice::Custom
+            }
+        };
+    }
+
+    /// Frame `i`'s picture code (from the small filmstrip frames when there are any).
+    fn code_of(&self, i: usize) -> Option<u64> {
+        let f = self.thumbs.as_ref().or(self.frames.as_ref())?;
+        frames::frame_code(&f.frame(i))
+    }
+
     /// Open a video: its frames are decoded on a helper thread.
     fn open(&mut self, path: PathBuf, ffmpeg: Option<&Path>, ctx: &egui::Context) {
         *self = Self {
@@ -334,6 +418,13 @@ impl FramesState {
                 self.frames = Some(frames);
                 self.load_notes();
                 self.page = self.page_of_player();
+                // The session the page was on.
+                if let Some(s) = self.restore.take() {
+                    let last = count.saturating_sub(1);
+                    self.range = (s.range.0.min(last), s.range.1.clamp(s.range.0.min(last), last));
+                    self.looping = s.looping;
+                    self.page = s.page;
+                }
             }
             Err(e) => self.error = Some(e),
         }
@@ -424,6 +515,12 @@ struct Acts {
     make_copy: bool,
     cancel_copy: bool,
     edited: bool,
+    /// Open .json...: load saved explanations.
+    open_json: bool,
+    /// Find the video of the JSON being loaded.
+    find_video: bool,
+    /// Show this file in Explorer.
+    reveal: Option<PathBuf>,
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
@@ -451,6 +548,11 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             });
             app.frames.env_start = env("BH3_FRAMES_START").is_some_and(|v| v.trim() == "1");
             app.frames.env_find = env("BH3_FRAMES_FIND").is_some_and(|v| v.trim() == "1");
+        } else if let Some(json) = std::env::var_os("BH3_FRAMES_OPEN_JSON").map(PathBuf::from) {
+            // `BH3_FRAMES_OPEN_JSON=<file>` (screenshots): Open .json... with that file.
+            open_json(&mut app.frames, json, ffmpeg.as_deref(), ctx);
+        } else {
+            restore_session(&mut app.frames, ffmpeg.as_deref(), ctx);
         }
     }
     let dropped = ctx.input(|i| video_panel::dropped_video(&i.raw.dropped_files));
@@ -461,6 +563,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     }
     app.frames.poll_decode();
     app.frames.poll_find();
+    poll_import(&mut app.frames);
     if app.frames.env_find && app.frames.frames.is_some() {
         app.frames.env_find = false;
         start_find(app, ctx, ffmpeg.as_deref());
@@ -498,7 +601,12 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(10)))
         .show(ctx, |ui| middle(ui, &mut app.frames, &mut acts));
 
+    let take = import_window(ctx, &app.frames);
     apply(app, ctx, ffmpeg.as_deref(), acts);
+    if let Some(take) = take {
+        finish_import(app, take);
+    }
+    save_session(&mut app.frames, now);
     if app.frames.dirty_since.is_some_and(|t| now - t > 1.5) {
         if let Err(e) = app.frames.save_notes() {
             app.toast(ToastKind::Error, e);
@@ -595,9 +703,31 @@ fn left_panel(ui: &mut Ui, st: &mut FramesState, has_ffmpeg: bool, temp: Option<
     }
 
     widgets::panel(ui, "frames-video", "Video", true, |ui| {
-        let choose = ui.add_enabled(!running, egui::Button::new(format!("{} Choose...", icons::FOLDER)));
-        if choose.on_hover_text("Or drop a video on the window").clicked() {
-            acts.choose = true;
+        ui.horizontal(|ui| {
+            let choose = ui.add_enabled(!running, egui::Button::new(format!("{} Choose...", icons::FOLDER)));
+            if choose.on_hover_text("Or drop a video on the window").clicked() {
+                acts.choose = true;
+            }
+            let open = ui.add_enabled(!running, egui::Button::new(format!("{} Open .json...", icons::FILE_TEXT)));
+            let tip = "Load explanations saved as .json (Copy and save > .json): its video opens, and the frames are \
+                       checked against it";
+            if open.on_hover_text(tip).clicked() {
+                acts.open_json = true;
+            }
+        });
+        if let Some(Import { export, stage: Stage::FindVideo, .. }) = &st.import {
+            let text = format!(
+                "The JSON's video is not at {} any more. Find it (the frames are checked against the JSON).",
+                export.video.display()
+            );
+            ui.label(RichText::new(text).small().color(Palette::WARN));
+            if ui.button(format!("{} Find the video...", icons::FOLDER)).clicked() {
+                acts.find_video = true;
+            }
+        }
+        if matches!(&st.import, Some(Import { stage: Stage::Decoding, .. })) {
+            let text = "Opening the JSON's video: its frames are checked when they are ready.";
+            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
         }
         match &st.src {
             Some(p) => {
@@ -749,7 +879,19 @@ fn left_panel(ui: &mut Ui, st: &mut FramesState, has_ffmpeg: bool, temp: Option<
 
     run_panel(ui, st, &kept, temp, now, acts);
 
-    widgets::panel(ui, "frames-export", "Copy and save", false, |ui| {
+    widgets::panel(ui, "frames-export", "Copy and save", true, |ui| {
+        if let Some(n) = &st.notes {
+            let saved = frames::notes_path(&n.video, n.side, n.rate);
+            ui.horizontal_wrapped(|ui| {
+                let text = format!("{} Saved by itself after every answer and edit", icons::CHECK);
+                ui.label(RichText::new(text).small().color(Palette::OK)).on_hover_text(saved.display().to_string());
+                if ui.small_button("Show in folder").clicked() {
+                    acts.reveal = Some(saved);
+                }
+            });
+            let text = "Closing the app loses nothing: the video, the range and where you were open again next time.";
+            ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
+        }
         let done = st.notes.as_ref().map_or(0, |n| n.done_of(&kept));
         let text = format!("{done} explained frames in the range and the ticked shots.");
         ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
@@ -1454,6 +1596,182 @@ fn cards(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
 // Actions, the run, events
 // ---------------------------------------------------------------------------------------------
 
+/// Reopen the video the page was on at the last start, where it was.
+fn restore_session(st: &mut FramesState, ffmpeg: Option<&Path>, ctx: &egui::Context) {
+    let Some(s) = std::fs::read_to_string(session_path()).ok().and_then(|t| serde_json::from_str::<Session>(&t).ok())
+    else {
+        return;
+    };
+    if !s.video.is_file() {
+        st.error = Some(format!(
+            "The video you were working on is not at {} any more: Choose it again, or Open .json... to load its \
+             explanations.",
+            s.video.display()
+        ));
+        return;
+    }
+    st.side = s.side;
+    st.set_rate(s.rate);
+    st.open(s.video.clone(), ffmpeg, ctx);
+    st.pos_s = s.pos_s;
+    st.session_saved = Some((s.clone(), 0.0));
+    st.restore = Some(s);
+}
+
+/// Save the session when it changed (at most once a second).
+fn save_session(st: &mut FramesState, now: f64) {
+    let Some(s) = st.session() else { return };
+    if st.session_saved.as_ref().is_some_and(|(saved, at)| *saved == s || now - at < 1.0) {
+        return;
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&s) {
+        let path = session_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, text);
+    }
+    st.session_saved = Some((s, now));
+}
+
+/// Read a saved JSON and open its video (or ask for it when it moved).
+fn open_json(st: &mut FramesState, path: PathBuf, ffmpeg: Option<&Path>, ctx: &egui::Context) {
+    let export =
+        match std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| frames::parse_export(&t)) {
+            Ok(e) => e,
+            Err(e) => {
+                st.error = Some(format!("Could not load {}: {e:#}", path.display()));
+                return;
+            }
+        };
+    if export.video.is_file() {
+        let video = export.video.clone();
+        begin_import(st, Import { export, json: path, stage: Stage::Decoding }, video, ffmpeg, ctx);
+    } else {
+        st.import = Some(Import { export, json: path, stage: Stage::FindVideo });
+    }
+}
+
+/// Open `video` at the JSON's rate for the import.
+fn begin_import(st: &mut FramesState, mut import: Import, video: PathBuf, ffmpeg: Option<&Path>, ctx: &egui::Context) {
+    st.set_rate(import.export.rate);
+    st.open(video.clone(), ffmpeg, ctx);
+    import.export.video = video;
+    import.stage = Stage::Decoding;
+    st.import = Some(import);
+}
+
+/// Check the JSON once its video's frames are ready.
+fn poll_import(st: &mut FramesState) {
+    let Some(import) = &st.import else { return };
+    if !matches!(import.stage, Stage::Decoding) || st.decoding.is_some() {
+        return;
+    }
+    let (Some(info), Some(f), Some(notes)) = (st.info, st.frames.as_ref(), st.notes.as_ref()) else {
+        // The video could not be decoded: its error is shown.
+        if st.error.is_some() {
+            st.import = None;
+        }
+        return;
+    };
+    let (count, fps, existing) = (f.count, f.fps, notes.notes.len());
+    let check = frames::check_export(&import.export, &info, count, fps, |i| st.code_of(i));
+    if let Some(import) = st.import.as_mut() {
+        import.stage = Stage::Review { check, existing };
+    }
+}
+
+/// The checked JSON: what fits, and Replace / Merge / Load (anyway) / Cancel.
+fn import_window(ctx: &egui::Context, st: &FramesState) -> Option<Take> {
+    let import = st.import.as_ref()?;
+    let Stage::Review { check, existing } = &import.stage else { return None };
+    let mut take = None;
+    let name = import.json.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    egui::Window::new("Load the saved explanations")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(RichText::new(&name).strong());
+            let video = import.export.video.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let rate = import.export.rate.map_or_else(|| "every frame".to_string(), |r| format!("{r} fps"));
+            let text = format!("{} explained frames of {video} ({rate}).", import.export.frames.len());
+            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            ui.add_space(6.0);
+            let (icon, color) = if check.ok() { (icons::CHECK, Palette::OK) } else { (icons::WARN, Palette::WARN) };
+            ui.label(RichText::new(format!("{icon} {}", check.summary())).color(color));
+            for p in &check.problems {
+                ui.label(RichText::new(format!("{} {p}", icons::WARN)).small().color(Palette::WARN));
+            }
+            if !check.ok() {
+                let text = "These explanations may belong to another video, another encode or another cut of it.";
+                ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            }
+            ui.add_space(6.0);
+            let anyway = if check.ok() { "" } else { " anyway" };
+            if *existing > 0 {
+                let text = format!(
+                    "{existing} explanations are already saved for this video at this rate. Replace them with the \
+                     JSON, or merge (the JSON's frames replace the same frames; the others stay)?"
+                );
+                ui.label(RichText::new(text).small());
+            }
+            ui.horizontal(|ui| {
+                if *existing > 0 {
+                    if ui.button(format!("Replace{anyway}")).clicked() {
+                        take = Some(Take::Replace);
+                    }
+                    if ui.button(format!("Merge{anyway}")).clicked() {
+                        take = Some(Take::Merge);
+                    }
+                } else if ui.button(format!("Load{anyway}")).clicked() {
+                    take = Some(Take::Replace);
+                }
+                if ui.button("Cancel").clicked() {
+                    take = Some(Take::Cancel);
+                }
+            });
+        });
+    take
+}
+
+/// Put the checked JSON's explanations (and its cuts, when the video has none) into the page.
+fn finish_import(app: &mut AppState, take: Take) {
+    let st = &mut app.frames;
+    let Some(import) = st.import.take() else { return };
+    if take == Take::Cancel {
+        return;
+    }
+    let count = st.count();
+    let Some(notes) = st.notes.as_mut() else { return };
+    if take == Take::Replace {
+        notes.notes.clear();
+    }
+    let mut loaded = 0;
+    for f in import.export.frames.iter().filter(|f| f.index < count) {
+        notes.notes.insert(f.index, f.note.clone());
+        loaded += 1;
+    }
+    if st.cuts.at.is_empty() {
+        let mut added = false;
+        for c in import.export.cuts() {
+            added |= st.cuts.add(c);
+        }
+        if added {
+            st.save_cuts();
+        }
+    }
+    st.range = (0, count.saturating_sub(1));
+    st.page = 0;
+    st.clear_armed = false;
+    let name = import.json.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match st.save_notes() {
+        Ok(()) => app.toast(ToastKind::Ok, format!("Loaded {loaded} explanations from {name}")),
+        Err(e) => app.toast(ToastKind::Error, e),
+    }
+}
+
 fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: Acts) {
     let now = app.time;
     if acts.choose {
@@ -1468,6 +1786,25 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
         if let Some(path) = util::pick_file("Choose ffmpeg.exe", "ffmpeg", &["exe"], start.as_deref()) {
             app.config.ffmpeg_path = Some(path);
             app.save_config();
+        }
+    }
+    if acts.open_json {
+        let start = app.frames.src.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
+        if let Some(path) = util::pick_file("Open saved frame explanations", "JSON", &["json"], start.as_deref()) {
+            open_json(&mut app.frames, path, ffmpeg, ctx);
+        }
+    }
+    if acts.find_video {
+        let start = app.frames.import.as_ref().and_then(|i| i.json.parent().map(Path::to_path_buf));
+        let picked =
+            util::pick_file("Find the JSON's video", "Videos", &video_panel::VIDEO_EXTENSIONS, start.as_deref());
+        if let (Some(path), Some(import)) = (picked, app.frames.import.take()) {
+            begin_import(&mut app.frames, import, path, ffmpeg, ctx);
+        }
+    }
+    if let Some(path) = acts.reveal {
+        if let Err(e) = util::reveal_in_explorer(&path) {
+            app.toast(ToastKind::Error, format!("{e:#}"));
         }
     }
     if acts.find_cuts {
@@ -1580,7 +1917,7 @@ fn export(app: &mut AppState, ctx: &egui::Context, copy: bool, txt: bool, json: 
     let (text, ext) = if txt {
         (notes.text(&kept, &st.cuts), "txt")
     } else if json {
-        (notes.json(&kept, &st.cuts), "json")
+        (notes.json(&kept, &st.cuts, st.info.as_ref(), |i| st.code_of(i)), "json")
     } else {
         return;
     };

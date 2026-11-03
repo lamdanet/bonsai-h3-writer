@@ -486,11 +486,25 @@ connected to the other workspaces: copy or save what it wrote.
   Thinking is off. Explanations written before the tracks (Details / Changed) still open and
   export; **Explain again** gives them the tracks.
 - **Explain / Continue / Stop**: progress, time left, the GPU temperature. The explanations are
-  saved after every request, per video, frame size and rate: Stop (or a crash) loses at most the
-  request on its way, and Continue goes on with the first frame not explained.
+  saved after every request (and an edit a moment after typing), per video, frame size and rate:
+  Stop (or a crash) loses at most the request on its way, and Continue goes on with the first frame
+  not explained. **Copy and save** says so and has **Show in folder**.
+- **The page remembers where you were**: the video's location, frame size, rate, range, Loop, the
+  player's position and the card page are saved as they change; the next start (or coming back to
+  Frames) opens the same video there, with its explanations and cuts. A video that was moved is
+  named, to choose again.
 - **Frame cards**, 24 a page: the picture (click: show it in the player), Character, Camera and
-  Environment to edit, **Explain again**. **Copy all**, **Save .txt** or **.json** (`character`,
-  `camera`, `environment` per frame).
+  Environment to edit, **Explain again**. **Copy all**, **Save .txt** or **.json**: the JSON has
+  the video's path, rate, frame count, size and length, and per frame `character`, `camera`,
+  `environment` and a `code` - a fingerprint of the frame's picture.
+- **Open .json...** loads such a JSON to go on editing it: its video opens at its rate (when it was
+  moved, **Find the video...**), and the frames are checked against it - the frame count, rate and
+  size, and each frame's picture against its code ("All 47 frames match the video", or "3 of 47
+  frames do not match: frame 100-102" for another video, encode or cut). Then **Load** (or
+  **Replace** / **Merge** when explanations are already saved for the video at that rate: Merge
+  keeps the others and lets the JSON's frames win), with "anyway" when something does not match,
+  or **Cancel**. An older JSON without codes is checked by its frame count and rate only. Its shots
+  become the video's cuts when it has none.
 
 Small moves between frames 1/30 s apart are hard for Bonsai to see at 512 px; a bigger frame size
 or a lower rate (bigger steps) shows more of them.
@@ -923,6 +937,7 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `descriptions\` | Bonsai's picture descriptions, one `<sha256>-<role>-<asked>.json` per picture, role and instruction |
 | `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`), the Frames page's explanations (`frame-notes-<size>-<rate>.json`) and cuts (`cuts.json`) |
 | `frames_preview\` | the Frames page's copies at another frame rate (safe to delete) |
+| `frames_session.json` | the video and place the Frames page was on, reopened at the next start |
 | `motion_text\` | the Motion text page's texts, one `<key>.json` per input JSON |
 | `server.log` | Bonsai's console output when the app starts it |
 

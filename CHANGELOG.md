@@ -10,6 +10,15 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Frames: work is never lost, and saved JSON loads back** - the page saves its session (the
+  video's location, frame size, rate, range, Loop, the player's position, the card page) as it
+  changes and reopens it at the next start; Copy and save shows that the explanations save
+  themselves, with Show in folder. **Open .json...** loads a saved JSON: its video opens at its rate
+  (Find the video... when it moved), the frames are checked against it (frame count, rate, size and
+  each frame's picture fingerprint, `code` in the JSON: "All 15 frames match", or "frame 100-102 do
+  not match"), then Load / Replace / Merge (asked when explanations are saved already), "anyway"
+  when something does not match, or Cancel. The JSON now has the video's facts and a code per frame
+  (`frames::frame_code`, `parse_export`, `check_export`); older JSON still loads.
 - **Frames: three tracks per frame** - Character (each person's look, pose and what moved, with
   what it did to the clothing, body and hair), Camera (the framing every frame: shot size, which
   part of the person is in the picture, how much of the height they fill, where; and how the camera
