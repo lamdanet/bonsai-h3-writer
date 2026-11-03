@@ -332,7 +332,7 @@ pub fn part_text(doc: &FramesDoc, part: &Part, before: Option<&str>) -> String {
 pub fn clean_answer(answer: &str) -> String {
     let text = answer.replace("**", "").replace("__", "");
     let text = text.trim();
-    let start = ["Look:", "Character:", "Camera:", "Environment:", "Beats:"]
+    let start = ["Look:", "Motion:", "Character:", "Camera:", "Environment:", "Beats:"]
         .iter()
         .filter_map(|l| text.find(l))
         .min()
@@ -378,6 +378,150 @@ pub fn assemble(doc: &FramesDoc, parts: &[Part], texts: &[Option<String>]) -> St
     out
 }
 
+// ---------------------------------------------------------------------------------------------
+// Combine: the parts into one smooth text
+// ---------------------------------------------------------------------------------------------
+
+/// The texts given to one combine request at most (~9,000 tokens: with the answer it stays inside
+/// Bonsai's 16k context). A longer video is combined in groups first.
+pub const COMBINE_CHARS: usize = 34_000;
+pub const COMBINE_MAX_TOKENS: u32 = 4_000;
+
+pub const COMBINE_SYSTEM_PROMPT: &str = "You join texts that describe a video piece by piece into one smooth, \
+complete description of its motion for someone who writes prompts for a video model. You keep every movement, \
+every camera move and every time the texts give, tell each one once where pieces meet, and never add anything \
+the texts do not say.";
+
+/// One piece to combine: a shot's text (its parts merged, or its only part) or a group's, with
+/// its times.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Piece {
+    /// The shots it covers (from 1).
+    pub shots: (usize, usize),
+    pub start_s: f32,
+    pub end_s: f32,
+    pub text: String,
+}
+
+impl Piece {
+    fn label(&self) -> String {
+        match self.shots {
+            (a, b) if a == b => format!("Shot {a} ({:.2} to {:.2} s)", self.start_s, self.end_s),
+            (a, b) => format!("Shots {a} to {b} ({:.2} to {:.2} s)", self.start_s, self.end_s),
+        }
+    }
+}
+
+/// The key of what a combined text is made from (its pieces' texts).
+pub fn from_key(texts: &[&str]) -> String {
+    key_of(&texts.join("\n\u{1f}\n"))
+}
+
+/// The parts of `shot` with their texts, in order (`None` when one is not written).
+pub fn shot_parts<'a>(parts: &'a [Part], texts: &'a [Option<String>], shot: usize) -> Option<Vec<(&'a Part, &'a str)>> {
+    parts.iter().zip(texts).filter(|(p, _)| p.shot == shot).map(|(p, t)| t.as_deref().map(|t| (p, t))).collect()
+}
+
+/// Sampling for a combine request: thinking off, room for a whole video's text.
+pub fn combine_params() -> GenParams {
+    GenParams { max_tokens: COMBINE_MAX_TOKENS, ..params() }
+}
+
+/// The request that merges a shot's parts (in order) into one smooth text of the shot.
+pub fn shot_messages(doc: &FramesDoc, shot: usize, parts: &[(&Part, &str)]) -> Vec<ChatMessage> {
+    let (a, b) = (parts.first().map_or(0.0, |(p, _)| p.start_s), parts.last().map_or(0.0, |(p, _)| p.end_s));
+    let mut text = format!(
+        "Video: {}. Shot {shot} ({a:.2} to {b:.2} s) was written in {} parts, one after the other. Here they \
+         are in order:\n\n",
+        doc.name(),
+        parts.len()
+    );
+    for (p, t) in parts {
+        text.push_str(&format!("--- Part {} ({:.2} to {:.2} s) ---\n{}\n\n", p.index, p.start_s, p.end_s, t.trim()));
+    }
+    text.push_str(&format!(
+        "Join them into one smooth text of the whole shot, in exactly this form:\n\nLook: each person's whole \
+         look, once.\nCharacter: one continuous paragraph of everything each person does from {a:.2} to {b:.2} s, \
+         in order with times, each movement told once where the parts meet.\nCamera: one paragraph of the \
+         camera from {a:.2} to {b:.2} s: the framing at the start and at the end and every zoom, push in, pull \
+         back, pan, tilt or hold with its times, joined into continuous moves.\nEnvironment: one paragraph of the \
+         place, background and light and what changes in them, with times.\nBeats:\n{a:.2}-<time> s: what the \
+         people and the camera do\n(one line per stretch, in order, from {a:.2} to {b:.2} s, no two lines for \
+         the same stretch)\n\nKeep every movement, camera move and time the parts give. Plain text, no markdown, \
+         nothing before the first line of the form."
+    ));
+    vec![ChatMessage::new(Role::System, COMBINE_SYSTEM_PROMPT), ChatMessage::new(Role::User, text)]
+}
+
+/// The request that combines `pieces` (shots or groups of shots, in order) into one text: the whole
+/// video when `whole`, else a group that is combined again later.
+pub fn video_messages(doc: &FramesDoc, pieces: &[Piece], whole: bool) -> Vec<ChatMessage> {
+    let (a, b) = (pieces.first().map_or(0.0, |p| p.start_s), pieces.last().map_or(0.0, |p| p.end_s));
+    let shots = doc.shots().len();
+    let what = if whole {
+        format!("the whole video ({a:.2} to {b:.2} s, {shots} shot{})", if shots == 1 { "" } else { "s" })
+    } else {
+        format!("this stretch of the video ({a:.2} to {b:.2} s)")
+    };
+    let mut text = format!(
+        "Video: {}. Below are texts of {what}, one per piece in time order; a new shot begins after a cut.\n\n",
+        doc.name()
+    );
+    for p in pieces {
+        text.push_str(&format!("--- {} ---\n{}\n\n", p.label(), p.text.trim()));
+    }
+    text.push_str(&format!(
+        "Write one complete, smooth text of {what} in exactly this form:\n\nLook: each person's whole look \
+         (Subject 1, Subject 2), once, and how it changes between shots if it does.\nMotion: one continuous text \
+         of everything that happens from {a:.2} to {b:.2} s, in order with times - what each person does and \
+         what the camera does at the same moment - with each cut told as a transition (for example: at 3.04 s \
+         the video cuts to a waist-up shot in which she ...).\nCamera: one paragraph of the camera through \
+         {what}: each shot's framing and every zoom, push in, pull back, pan, tilt or hold with its times, and \
+         each cut.\nEnvironment: one paragraph of the places, background and light and what changes in them, \
+         with times.\nBeats:\n{a:.2}-<time> s: what the people and the camera do\n<time> s: cut to shot N\n(one \
+         line per stretch and one per cut, in order, from {a:.2} to {b:.2} s)\n\nKeep every movement, camera \
+         move and time the texts give, each told once. Plain text, no markdown, nothing before the first line of \
+         the form."
+    ));
+    vec![ChatMessage::new(Role::System, COMBINE_SYSTEM_PROMPT), ChatMessage::new(Role::User, text)]
+}
+
+/// `pieces` in consecutive groups of at most [`COMBINE_CHARS`] of text (a piece longer than that
+/// alone), each as the range of piece indexes.
+pub fn groups(pieces: &[Piece]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let (mut start, mut chars) = (0, 0);
+    for (k, p) in pieces.iter().enumerate() {
+        let len = p.text.len() + 60;
+        if k > start && chars + len > COMBINE_CHARS {
+            out.push(start..k);
+            start = k;
+            chars = 0;
+        }
+        chars += len;
+    }
+    if start < pieces.len() {
+        out.push(start..pieces.len());
+    }
+    out
+}
+
+/// The pieces fit one request.
+pub fn fits(pieces: &[Piece]) -> bool {
+    pieces.iter().map(|p| p.text.len() + 60).sum::<usize>() <= COMBINE_CHARS
+}
+
+/// Groups' combined texts as pieces of the next round.
+pub fn group_piece(pieces: &[Piece], range: std::ops::Range<usize>, text: String) -> Piece {
+    let group = &pieces[range];
+    Piece {
+        shots: (group.first().map_or(0, |p| p.shots.0), group.last().map_or(0, |p| p.shots.1)),
+        start_s: group.first().map_or(0.0, |p| p.start_s),
+        end_s: group.last().map_or(0.0, |p| p.end_s),
+        text,
+    }
+}
+
 /// A written part, matched to the parts by shot and frames.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedPart {
@@ -389,12 +533,27 @@ pub struct SavedPart {
     pub edited: bool,
 }
 
+/// A combined text (a shot's parts merged, or the whole video), with the key of what it was made
+/// from: when that changes (a part written again or edited) it is out of date.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedCombined {
+    /// The shot (0 for the whole video).
+    pub shot: usize,
+    pub from: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+}
+
 /// The texts written for one input, saved under its content's key.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     #[serde(default)]
     pub input: Option<PathBuf>,
     pub parts: Vec<SavedPart>,
+    /// Shots merged from their parts, and the whole video (shot 0).
+    #[serde(default)]
+    pub combined: Vec<SavedCombined>,
 }
 
 impl Saved {
@@ -416,6 +575,17 @@ impl Saved {
         self.parts
             .iter()
             .find(|s| s.shot == part.shot && s.first_frame == part.first_frame() && s.last_frame == part.last_frame())
+    }
+
+    /// The combined text of `shot` (0: the whole video), whatever it was made from.
+    pub fn combined(&self, shot: usize) -> Option<&SavedCombined> {
+        self.combined.iter().find(|c| c.shot == shot)
+    }
+
+    /// Keep the combined text of `shot` (0: the whole video), made from `from`.
+    pub fn put_combined(&mut self, shot: usize, from: String, text: String, edited: bool) {
+        self.combined.retain(|c| c.shot != shot);
+        self.combined.push(SavedCombined { shot, from, text, edited });
     }
 
     /// Keep `text` for `part` (replacing the one there was).
@@ -616,5 +786,67 @@ mod tests {
         assert!(s.get(&p[1]).is_none());
         assert_eq!(key_of(" {\"a\":1} "), key_of("{\"a\":1}"));
         assert_eq!(default_name(&d), "walk - motion text.txt");
+        // Combined texts, with what they were made from.
+        s.put_combined(0, "k1".into(), "whole".into(), false);
+        s.put_combined(0, "k2".into(), "whole again".into(), true);
+        s.put_combined(2, "k3".into(), "shot 2".into(), false);
+        assert_eq!(s.combined.len(), 2);
+        assert_eq!(s.combined(0).map(|c| (c.from.as_str(), c.edited)), Some(("k2", true)));
+        assert_ne!(from_key(&["a", "b"]), from_key(&["a b"]));
+    }
+
+    fn piece(shot: usize, start_s: f32, end_s: f32, chars: usize) -> Piece {
+        Piece { shots: (shot, shot), start_s, end_s, text: "x".repeat(chars) }
+    }
+
+    #[test]
+    fn a_shots_parts_are_merged_in_order() {
+        let d = doc((1..=80).map(|i| frame(i, 1, "pose", "move")).collect());
+        let p = parts(&d, 40);
+        let texts = vec![Some("Character: A.".to_string()), None];
+        assert!(shot_parts(&p, &texts, 1).is_none());
+        let texts = vec![Some("Character: A.".to_string()), Some("Character: B.".to_string())];
+        let both = shot_parts(&p, &texts, 1).unwrap();
+        let m = shot_messages(&d, 1, &both);
+        let text = &m[1].content;
+        assert!(text.starts_with("Video: walk.mp4. Shot 1 (0.00 to 2.67 s) was written in 2 parts"));
+        assert!(text.contains(
+            "--- Part 1 (0.00 to 1.33 s) ---\nCharacter: A.\n\n--- Part 2 (1.33 to 2.67 s) ---\nCharacter: B."
+        ));
+        assert!(text.contains("Camera: one paragraph of the camera from 0.00 to 2.67 s"));
+        assert_eq!(combine_params().max_tokens, COMBINE_MAX_TOKENS);
+    }
+
+    #[test]
+    fn the_whole_video_is_combined_with_cuts_as_transitions() {
+        let mut frames: Vec<DocFrame> = (1..=3).map(|i| frame(i, 1, "x", "y")).collect();
+        frames.extend((4..=6).map(|i| frame(i, 2, "x", "y")));
+        let d = doc(frames);
+        let pieces = vec![
+            Piece { text: "Look: A.".into(), ..piece(1, 0.0, 0.1, 0) },
+            Piece { text: "Look: B.".into(), ..piece(2, 0.1, 0.2, 0) },
+        ];
+        let text = &video_messages(&d, &pieces, true)[1].content;
+        assert!(text.contains("texts of the whole video (0.00 to 0.20 s, 2 shots)"));
+        assert!(text.contains("--- Shot 1 (0.00 to 0.10 s) ---\nLook: A.\n\n--- Shot 2 (0.10 to 0.20 s) ---\nLook: B."));
+        assert!(text.contains("\nMotion: one continuous text of everything that happens from 0.00 to 0.20 s"));
+        assert!(text.contains("<time> s: cut to shot N"));
+        let part = &video_messages(&d, &pieces, false)[1].content;
+        assert!(part.contains("texts of this stretch of the video (0.00 to 0.20 s)"));
+        assert!(clean_answer("Here:\nMotion: She walks.").starts_with("Motion: She walks."));
+    }
+
+    #[test]
+    fn a_long_video_is_combined_in_groups() {
+        let pieces: Vec<Piece> = (0..5).map(|k| piece(k + 1, k as f32, k as f32 + 1.0, 15_000)).collect();
+        assert!(!fits(&pieces));
+        let g = groups(&pieces);
+        assert_eq!(g, vec![0..2, 2..4, 4..5]);
+        let merged = group_piece(&pieces, g[1].clone(), "Motion: C.".into());
+        assert_eq!((merged.shots, merged.start_s, merged.end_s), ((3, 4), 2.0, 4.0));
+        assert_eq!(merged.label(), "Shots 3 to 4 (2.00 to 4.00 s)");
+        // One piece longer than a request is a group of its own.
+        assert_eq!(groups(&[piece(1, 0.0, 1.0, 50_000), piece(2, 1.0, 2.0, 10)]), vec![0..1, 1..2]);
+        assert!(fits(&pieces[..2]));
     }
 }
