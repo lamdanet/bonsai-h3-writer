@@ -3,27 +3,31 @@
 //!
 //! - Left: the video (Choose or drop; ffmpeg decodes its frames once); the frame rate looked at
 //!   (the video's own, or 24 / 16 / 12 / 8 / 6 / custom: the frame nearest each step is kept) with
-//!   a real copy at that rate for the system player; the range (whole, from-to, a shot); Bonsai's
-//!   settings (frame size, frames per request, full details every N frames, pause when hot);
-//!   Start / Stop / Continue with progress; Copy and Save.
+//!   a real copy at that rate for the system player; the cuts (found by ffmpeg with a sensitivity,
+//!   or added at the player's frame) and the shots, each ticked or left out; Bonsai's settings
+//!   (frame size, frames per request, full details every N frames, pause when hot); Start / Stop /
+//!   Continue with progress; Copy and Save.
 //! - Middle: the player (the original beside the video at the chosen rate, each kept frame held
-//!   until the next; speed 1x / 1/2x / 1/4x; the shown frame's explanation under it) and the kept
-//!   frames as cards (picture, Details, Changed, Explain again), 24 a page.
-//! - A run sends one request per few frames and saves after each answer: Stop (or a crash) loses at
-//!   most the request on its way.
+//!   until the next; speed 1x / 1/2x / 1/4x), the timeline with the range's two handles, the cuts
+//!   and the explained frames, the range's fields and Loop, the filmstrip, the shown frame's
+//!   explanation, and the frames as cards (picture, Details, Changed, Explain again), 24 a page.
+//! - What is explained, copied and saved: the kept frames inside the range and in a ticked shot.
+//! - A run sends one request per few frames (never across a cut) and saves after each answer:
+//!   Stop (or a crash) loses at most the request on its way.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bh3::frames::{self, Batch, FrameNotes};
+use bh3::frames::{self, Batch, Cuts, FrameNotes};
 use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use bh3::video::{self, PlayFrames, VideoInfo};
 use bh3::video_prep::{self, Fit, Prep};
 use eframe::egui::{
-    self, Align, CornerRadius, Key, Layout, Margin, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Modifiers, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
 };
 
 use super::app::{AppState, ToastKind};
@@ -40,6 +44,13 @@ const KEEP_TEXTURES: usize = 160;
 const HOT_C: u32 = 87;
 const COOL_C: u32 = 75;
 const SPEEDS: [(f32, &str); 3] = [(1.0, "1x"), (0.5, "1/2x"), (0.25, "1/4x")];
+/// Height of the filmstrip's frames as decoded (px), and as shown (points).
+const THUMB_H: u32 = 96;
+const STRIP_IMG_H: f32 = 64.0;
+/// ffmpeg's scene score a cut must pass (lower: more cuts, soft ones too).
+const SENSITIVITY: std::ops::RangeInclusive<f32> = 0.05..=0.8;
+/// How near (points) a press must be to a range handle to drag it.
+const HANDLE_GRAB: f32 = 8.0;
 
 /// The frame rate looked at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,13 +60,20 @@ enum RateChoice {
     Custom,
 }
 
+/// What a drag on the timeline moves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Handle {
+    Start,
+    End,
+    Position,
+}
+
 /// The frames, and the tiny ones of the filmstrip (`None` when ffmpeg could not make them).
 type Decoded = Result<(VideoInfo, PlayFrames, Option<PlayFrames>), String>;
-/// Height of the filmstrip's frames as decoded (px), and as shown (points).
-const THUMB_H: u32 = 96;
-const STRIP_IMG_H: f32 = 64.0;
 /// A copy's progress (seconds done) and result.
 type CopyShared = Arc<Mutex<(f32, Option<Result<(), String>>)>>;
+/// ffmpeg's cut times when it is done.
+type Found = Arc<Mutex<Option<Result<Vec<f32>, String>>>>;
 
 pub struct FramesState {
     src: Option<PathBuf>,
@@ -68,17 +86,24 @@ pub struct FramesState {
     env_checked: bool,
     /// `BH3_FRAMES_START=1`: start the run when the frames are ready.
     env_start: bool,
+    /// `BH3_FRAMES_FIND=1`: find the cuts when the frames are ready.
+    env_find: bool,
+    /// `BH3_FRAMES_RANGE=<a>-<b>`: the range once the frames are ready (frame numbers from 1).
+    env_range: Option<(usize, usize)>,
     /// Longest side of the frames (px).
     side: u32,
     choice: RateChoice,
     custom_rate: u32,
     notes: Option<FrameNotes>,
-    /// Only a part of the video.
-    part: bool,
-    from_s: f32,
-    to_s: f32,
-    scan: Option<(JobId, f64)>,
-    shots: Vec<(f32, PathBuf)>,
+    /// The range: its first and last frame (inclusive, frames of the whole video).
+    range: (usize, usize),
+    /// Play only the range, over and over.
+    looping: bool,
+    cuts: Cuts,
+    /// Find cuts: ffmpeg on its thread, and when it started.
+    finding: Option<(Found, f64)>,
+    sensitivity: f32,
+    cuts_error: Option<String>,
     /// Frames per request.
     batch: usize,
     /// Full details on every Nth kept frame (1: all), the change on all.
@@ -94,6 +119,8 @@ pub struct FramesState {
     /// Playing since (app time, position then).
     playing: Option<(f64, f32)>,
     speed: f32,
+    /// What the timeline drag moves.
+    drag: Option<Handle>,
     shown: VecDeque<String>,
     page: usize,
     /// The frame the filmstrip last scrolled to (it follows the player).
@@ -113,15 +140,18 @@ impl Default for FramesState {
             error: None,
             env_checked: false,
             env_start: false,
+            env_find: false,
+            env_range: None,
             side: frames::DEFAULT_SIDE,
             choice: RateChoice::Original,
             custom_rate: 10,
             notes: None,
-            part: false,
-            from_s: 0.0,
-            to_s: 0.0,
-            scan: None,
-            shots: Vec::new(),
+            range: (0, 0),
+            looping: false,
+            cuts: Cuts::default(),
+            finding: None,
+            sensitivity: video::DEFAULT_THRESHOLD,
+            cuts_error: None,
             batch: frames::DEFAULT_BATCH,
             details_every: 1,
             pause_hot: false,
@@ -132,6 +162,7 @@ impl Default for FramesState {
             pos_s: 0.0,
             playing: None,
             speed: 1.0,
+            drag: None,
             shown: VecDeque::new(),
             page: 0,
             strip_held: None,
@@ -191,21 +222,43 @@ impl FramesState {
         self.frames.as_ref().map_or(0.0, |f| f.length_s)
     }
 
+    fn fps(&self) -> f32 {
+        self.frames.as_ref().map_or(0.0, |f| f.fps)
+    }
+
+    fn count(&self) -> usize {
+        self.frames.as_ref().map_or(0, |f| f.count)
+    }
+
     /// Every kept frame of the video at the rate.
     fn kept_all(&self) -> Vec<usize> {
         self.frames.as_ref().map_or_else(Vec::new, |f| frames::kept_frames(f.count, f.fps, self.rate()))
     }
 
-    /// The kept frames in the range.
+    /// The frame is in the range and in a ticked shot.
+    fn in_use(&self, i: usize) -> bool {
+        (self.range.0..=self.range.1).contains(&i) && self.cuts.used(i)
+    }
+
+    /// The kept frames that are explained, copied and saved.
     fn kept(&self, all: &[usize]) -> Vec<usize> {
-        let Some(f) = &self.frames else { return Vec::new() };
-        if !self.part {
-            return all.to_vec();
-        }
-        all.iter()
-            .copied()
-            .filter(|&i| (self.from_s - 1e-3..=self.to_s + 1e-3).contains(&frames::frame_time(i, f.fps)))
-            .collect()
+        all.iter().copied().filter(|&i| self.in_use(i)).collect()
+    }
+
+    /// The range is the whole video.
+    fn whole(&self) -> bool {
+        self.range == (0, self.count().saturating_sub(1))
+    }
+
+    /// The range in seconds: from its first frame to the end of its last.
+    fn range_secs(&self) -> (f32, f32) {
+        let fps = self.fps();
+        (frames::frame_time(self.range.0, fps), frames::frame_time(self.range.1 + 1, fps).min(self.length()))
+    }
+
+    /// The frame of the whole video the player is on.
+    fn frame_here(&self) -> usize {
+        self.frames.as_ref().map_or(0, |f| f.index_at(self.pos_s))
     }
 
     /// Open a video: its frames are decoded on a helper thread.
@@ -218,6 +271,7 @@ impl FramesState {
             details_every: self.details_every,
             pause_hot: self.pause_hot,
             speed: self.speed,
+            sensitivity: self.sensitivity,
             env_checked: true,
             ..Self::default()
         };
@@ -259,13 +313,22 @@ impl FramesState {
         self.decoding = None;
         match result {
             Ok((info, frames, thumbs)) => {
-                if !self.part {
-                    self.to_s = frames.length_s;
+                let count = frames.count;
+                let new_video = self.frames.as_ref().is_none_or(|f| f.count != count) || self.cuts.count != count;
+                if new_video {
+                    self.range = (0, count.saturating_sub(1));
+                    if let Some(src) = &self.src {
+                        self.cuts = Cuts::load(src, count);
+                    }
+                }
+                if let Some((a, b)) = self.env_range.take() {
+                    let last = count.saturating_sub(1);
+                    self.range = (a.saturating_sub(1).min(last), b.saturating_sub(1).clamp(a.saturating_sub(1), last));
                 }
                 self.pos_s = self.pos_s.min(frames.length_s);
                 self.info = Some(info);
                 // The same frames, or none (the filmstrip then shows the big ones).
-                self.thumbs = thumbs.filter(|t| t.count == frames.count);
+                self.thumbs = thumbs.filter(|t| t.count == count);
                 self.frames = Some(frames);
                 self.load_notes();
                 self.page = self.page_of_player();
@@ -299,9 +362,30 @@ impl FramesState {
         }
     }
 
+    fn save_cuts(&mut self) {
+        if let Some(src) = &self.src {
+            self.cuts_error = self.cuts.save(src).err().map(|e| format!("{e:#}"));
+        }
+    }
+
     /// The frames of the request on its way.
     fn asking(&self) -> &[usize] {
         self.run.as_ref().and_then(|r| r.ask.as_ref()).map_or(&[], |a| a.frames.as_slice())
+    }
+
+    /// Take ffmpeg's cut times when it is done: they replace the cuts.
+    fn poll_find(&mut self) {
+        let Some((slot, _)) = &self.finding else { return };
+        let Some(result) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
+        self.finding = None;
+        match result {
+            Ok(times) => {
+                let fps = self.fps();
+                self.cuts.set_found(&times, fps);
+                self.save_cuts();
+            }
+            Err(e) => self.cuts_error = Some(e),
+        }
     }
 }
 
@@ -310,7 +394,6 @@ impl FramesState {
 struct Acts {
     choose: bool,
     choose_ffmpeg: bool,
-    find_shots: bool,
     redecode: bool,
     rate_changed: bool,
     start: bool,
@@ -320,7 +403,19 @@ struct Acts {
     seek: Option<f32>,
     /// Show this page of frame cards.
     page: Option<usize>,
+    /// The new range (first and last frame).
+    range: Option<(usize, usize)>,
+    /// Play the range from its start, looping.
+    loop_range: bool,
+    /// Stop looping (playing goes on to the end of the video).
+    loop_off: bool,
     toggle_play: bool,
+    find_cuts: bool,
+    add_cut: Option<usize>,
+    remove_cut: Option<usize>,
+    clear_cuts: bool,
+    /// Use (true) or leave out the shot starting at this frame.
+    use_shot: Option<(usize, bool)>,
     copy_all: bool,
     save_txt: bool,
     save_json: bool,
@@ -332,8 +427,9 @@ struct Acts {
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let ffmpeg = video::find_ffmpeg(app.config.ffmpeg_path.as_deref());
     // `BH3_FRAMES_VIDEO=<file>` (screenshots and tests): open that video once, at `BH3_FRAMES_RATE`
-    // fps, the player at `BH3_FRAMES_AT` seconds, only `BH3_FRAMES_PART=<from>-<to>` seconds, and
-    // with `BH3_FRAMES_START=1` the run started once the frames are ready.
+    // fps, the player at `BH3_FRAMES_AT` seconds, the range `BH3_FRAMES_RANGE=<a>-<b>` (frame
+    // numbers from 1); `BH3_FRAMES_FIND=1` finds the cuts and `BH3_FRAMES_START=1` starts the run once
+    // the frames are ready.
     if !app.frames.env_checked {
         app.frames.env_checked = true;
         let env = |key: &str| std::env::var(key).ok();
@@ -347,20 +443,13 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         if let Some(path) = std::env::var_os("BH3_FRAMES_VIDEO").map(PathBuf::from) {
             app.frames.open(path, ffmpeg.as_deref(), ctx);
             app.frames.pos_s = env("BH3_FRAMES_AT").and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            let part = env("BH3_FRAMES_PART").and_then(|v| {
+            app.frames.env_range = env("BH3_FRAMES_RANGE").and_then(|v| {
                 let (a, b) = v.split_once('-')?;
-                Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+                Some((a.trim().parse::<usize>().ok()?, b.trim().parse::<usize>().ok()?))
             });
-            if let Some((from, to)) = part {
-                (app.frames.part, app.frames.from_s, app.frames.to_s) = (true, from, to);
-            }
             app.frames.env_start = env("BH3_FRAMES_START").is_some_and(|v| v.trim() == "1");
+            app.frames.env_find = env("BH3_FRAMES_FIND").is_some_and(|v| v.trim() == "1");
         }
-    }
-    // Once the first server status is in (a start sent before it would not start Bonsai).
-    if app.frames.env_start && app.frames.notes.is_some() && app.status.install_ok {
-        app.frames.env_start = false;
-        start_run(app, None);
     }
     let dropped = ctx.input(|i| video_panel::dropped_video(&i.raw.dropped_files));
     if let Some(path) = dropped {
@@ -369,24 +458,23 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         }
     }
     app.frames.poll_decode();
+    app.frames.poll_find();
+    if app.frames.env_find && app.frames.frames.is_some() {
+        app.frames.env_find = false;
+        start_find(app, ctx, ffmpeg.as_deref());
+    }
+    // Once the first server status is in (a start sent before it would not start Bonsai).
+    if app.frames.env_start && app.frames.notes.is_some() && app.status.install_ok && app.frames.finding.is_none() {
+        app.frames.env_start = false;
+        start_run(app, None);
+    }
     finish_copy(app);
     drive(app);
 
     let now = app.time;
     let mut acts = Acts::default();
-    // Playing: the position follows the clock.
-    let length = app.frames.length();
-    if let Some((since, from)) = app.frames.playing {
-        let pos = from + ((now - since) as f32) * app.frames.speed;
-        if pos >= length {
-            app.frames.pos_s = length;
-            app.frames.playing = None;
-        } else {
-            app.frames.pos_s = pos;
-            ctx.request_repaint_after(std::time::Duration::from_millis(15));
-        }
-    }
-    let busy = app.frames.decoding.is_some() || app.frames.copy.is_some() || app.frames.scan.is_some();
+    play_clock(&mut app.frames, now, ctx);
+    let busy = app.frames.decoding.is_some() || app.frames.copy.is_some() || app.frames.finding.is_some();
     if busy || app.frames.run.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -422,20 +510,60 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     }
 }
 
-/// Space plays / pauses, Left / Right step a kept frame (not while typing).
+/// Playing: the position follows the clock; with Loop it goes back to the range's start at its end.
+fn play_clock(st: &mut FramesState, now: f64, ctx: &egui::Context) {
+    let Some((since, from)) = st.playing else { return };
+    let length = st.length();
+    let (lo, hi) = if st.looping { st.range_secs() } else { (0.0, length) };
+    let pos = from + ((now - since) as f32) * st.speed;
+    if pos >= hi - 1e-4 {
+        if st.looping && hi > lo {
+            st.pos_s = lo;
+            st.playing = Some((now, lo));
+        } else {
+            st.pos_s = hi.min(length);
+            st.playing = None;
+            return;
+        }
+    } else {
+        st.pos_s = pos;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(15));
+}
+
+/// Space plays / pauses, Left / Right step a kept frame, I / O set the range's start / end, C adds
+/// a cut, L loops (not while typing).
 fn read_keys(app: &AppState, ctx: &egui::Context, acts: &mut Acts) {
-    if app.frames.frames.is_none() || ctx.memory(|m| m.focused().is_some()) {
+    let st = &app.frames;
+    if st.frames.is_none() || ctx.memory(|m| m.focused().is_some()) {
         return;
     }
+    let here = st.frame_here();
     ctx.input_mut(|i| {
         if i.consume_key(Modifiers::NONE, Key::Space) {
             acts.toggle_play = true;
         }
         if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
-            acts.seek = step(&app.frames, -1);
+            acts.seek = step(st, -1);
         }
         if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
-            acts.seek = step(&app.frames, 1);
+            acts.seek = step(st, 1);
+        }
+        if i.consume_key(Modifiers::NONE, Key::I) {
+            acts.range = Some((here.min(st.range.1), st.range.1));
+        }
+        if i.consume_key(Modifiers::NONE, Key::O) {
+            acts.range = Some((st.range.0, here.max(st.range.0)));
+        }
+        if i.consume_key(Modifiers::NONE, Key::C) && st.run.is_none() {
+            acts.add_cut = Some(here);
+        }
+        if i.consume_key(Modifiers::NONE, Key::L) {
+            if st.looping {
+                acts.loop_off = true;
+            } else {
+                acts.loop_range = true;
+            }
         }
     });
 }
@@ -537,7 +665,10 @@ fn left_panel(ui: &mut Ui, st: &mut FramesState, has_ffmpeg: bool, temp: Option<
                     }
                 }
                 None => {
-                    let tip = "ffmpeg makes a copy at this rate (with its sound) and your video player opens it";
+                    let what = if st.whole() { "the video" } else { "the range" };
+                    let tip = format!(
+                        "ffmpeg makes a copy of {what} at this rate (with its sound) and your video player opens it"
+                    );
                     if ui.button(format!("{} Play a real copy at {r} fps", icons::PLAY)).on_hover_text(tip).clicked() {
                         acts.make_copy = true;
                     }
@@ -549,67 +680,7 @@ fn left_panel(ui: &mut Ui, st: &mut FramesState, has_ffmpeg: bool, temp: Option<
         }
     });
 
-    let length = st.length();
-    widgets::panel(ui, "frames-range", "Range", false, |ui| {
-        ui.add_enabled_ui(!running, |ui| {
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut st.part, false, "The whole video");
-                ui.radio_value(&mut st.part, true, "A part");
-            });
-            if st.part {
-                ui.horizontal(|ui| {
-                    ui.label("From");
-                    ui.add(
-                        egui::DragValue::new(&mut st.from_s)
-                            .range(0.0..=length)
-                            .speed(0.02)
-                            .max_decimals(3)
-                            .suffix(" s"),
-                    );
-                    ui.label("to");
-                    ui.add(
-                        egui::DragValue::new(&mut st.to_s).range(0.0..=length).speed(0.02).max_decimals(3).suffix(" s"),
-                    );
-                });
-                st.to_s = st.to_s.max(st.from_s).min(length);
-            }
-            ui.horizontal(|ui| {
-                let find = ui.add_enabled(st.scan.is_none(), egui::Button::new("Find shots"));
-                if find.on_hover_text("ffmpeg finds the cuts and makes a still of each shot").clicked() {
-                    acts.find_shots = true;
-                }
-                if let Some((_, since)) = st.scan {
-                    ui.add(egui::Spinner::new().size(12.0));
-                    let secs = widgets::fmt_secs((now - since).max(0.0) as u64);
-                    ui.label(RichText::new(format!("finding... {secs}")).small().color(Palette::TEXT_DIM));
-                }
-            });
-            let starts: Vec<f32> = st.shots.iter().map(|(s, _)| *s).collect();
-            let mut pick = None;
-            for (i, (start, still)) in st.shots.iter().enumerate() {
-                let end = starts.get(i + 1).copied().unwrap_or(length);
-                ui.horizontal(|ui| {
-                    if still.is_file() {
-                        ui.add(egui::Image::new(util::file_uri(still)).max_height(44.0).max_width(120.0));
-                    }
-                    ui.vertical(|ui| {
-                        let text = format!("Shot {} · {start:.2} - {end:.2} s", i + 1);
-                        ui.label(RichText::new(text).small());
-                        let chosen = st.part && (st.from_s - start).abs() < 0.01 && (st.to_s - end).abs() < 0.01;
-                        let label = if chosen { "In use" } else { "Use" };
-                        if ui.add_enabled(!chosen, egui::Button::new(label).small()).clicked() {
-                            pick = Some((*start, end));
-                        }
-                    });
-                });
-            }
-            if let Some((s, e)) = pick {
-                st.part = true;
-                st.from_s = s;
-                st.to_s = e;
-            }
-        });
-    });
+    cuts_panel(ui, st, now, acts);
 
     let all = st.kept_all();
     let kept = st.kept(&all);
@@ -659,8 +730,10 @@ fn left_panel(ui: &mut Ui, st: &mut FramesState, has_ffmpeg: bool, temp: Option<
             .count();
         let requests = left.len().div_ceil(st.batch.max(1));
         let secs = estimate_secs(st.run.as_ref(), requests, full, left.len() - full);
-        let text = if left.is_empty() {
-            format!("All {} frames of the range are explained.", kept.len())
+        let text = if kept.is_empty() {
+            "No frame to explain: the range has none in a ticked shot.".to_string()
+        } else if left.is_empty() {
+            format!("All {} frames are explained.", kept.len())
         } else {
             format!(
                 "{} of {} frames left: {requests} requests, about {}.",
@@ -676,7 +749,8 @@ fn left_panel(ui: &mut Ui, st: &mut FramesState, has_ffmpeg: bool, temp: Option<
 
     widgets::panel(ui, "frames-export", "Copy and save", false, |ui| {
         let done = st.notes.as_ref().map_or(0, |n| n.done_of(&kept));
-        ui.label(RichText::new(format!("{done} explained frames in the range.")).small().color(Palette::TEXT_DIM));
+        let text = format!("{done} explained frames in the range and the ticked shots.");
+        ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
         ui.add_enabled_ui(done > 0, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button(format!("{} Copy all", icons::COPY)).clicked() {
@@ -701,6 +775,91 @@ fn left_panel(ui: &mut Ui, st: &mut FramesState, has_ffmpeg: bool, temp: Option<
                     st.clear_armed = true;
                 }
             }
+        }
+    });
+}
+
+/// Find cuts (ffmpeg, with a sensitivity), a cut at the player's frame, and the shots: each with
+/// its first frame, a tick to use it, Loop and the cut's remove button.
+fn cuts_panel(ui: &mut Ui, st: &mut FramesState, now: f64, acts: &mut Acts) {
+    let running = st.run.is_some();
+    let fps = st.fps();
+    let here = st.frame_here();
+    widgets::panel(ui, "frames-cuts", "Cuts and shots", true, |ui| {
+        ui.add_enabled_ui(!running, |ui| {
+            ui.horizontal(|ui| {
+                let find = ui.add_enabled(st.finding.is_none(), egui::Button::new(format!("{} Find cuts", icons::SEARCH)));
+                if find.on_hover_text("ffmpeg finds the cuts (they replace the ones there are)").clicked() {
+                    acts.find_cuts = true;
+                }
+                if let Some((_, since)) = &st.finding {
+                    ui.add(egui::Spinner::new().size(12.0));
+                    let secs = widgets::fmt_secs((now - since).max(0.0) as u64);
+                    ui.label(RichText::new(format!("finding... {secs}")).small().color(Palette::TEXT_DIM));
+                }
+            });
+            widgets::prop_row(ui, "Sensitivity", |ui| {
+                ui.add(egui::Slider::new(&mut st.sensitivity, SENSITIVITY).max_decimals(2)).on_hover_text(
+                    "ffmpeg's scene score a cut must pass: lower finds more cuts (soft ones too), higher only hard ones",
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                let can_add = here > 0 && !st.cuts.starts_shot(here);
+                let label = format!("{} Cut before frame {} (C)", icons::ADD, here + 1);
+                let add = ui.add_enabled(can_add, egui::Button::new(label).small());
+                if add.on_hover_text("A new shot starts at the player's frame").clicked() {
+                    acts.add_cut = Some(here);
+                }
+                if !st.cuts.at.is_empty() && ui.small_button("Clear cuts").clicked() {
+                    acts.clear_cuts = true;
+                }
+            });
+        });
+        if let Some(e) = &st.cuts_error {
+            ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
+        }
+        let shots = st.cuts.shots();
+        if shots.len() > 1 {
+            ui.label(RichText::new("Ticked shots are explained, copied and saved.").small().color(Palette::TEXT_FAINT));
+        }
+        for (k, &(a, b)) in shots.iter().enumerate() {
+            ui.push_id(("frames-shot", a), |ui| {
+                ui.horizontal(|ui| {
+                    let mut used = st.cuts.used(a);
+                    let tick = ui.add_enabled(!running, egui::Checkbox::without_text(&mut used));
+                    if tick.on_hover_text("Use this shot").changed() {
+                        acts.use_shot = Some((a, used));
+                    }
+                    if let Some(t) = st.thumbs.as_ref().or(st.frames.as_ref()) {
+                        let aspect = st.info.map_or(0.67, |i| i.width as f32 / i.height.max(1) as f32).max(0.1);
+                        let size = egui::vec2((30.0 * aspect).min(54.0), (30.0 * aspect).min(54.0) / aspect);
+                        let img = egui::Image::new(util::file_uri(&t.frame(a))).fit_to_exact_size(size);
+                        let img = if used { img } else { img.tint(Color32::from_gray(90)) };
+                        if ui.add(img.sense(Sense::click())).on_hover_text("Show it in the player").clicked() {
+                            acts.seek = Some(frames::frame_time(a, fps) + 1e-3);
+                        }
+                    }
+                    let color = if used { Palette::TEXT } else { Palette::TEXT_FAINT };
+                    let (ta, tb) = (frames::frame_time(a, fps), frames::frame_time(b + 1, fps));
+                    let text = format!("Shot {} · {}-{} · {:.2} s", k + 1, a + 1, b + 1, tb - ta);
+                    let tip = format!("Frames {} to {}, {ta:.2} - {tb:.2} s", a + 1, b + 1);
+                    ui.label(RichText::new(text).small().color(color)).on_hover_text(tip);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if k > 0 {
+                            let tip = format!("Remove this cut: shot {} joins shot {k}", k + 1);
+                            let remove = ui.add_enabled(!running, egui::Button::new(icons::CLOSE).small());
+                            if remove.on_hover_text(tip).clicked() {
+                                acts.remove_cut = Some(a);
+                            }
+                        }
+                        let tip = "Set the range to this shot and play it over and over";
+                        if ui.small_button(icons::RESTART).on_hover_text(tip).clicked() {
+                            acts.range = Some((a, b));
+                            acts.loop_range = true;
+                        }
+                    });
+                });
+            });
         }
     });
 }
@@ -751,10 +910,8 @@ fn run_panel(ui: &mut Ui, st: &mut FramesState, kept: &[usize], temp: Option<u32
                     ui.add(egui::Label::new(RichText::new(text).small().color(Palette::TEXT_DIM)).truncate());
                 });
                 if !ask.live.is_empty() {
-                    let tail: String = {
-                        let chars: Vec<char> = ask.live.chars().collect();
-                        chars[chars.len().saturating_sub(240)..].iter().collect()
-                    };
+                    let chars: Vec<char> = ask.live.chars().collect();
+                    let tail: String = chars[chars.len().saturating_sub(240)..].iter().collect();
                     ui.label(RichText::new(tail.replace('\n', " ")).small().color(Palette::TEXT_FAINT));
                 }
             }
@@ -763,7 +920,9 @@ fn run_panel(ui: &mut Ui, st: &mut FramesState, kept: &[usize], temp: Option<u32
             }
         }
         None => {
-            let label = if done == 0 {
+            let label = if total == 0 {
+                format!("{} No frames to explain", icons::PLAY)
+            } else if done == 0 {
                 format!("{} Explain {total} frames", icons::PLAY)
             } else if done < total {
                 format!("{} Continue ({} left)", icons::PLAY, total - done)
@@ -792,7 +951,7 @@ fn run_panel(ui: &mut Ui, st: &mut FramesState, kept: &[usize], temp: Option<u32
 }
 
 // ---------------------------------------------------------------------------------------------
-// Middle: player and frame cards
+// Middle: player, timeline, filmstrip and frame cards
 // ---------------------------------------------------------------------------------------------
 
 fn middle(ui: &mut Ui, st: &mut FramesState, acts: &mut Acts) {
@@ -807,7 +966,7 @@ fn middle(ui: &mut Ui, st: &mut FramesState, acts: &mut Acts) {
         });
         return;
     };
-    let views_h = (ui.available_height() * 0.46).clamp(200.0, 560.0);
+    let views_h = (ui.available_height() * 0.42).clamp(180.0, 540.0);
     player(ui, st, &f, views_h, acts);
     ui.add_space(6.0);
     widgets::thin_separator(ui);
@@ -815,7 +974,8 @@ fn middle(ui: &mut Ui, st: &mut FramesState, acts: &mut Acts) {
     cards(ui, st, &f, acts);
 }
 
-/// The original beside the video at the chosen rate, the controls and the shown frame's note.
+/// The original beside the video at the chosen rate, the timeline, the range, the controls, the
+/// filmstrip and the shown frame's note.
 fn player(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, views_h: f32, acts: &mut Acts) {
     let rate = st.rate();
     let original = f.index_at(st.pos_s);
@@ -823,24 +983,27 @@ fn player(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, views_h: f32, acts:
     let columns = if rate.is_some() { 2.0 } else { 1.0 };
     let avail = ui.available_width();
     let col_w = ((avail - 12.0 * (columns - 1.0)) / columns).max(1.0);
+    let shot = |i: usize| match st.cuts.at.is_empty() {
+        true => String::new(),
+        false => format!(" · shot {}", st.cuts.shot_index(i) + 1),
+    };
+    let (title_a, title_b) = (
+        format!("Original · {:.0} fps · frame {}{}", f.fps, original + 1, shot(original)),
+        rate.map(|r| format!("At {r} fps · frame {}{}", held + 1, shot(held))),
+    );
     ui.horizontal_top(|ui| {
-        let title = format!("Original · {:.0} fps · frame {}", f.fps, original + 1);
-        frame_view(ui, &f.frame(original), &title, col_w, views_h, &mut st.shown);
-        if let Some(r) = rate {
+        frame_view(ui, &f.frame(original), &title_a, col_w, views_h, &mut st.shown);
+        if let Some(title) = &title_b {
             ui.add_space(12.0);
-            let title = format!("At {r} fps · frame {}", held + 1);
-            frame_view(ui, &f.frame(held), &title, col_w, views_h, &mut st.shown);
+            frame_view(ui, &f.frame(held), title, col_w, views_h, &mut st.shown);
         }
     });
     ui.add_space(4.0);
-    let mut pos = st.pos_s;
-    ui.spacing_mut().slider_width = ui.available_width();
-    if ui.add(egui::Slider::new(&mut pos, 0.0..=f.length_s).show_value(false)).changed() {
-        acts.seek = Some(pos);
-    }
+    timeline(ui, st, f, acts);
+    range_row(ui, st, f, acts);
     ui.horizontal(|ui| {
-        if widgets::icon_button(ui, icons::SKIP_BACK, "First frame").clicked() {
-            acts.seek = Some(0.0);
+        if widgets::icon_button(ui, icons::SKIP_BACK, "First frame (of the range when looping)").clicked() {
+            acts.seek = Some(if st.looping { st.range_secs().0 } else { 0.0 });
         }
         if widgets::icon_button(ui, icons::LEFT, "One kept frame back (Left)").clicked() {
             acts.seek = step(st, -1);
@@ -893,15 +1056,153 @@ fn player(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, views_h: f32, acts:
     }
 }
 
-/// Every kept frame of the range as a thumbnail in a row (only the visible ones are drawn): the
-/// one the player shows framed in blue, a dot (green: explained, orange: being explained) and its
-/// number under each. A click shows that frame in the player and its card. The row follows the
-/// player.
+/// The timeline: every frame of the video from left to right, the range between its two handles
+/// (the rest dimmed), the shots left out in red, the cuts as orange lines with the shot's number,
+/// the explained frames as a green line at the bottom and the player's position. Drag a handle to
+/// move it; click or drag elsewhere to move the player.
+fn timeline(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
+    let count = f.count.max(1);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click_and_drag());
+    let w = rect.width().max(1.0);
+    let x_of = |frame: usize| rect.left() + frame as f32 / count as f32 * w;
+    let frame_at = |x: f32| ((((x - rect.left()) / w) * count as f32).floor().max(0.0) as usize).min(count - 1);
+    let (r0, r1) = st.range;
+    let (xs, xe) = (x_of(r0), x_of(r1 + 1));
+    let near = |x: f32| {
+        let (ds, de) = ((x - xs).abs(), (x - xe).abs());
+        if ds <= HANDLE_GRAB && ds <= de {
+            Some(Handle::Start)
+        } else if de <= HANDLE_GRAB {
+            Some(Handle::End)
+        } else {
+            None
+        }
+    };
+    if let Some(p) = resp.hover_pos() {
+        if near(p.x).is_some() || st.drag.is_some_and(|d| d != Handle::Position) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+    }
+    if resp.drag_started() {
+        st.drag = resp.interact_pointer_pos().map(|p| near(p.x).unwrap_or(Handle::Position));
+    }
+    if resp.dragged() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let fr = frame_at(p.x);
+            match st.drag.unwrap_or(Handle::Position) {
+                Handle::Start => acts.range = Some((fr.min(r1), r1)),
+                Handle::End => acts.range = Some((r0, fr.max(r0))),
+                Handle::Position => acts.seek = Some(frames::frame_time(fr, f.fps) + 1e-3),
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        st.drag = None;
+    }
+    let tip_frame = resp.hover_pos().map(|p| frame_at(p.x));
+    let painter = ui.painter_at(rect.expand(2.0));
+    let track =
+        Rect::from_min_max(egui::pos2(rect.left(), rect.top() + 8.0), egui::pos2(rect.right(), rect.bottom() - 6.0));
+    painter.rect_filled(track, CornerRadius::same(4), Palette::INPUT);
+    let band = |a: f32, b: f32| Rect::from_min_max(egui::pos2(a, track.top()), egui::pos2(b, track.bottom()));
+    painter.rect_filled(band(xs, xe), CornerRadius::ZERO, Palette::BLUE.gamma_multiply(0.35));
+    for (a, b) in st.cuts.shots() {
+        if !st.cuts.used(a) {
+            painter.rect_filled(band(x_of(a), x_of(b + 1)), CornerRadius::ZERO, Palette::ERR.gamma_multiply(0.30));
+        }
+    }
+    // The explained frames.
+    if let Some(notes) = &st.notes {
+        let wf = (w / count as f32).max(1.0);
+        for &i in notes.notes.keys() {
+            let x = x_of(i);
+            let r = Rect::from_min_max(egui::pos2(x, track.bottom() - 3.0), egui::pos2(x + wf, track.bottom()));
+            painter.rect_filled(r, CornerRadius::ZERO, Palette::OK);
+        }
+    }
+    // The cuts.
+    for (k, &c) in st.cuts.at.iter().enumerate() {
+        let x = x_of(c);
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, track.bottom())],
+            Stroke::new(2.0_f32, Palette::WARN),
+        );
+        painter.text(
+            egui::pos2(x + 3.0, rect.top()),
+            Align2::LEFT_TOP,
+            format!("{}", k + 2),
+            FontId::proportional(9.5),
+            Palette::WARN,
+        );
+    }
+    // The range's handles.
+    for x in [xs, xe] {
+        let r = Rect::from_center_size(egui::pos2(x, track.center().y), egui::vec2(5.0, track.height() + 6.0));
+        painter.rect_filled(r, CornerRadius::same(2), Palette::BLUE);
+    }
+    // The player's position.
+    let px = rect.left() + (st.pos_s / f.length_s.max(1e-3)).clamp(0.0, 1.0) * w;
+    painter.line_segment(
+        [egui::pos2(px, rect.top() + 2.0), egui::pos2(px, rect.bottom())],
+        Stroke::new(2.0_f32, Color32::WHITE),
+    );
+    if let Some(fr) = tip_frame {
+        let shot =
+            if st.cuts.at.is_empty() { String::new() } else { format!(" · shot {}", st.cuts.shot_index(fr) + 1) };
+        let text = format!("Frame {} · {:.2} s{shot}", fr + 1, frames::frame_time(fr, f.fps));
+        resp.on_hover_text_at_pointer(text);
+    }
+}
+
+/// The range's fields: from and to (frame numbers), its length, Start / End at the player's frame,
+/// the whole video, and Loop.
+fn range_row(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
+    let (r0, r1) = st.range;
+    let count = f.count.max(1);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Range").strong());
+        let (mut a, mut b) = (r0 + 1, r1 + 1);
+        ui.label("frames");
+        let from = ui.add(egui::DragValue::new(&mut a).range(1..=b).speed(0.3));
+        ui.label("to");
+        let to = ui.add(egui::DragValue::new(&mut b).range(a..=count).speed(0.3));
+        if from.changed() || to.changed() {
+            acts.range = Some((a - 1, b - 1));
+        }
+        let (ta, tb) = st.range_secs();
+        let text = format!("{} frames · {ta:.2} - {tb:.2} s", r1 + 1 - r0);
+        ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+        let here = st.frame_here();
+        if ui.small_button("Start here (I)").on_hover_text("The range starts at the player's frame").clicked() {
+            acts.range = Some((here.min(r1), r1));
+        }
+        if ui.small_button("End here (O)").on_hover_text("The range ends at the player's frame").clicked() {
+            acts.range = Some((r0, here.max(r0)));
+        }
+        if !st.whole() && ui.small_button("Whole video").clicked() {
+            acts.range = Some((0, count - 1));
+        }
+        let mut looping = st.looping;
+        if ui.checkbox(&mut looping, "Loop (L)").on_hover_text("Play only the range, over and over").changed() {
+            if looping {
+                acts.loop_range = true;
+            } else {
+                acts.loop_off = true;
+            }
+        }
+    });
+}
+
+/// Every kept frame as a thumbnail in a row (only the visible ones are drawn): the one the player
+/// shows framed in blue, a dot (green: explained, orange: being explained) and its number under
+/// each, the frames outside the range or in a shot left out dimmed, an orange line at each cut. A
+/// click shows that frame in the player and its card. The row follows the player.
 fn filmstrip(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, held: usize, acts: &mut Acts) {
-    let kept = st.kept(&st.kept_all());
-    if kept.is_empty() {
+    let all = st.kept_all();
+    if all.is_empty() {
         return;
     }
+    let kept = st.kept(&all);
     let aspect = st.info.map_or(0.67, |i| i.width as f32 / i.height.max(1) as f32);
     let img = egui::vec2((STRIP_IMG_H * aspect).clamp(24.0, 140.0), STRIP_IMG_H);
     let item_w = img.x + 4.0;
@@ -909,7 +1210,7 @@ fn filmstrip(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, held: usize, act
     let mut area = ScrollArea::horizontal().id_salt("frames-strip").auto_shrink([false, true]);
     if st.strip_held != Some(held) {
         st.strip_held = Some(held);
-        if let Some(p) = kept.iter().position(|&i| i == held) {
+        if let Some(p) = all.iter().position(|&i| i == held) {
             let x = p as f32 * item_w + img.x / 2.0 - ui.available_width() / 2.0;
             area = area.horizontal_scroll_offset(x.max(0.0));
         }
@@ -917,12 +1218,12 @@ fn filmstrip(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, held: usize, act
     let asking = st.asking().to_vec();
     let thumbs = st.thumbs.clone();
     area.show_viewport(ui, |ui, viewport| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(item_w * kept.len() as f32, strip_h), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(item_w * all.len() as f32, strip_h), Sense::hover());
         let first = (viewport.min.x / item_w).floor().max(0.0) as usize;
-        let last = ((viewport.max.x / item_w).ceil().max(0.0) as usize).min(kept.len());
-        for (p, &i) in kept.iter().enumerate().take(last).skip(first) {
+        let last = ((viewport.max.x / item_w).ceil().max(0.0) as usize).min(all.len());
+        for (p, &i) in all.iter().enumerate().take(last).skip(first) {
             let at = egui::pos2(rect.left() + p as f32 * item_w, rect.top());
-            let r = egui::Rect::from_min_size(at, img);
+            let r = Rect::from_min_size(at, img);
             let path = match &thumbs {
                 Some(t) => t.frame(i),
                 None => f.frame(i),
@@ -931,13 +1232,30 @@ fn filmstrip(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, held: usize, act
             if thumbs.is_none() {
                 remember(&mut st.shown, &uri);
             }
+            let in_use = st.in_use(i);
             let image = egui::Image::new(uri).fit_to_exact_size(img).corner_radius(CornerRadius::same(3));
+            let image = if in_use { image } else { image.tint(Color32::from_gray(80)) };
             let resp = ui.put(r, image.sense(Sense::click()));
             let explained = st.notes.as_ref().is_some_and(|n| n.notes.contains_key(&i));
             let painter = ui.painter();
             if i == held {
-                let stroke = egui::Stroke::new(2.0_f32, Palette::BLUE);
-                painter.rect_stroke(r.expand(1.0), CornerRadius::same(4), stroke, egui::StrokeKind::Outside);
+                let stroke = Stroke::new(2.0_f32, Palette::BLUE);
+                painter.rect_stroke(r.expand(1.0), CornerRadius::same(4), stroke, StrokeKind::Outside);
+            }
+            // A cut between the kept frame before and this one.
+            let before = p.checked_sub(1).map(|q| all[q]);
+            if before.is_some_and(|b| st.cuts.shot_index(b) != st.cuts.shot_index(i)) {
+                let x = r.left() - 2.0;
+                painter.line_segment(
+                    [egui::pos2(x, r.top()), egui::pos2(x, r.bottom() + 14.0)],
+                    Stroke::new(2.0_f32, Palette::WARN),
+                );
+                let label = format!("Shot {}", st.cuts.shot_index(i) + 1);
+                let dark = Color32::from_gray(20);
+                let galley = painter.layout_no_wrap(label, FontId::proportional(9.5), dark);
+                let bg = Rect::from_min_size(egui::pos2(r.left(), r.top()), galley.size() + egui::vec2(4.0, 0.0));
+                painter.rect_filled(bg, CornerRadius::same(2), Palette::WARN);
+                painter.galley(bg.min + egui::vec2(2.0, 0.0), galley, dark);
             }
             let color = match () {
                 _ if asking.contains(&i) => Palette::WARN,
@@ -946,18 +1264,30 @@ fn filmstrip(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, held: usize, act
             };
             let y = r.bottom() + 8.0;
             painter.circle_filled(egui::pos2(r.left() + 5.0, y), 2.5, color);
-            let number = egui::FontId::proportional(9.5);
-            let text_color = if i == held { Palette::TEXT } else { Palette::TEXT_DIM };
-            painter.text(egui::pos2(r.center().x + 3.0, y), egui::Align2::CENTER_CENTER, i + 1, number, text_color);
+            let text_color = match () {
+                _ if i == held => Palette::TEXT,
+                _ if in_use => Palette::TEXT_DIM,
+                _ => Palette::TEXT_FAINT,
+            };
+            painter.text(
+                egui::pos2(r.center().x + 3.0, y),
+                Align2::CENTER_CENTER,
+                i + 1,
+                FontId::proportional(9.5),
+                text_color,
+            );
             let state = match () {
                 _ if asking.contains(&i) => "Bonsai is explaining it",
                 _ if explained => "explained",
-                _ => "not explained yet",
+                _ if in_use => "not explained yet",
+                _ => "outside the range or in a shot left out",
             };
             let tip = format!("Frame {} · {:.2} s · {state}", i + 1, frames::frame_time(i, f.fps));
             if resp.on_hover_text(tip).clicked() {
                 acts.seek = Some(frames::frame_time(i, f.fps) + 1e-3);
-                acts.page = Some(p / PER_PAGE);
+                if let Some(k) = kept.iter().position(|&x| x == i) {
+                    acts.page = Some(k / PER_PAGE);
+                }
             }
         }
     });
@@ -980,7 +1310,7 @@ fn remember(shown: &mut VecDeque<String>, uri: &str) {
     shown.push_back(uri.to_string());
 }
 
-/// The kept frames of the range as cards, a page at a time.
+/// The kept frames in use as cards, a page at a time.
 fn cards(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
     let all = st.kept_all();
     let kept = st.kept(&all);
@@ -989,20 +1319,18 @@ fn cards(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
     let held = frames::held_frame(f.count, f.fps, st.rate(), st.pos_s);
     ui.horizontal(|ui| {
         let (a, b) = (st.page * PER_PAGE, ((st.page + 1) * PER_PAGE).min(kept.len()));
-        let text = match st.rate() {
-            Some(r) => format!("Frames {} to {} of {} (at {r} fps)", a + 1, b, kept.len()),
-            None => format!("Frames {} to {} of {}", a + 1, b, kept.len()),
+        let text = match (kept.is_empty(), st.rate()) {
+            (true, _) => "No frames: the range has none in a ticked shot".to_string(),
+            (false, Some(r)) => format!("Frames {} to {} of {} (at {r} fps)", a + 1, b, kept.len()),
+            (false, None) => format!("Frames {} to {} of {}", a + 1, b, kept.len()),
         };
         ui.label(RichText::new(text).strong());
         if ui.add_enabled(st.page > 0, egui::Button::new(icons::LEFT).small()).on_hover_text("Page before").clicked() {
             st.page -= 1;
         }
         ui.label(RichText::new(format!("{} / {pages}", st.page + 1)).small().color(Palette::TEXT_DIM));
-        if ui
-            .add_enabled(st.page + 1 < pages, egui::Button::new(icons::RIGHT).small())
-            .on_hover_text("Page after")
-            .clicked()
-        {
+        let next = ui.add_enabled(st.page + 1 < pages, egui::Button::new(icons::RIGHT).small());
+        if next.on_hover_text("Page after").clicked() {
             st.page += 1;
         }
         if let Some(p) = kept.iter().position(|&i| i == held) {
@@ -1021,13 +1349,15 @@ fn cards(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
     let aspect = st.info.map_or(0.67, |i| i.width as f32 / i.height.max(1) as f32).max(0.1);
     let thumb_w = (150.0 * aspect).min(200.0);
     let thumb = egui::vec2(thumb_w, thumb_w / aspect);
+    let has_cuts = !st.cuts.at.is_empty();
     ScrollArea::vertical().id_salt(("frames-cards", st.page)).auto_shrink([false, false]).show(ui, |ui| {
         for i in page {
             let pos = all.iter().position(|&k| k == i).unwrap_or(0);
             let full = frames::gets_details(pos, st.details_every);
-            let is_held = i == held;
+            let shot = st.cuts.shot_index(i);
+            let new_shot = pos > 0 && st.cuts.shot_index(all[pos - 1]) != shot;
             let frame = widgets::card_frame().inner_margin(Margin::same(8));
-            let frame = if is_held { frame.stroke(egui::Stroke::new(1.5_f32, Palette::BLUE)) } else { frame };
+            let frame = if i == held { frame.stroke(Stroke::new(1.5_f32, Palette::BLUE)) } else { frame };
             ui.push_id(("frame-card", i), |ui| {
                 frame.show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1045,10 +1375,17 @@ fn cards(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
                         }
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("Frame {} · {:.2} s", i + 1, frames::frame_time(i, fps)))
-                                        .strong(),
-                                );
+                                let title = format!("Frame {} · {:.2} s", i + 1, frames::frame_time(i, fps));
+                                ui.label(RichText::new(title).strong());
+                                if has_cuts {
+                                    let text = if new_shot {
+                                        format!("Shot {} · first after the cut", shot + 1)
+                                    } else {
+                                        format!("Shot {}", shot + 1)
+                                    };
+                                    let color = if new_shot { Palette::WARN } else { Palette::TEXT_DIM };
+                                    ui.label(RichText::new(text).small().color(color));
+                                }
                                 if asking.contains(&i) {
                                     ui.add(egui::Spinner::new().size(12.0));
                                     ui.label(RichText::new("Bonsai is explaining it").small().color(Palette::TEXT_DIM));
@@ -1118,13 +1455,8 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
             app.save_config();
         }
     }
-    if acts.find_shots {
-        if let Some(src) = app.frames.src.clone() {
-            let id = app.new_job_id();
-            app.send(Command::ScanVideo { id, video: src, starts: None, threshold: video::DEFAULT_THRESHOLD });
-            app.frames.scan = Some((id, now));
-            app.frames.shots.clear();
-        }
+    if acts.find_cuts {
+        start_find(app, ctx, ffmpeg);
     }
     let st = &mut app.frames;
     if acts.redecode {
@@ -1138,6 +1470,30 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
     if acts.edited {
         st.dirty_since = Some(now);
     }
+    // The cuts (saved at once).
+    let mut cuts_changed = false;
+    if let Some(frame) = acts.add_cut {
+        cuts_changed |= st.cuts.add(frame);
+    }
+    if let Some(frame) = acts.remove_cut {
+        cuts_changed |= st.cuts.remove(frame);
+    }
+    if acts.clear_cuts {
+        st.cuts.at.clear();
+        st.cuts.off.clear();
+        cuts_changed = true;
+    }
+    if let Some((first, used)) = acts.use_shot {
+        st.cuts.set_used(first, used);
+        cuts_changed = true;
+    }
+    if cuts_changed {
+        st.save_cuts();
+    }
+    if let Some((a, b)) = acts.range {
+        let last = st.count().saturating_sub(1);
+        st.range = (a.min(last), b.clamp(a.min(last), last));
+    }
     if let Some(page) = acts.page {
         st.page = page;
     }
@@ -1147,12 +1503,20 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
             st.playing = Some((now, st.pos_s));
         }
     }
-    if acts.toggle_play {
+    if acts.loop_off {
+        st.looping = false;
+    }
+    if acts.loop_range {
+        st.looping = true;
+        st.pos_s = st.range_secs().0 + 1e-3;
+        st.playing = Some((now, st.pos_s));
+    } else if acts.toggle_play {
         st.playing = match st.playing {
             Some(_) => None,
             None => {
-                if st.pos_s >= st.length() - 1e-3 {
-                    st.pos_s = 0.0;
+                let (lo, hi) = if st.looping { st.range_secs() } else { (0.0, st.length()) };
+                if st.pos_s < lo || st.pos_s >= hi - 1e-3 {
+                    st.pos_s = lo + 1e-3;
                 }
                 Some((now, st.pos_s))
             }
@@ -1194,14 +1558,14 @@ fn export(app: &mut AppState, ctx: &egui::Context, copy: bool, txt: bool, json: 
         st.src.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let rate = st.rate().map_or_else(|| "every frame".to_string(), |r| format!("{r} fps"));
     if copy {
-        ctx.copy_text(notes.text(&kept));
+        ctx.copy_text(notes.text(&kept, &st.cuts));
         app.toast(ToastKind::Ok, "Copied the frame explanations");
         return;
     }
     let (text, ext) = if txt {
-        (notes.text(&kept), "txt")
+        (notes.text(&kept, &st.cuts), "txt")
     } else if json {
-        (notes.json(&kept), "json")
+        (notes.json(&kept, &st.cuts), "json")
     } else {
         return;
     };
@@ -1227,7 +1591,32 @@ fn export(app: &mut AppState, ctx: &egui::Context, copy: bool, txt: bool, json: 
     }
 }
 
-/// Start a run of the range (or one frame again); Bonsai is started when it is stopped and
+/// ffmpeg finds the cuts on its own thread ([`video::detect_cuts`] at the sensitivity).
+fn start_find(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>) {
+    let st = &mut app.frames;
+    let (Some(ffmpeg), Some(src)) = (ffmpeg.map(Path::to_path_buf), st.src.clone()) else { return };
+    if st.finding.is_some() {
+        return;
+    }
+    let slot: Found = Arc::new(Mutex::new(None));
+    let (out, repaint, threshold) = (slot.clone(), ctx.clone(), st.sensitivity);
+    let work = move || {
+        let result = video::detect_cuts(&ffmpeg, &src, threshold).map_err(|e| format!("{e:#}"));
+        if let Ok(mut g) = out.lock() {
+            *g = Some(result);
+        }
+        repaint.request_repaint();
+    };
+    match std::thread::Builder::new().name("bh3-frames-cuts".into()).spawn(work) {
+        Ok(_) => {
+            st.cuts_error = None;
+            st.finding = Some((slot, app.time));
+        }
+        Err(e) => st.cuts_error = Some(format!("Could not start ffmpeg: {e}")),
+    }
+}
+
+/// Start a run of the frames in use (or one frame again); Bonsai is started when it is stopped and
 /// auto-start is off.
 fn start_run(app: &mut AppState, single: Option<usize>) {
     if app.frames.run.is_some() || app.frames.notes.is_none() {
@@ -1253,7 +1642,8 @@ fn stop_run(app: &mut AppState) {
     }
 }
 
-/// Send the next request of the run when none is on its way (or finish it).
+/// Send the next request of the run when none is on its way (or finish it). A request stays in
+/// one shot; the first frame of a shot is asked as a new shot, with nothing before it.
 fn drive(app: &mut AppState) {
     let temp = app.status.gpu.as_ref().map(|g| g.temp_c);
     let st = &mut app.frames;
@@ -1277,24 +1667,25 @@ fn drive(app: &mut AppState) {
         }
         _ => run.cooling = false,
     }
-    let batch: Vec<usize> = match run.single {
+    let wanted: Vec<usize> = match run.single {
         Some(i) => vec![i],
         None => notes.next_batch(&kept, st.batch),
     };
-    if batch.is_empty() {
+    if wanted.is_empty() {
         let n = kept.len();
         st.run = None;
         app.toast(ToastKind::Ok, format!("All {n} frames are explained"));
         return;
     }
+    let (batch, previous, new_shot) = frames::request_frames(&all, &wanted, &st.cuts);
     let full: Vec<bool> = batch
         .iter()
         .map(|i| frames::gets_details(all.iter().position(|k| k == i).unwrap_or(0), st.details_every))
         .collect();
-    let motion = frames::batch_motion(f, &all, &batch);
-    let previous = all.iter().position(|&k| k == batch[0]).and_then(|p| p.checked_sub(1)).map(|p| all[p]);
-    let context = previous.and_then(|p| notes.details_before(p));
-    let b = Batch { frames: &batch, full: &full, motion: &motion, previous, context, fps: f.fps, rate };
+    let motion = frames::batch_motion(f, &all, &batch, &st.cuts);
+    // Only details written in the same shot.
+    let context = previous.and_then(|p| notes.details_before(p)).filter(|(c, _)| *c >= st.cuts.shot_first(batch[0]));
+    let b = Batch { frames: &batch, full: &full, motion: &motion, previous, context, fps: f.fps, rate, new_shot };
     let messages = match frames::batch_messages(f, &b) {
         Ok(m) => m,
         Err(e) => {
@@ -1312,23 +1703,10 @@ fn drive(app: &mut AppState) {
     }
 }
 
-/// Bonsai's answers, and Find shots.
+/// Bonsai's answers.
 pub fn on_event(app: &mut AppState, ev: &Event) {
     let now = app.time;
     let st = &mut app.frames;
-    if let Some((job, _)) = st.scan {
-        match ev {
-            Event::VideoScanned { id, scan } if *id == job => {
-                st.scan = None;
-                st.shots = scan.starts.iter().copied().zip(scan.strips.iter().cloned()).collect();
-            }
-            Event::VideoScanFailed { id, error } if *id == job => {
-                st.scan = None;
-                st.error = Some(error.clone());
-            }
-            _ => {}
-        }
-    }
     let Some(ask_id) = st.run.as_ref().and_then(|r| r.ask.as_ref()).map(|a| a.id) else { return };
     match ev {
         Event::JobDelta { id, content, .. } if *id == ask_id => {
@@ -1374,8 +1752,8 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
     }
 }
 
-/// Make a copy at the chosen rate (same size, with sound) on its own thread; it opens in the
-/// system player when done.
+/// Make a copy of the range at the chosen rate (same size, with sound) on its own thread; it opens
+/// in the system player when done.
 fn start_copy(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>) {
     let st = &mut app.frames;
     let (Some(ffmpeg), Some(src), Some(info), Some(rate)) =
@@ -1386,8 +1764,10 @@ fn start_copy(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>) {
     if st.copy.is_some() {
         return;
     }
+    let (ta, tb) = st.range_secs();
+    let whole = st.whole();
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
-    let part = if st.part { format!(" {:.2}-{:.2}s", st.from_s, st.to_s) } else { String::new() };
+    let part = if whole { String::new() } else { format!(" {ta:.2}-{tb:.2}s") };
     let dst = bh3::config::config_dir().join("frames_preview").join(format!("{stem}{part} ({rate}fps).mp4"));
     if let Some(dir) = dst.parent() {
         if let Err(e) = std::fs::create_dir_all(dir) {
@@ -1395,7 +1775,7 @@ fn start_copy(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>) {
             return;
         }
     }
-    let (start_s, end_s) = if st.part { (st.from_s, Some(st.to_s)) } else { (0.0, None) };
+    let (start_s, end_s) = if whole { (0.0, None) } else { (ta, Some(tb)) };
     let prep = Prep {
         src,
         dst: dst.clone(),

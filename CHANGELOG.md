@@ -19,7 +19,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   before them, with what the pixels say changed between them; full details on every frame or every
   Nth, Pause when hot (optional), progress and time left, explanations saved after every request
   (per video, size and rate) to continue later, editable cards with Explain again, Copy and Save
-  as .txt or .json (`bh3::frames`).
+  as .txt or .json (`bh3::frames`). A range between two handles on the timeline (Start / End at
+  the player's frame with I / O) limits what is explained, copied and saved, and Loop (L) plays
+  only the range; the cuts are found by ffmpeg (with a sensitivity) or set by hand (C), the shots
+  are ticked or left out and saved per video, a loop button plays one shot, and a request never
+  compares across a cut (the first frame of a shot gets "New shot (cut)").
 - **Sidebar**: the entries get lower in a window too short for all of them (only the icon under
   46 px), so the last ones no longer run into Settings.
 - **Convert workspace**: a ComfyUI input copy of an original video, as the motion references were

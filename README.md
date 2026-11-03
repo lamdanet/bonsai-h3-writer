@@ -446,10 +446,22 @@ connected to the other workspaces: copy or save what it wrote.
 - **Player**: the original beside the video at the chosen rate (each kept frame held until the
   next, so you see what the rate loses), Play (Space), one kept frame back / on (Left / Right),
   speed 1x, 1/2x, 1/4x, and the shown frame's explanation under it.
-- **Filmstrip**: every kept frame of the range as a thumbnail in a row under the player, with its
-  number and a dot (green: explained, orange: being explained); the player's frame is framed in
-  blue and the row follows it. A click shows that frame in the player and its card.
-- **Range**: the whole video, a start and end, or one shot from **Find shots**.
+- **Timeline and range**: every frame from left to right with the range between two handles (drag
+  them; the rest is dimmed), the cuts as amber lines with the shot's number, the shots left out in
+  red, the explained frames as a green line and the player's position (click or drag to move it).
+  Under it: the range as frame numbers, **Start here (I)** / **End here (O)** at the player's frame,
+  **Whole video**, and **Loop (L)**, which plays only the range over and over (also at 1/2x, 1/4x).
+- **Filmstrip**: every kept frame as a thumbnail in a row under the player, with its number and a
+  dot (green: explained, orange: being explained); the frames outside the range or in a shot left
+  out are dimmed, each cut is marked with its shot; the player's frame is framed in blue and the
+  row follows it. A click shows that frame in the player and its card.
+- **Cuts and shots**: **Find cuts** (ffmpeg, with a **Sensitivity**: lower finds more cuts, soft
+  ones too; it replaces the cuts there are), **Cut before frame N (C)** at the player's frame, and
+  the shots, one row each: a tick to use it, its first frame, its frames and length, a loop button
+  (the range becomes the shot, played over and over) and the cut's remove button. Saved per video.
+- What is explained, copied and saved: the kept frames inside the range **and** in a ticked shot.
+  A request never compares across a cut: the first frame of a shot is shown alone and gets
+  "New shot (cut)" as its Changed.
 - **Bonsai**: frame size (384 / 512 / 768 px, the longest side), frames per request (6 by default),
   **Full details** on every frame or only on every Nth (the frames between get only what changed:
   faster), and **Pause when hot** (waits between requests from 87 °C until 75 °C; off by default).
@@ -871,7 +883,7 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `history\` | one `<id>.json` per written prompt |
 | `chats\` | the saved Chat conversations |
 | `descriptions\` | Bonsai's picture descriptions, one `<sha256>-<role>-<asked>.json` per picture, role and instruction |
-| `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`) and the Frames page's explanations (`frame-notes-<size>-<rate>.json`) |
+| `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`), the Frames page's explanations (`frame-notes-<size>-<rate>.json`) and cuts (`cuts.json`) |
 | `frames_preview\` | the Frames page's copies at another frame rate (safe to delete) |
 | `server.log` | Bonsai's console output when the app starts it |
 
