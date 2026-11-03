@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Motion text workspace**: the `.json` the Frames page saves (chosen, dropped or pasted) turned
+  by Bonsai into a smooth, detailed text of the video - per shot Look, Character (everything the
+  person does, the tiny frame changes joined into continuous movements, with times), Camera and
+  timed Beats - a long shot written in parts that go on from each other, one editable card per part
+  with Write again, Copy all and Save .txt (shots in order, a cut marked between them), saved per
+  input (`bh3::motion_text`).
 - **Frames workspace**: every frame of a video explained by Bonsai - Details (pose, each body part,
   clothing, camera, background, light) and what Changed since the frame before - at the video's
   own rate or a lower one (24 / 16 / 12 / 8 / 6 / other: the frame nearest each step), with a

@@ -481,6 +481,27 @@ connected to the other workspaces: copy or save what it wrote.
 Small moves between frames 1/30 s apart are hard for Bonsai to see at 512 px; a bigger frame size
 or a lower rate (bigger steps) shows more of them.
 
+### Motion text
+
+The `.json` the Frames page saves turned into a smooth, detailed text of the video: per shot the
+person's whole look, everything they do and the camera, with timed beats. Not connected to the
+other workspaces: copy or save the text.
+
+- **Frame notes (JSON)**: Choose or drop the `.json` (Frames > Copy and save > .json), or paste
+  it. **What it holds** lists the video, its rate, the explained frames and the shots.
+- All the notes of a video are far more than Bonsai reads at once, so each shot is written on its
+  own; a shot longer than **Frames per part** (60 by default) or with very long notes is split
+  into parts, each going on from the end of the one before. A request has the first frame's full
+  description, one every 10 frames, and every frame's change in time order.
+- Each shot gets **Look** (hair, face, body, clothing, the place, light and colours), **Character**
+  (one smooth paragraph of everything the person does, in order with times: the tiny changes
+  joined into continuous movements, still frames as holds), **Camera** (shot size, angle, height,
+  how it moves or holds, with times) and **Beats** (`2.00-2.40 s: ...`, one line per stretch where
+  the movement changes). Only what the notes say; thinking off.
+- One card per part, its text editable, **Write again**; **Copy all** and **Save .txt** give the
+  whole text, shot by shot with `--- cut ---` between shots. The texts are saved per input (by
+  its content), so the same JSON reopens with them.
+
 ### History
 
 Every written prompt is saved with its request, settings, timings and check score (unless you turn
@@ -885,6 +906,7 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `descriptions\` | Bonsai's picture descriptions, one `<sha256>-<role>-<asked>.json` per picture, role and instruction |
 | `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`), the Frames page's explanations (`frame-notes-<size>-<rate>.json`) and cuts (`cuts.json`) |
 | `frames_preview\` | the Frames page's copies at another frame rate (safe to delete) |
+| `motion_text\` | the Motion text page's texts, one `<key>.json` per input JSON |
 | `server.log` | Bonsai's console output when the app starts it |
 
 Set the environment variable `BH3_CONFIG_DIR` to use another folder, for example for a portable

@@ -361,7 +361,12 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
         ],
         Workspace::Chat => &[("Enter", "Send"), ("Shift+Enter", "New line"), ("Esc", "Stop")],
         Workspace::Library => &[("Ctrl+S", "Save")],
-        Workspace::History | Workspace::Loras | Workspace::Convert | Workspace::Server | Workspace::Settings => &[],
+        Workspace::History
+        | Workspace::Loras
+        | Workspace::Convert
+        | Workspace::MotionText
+        | Workspace::Server
+        | Workspace::Settings => &[],
     };
     for (key, what) in hints.iter().chain(&[("Ctrl+1…9", "Workspaces")]) {
         parts.push(Part::Key(key.to_string()));

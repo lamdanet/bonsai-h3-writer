@@ -50,6 +50,7 @@ pub mod icons {
     pub const FILE_TEXT: &str = ph::FILE_TEXT;
     pub const FILM_STRIP: &str = ph::FILM_STRIP;
     pub const FRAMES: &str = ph::FRAME_CORNERS;
+    pub const MOTION_TEXT: &str = ph::ARTICLE;
     pub const PAPERCLIP: &str = ph::PAPERCLIP;
     pub const TUNE: &str = ph::SLIDERS_HORIZONTAL;
     pub const LORAS: &str = ph::SPARKLE;
