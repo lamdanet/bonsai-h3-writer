@@ -46,10 +46,37 @@ pub struct DocFrame {
     pub shot: usize,
     #[serde(default)]
     pub time_s: f32,
+    /// The three tracks the Frames page writes.
+    #[serde(default)]
+    pub character: String,
+    #[serde(default)]
+    pub camera: String,
+    #[serde(default)]
+    pub environment: String,
+    /// Written in the short form (only what changed).
+    #[serde(default)]
+    pub short: bool,
+    /// Older notes: the description and the change.
     #[serde(default)]
     pub details: String,
     #[serde(default)]
     pub changed: String,
+}
+
+impl DocFrame {
+    /// Written with the three tracks.
+    pub fn tracked(&self) -> bool {
+        !(self.character.trim().is_empty() && self.camera.trim().is_empty() && self.environment.trim().is_empty())
+    }
+
+    fn empty(&self) -> bool {
+        !self.tracked() && self.details.trim().is_empty() && self.changed.trim().is_empty()
+    }
+
+    /// The first frame of a shot after a cut (the Frames page writes "New shot (cut)").
+    fn new_shot(&self) -> bool {
+        [&self.camera, &self.character, &self.changed].iter().any(|t| t.to_lowercase().contains("new shot"))
+    }
 }
 
 fn first_shot() -> usize {
@@ -100,7 +127,7 @@ impl FramesDoc {
 pub fn parse_doc(text: &str) -> anyhow::Result<FramesDoc> {
     let mut doc: FramesDoc = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .context("this is not the JSON the Frames page saves (it needs a \"frames\" list)")?;
-    doc.frames.retain(|f| !f.details.trim().is_empty() || !f.changed.trim().is_empty());
+    doc.frames.retain(|f| !f.empty());
     if doc.frames.is_empty() {
         bail!("the JSON has no explained frames");
     }
@@ -138,8 +165,19 @@ impl Part {
 
 /// The characters a frame adds to a request (its change, and its details when it is shown in full).
 fn frame_chars(f: &DocFrame, full: bool) -> usize {
+    if f.tracked() {
+        let (character, environment) = match full {
+            true => (f.character.len(), f.environment.len()),
+            false => (f.character.len().min(MOVE_CHARS), f.environment.len().min(MOVE_CHARS / 2)),
+        };
+        return 60 + character + f.camera.len() + environment;
+    }
     40 + f.changed.len() + if full { f.details.len() } else { 0 }
 }
+
+/// Of a frame in full that is not shown in full, only the end of its character track (where it says
+/// what moved) is sent: about this many characters.
+const MOVE_CHARS: usize = 360;
 
 /// The shots of `doc` as parts of at most `max_frames` frames and about [`PART_CHARS`] characters
 /// of notes, split evenly.
@@ -183,9 +221,23 @@ fn last_sentences(text: &str, n: usize) -> String {
     }
 }
 
+/// The end of `text`: its last sentences within about `max` characters (all of it when shorter).
+fn tail(text: &str, max: usize) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.len() <= max {
+        return flat;
+    }
+    let ends: Vec<usize> = flat.match_indices(". ").map(|(i, _)| i + 2).collect();
+    match ends.iter().find(|&&e| flat.len() - e <= max) {
+        Some(&e) => flat[e..].to_string(),
+        None => last_sentences(&flat, 1),
+    }
+}
+
 /// The text of [`part_messages`].
 pub fn part_text(doc: &FramesDoc, part: &Part, before: Option<&str>) -> String {
     let shots = doc.shots().len();
+    let tracked = part.frames.iter().any(DocFrame::tracked);
     let rate = match doc.rate {
         Some(r) => format!(", looked at {r} frames a second"),
         None if doc.fps > 0.0 => format!(", {:.0} frames a second", doc.fps),
@@ -195,10 +247,17 @@ pub fn part_text(doc: &FramesDoc, part: &Part, before: Option<&str>) -> String {
         1 => String::new(),
         of => format!(", part {} of {of} of this shot", part.index),
     };
+    let notes = if tracked {
+        "These are notes written frame by frame about this part, in time order, in three tracks: Character (how \
+         each person looks, their pose and what moved), Camera (the framing of the frame and how the camera \
+         moved) and Environment (the place, background and light and what changed in them). Some frames are in \
+         full; for the others only the end of the Character track - what moved - is given."
+    } else {
+        "These are notes written frame by frame about this part: full descriptions of some frames, and for every \
+         frame what changed since the frame before, in time order."
+    };
     let mut out = format!(
-        "Video: {}{rate}. Shot {} of {shots}, frames {} to {} ({:.2} to {:.2} s){piece}.\n\nThese are notes \
-         written frame by frame about this part: full descriptions of some frames, and for every frame what \
-         changed since the frame before, in time order.\n\n",
+        "Video: {}{rate}. Shot {} of {shots}, frames {} to {} ({:.2} to {:.2} s){piece}.\n\n{notes}\n\n",
         doc.name(),
         part.shot,
         part.first_frame(),
@@ -210,8 +269,24 @@ pub fn part_text(doc: &FramesDoc, part: &Part, before: Option<&str>) -> String {
         out.push_str(&format!("The part before, in the same shot, ended like this: {}\n\n", last_sentences(text, 3)));
     }
     for (k, f) in part.frames.iter().enumerate() {
-        let full = (k == 0 || k.is_multiple_of(ANCHOR_EVERY)) && !f.details.trim().is_empty();
-        if full {
+        let anchor = k == 0 || k.is_multiple_of(ANCHOR_EVERY);
+        if f.tracked() {
+            let (character, environment, what) = if anchor {
+                (f.character.trim().to_string(), f.environment.trim().to_string(), " in full")
+            } else {
+                (tail(&f.character, MOVE_CHARS), tail(&f.environment, MOVE_CHARS / 2), "")
+            };
+            out.push_str(&format!("{:.2} s (frame {}){what}:\n", f.time_s, f.frame));
+            for (label, text) in
+                [("Character", character), ("Camera", f.camera.trim().to_string()), ("Environment", environment)]
+            {
+                if !text.is_empty() {
+                    out.push_str(&format!("  {label}: {text}\n"));
+                }
+            }
+            continue;
+        }
+        if anchor && !f.details.trim().is_empty() {
             out.push_str(&format!("{:.2} s (frame {}), full description: {}\n", f.time_s, f.frame, f.details.trim()));
         }
         if !f.changed.trim().is_empty() {
@@ -219,25 +294,31 @@ pub fn part_text(doc: &FramesDoc, part: &Part, before: Option<&str>) -> String {
         }
     }
     let look = if part.index == 1 {
-        "Look: the person's whole look - hair, face, body, clothing and how it sits - and the place, the light and \
-         the colours, from the full descriptions, in full sentences.\n"
+        "Look: each person's whole look - hair, face, body, clothing and how it sits - from the full \
+         descriptions, in full sentences.\n"
     } else {
         ""
     };
+    let (a, b) = (part.start_s, part.end_s);
     out.push_str(&format!(
         "\nWrite this part of the video from the notes, in exactly this form:\n\n{look}Character: one smooth \
-         paragraph of everything the person does from {:.2} to {:.2} s, in order with times: join the small \
-         frame-to-frame changes into continuous movements (what moves, which way, how far, how fast), treat \
-         frames where nothing changed as holds or slow movement, and name body parts plainly.\nCamera: one \
-         paragraph of the shot size, angle and height and how the camera moves or holds, with times.\nBeats:\n\
-         {:.2}-<time> s: what the person and the camera do in this stretch\n(one line for each stretch where the \
-         movement changes, about 0.3 to 1 s each, from {:.2} to {:.2} s)\n\n",
-        part.start_s, part.end_s, part.start_s, part.start_s, part.end_s
+         paragraph of everything each person (Subject 1, Subject 2) does from {a:.2} to {b:.2} s, in order with \
+         times: join the small frame-to-frame changes into continuous movements (what moves, which way, how far, \
+         how fast) and say what the movement does to the clothing, the body and the hair; treat frames where \
+         nothing changed as holds or slow movement, and name body parts plainly.\nCamera: one paragraph of how \
+         the camera frames and follows the people over time: the shot size and which part of each person is in \
+         the picture at the start and at the end, and every zoom, push in, pull back, pan, tilt, rise, lowering or \
+         hold, with its times and relative to whom (for example the camera slowly pulls back from Subject 1). \
+         Read the framing of every frame in order: a person who gets smaller while more of them and of the place \
+         shows means the camera pulls back or zooms out.\nEnvironment: one paragraph of the place, the background \
+         and the light, and what changes in them over time (what comes into view as the camera moves), with \
+         times.\nBeats:\n{a:.2}-<time> s: what the people and the camera do in this stretch\n(one line for each \
+         stretch where the movement changes, about 0.3 to 1 s each, from {a:.2} to {b:.2} s)\n\n"
     ));
     if part.index > 1 {
         out.push_str("Do not write Look: the part before has it.\n");
     }
-    if part.frames.first().is_some_and(|f| f.changed.to_lowercase().contains("new shot")) {
+    if part.frames.first().is_some_and(DocFrame::new_shot) {
         out.push_str("This shot starts right after a cut from another shot.\n");
     }
     out.push_str(
@@ -251,7 +332,11 @@ pub fn part_text(doc: &FramesDoc, part: &Part, before: Option<&str>) -> String {
 pub fn clean_answer(answer: &str) -> String {
     let text = answer.replace("**", "").replace("__", "");
     let text = text.trim();
-    let start = ["Look:", "Character:", "Camera:", "Beats:"].iter().filter_map(|l| text.find(l)).min().unwrap_or(0);
+    let start = ["Look:", "Character:", "Camera:", "Environment:", "Beats:"]
+        .iter()
+        .filter_map(|l| text.find(l))
+        .min()
+        .unwrap_or(0);
     let lines: Vec<&str> =
         text[start..].lines().map(|l| l.trim_end().trim_start_matches(['#', '-', '*', ' '])).collect();
     lines.join("\n").trim().to_string()
@@ -368,11 +453,69 @@ mod tests {
     use super::*;
 
     fn frame(frame: usize, shot: usize, details: &str, changed: &str) -> DocFrame {
-        DocFrame { frame, shot, time_s: (frame - 1) as f32 / 30.0, details: details.into(), changed: changed.into() }
+        DocFrame {
+            frame,
+            shot,
+            time_s: (frame - 1) as f32 / 30.0,
+            details: details.into(),
+            changed: changed.into(),
+            ..Default::default()
+        }
+    }
+
+    fn tracked(frame: usize, character: &str, camera: &str, environment: &str) -> DocFrame {
+        DocFrame {
+            frame,
+            shot: 1,
+            time_s: (frame - 1) as f32 / 30.0,
+            character: character.into(),
+            camera: camera.into(),
+            environment: environment.into(),
+            ..Default::default()
+        }
     }
 
     fn doc(frames: Vec<DocFrame>) -> FramesDoc {
         FramesDoc { video: PathBuf::from(r"D:\clips\walk.mp4"), fps: 30.0, rate: None, frames }
+    }
+
+    #[test]
+    fn the_three_tracks_go_in_with_every_camera_line() {
+        let long = "She stands with her arms up. Her top is pink. Her left hand moves up a little.";
+        let mut frames = vec![tracked(1, long, "Medium shot, head to hips, 90 %.", "A lake. Grey sky.")];
+        frames.extend(
+            (2..=12)
+                .map(|i| tracked(i, long, &format!("Head to knees, {} %; it pulls back.", 90 - i), "Nothing visible")),
+        );
+        let d = doc(frames);
+        let p = &parts(&d, 60)[0];
+        let text = part_text(&d, p, None);
+        assert!(text.contains("in three tracks: Character"));
+        assert!(text.contains("0.00 s (frame 1) in full:\n  Character: She stands with her arms up."));
+        assert!(text.contains("  Camera: Medium shot, head to hips, 90 %.\n  Environment: A lake. Grey sky.\n"));
+        // A frame not in full: every camera line, the character track whole when short enough.
+        assert!(text.contains("0.03 s (frame 2):\n  Character: She stands"));
+        assert!(text.contains("  Camera: Head to knees, 88 %; it pulls back.\n"));
+        assert!(text.contains("0.33 s (frame 11) in full:"));
+        assert!(text.contains("\nEnvironment: one paragraph of the place"));
+        assert!(text.contains("Read the framing of every frame in order"));
+        assert!(text.contains("Character: one smooth paragraph of everything each person (Subject 1, Subject 2)"));
+    }
+
+    #[test]
+    fn a_long_character_track_gives_only_its_end_between_full_frames() {
+        let first = "She stands. ".repeat(40);
+        let long = format!("{}Her left hand moves up.", "She has long hair and a pink top. ".repeat(20));
+        let d = doc(vec![tracked(1, &first, "Wide.", "Lake."), tracked(2, &long, "Wide.", "Lake.")]);
+        let text = part_text(&d, &parts(&d, 60)[0], None);
+        let frame2 = text.split("0.03 s (frame 2):\n").nth(1).unwrap();
+        let line = frame2.lines().next().unwrap();
+        assert!(line.ends_with("Her left hand moves up."));
+        assert!(line.len() <= MOVE_CHARS + 20, "{}", line.len());
+        // A shot after a cut, written in the camera track.
+        let d = doc(vec![tracked(5, "x", "New shot (cut). Wide.", "y")]);
+        assert!(part_text(&d, &parts(&d, 60)[0], None).contains("starts right after a cut"));
+        assert!(clean_answer("Sure.\nEnvironment: A lake.").starts_with("Environment: A lake."));
     }
 
     #[test]
@@ -417,8 +560,8 @@ mod tests {
         assert!(text.contains("0.33 s (frame 11), full description: pose 11"));
         assert!(!text.contains("full description: pose 2\n"));
         assert!(text.contains("0.03 s (frame 2), changed: move 2"));
-        assert!(text.contains("\nLook: the person's whole look"));
-        assert!(text.contains("Character: one smooth paragraph of everything the person does from 0.00 to 0.40 s"));
+        assert!(text.contains("\nLook: each person's whole look"));
+        assert!(text.contains("of everything each person (Subject 1, Subject 2) does from 0.00 to 0.40 s"));
         assert!(text.contains("Beats:\n0.00-<time> s:"));
         assert!(!text.contains("Do not write Look"));
     }

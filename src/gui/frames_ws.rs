@@ -190,6 +190,8 @@ struct Run {
 struct Ask {
     id: JobId,
     frames: Vec<usize>,
+    /// Which of them were asked in the long form.
+    full: Vec<bool>,
     since: f64,
     live: String,
 }
@@ -1042,14 +1044,18 @@ fn player(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, views_h: f32, acts:
             .inner_margin(Margin::same(8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ScrollArea::vertical().id_salt("frames-shown-note").max_height(84.0).show(ui, |ui| {
-                    if !note.details.trim().is_empty() {
-                        ui.label(RichText::new(note.details.trim()).small());
-                    }
-                    if !note.changed.trim().is_empty() {
-                        ui.label(
-                            RichText::new(format!("Changed: {}", note.changed.trim())).small().color(Palette::INFO),
-                        );
+                ScrollArea::vertical().id_salt("frames-shown-note").max_height(96.0).show(ui, |ui| {
+                    let tracks = [
+                        ("Character", &note.character, Palette::TEXT),
+                        ("Camera", &note.camera, Palette::INFO),
+                        ("Environment", &note.environment, Palette::TEXT_DIM),
+                        ("Details", &note.details, Palette::TEXT),
+                        ("Changed", &note.changed, Palette::INFO),
+                    ];
+                    for (label, text, color) in tracks {
+                        if !text.trim().is_empty() {
+                            ui.label(RichText::new(format!("{label}: {}", text.trim())).small().color(color));
+                        }
                     }
                 });
             });
@@ -1412,16 +1418,25 @@ fn cards(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
                                 return;
                             };
                             let mut changed = false;
-                            if full || !note.details.is_empty() {
-                                ui.label(RichText::new("Details").small().color(Palette::TEXT_DIM));
-                                let edit =
-                                    TextEdit::multiline(&mut note.details).desired_rows(3).desired_width(f32::INFINITY);
+                            let mut field = |ui: &mut Ui, label: &str, text: &mut String, rows: usize| {
+                                ui.label(RichText::new(label).small().color(Palette::TEXT_DIM));
+                                let edit = TextEdit::multiline(text).desired_rows(rows).desired_width(f32::INFINITY);
                                 changed |= ui.add(edit).changed();
+                            };
+                            if note.tracked() {
+                                let (rows, what) = if note.short { (1, " (what changed)") } else { (3, "") };
+                                field(ui, &format!("Character{what}"), &mut note.character, rows);
+                                field(ui, "Camera", &mut note.camera, rows.min(2));
+                                field(ui, &format!("Environment{what}"), &mut note.environment, 1);
+                            } else {
+                                // Written before the three tracks.
+                                if !note.details.is_empty() {
+                                    field(ui, "Details", &mut note.details, 3);
+                                }
+                                field(ui, "Changed", &mut note.changed, 1);
+                                let text = "Written before the camera and environment tracks: Explain again for them.";
+                                ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
                             }
-                            ui.label(RichText::new("Changed").small().color(Palette::TEXT_DIM));
-                            let edit =
-                                TextEdit::multiline(&mut note.changed).desired_rows(1).desired_width(f32::INFINITY);
-                            changed |= ui.add(edit).changed();
                             if changed {
                                 note.edited = true;
                                 acts.edited = true;
@@ -1683,9 +1698,20 @@ fn drive(app: &mut AppState) {
         .map(|i| frames::gets_details(all.iter().position(|k| k == i).unwrap_or(0), st.details_every))
         .collect();
     let motion = frames::batch_motion(f, &all, &batch, &st.cuts);
-    // Only details written in the same shot.
+    // Only a description written in the same shot.
     let context = previous.and_then(|p| notes.details_before(p)).filter(|(c, _)| *c >= st.cuts.shot_first(batch[0]));
-    let b = Batch { frames: &batch, full: &full, motion: &motion, previous, context, fps: f.fps, rate, new_shot };
+    let camera_ref = frames::camera_ref(&all, batch[0], previous, &st.cuts, f.fps);
+    let b = Batch {
+        frames: &batch,
+        full: &full,
+        motion: &motion,
+        camera_ref,
+        previous,
+        context: context.as_ref().map(|(i, text)| (*i, text.as_str())),
+        fps: f.fps,
+        rate,
+        new_shot,
+    };
     let messages = match frames::batch_messages(f, &b) {
         Ok(m) => m,
         Err(e) => {
@@ -1699,7 +1725,7 @@ fn drive(app: &mut AppState) {
     let id = app.submit(JobKind::Chat { messages, params });
     let now = app.time;
     if let Some(run) = app.frames.run.as_mut() {
-        run.ask = Some(Ask { id, frames: batch, since: now, live: String::new() });
+        run.ask = Some(Ask { id, frames: batch, full, since: now, live: String::new() });
     }
 }
 
@@ -1732,7 +1758,9 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
             run.failures = 0;
             let single = run.single.is_some();
             if let Some(notes) = st.notes.as_mut() {
-                for (i, note) in got {
+                for (i, mut note) in got {
+                    let pos = ask.frames.iter().position(|&f| f == i);
+                    note.short = note.tracked() && pos.is_some_and(|p| !ask.full.get(p).copied().unwrap_or(true));
                     notes.notes.insert(i, note);
                 }
             }

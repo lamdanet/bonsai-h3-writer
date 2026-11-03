@@ -10,6 +10,16 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Frames: three tracks per frame** - Character (each person's look, pose and what moved, with
+  what it did to the clothing, body and hair), Camera (the framing every frame: shot size, which
+  part of the person is in the picture, how much of the height they fill, where; and how the camera
+  moved relative to the people) and Environment (place, background, light and what changed) in
+  place of Details / Changed. Each request also shows a frame about 1 s earlier in the same shot
+  for the camera only: a slow zoom out that frame-to-frame comparison called a body movement is
+  now written as the camera pulling back (shot 2 of the test clip: 95 % to 80 % of the height).
+  Older notes still open; the JSON has `character`, `camera`, `environment`. Motion text reads
+  the tracks, writes the Camera paragraph from every frame's framing and adds an Environment
+  paragraph.
 - **Motion text workspace**: the `.json` the Frames page saves (chosen, dropped or pasted) turned
   by Bonsai into a smooth, detailed text of the video - per shot Look, Character (everything the
   person does, the tiny frame changes joined into continuous movements, with times), Camera and

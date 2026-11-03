@@ -467,16 +467,30 @@ connected to the other workspaces: copy or save what it wrote.
   faster), and **Pause when hot** (waits between requests from 87 °C until 75 °C; off by default).
   The estimate says how many requests and about how long (one request of 6 frames takes ~45 s on
   the RTX 4060 laptop, and the GPU runs at ~88 °C).
-- Each request shows Bonsai a run of frames and the kept frame before them (with the last details
-  written), and tells it what the pixels say changed between them (how much of the picture, and
-  where, or that a frame is a repeat). Each frame gets **Details** (the whole pose, head, face,
-  each arm, hand, the torso, hips, legs, the clothing, the camera, background and light) and
-  **Changed**. Thinking is off.
+- Each request shows Bonsai a run of frames, the kept frame before them (with the last full
+  description written) and, for the camera only, a frame about **1 second earlier** in the same
+  shot (one frame to the next a slow zoom is a few pixels; over a second it shows). It also says
+  what the pixels say changed between frames (how much of the picture, and where, or that a frame
+  is a repeat). Each frame gets three tracks:
+  - **Character**: each person (Subject 1, Subject 2) - how they look, their whole pose, what moved
+    since the frame before and what that did to the clothing, the body and the hair (movement and
+    look stay together);
+  - **Camera**: the framing of the frame - shot size, which part of each person is in the picture
+    from top to bottom, about how much of the picture's height they fill (a percentage), where they
+    are, angle and height - and how the camera moved relative to the people (zooming out from
+    Subject 1, following, panning, holding). Written for every frame, so a zoom out and back in, or
+    a pan left then right, shows in the order of the frames;
+  - **Environment**: the place, background and light, and what changed in them (more coming into
+    view as the camera pulls back, the horizon moving).
+
+  Thinking is off. Explanations written before the tracks (Details / Changed) still open and
+  export; **Explain again** gives them the tracks.
 - **Explain / Continue / Stop**: progress, time left, the GPU temperature. The explanations are
   saved after every request, per video, frame size and rate: Stop (or a crash) loses at most the
   request on its way, and Continue goes on with the first frame not explained.
-- **Frame cards**, 24 a page: the picture (click: show it in the player), Details and Changed to
-  edit, **Explain again**. **Copy all**, **Save .txt** or **.json**.
+- **Frame cards**, 24 a page: the picture (click: show it in the player), Character, Camera and
+  Environment to edit, **Explain again**. **Copy all**, **Save .txt** or **.json** (`character`,
+  `camera`, `environment` per frame).
 
 Small moves between frames 1/30 s apart are hard for Bonsai to see at 512 px; a bigger frame size
 or a lower rate (bigger steps) shows more of them.
@@ -491,13 +505,16 @@ other workspaces: copy or save the text.
   it. **What it holds** lists the video, its rate, the explained frames and the shots.
 - All the notes of a video are far more than Bonsai reads at once, so each shot is written on its
   own; a shot longer than **Frames per part** (60 by default) or with very long notes is split
-  into parts, each going on from the end of the one before. A request has the first frame's full
-  description, one every 10 frames, and every frame's change in time order.
-- Each shot gets **Look** (hair, face, body, clothing, the place, light and colours), **Character**
-  (one smooth paragraph of everything the person does, in order with times: the tiny changes
-  joined into continuous movements, still frames as holds), **Camera** (shot size, angle, height,
-  how it moves or holds, with times) and **Beats** (`2.00-2.40 s: ...`, one line per stretch where
-  the movement changes). Only what the notes say; thinking off.
+  into parts, each going on from the end of the one before. A request has the first frame in full,
+  one every 10 frames, and for every frame its Camera track and what moved (older notes: the
+  description and every frame's change), in time order.
+- Each shot gets **Look** (each person's hair, face, body, clothing), **Character** (one smooth
+  paragraph of everything each person does, in order with times: the tiny changes joined into
+  continuous movements, what they do to the clothing and body, still frames as holds), **Camera**
+  (the framing at the start and end and every zoom, push in, pull back, pan, tilt or hold with its
+  times and relative to whom, read from every frame's framing), **Environment** (the place,
+  background and light and what changes in them) and **Beats** (`2.00-2.40 s: ...`, one line per
+  stretch where the movement changes). Only what the notes say; thinking off.
 - One card per part, its text editable, **Write again**; **Copy all** and **Save .txt** give the
   whole text, shot by shot with `--- cut ---` between shots. The texts are saved per input (by
   its content), so the same JSON reopens with them.
