@@ -12,6 +12,7 @@ pub mod config;
 pub mod describe;
 pub mod diff;
 pub mod fix_plan;
+pub mod frames;
 pub mod gen;
 pub mod gpu;
 pub mod history;

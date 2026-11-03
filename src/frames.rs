@@ -1,0 +1,789 @@
+//! Frames: every frame of a video explained by Bonsai - what is visible in it and what changed
+//! since the frame before - so the whole motion is written down, not guessed from a few stills.
+//!
+//! - [`decode`]: every frame of the video as a small JPEG ([`crate::video::playback_frames`], the
+//!   longest side [`DEFAULT_SIDE`] px: ~180 vision tokens a frame instead of ~1,000).
+//! - [`kept_frames`]: the frames looked at, at the video's own rate or a lower one (the frame
+//!   nearest each step, as ffmpeg's `fps` filter keeps them); [`held_frame`] is what a player at
+//!   that rate shows at a time.
+//! - [`batch_messages`]: one request shows Bonsai a run of kept frames (and the kept frame before
+//!   them, to compare with); [`parse_answer`] reads its `Frame N` / `Details:` / `Changed:` blocks.
+//!   With "full details every N frames" the frames between only get `Changed:`.
+//! - [`FrameNotes`]: the explanations, saved in the video's frame folder per rate after every
+//!   request ([`notes_path`]), so a stopped run goes on where it was.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use anyhow::Context;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::gen::{ChatMessage, GenParams, ImageAttachment, Role, ThinkingMode};
+use crate::video::{self, PlayFrames, VideoInfo};
+
+/// Longest side (px) of the frames shown to Bonsai.
+pub const DEFAULT_SIDE: u32 = 512;
+/// The sizes offered.
+pub const SIDES: [u32; 3] = [384, 512, 768];
+/// Frames explained in one request.
+pub const DEFAULT_BATCH: usize = 6;
+pub const BATCHES: std::ops::RangeInclusive<usize> = 1..=12;
+/// The lower rates offered (and any whole number in [`RATES`]).
+pub const RATE_PRESETS: [u32; 5] = [24, 16, 12, 8, 6];
+pub const RATES: std::ops::RangeInclusive<u32> = 1..=60;
+/// Answer tokens allowed per frame with details (two paragraphs are ~150-250 tokens), and per
+/// frame with only its change.
+pub const TOKENS_PER_FRAME: u32 = 320;
+pub const TOKENS_PER_CHANGE: u32 = 120;
+pub const TEMPERATURE: f32 = 0.2;
+
+pub const SYSTEM_PROMPT: &str = "You explain a video frame by frame for someone who writes prompts for a video \
+model and needs the exact motion. You see frames of the video in time order. For every frame you are asked \
+about, you write what is visible in it and what changed since the frame before. You describe only what the \
+pictures show, in plain words, and never guess what happens outside them.";
+
+/// What one frame's details cover (in the request).
+const DETAILS_ASK: &str = "everything visible in this frame: the person's whole pose; the head, face, eyes, \
+mouth and expression; each arm, hand and fingers; the shoulders, chest and torso; the hips; each leg and foot; \
+the clothing and how it lies or moves; the camera (shot size, angle, height, where the person is in the \
+picture); the background and the light";
+
+const CHANGED_ASK: &str = "what moved or changed since the frame before: which body parts moved, which way and \
+how much, what the clothing and hair did, and whether the camera moved; write \"Nothing visible\" when nothing \
+changed";
+
+/// One frame's explanation (`details` is empty for a frame that only gets its change).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FrameNote {
+    pub details: String,
+    pub changed: String,
+    /// Typed in by hand (Explain again replaces it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+}
+
+/// A video's frame explanations at one rate, keyed by frame index (0-based, of the whole video).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FrameNotes {
+    pub video: PathBuf,
+    /// The video's own frame rate.
+    pub fps: f32,
+    pub count: usize,
+    pub side: u32,
+    /// The rate looked at (`None`: every frame).
+    #[serde(default)]
+    pub rate: Option<u32>,
+    pub notes: BTreeMap<usize, FrameNote>,
+}
+
+impl FrameNotes {
+    pub fn new(video: &Path, frames: &PlayFrames, side: u32, rate: Option<u32>) -> Self {
+        Self { video: video.to_path_buf(), fps: frames.fps, count: frames.count, side, rate, notes: BTreeMap::new() }
+    }
+
+    /// Read the saved notes of `video` at `side` and `rate`, when there are any for the same frames.
+    pub fn load(video: &Path, frames: &PlayFrames, side: u32, rate: Option<u32>) -> Self {
+        let saved = std::fs::read_to_string(notes_path(video, side, rate))
+            .ok()
+            .and_then(|text| serde_json::from_str::<FrameNotes>(&text).ok())
+            .filter(|n| n.count == frames.count);
+        let mut notes = saved.unwrap_or_else(|| Self::new(video, frames, side, rate));
+        notes.video = video.to_path_buf();
+        notes.rate = rate;
+        notes
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        let path = notes_path(&self.video, self.side, self.rate);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let text = serde_json::to_string_pretty(self)?;
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// The time of frame `index` in seconds.
+    pub fn time_of(&self, index: usize) -> f32 {
+        frame_time(index, self.fps)
+    }
+
+    /// The next frames to explain of `kept` (frame indexes in time order): the first unexplained
+    /// one and the unexplained ones right after it, at most `batch`.
+    pub fn next_batch(&self, kept: &[usize], batch: usize) -> Vec<usize> {
+        let Some(first) = kept.iter().position(|i| !self.notes.contains_key(i)) else { return Vec::new() };
+        kept[first..].iter().copied().take_while(|i| !self.notes.contains_key(i)).take(batch.max(1)).collect()
+    }
+
+    /// How many of `kept` are explained.
+    pub fn done_of(&self, kept: &[usize]) -> usize {
+        kept.iter().filter(|i| self.notes.contains_key(i)).count()
+    }
+
+    /// The kept frame before `index` and its note, when it is explained.
+    pub fn previous(&self, kept: &[usize], index: usize) -> Option<(usize, &FrameNote)> {
+        let pos = kept.iter().position(|&i| i == index)?;
+        let before = *kept.get(pos.checked_sub(1)?)?;
+        self.notes.get(&before).map(|n| (before, n))
+    }
+
+    /// The last details written at or before frame `index` (for the text shown with the frame
+    /// before a request, when that one only has its change).
+    pub fn details_before(&self, index: usize) -> Option<(usize, &str)> {
+        self.notes
+            .range(..=index)
+            .rev()
+            .find(|(_, n)| !n.details.trim().is_empty())
+            .map(|(i, n)| (*i, n.details.trim()))
+    }
+
+    /// The explanations of `kept` as plain text (`Frame 12 · 0.37 s` headings).
+    pub fn text(&self, kept: &[usize]) -> String {
+        let name = self.video.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (first, last) = (kept.first().map_or(0, |i| i + 1), kept.last().map_or(0, |i| i + 1));
+        let rate = match self.rate {
+            Some(r) => format!("looked at {r} fps, the video is {:.0} fps", self.fps),
+            None => format!("every frame, {:.0} fps", self.fps),
+        };
+        let mut out = format!("{name}: frames {first} to {last} ({rate})\n");
+        for i in kept {
+            let Some(note) = self.notes.get(i) else { continue };
+            out.push_str(&format!("\nFrame {} · {:.2} s\n", i + 1, self.time_of(*i)));
+            if !note.details.trim().is_empty() {
+                out.push_str(&format!("Details: {}\n", note.details.trim()));
+            }
+            if !note.changed.trim().is_empty() {
+                out.push_str(&format!("Changed: {}\n", note.changed.trim()));
+            }
+        }
+        out
+    }
+
+    /// The explanations of `kept` as JSON (frame number from 1, time, details, changed).
+    pub fn json(&self, kept: &[usize]) -> String {
+        let frames: Vec<serde_json::Value> = kept
+            .iter()
+            .filter_map(|i| self.notes.get(i).map(|n| (i, n)))
+            .map(|(i, n)| {
+                serde_json::json!({
+                    "frame": i + 1,
+                    "time_s": (self.time_of(*i) * 1000.0).round() / 1000.0,
+                    "details": n.details.trim(),
+                    "changed": n.changed.trim(),
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({ "video": self.video, "fps": self.fps, "rate": self.rate, "frames": frames });
+        serde_json::to_string_pretty(&doc).unwrap_or_default()
+    }
+}
+
+/// Seconds of frame `index` at `fps`.
+pub fn frame_time(index: usize, fps: f32) -> f32 {
+    if fps > 0.0 {
+        index as f32 / fps
+    } else {
+        0.0
+    }
+}
+
+/// The rate a run looks at: `rate`, unless it is not lower than the video's own.
+pub fn effective_rate(fps: f32, rate: Option<u32>) -> Option<u32> {
+    rate.filter(|&r| r > 0 && (r as f32) < fps - 0.01)
+}
+
+/// The frames of a video of `count` frames at `fps` that are looked at `rate` frames a second:
+/// the frame nearest each step of 1/rate s (every frame without a lower rate).
+pub fn kept_frames(count: usize, fps: f32, rate: Option<u32>) -> Vec<usize> {
+    let Some(rate) = effective_rate(fps, rate) else { return (0..count).collect() };
+    let length = count as f32 / fps;
+    let mut out: Vec<usize> = Vec::new();
+    let mut k = 0u32;
+    loop {
+        let t = k as f32 / rate as f32;
+        if t >= length - 1e-4 {
+            break;
+        }
+        let i = ((t * fps).round() as usize).min(count.saturating_sub(1));
+        if out.last() != Some(&i) {
+            out.push(i);
+        }
+        k += 1;
+    }
+    out
+}
+
+/// The frame a player at `rate` shows at `time_s`: the kept frame of the step `time_s` is in.
+pub fn held_frame(count: usize, fps: f32, rate: Option<u32>, time_s: f32) -> usize {
+    let last = count.saturating_sub(1);
+    match effective_rate(fps, rate) {
+        None => ((time_s.max(0.0) * fps + 1e-3).floor() as usize).min(last),
+        Some(rate) => {
+            let step = (time_s.max(0.0) * rate as f32 + 1e-3).floor();
+            (((step / rate as f32) * fps).round() as usize).min(last)
+        }
+    }
+}
+
+/// Whether the frame at position `pos` of the kept frames gets details (`every` 1: all of them).
+pub fn gets_details(pos: usize, every: usize) -> bool {
+    every <= 1 || pos.is_multiple_of(every)
+}
+
+/// Where a video's notes at `side` and `rate` are saved: its frame folder ([`video::frames_dir`]).
+pub fn notes_path(video: &Path, side: u32, rate: Option<u32>) -> PathBuf {
+    let rate = rate.map_or_else(|| "all".to_string(), |r| format!("{r}fps"));
+    video::frames_dir(video).join(format!("frame-notes-{side}-{rate}.json"))
+}
+
+/// The frame height that makes the longest side `side` px (even, as ffmpeg's scale needs).
+pub fn frame_height(info: &VideoInfo, side: u32) -> u32 {
+    if info.portrait() || info.width == 0 {
+        return side;
+    }
+    let h = (side as f32 * info.height as f32 / info.width as f32).round() as u32;
+    (h.max(2) / 2) * 2
+}
+
+/// Every frame of `video` as a JPEG whose longest side is `side` (decoded once and reused).
+pub fn decode(ffmpeg: &Path, video: &Path, side: u32) -> anyhow::Result<(VideoInfo, PlayFrames)> {
+    let info = video::probe(ffmpeg, video)?;
+    let frames = video::playback_frames(ffmpeg, video, frame_height(&info, side))?;
+    Ok((info, frames))
+}
+
+/// The sampling for a request of `full` frames with details and `changes` with only their
+/// change (thinking off: it is many requests).
+pub fn params(full: usize, changes: usize) -> GenParams {
+    GenParams {
+        thinking: ThinkingMode::Off,
+        temperature: TEMPERATURE,
+        max_tokens: TOKENS_PER_FRAME * full as u32 + TOKENS_PER_CHANGE * changes as u32 + 120,
+        ..GenParams::default()
+    }
+}
+
+/// A pixel step bigger than this (of 255, grey) counts as changed.
+const CHANGED_STEP: u8 = 25;
+/// Less than this share of the picture changed: the same picture (a repeated frame or noise).
+const SAME_PCT: f32 = 0.3;
+/// The 3x3 parts of a picture, as seen in it.
+const PARTS: [&str; 9] =
+    ["top left", "top", "top right", "left side", "middle", "right side", "bottom left", "bottom", "bottom right"];
+
+/// How much changed between two frames, measured from their pixels (Bonsai alone missed small
+/// moves between frames 1/30 s apart, and repeated frames).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Motion {
+    /// Share of the picture that changed (%).
+    pub changed_pct: f32,
+    /// Where most of it is ([`PARTS`] names, most first).
+    pub parts: Vec<&'static str>,
+}
+
+impl Motion {
+    /// The line for the request.
+    pub fn line(&self, from: usize, to: usize) -> String {
+        if self.changed_pct < SAME_PCT {
+            return format!("frame {} looks the same as frame {} (a repeated frame)", to + 1, from + 1);
+        }
+        let parts = match self.parts.as_slice() {
+            [] => String::new(),
+            [one] => format!(", most in the {one}"),
+            [rest @ .., last] => format!(", most in the {} and the {last}", rest.join(", the ")),
+        };
+        format!("from frame {} to {}, {:.1} % of the picture changed{parts}", from + 1, to + 1, self.changed_pct)
+    }
+}
+
+/// [`Motion`] from frame picture `a` to `b` (`None` when one cannot be read or their sizes differ).
+pub fn measure(a: &Path, b: &Path) -> Option<Motion> {
+    let a = image::open(a).ok()?.to_luma8();
+    let b = image::open(b).ok()?.to_luma8();
+    if a.dimensions() != b.dimensions() || a.width() < 3 || a.height() < 3 {
+        return None;
+    }
+    let (w, h) = a.dimensions();
+    let mut cells = [0u32; 9];
+    let mut changed = 0u32;
+    for (x, y, pa) in a.enumerate_pixels() {
+        if pa[0].abs_diff(b.get_pixel(x, y)[0]) > CHANGED_STEP {
+            changed += 1;
+            let cell = (y * 3 / h).min(2) * 3 + (x * 3 / w).min(2);
+            cells[cell as usize] += 1;
+        }
+    }
+    let changed_pct = changed as f32 * 100.0 / (w * h) as f32;
+    let top = cells.iter().copied().max().unwrap_or(0);
+    let mut order: Vec<usize> = (0..9).filter(|&c| top > 0 && cells[c] * 2 >= top).collect();
+    order.sort_by_key(|&c| std::cmp::Reverse(cells[c]));
+    let parts = if changed_pct < SAME_PCT { Vec::new() } else { order.into_iter().take(3).map(|c| PARTS[c]).collect() };
+    Some(Motion { changed_pct, parts })
+}
+
+/// [`measure`] for each of `batch` against the kept frame before it (none for the first frame).
+pub fn batch_motion(frames: &PlayFrames, kept: &[usize], batch: &[usize]) -> Vec<Option<(usize, Motion)>> {
+    batch
+        .iter()
+        .map(|&i| {
+            let pos = kept.iter().position(|&k| k == i)?;
+            let before = *kept.get(pos.checked_sub(1)?)?;
+            measure(&frames.frame(before), &frames.frame(i)).map(|m| (before, m))
+        })
+        .collect()
+}
+
+/// One request: what it asks about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Batch<'a> {
+    /// The frames (indexes, in time order).
+    pub frames: &'a [usize],
+    /// Which of them get details (the rest only their change).
+    pub full: &'a [bool],
+    /// Per frame: what changed since the kept frame before it, measured ([`measure`]).
+    pub motion: &'a [Option<(usize, Motion)>],
+    /// The kept frame before them, shown first to compare with (explained or not).
+    pub previous: Option<usize>,
+    /// The last details written at or before `previous` (frame index, text).
+    pub context: Option<(usize, &'a str)>,
+    /// The video's frame rate, and the rate looked at (`None`: every frame).
+    pub fps: f32,
+    pub rate: Option<u32>,
+}
+
+/// The request for `batch`, with the pictures of `frames`.
+pub fn batch_messages(frames: &PlayFrames, batch: &Batch) -> anyhow::Result<Vec<ChatMessage>> {
+    if batch.frames.is_empty() {
+        anyhow::bail!("no frames to explain");
+    }
+    let mut images = Vec::new();
+    if let Some(p) = batch.previous {
+        images.push(ImageAttachment::from_file(&frames.frame(p))?);
+    }
+    for &i in batch.frames {
+        images.push(ImageAttachment::from_file(&frames.frame(i))?);
+    }
+    Ok(vec![
+        ChatMessage::new(Role::System, SYSTEM_PROMPT),
+        ChatMessage { images_first: true, images, ..ChatMessage::new(Role::User, batch_text(batch)) },
+    ])
+}
+
+/// `13, 15, 18` or `13 to 18` (frame numbers from 1).
+fn frame_list(frames: &[usize]) -> String {
+    let consecutive = frames.windows(2).all(|w| w[1] == w[0] + 1);
+    match frames {
+        [one] => format!("{}", one + 1),
+        [first, .., last] if consecutive => format!("{} to {}", first + 1, last + 1),
+        _ => frames.iter().map(|i| (i + 1).to_string()).collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// The text of [`batch_messages`].
+pub fn batch_text(b: &Batch) -> String {
+    let (first, last) = (b.frames[0], b.frames[b.frames.len() - 1]);
+    let t = |i: usize| frame_time(i, b.fps);
+    let gap = match effective_rate(b.fps, b.rate) {
+        Some(r) => format!(", 1/{r} s apart"),
+        None if b.fps > 0.0 => format!(", 1/{:.0} s apart", b.fps),
+        None => String::new(),
+    };
+    let mut out = String::new();
+    let shown = match b.previous {
+        Some(p) => {
+            out.push_str(&format!(
+                "Picture 1 is frame {} ({:.2} s), the frame before, only to compare with.",
+                p + 1,
+                t(p)
+            ));
+            match b.context {
+                Some((c, text)) if c == p => out.push_str(&format!(" It was explained as:\n{text}\n\n")),
+                Some((c, text)) => out.push_str(&format!(" Frame {} was explained as:\n{text}\n\n", c + 1)),
+                None => out.push_str("\n\n"),
+            }
+            2
+        }
+        None => 1,
+    };
+    if b.frames.len() == 1 {
+        out.push_str(&format!("Picture {shown} is frame {} ({:.2} s).\n\n", first + 1, t(first)));
+    } else {
+        out.push_str(&format!(
+            "Pictures {shown} to {} are frames {} ({:.2} s to {:.2} s{gap}), in time order.\n\n",
+            shown + b.frames.len() - 1,
+            frame_list(b.frames),
+            t(first),
+            t(last)
+        ));
+    }
+    let what = if b.frames.len() == 1 {
+        format!("frame {}", first + 1)
+    } else {
+        format!("each of frames {}, in order", frame_list(b.frames))
+    };
+    let full: Vec<usize> = b.frames.iter().zip(b.full).filter(|(_, f)| **f).map(|(i, _)| *i).collect();
+    let short: Vec<usize> = b.frames.iter().zip(b.full).filter(|(_, f)| !**f).map(|(i, _)| *i).collect();
+    out.push_str(&format!("For {what}, answer in exactly this form:\n\n"));
+    if let Some(&f) = full.first() {
+        out.push_str(&format!("Frame {} ({:.2} s)\nDetails: {DETAILS_ASK}.\nChanged: {CHANGED_ASK}.\n\n", f + 1, t(f)));
+    }
+    if let Some(&s) = short.first() {
+        out.push_str(&format!("Frame {} ({:.2} s)\nChanged: {CHANGED_ASK}.\n\n", s + 1, t(s)));
+    }
+    if !full.is_empty() && !short.is_empty() {
+        out.push_str(&format!(
+            "Write Details and Changed for frame {}; only Changed for frame {}.\n",
+            frame_list(&full),
+            frame_list(&short)
+        ));
+    }
+    let measured: Vec<String> =
+        b.frames.iter().zip(b.motion).filter_map(|(&i, m)| m.as_ref().map(|(from, m)| m.line(*from, i))).collect();
+    if !measured.is_empty() {
+        out.push_str(&format!(
+            "Measured from the pixels: {}. Use this for Changed: where the picture changed, find what moved there, \
+             even a small move of a hand, the head, the hips, the chest or the hair, and say which way and how much; \
+             where it looks the same, write \"Nothing visible\".\n",
+            measured.join("; ")
+        ));
+    }
+    if b.previous.is_none() && first == 0 {
+        out.push_str("Frame 1 is the start of the video: write \"First frame\" after its Changed.\n");
+    } else if b.previous.is_none() {
+        out.push_str(&format!(
+            "The frame before frame {} is not shown: write \"Not shown\" after its Changed.\n",
+            first + 1
+        ));
+    }
+    out.push_str(
+        "Say left and right as seen in the picture. Name body parts plainly. Write full sentences, no lists, no \
+         markdown, nothing before the first Frame line.",
+    );
+    out
+}
+
+/// The `Frame N` blocks of an answer as (frame index, note). Markdown (`**Frame 3**`, `Details:**`)
+/// is tolerated; a block without a label is all details.
+pub fn parse_answer(answer: &str) -> Vec<(usize, FrameNote)> {
+    static RES: OnceLock<Option<(Regex, Regex)>> = OnceLock::new();
+    let Some((head, label)) = RES
+        .get_or_init(|| {
+            Some((
+                Regex::new(r"(?im)^[\s#*_>-]*frame\s+(\d+)\b[^\n]*$").ok()?,
+                Regex::new(r"(?i)[*_]*\b(details|changed|change|changes)\b[*_]*\s*:[*_]*").ok()?,
+            ))
+        })
+        .as_ref()
+    else {
+        return Vec::new();
+    };
+    let heads: Vec<(usize, usize, usize)> = head
+        .captures_iter(answer)
+        .filter_map(|c| {
+            let m = c.get(0)?;
+            let n: usize = c.get(1)?.as_str().parse().ok()?;
+            Some((n, m.start(), m.end()))
+        })
+        .collect();
+    let mut out: Vec<(usize, FrameNote)> = Vec::new();
+    for (k, &(n, _, body_start)) in heads.iter().enumerate() {
+        if n == 0 {
+            continue;
+        }
+        let body_end = heads.get(k + 1).map_or(answer.len(), |h| h.1);
+        let body = &answer[body_start..body_end];
+        let mut note = FrameNote::default();
+        let labels: Vec<_> = label.captures_iter(body).filter_map(|c| Some((c.get(1)?.as_str(), c.get(0)?))).collect();
+        if labels.is_empty() {
+            note.details = clean(body);
+        }
+        for (j, (name, m)) in labels.iter().enumerate() {
+            let end = labels.get(j + 1).map_or(body.len(), |l| l.1.start());
+            let text = clean(&body[m.end()..end]);
+            if name.eq_ignore_ascii_case("details") {
+                note.details = text;
+            } else {
+                note.changed = text;
+            }
+        }
+        if note.details.is_empty() && note.changed.is_empty() {
+            continue;
+        }
+        match out.iter_mut().find(|(i, _)| *i == n - 1) {
+            Some(slot) => slot.1 = note,
+            None => out.push((n - 1, note)),
+        }
+    }
+    out
+}
+
+/// One paragraph: markdown marks and line breaks gone.
+fn clean(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ").replace("**", "").trim_matches(|c: char| c == '*' || c == '_' || c.is_whitespace()).to_string()
+}
+
+/// The notes of an answer that belong to the frames asked for. When the answer was cut off
+/// (`finish_reason` `length`), its last frame is dropped (it may be half written).
+pub fn notes_for(answer: &str, finish_reason: &str, frames: &[usize]) -> Vec<(usize, FrameNote)> {
+    let mut notes: Vec<(usize, FrameNote)> =
+        parse_answer(answer).into_iter().filter(|(i, _)| frames.contains(i)).collect();
+    if finish_reason == "length" {
+        notes.pop();
+    }
+    notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(details: &str) -> FrameNote {
+        FrameNote { details: details.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn heights_keep_the_longest_side() {
+        let portrait = VideoInfo { length_s: 1.0, fps: 30.0, width: 896, height: 1344 };
+        let landscape = VideoInfo { length_s: 1.0, fps: 30.0, width: 1920, height: 1080 };
+        assert_eq!(frame_height(&portrait, 512), 512);
+        assert_eq!(frame_height(&landscape, 512), 288);
+    }
+
+    #[test]
+    fn kept_frames_at_lower_rates() {
+        assert_eq!(kept_frames(10, 30.0, None).len(), 10);
+        // Not lower than the video's own rate: every frame.
+        assert_eq!(kept_frames(10, 30.0, Some(30)).len(), 10);
+        assert_eq!(kept_frames(10, 24.0, Some(30)).len(), 10);
+        // 30 -> 12: every 2.5 frames.
+        assert_eq!(kept_frames(10, 30.0, Some(12)), vec![0, 3, 5, 8]);
+        // The example clip: 352 frames at 30 fps.
+        assert_eq!(kept_frames(352, 30.0, Some(24)).len(), 282);
+        assert_eq!(kept_frames(352, 30.0, Some(12)).len(), 141);
+        assert_eq!(kept_frames(352, 30.0, Some(6)).len(), 71);
+    }
+
+    #[test]
+    fn the_player_holds_the_kept_frame() {
+        // Every frame: the frame of the time.
+        assert_eq!(held_frame(30, 30.0, None, 0.5), 15);
+        // At 12 fps a step lasts 1/12 s: 0.05 s is still step 0, 0.09 s is step 1 (frame 3).
+        assert_eq!(held_frame(30, 30.0, Some(12), 0.05), 0);
+        assert_eq!(held_frame(30, 30.0, Some(12), 0.09), 3);
+        assert_eq!(held_frame(30, 30.0, Some(12), 0.17), 5);
+        // Every frame shown is a kept one.
+        let kept = kept_frames(90, 30.0, Some(8));
+        for k in 0..300 {
+            assert!(kept.contains(&held_frame(90, 30.0, Some(8), k as f32 / 100.0)));
+        }
+        assert_eq!(held_frame(30, 30.0, Some(12), 9.0), 29);
+    }
+
+    #[test]
+    fn details_every_n_frames() {
+        assert!((0..5).all(|p| gets_details(p, 1)));
+        assert_eq!((0..7).filter(|&p| gets_details(p, 3)).collect::<Vec<_>>(), vec![0, 3, 6]);
+    }
+
+    #[test]
+    fn next_batch_takes_the_first_unexplained_run() {
+        let mut n = FrameNotes { count: 20, fps: 30.0, side: 512, ..Default::default() };
+        let all: Vec<usize> = (0..20).collect();
+        assert_eq!(n.next_batch(&all, 6), vec![0, 1, 2, 3, 4, 5]);
+        for i in [0, 1, 4] {
+            n.notes.insert(i, note("x"));
+        }
+        assert_eq!(n.next_batch(&all, 6), vec![2, 3]);
+        assert_eq!(n.next_batch(&all[18..], 6), vec![18, 19]);
+        assert_eq!(n.done_of(&all[..5]), 3);
+        // Kept frames at a lower rate.
+        assert_eq!(n.next_batch(&[0, 3, 5, 8, 10], 2), vec![3, 5]);
+        assert_eq!(n.previous(&[0, 3, 5], 3).map(|(i, _)| i), Some(0));
+        assert_eq!(n.previous(&[0, 3, 5], 5), None);
+        for i in 0..20 {
+            n.notes.insert(i, FrameNote::default());
+        }
+        assert!(n.next_batch(&all, 6).is_empty());
+    }
+
+    #[test]
+    fn details_before_skips_change_only_frames() {
+        let mut n = FrameNotes { count: 10, fps: 30.0, ..Default::default() };
+        n.notes.insert(2, note("She stands."));
+        n.notes.insert(3, FrameNote { changed: "Hand up.".into(), ..Default::default() });
+        assert_eq!(n.details_before(3), Some((2, "She stands.")));
+        assert_eq!(n.details_before(1), None);
+    }
+
+    #[test]
+    fn parses_frames_with_and_without_markdown() {
+        let answer = "**Frame 13 (0.43 s)**\n**Details:** She stands facing the camera,\nleft arm raised.\n\
+                      **Changed:** Her left hand moved up a little.\n\nFrame 14 (0.47 s)\nChanged: Nothing visible.\n\
+                      ### Frame 15\nShe turns her head.";
+        let notes = parse_answer(answer);
+        assert_eq!(notes.len(), 3);
+        assert_eq!(notes[0].0, 12);
+        assert_eq!(notes[0].1.details, "She stands facing the camera, left arm raised.");
+        assert_eq!(notes[0].1.changed, "Her left hand moved up a little.");
+        assert_eq!((notes[1].1.details.as_str(), notes[1].1.changed.as_str()), ("", "Nothing visible."));
+        assert_eq!((notes[2].0, notes[2].1.details.as_str()), (14, "She turns her head."));
+    }
+
+    #[test]
+    fn a_cut_off_answer_drops_its_last_frame_and_strangers() {
+        let answer = "Frame 3\nDetails: a.\nChanged: b.\nFrame 4\nDetails: c.\nChanged: d.\nFrame 9\nDetails: e.";
+        let notes = notes_for(answer, "stop", &[2, 3]);
+        assert_eq!(notes.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![2, 3]);
+        let cut = notes_for(answer, "length", &[2, 3]);
+        assert_eq!(cut.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn the_request_names_the_frames_and_the_one_before() {
+        let b = Batch {
+            frames: &[12, 13, 14],
+            full: &[true, true, true],
+            motion: &[None, None, None],
+            previous: Some(11),
+            context: Some((11, "She stands.")),
+            fps: 30.0,
+            rate: None,
+        };
+        let text = batch_text(&b);
+        assert!(text.starts_with("Picture 1 is frame 12 (0.37 s), the frame before, only to compare with. It was"));
+        assert!(text.contains("Pictures 2 to 4 are frames 13 to 15 (0.40 s to 0.47 s, 1/30 s apart)"));
+        assert!(text.contains("For each of frames 13 to 15, in order"));
+        assert!(text.contains("Frame 13 (0.40 s)\nDetails: everything visible"));
+        assert!(!text.contains("only Changed"));
+        assert!(!text.contains("Measured"));
+        let first = batch_text(&Batch {
+            frames: &[0],
+            full: &[true],
+            motion: &[None],
+            previous: None,
+            context: None,
+            fps: 30.0,
+            rate: None,
+        });
+        assert!(first.starts_with("Picture 1 is frame 1 (0.00 s)."));
+        assert!(first.contains("write \"First frame\" after its Changed"));
+    }
+
+    #[test]
+    fn a_lower_rate_with_change_only_frames() {
+        let moved = Motion { changed_pct: 3.8, parts: vec!["top", "middle"] };
+        let same = Motion { changed_pct: 0.1, parts: Vec::new() };
+        let b = Batch {
+            frames: &[3, 5, 8],
+            full: &[true, false, false],
+            motion: &[Some((0, moved)), Some((3, same)), None],
+            previous: Some(0),
+            context: Some((0, "She stands.")),
+            fps: 30.0,
+            rate: Some(12),
+        };
+        let text = batch_text(&b);
+        assert!(text.contains(
+            "Measured from the pixels: from frame 1 to 4, 3.8 % of the picture changed, most in the top and the \
+             middle; frame 6 looks the same as frame 4 (a repeated frame). Use this for Changed"
+        ));
+        assert!(text.contains("Pictures 2 to 4 are frames 4, 6, 9 (0.10 s to 0.27 s, 1/12 s apart)"));
+        assert!(text.contains("Frame 4 (0.10 s)\nDetails:"));
+        assert!(text.contains("Frame 6 (0.17 s)\nChanged:"));
+        assert!(text.contains("Write Details and Changed for frame 4; only Changed for frame 6, 9."));
+        assert_eq!(params(1, 2).max_tokens, TOKENS_PER_FRAME + 2 * TOKENS_PER_CHANGE + 120);
+    }
+
+    #[test]
+    fn measures_where_the_picture_changed() {
+        let dir = std::env::temp_dir().join(format!("bh3-frames-measure-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = image::GrayImage::from_pixel(90, 90, image::Luma([100]));
+        let mut moved = plain.clone();
+        // A bright block in the top right ninth.
+        for y in 0..30 {
+            for x in 60..90 {
+                moved.put_pixel(x, y, image::Luma([250]));
+            }
+        }
+        let (a, b, c) = (dir.join("a.png"), dir.join("b.png"), dir.join("c.png"));
+        plain.save(&a).unwrap();
+        plain.save(&b).unwrap();
+        moved.save(&c).unwrap();
+        let same = measure(&a, &b).unwrap();
+        assert!(same.changed_pct < SAME_PCT && same.parts.is_empty());
+        assert_eq!(same.line(0, 1), "frame 2 looks the same as frame 1 (a repeated frame)");
+        let m = measure(&b, &c).unwrap();
+        assert!((m.changed_pct - 11.1).abs() < 0.2, "{}", m.changed_pct);
+        assert_eq!(m.parts, vec!["top right"]);
+        assert_eq!(m.line(1, 2), "from frame 2 to 3, 11.1 % of the picture changed, most in the top right");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn text_and_json_export() {
+        let mut n =
+            FrameNotes { video: PathBuf::from("clip.mp4"), count: 3, fps: 30.0, side: 512, ..Default::default() };
+        n.notes.insert(1, FrameNote { details: "She waves.".into(), changed: "Hand up.".into(), edited: false });
+        n.notes.insert(2, FrameNote { changed: "Hand down.".into(), ..Default::default() });
+        let text = n.text(&[0, 1, 2]);
+        assert!(text.starts_with("clip.mp4: frames 1 to 3 (every frame, 30 fps)"));
+        assert!(text.contains("Frame 2 · 0.03 s\nDetails: She waves.\nChanged: Hand up."));
+        assert!(text.contains("Frame 3 · 0.07 s\nChanged: Hand down."));
+        let json: serde_json::Value = serde_json::from_str(&n.json(&[0, 1, 2])).unwrap();
+        assert_eq!(json["frames"][0]["frame"], 2);
+        assert_eq!(json["frames"][0]["changed"], "Hand up.");
+        assert_eq!(json["frames"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn notes_paths_per_rate() {
+        let a = notes_path(Path::new("clip.mp4"), 512, None);
+        let b = notes_path(Path::new("clip.mp4"), 512, Some(12));
+        assert!(a.ends_with("frame-notes-512-all.json"));
+        assert!(b.ends_with("frame-notes-512-12fps.json"));
+    }
+
+    /// Live: one request of real frames. `BH3_FRAMES_VIDEO=<file> cargo test --lib frames:: -- --ignored
+    /// --nocapture` (Bonsai on 127.0.0.1:8080; `BH3_FRAMES_FROM`, `BH3_FRAMES_BATCH`, `BH3_FRAMES_RATE`
+    /// optional).
+    #[test]
+    #[ignore]
+    fn live_batch() {
+        let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+        let video = PathBuf::from(std::env::var("BH3_FRAMES_VIDEO").expect("BH3_FRAMES_VIDEO"));
+        let ffmpeg = video::require_ffmpeg(crate::config::AppConfig::load().ffmpeg_path.as_deref()).unwrap();
+        let (_, frames) = decode(&ffmpeg, &video, DEFAULT_SIDE).unwrap();
+        let rate = env("BH3_FRAMES_RATE").map(|r| r as u32);
+        let kept = kept_frames(frames.count, frames.fps, rate);
+        println!("{} frames at {} fps, {} kept, in {}", frames.count, frames.fps, kept.len(), frames.dir.display());
+        let from = env("BH3_FRAMES_FROM").unwrap_or(0);
+        let size = env("BH3_FRAMES_BATCH").unwrap_or(DEFAULT_BATCH);
+        let batch: Vec<usize> = kept.iter().copied().skip(from).take(size).collect();
+        let full = vec![true; batch.len()];
+        let motion = batch_motion(&frames, &kept, &batch);
+        let b = Batch {
+            frames: &batch,
+            full: &full,
+            motion: &motion,
+            previous: None,
+            context: None,
+            fps: frames.fps,
+            rate,
+        };
+        let messages = batch_messages(&frames, &b).unwrap();
+        println!("{}\n----", messages[1].content);
+        let client = crate::client::BonsaiClient::new("http://127.0.0.1:8080");
+        let mut p = params(batch.len(), 0);
+        p.stream = false;
+        let result = client.chat(&messages, &p).unwrap();
+        println!(
+            "{}\n----\nfinish {} · {} ms · {:?}",
+            result.content, result.finish_reason, result.elapsed_ms, result.timings
+        );
+        let notes = notes_for(&result.content, &result.finish_reason, &batch);
+        println!("parsed {} of {} frames", notes.len(), batch.len());
+    }
+}
