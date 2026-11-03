@@ -36,35 +36,98 @@ pub const BATCHES: std::ops::RangeInclusive<usize> = 1..=12;
 /// The lower rates offered (and any whole number in [`RATES`]).
 pub const RATE_PRESETS: [u32; 5] = [24, 16, 12, 8, 6];
 pub const RATES: std::ops::RangeInclusive<u32> = 1..=60;
-/// Answer tokens allowed per frame with details (two paragraphs are ~150-250 tokens), and per
-/// frame with only its change.
-pub const TOKENS_PER_FRAME: u32 = 320;
-pub const TOKENS_PER_CHANGE: u32 = 120;
+/// Answer tokens allowed per frame in full (three tracks are ~250-400 tokens), and per frame in
+/// the short form.
+pub const TOKENS_PER_FRAME: u32 = 480;
+pub const TOKENS_PER_CHANGE: u32 = 200;
 pub const TEMPERATURE: f32 = 0.2;
+
+/// How far back (seconds) the camera's reference frame is: one frame to the next, a slow zoom is a
+/// few pixels; over a second it shows (a move that turns back sooner shows in the framing every
+/// frame's Camera track writes down).
+pub const CAMERA_REF_S: f32 = 1.0;
+/// A reference closer than this to the first frame asked adds nothing.
+const CAMERA_REF_MIN_S: f32 = 0.2;
 
 pub const SYSTEM_PROMPT: &str = "You explain a video frame by frame for someone who writes prompts for a video \
 model and needs the exact motion. You see frames of the video in time order. For every frame you are asked \
-about, you write what is visible in it and what changed since the frame before. You describe only what the \
-pictures show, in plain words, and never guess what happens outside them.";
+about, you write three tracks: the people (how they look, their pose and what moved), the camera (the framing \
+and how the camera moved relative to the people) and the environment (the place, background and light, and \
+what changed in them). You describe only what the pictures show, in plain words, and never guess what happens \
+outside them.";
 
-/// What one frame's details cover (in the request).
-const DETAILS_ASK: &str = "everything visible in this frame: the person's whole pose; the head, face, eyes, \
-mouth and expression; each arm, hand and fingers; the shoulders, chest and torso; the hips; each leg and foot; \
-the clothing and how it lies or moves; the camera (shot size, angle, height, where the person is in the \
-picture); the background and the light";
+/// What a frame's three tracks cover (in the request): in full, and short (a frame between full ones).
+const CHARACTER_ASK: &str = "each person (Subject 1, Subject 2, ... in the order they first appear): how they \
+look - hair, face and expression, body, the clothing and how it sits - and their whole pose: the head, each arm, \
+hand and fingers, the shoulders, chest and torso, the hips, each leg and foot; then what moved since the frame \
+before (which body parts, which way, how much) and what that movement did to the clothing, the body and the hair";
+const CHARACTER_SHORT: &str = "only what each person moved since the frame before (which body parts, which way, \
+how much) and what it did to the clothing, the body and the hair; \"Nothing visible\" when nothing moved";
+const CAMERA_ASK: &str = "the framing of this frame - the shot size, which part of each person is in the \
+picture from top to bottom (for example head to mid-thigh, or head to feet), about how much of the picture's \
+height the person fills (a percentage), where they are in the picture (left, centre, right; high or low), the \
+camera's angle and height - then how the camera \
+moved relative to the people: zooming in or out on Subject 1, pushing in or pulling back, following Subject 1, \
+panning, tilting, rising, lowering, or holding still";
+const CAMERA_SHORT: &str = "the framing in a few words (shot size, which part of the person is in the picture, \
+how much of the height they fill as a percentage, where they are in the picture) and how the camera moved \
+relative to the people, or that it holds still";
+const ENVIRONMENT_ASK: &str = "the place, the background and what is in it, the light and the colours; then \
+what changed in them (things coming into or leaving the picture as the camera moves, the horizon or the \
+background shifting, the light changing)";
+const ENVIRONMENT_SHORT: &str =
+    "only what changed in the place, background or light; \"Nothing visible\" when nothing changed";
 
-const CHANGED_ASK: &str = "what moved or changed since the frame before: which body parts moved, which way and \
-how much, what the clothing and hair did, and whether the camera moved; write \"Nothing visible\" when nothing \
-changed";
-
-/// One frame's explanation (`details` is empty for a frame that only gets its change).
+/// One frame's explanation: the three tracks (`character`, `camera`, `environment`), or, in notes
+/// written before them, `details` and `changed`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FrameNote {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub character: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub camera: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub environment: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub details: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub changed: String,
+    /// Written in the short form (a frame between full ones).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short: bool,
     /// Typed in by hand (Explain again replaces it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
+}
+
+impl FrameNote {
+    /// Written with the three tracks (not `details` / `changed`).
+    pub fn tracked(&self) -> bool {
+        !(self.character.trim().is_empty() && self.camera.trim().is_empty() && self.environment.trim().is_empty())
+    }
+
+    /// The note as labelled lines (`Character: ...`), the empty ones left out.
+    pub fn lines(&self) -> String {
+        let fields = [
+            ("Character", &self.character),
+            ("Camera", &self.camera),
+            ("Environment", &self.environment),
+            ("Details", &self.details),
+            ("Changed", &self.changed),
+        ];
+        let lines: Vec<String> =
+            fields.iter().filter(|(_, v)| !v.trim().is_empty()).map(|(k, v)| format!("{k}: {}", v.trim())).collect();
+        lines.join("\n")
+    }
+
+    /// A full description (not only a change).
+    pub fn full(&self) -> bool {
+        if self.tracked() {
+            !self.short
+        } else {
+            !self.details.trim().is_empty()
+        }
+    }
 }
 
 /// A video's frame explanations at one rate, keyed by frame index (0-based, of the whole video).
@@ -131,14 +194,10 @@ impl FrameNotes {
         self.notes.get(&before).map(|n| (before, n))
     }
 
-    /// The last details written at or before frame `index` (for the text shown with the frame
-    /// before a request, when that one only has its change).
-    pub fn details_before(&self, index: usize) -> Option<(usize, &str)> {
-        self.notes
-            .range(..=index)
-            .rev()
-            .find(|(_, n)| !n.details.trim().is_empty())
-            .map(|(i, n)| (*i, n.details.trim()))
+    /// The last full description written at or before frame `index` (for the text shown with the
+    /// frame before a request, when that one only has its change), as labelled lines.
+    pub fn details_before(&self, index: usize) -> Option<(usize, String)> {
+        self.notes.range(..=index).rev().find(|(_, n)| n.full()).map(|(i, n)| (*i, n.lines()))
     }
 
     /// The explanations of `kept` as plain text (`Frame 12 · 0.37 s` headings, and a
@@ -161,30 +220,40 @@ impl FrameNotes {
                 let (a, b) = shots.get(shot).copied().unwrap_or((*i, *i));
                 out.push_str(&format!("\n=== Shot {} (frames {} to {}) ===\n", shot + 1, a + 1, b + 1));
             }
-            out.push_str(&format!("\nFrame {} · {:.2} s\n", i + 1, self.time_of(*i)));
-            if !note.details.trim().is_empty() {
-                out.push_str(&format!("Details: {}\n", note.details.trim()));
-            }
-            if !note.changed.trim().is_empty() {
-                out.push_str(&format!("Changed: {}\n", note.changed.trim()));
-            }
+            out.push_str(&format!("\nFrame {} · {:.2} s\n{}\n", i + 1, self.time_of(*i), note.lines()));
         }
         out
     }
 
-    /// The explanations of `kept` as JSON (frame number from 1, shot from 1, time, details, changed).
+    /// The explanations of `kept` as JSON: frame number from 1, shot from 1, time, and the three
+    /// tracks (`character`, `camera`, `environment`, with `short` for a short one) or, for older
+    /// notes, `details` and `changed`.
     pub fn json(&self, kept: &[usize], cuts: &Cuts) -> String {
         let frames: Vec<serde_json::Value> = kept
             .iter()
             .filter_map(|i| self.notes.get(i).map(|n| (i, n)))
             .map(|(i, n)| {
-                serde_json::json!({
+                let mut v = serde_json::json!({
                     "frame": i + 1,
                     "shot": cuts.shot_index(*i) + 1,
                     "time_s": (self.time_of(*i) * 1000.0).round() / 1000.0,
-                    "details": n.details.trim(),
-                    "changed": n.changed.trim(),
-                })
+                });
+                let fields = [
+                    ("character", &n.character),
+                    ("camera", &n.camera),
+                    ("environment", &n.environment),
+                    ("details", &n.details),
+                    ("changed", &n.changed),
+                ];
+                for (k, text) in fields {
+                    if !text.trim().is_empty() {
+                        v[k] = serde_json::Value::from(text.trim());
+                    }
+                }
+                if n.tracked() && n.short {
+                    v["short"] = serde_json::Value::from(true);
+                }
+                v
             })
             .collect();
         let doc = serde_json::json!({ "video": self.video, "fps": self.fps, "rate": self.rate, "frames": frames });
@@ -493,18 +562,33 @@ pub fn request_frames(kept: &[usize], batch: &[usize], cuts: &Cuts) -> (Vec<usiz
     }
 }
 
+/// The camera's reference for a request starting at `first`: the kept frame about
+/// [`CAMERA_REF_S`] before it in the same shot (the shot's first frame when the shot began
+/// later), before `previous`; `None` when there is none at least [`CAMERA_REF_MIN_S`] back.
+pub fn camera_ref(kept: &[usize], first: usize, previous: Option<usize>, cuts: &Cuts, fps: f32) -> Option<usize> {
+    let shot_first = cuts.shot_first(first);
+    let (t0, limit) = (frame_time(first, fps), previous.unwrap_or(first));
+    let target = t0 - CAMERA_REF_S;
+    kept.iter()
+        .copied()
+        .filter(|&k| k >= shot_first && k < limit && t0 - frame_time(k, fps) >= CAMERA_REF_MIN_S - 1e-4)
+        .min_by(|a, b| (frame_time(*a, fps) - target).abs().total_cmp(&(frame_time(*b, fps) - target).abs()))
+}
+
 /// One request: what it asks about.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Batch<'a> {
     /// The frames (indexes, in time order).
     pub frames: &'a [usize],
-    /// Which of them get details (the rest only their change).
+    /// Which of them get the full form (the rest the short one).
     pub full: &'a [bool],
     /// Per frame: what changed since the kept frame before it, measured ([`measure`]).
     pub motion: &'a [Option<(usize, Motion)>],
+    /// A frame about a second earlier in the shot, shown first for the camera only.
+    pub camera_ref: Option<usize>,
     /// The kept frame before them, shown first to compare with (explained or not).
     pub previous: Option<usize>,
-    /// The last details written at or before `previous` (frame index, text).
+    /// The last full description written at or before `previous` (frame index, text).
     pub context: Option<(usize, &'a str)>,
     /// The video's frame rate, and the rate looked at (`None`: every frame).
     pub fps: f32,
@@ -519,7 +603,7 @@ pub fn batch_messages(frames: &PlayFrames, batch: &Batch) -> anyhow::Result<Vec<
         anyhow::bail!("no frames to explain");
     }
     let mut images = Vec::new();
-    if let Some(p) = batch.previous {
+    for p in [batch.camera_ref, batch.previous].into_iter().flatten() {
         images.push(ImageAttachment::from_file(&frames.frame(p))?);
     }
     for &i in batch.frames {
@@ -551,28 +635,36 @@ pub fn batch_text(b: &Batch) -> String {
         None => String::new(),
     };
     let mut out = String::new();
-    let shown = match b.previous {
-        Some(p) => {
-            out.push_str(&format!(
-                "Picture 1 is frame {} ({:.2} s), the frame before, only to compare with.",
-                p + 1,
-                t(p)
-            ));
-            match b.context {
-                Some((c, text)) if c == p => out.push_str(&format!(" It was explained as:\n{text}\n\n")),
-                Some((c, text)) => out.push_str(&format!(" Frame {} was explained as:\n{text}\n\n", c + 1)),
-                None => out.push_str("\n\n"),
-            }
-            2
+    let mut picture = 1;
+    if let Some(r) = b.camera_ref {
+        out.push_str(&format!(
+            "Picture {picture} is frame {} ({:.2} s), about a second earlier in the same shot, only for the \
+             camera: compare it with the frames below to see whether the camera zoomed, pushed in, pulled back, \
+             panned, tilted, rose or lowered.\n\n",
+            r + 1,
+            t(r)
+        ));
+        picture += 1;
+    }
+    if let Some(p) = b.previous {
+        out.push_str(&format!(
+            "Picture {picture} is frame {} ({:.2} s), the frame before, only to compare with.",
+            p + 1,
+            t(p)
+        ));
+        match b.context {
+            Some((c, text)) if c == p => out.push_str(&format!(" It was explained as:\n{text}\n\n")),
+            Some((c, text)) => out.push_str(&format!(" Frame {} was explained as:\n{text}\n\n", c + 1)),
+            None => out.push_str("\n\n"),
         }
-        None => 1,
-    };
+        picture += 1;
+    }
     if b.frames.len() == 1 {
-        out.push_str(&format!("Picture {shown} is frame {} ({:.2} s).\n\n", first + 1, t(first)));
+        out.push_str(&format!("Picture {picture} is frame {} ({:.2} s).\n\n", first + 1, t(first)));
     } else {
         out.push_str(&format!(
-            "Pictures {shown} to {} are frames {} ({:.2} s to {:.2} s{gap}), in time order.\n\n",
-            shown + b.frames.len() - 1,
+            "Pictures {picture} to {} are frames {} ({:.2} s to {:.2} s{gap}), in time order.\n\n",
+            picture + b.frames.len() - 1,
             frame_list(b.frames),
             t(first),
             t(last)
@@ -587,14 +679,24 @@ pub fn batch_text(b: &Batch) -> String {
     let short: Vec<usize> = b.frames.iter().zip(b.full).filter(|(_, f)| !**f).map(|(i, _)| *i).collect();
     out.push_str(&format!("For {what}, answer in exactly this form:\n\n"));
     if let Some(&f) = full.first() {
-        out.push_str(&format!("Frame {} ({:.2} s)\nDetails: {DETAILS_ASK}.\nChanged: {CHANGED_ASK}.\n\n", f + 1, t(f)));
+        out.push_str(&format!(
+            "Frame {} ({:.2} s)\nCharacter: {CHARACTER_ASK}.\nCamera: {CAMERA_ASK}.\nEnvironment: \
+             {ENVIRONMENT_ASK}.\n\n",
+            f + 1,
+            t(f)
+        ));
     }
     if let Some(&s) = short.first() {
-        out.push_str(&format!("Frame {} ({:.2} s)\nChanged: {CHANGED_ASK}.\n\n", s + 1, t(s)));
+        out.push_str(&format!(
+            "Frame {} ({:.2} s)\nCharacter: {CHARACTER_SHORT}.\nCamera: {CAMERA_SHORT}.\nEnvironment: \
+             {ENVIRONMENT_SHORT}.\n\n",
+            s + 1,
+            t(s)
+        ));
     }
     if !full.is_empty() && !short.is_empty() {
         out.push_str(&format!(
-            "Write Details and Changed for frame {}; only Changed for frame {}.\n",
+            "Use the long form for frame {}; the short form for frame {}.\n",
             frame_list(&full),
             frame_list(&short)
         ));
@@ -603,42 +705,48 @@ pub fn batch_text(b: &Batch) -> String {
         b.frames.iter().zip(b.motion).filter_map(|(&i, m)| m.as_ref().map(|(from, m)| m.line(*from, i))).collect();
     if !measured.is_empty() {
         out.push_str(&format!(
-            "Measured from the pixels: {}. Use this for Changed: where the picture changed, find what moved there, \
-             even a small move of a hand, the head, the hips, the chest or the hair, and say which way and how much; \
-             where it looks the same, write \"Nothing visible\".\n",
+            "Measured from the pixels: {}. Where the picture changed, find what moved there, even a small move of a \
+             hand, the head, the hips, the chest or the hair, and say which way and how much; where it looks the \
+             same, write \"Nothing visible\". When the whole picture moves or changes size together (the person, \
+             the background and the edges), that is the camera, not the person.\n",
             measured.join("; ")
         ));
     }
     if b.previous.is_none() && first == 0 {
-        out.push_str("Frame 1 is the start of the video: write \"First frame\" after its Changed.\n");
+        out.push_str("Frame 1 is the start of the video: nothing came before it, so write no movement for it.\n");
     } else if let (None, Some(shot)) = (b.previous, b.new_shot) {
         out.push_str(&format!(
-            "Frame {} is the first frame of shot {shot}, right after a cut to another shot: write \"New shot \
-             (cut)\" after its Changed.\n",
+            "Frame {} is the first frame of shot {shot}, right after a cut to another shot: begin its Camera with \
+             \"New shot (cut).\" and write no movement for it.\n",
             first + 1
         ));
     } else if b.previous.is_none() {
-        out.push_str(&format!(
-            "The frame before frame {} is not shown: write \"Not shown\" after its Changed.\n",
-            first + 1
-        ));
+        out.push_str(&format!("The frame before frame {} is not shown: write no movement for it.\n", first + 1));
     }
-    out.push_str(
-        "Say left and right as seen in the picture. Name body parts plainly. Write full sentences, no lists, no \
-         markdown, nothing before the first Frame line.",
-    );
+    let reference = if b.camera_ref.is_some() { " and with picture 1" } else { "" };
+    out.push_str(&format!(
+        "Track the camera on its own: compare each frame's framing with the frames before it{reference}. A person \
+         who gets smaller in the picture while more of their body and of the place comes into view means the \
+         camera pulls back or zooms out, not that the person moved; bigger and less of the body means it pushes \
+         in or zooms in; the person and the background sliding together means the camera pans or tilts. Keep each \
+         person's name (Subject 1, Subject 2) the same in every frame. Say left and right as seen in the picture. \
+         Name body parts plainly. Write full sentences, no lists, no markdown, nothing before the first Frame \
+         line.",
+    ));
     out
 }
 
-/// The `Frame N` blocks of an answer as (frame index, note). Markdown (`**Frame 3**`, `Details:**`)
-/// is tolerated; a block without a label is all details.
+/// The `Frame N` blocks of an answer as (frame index, note): `Character:`, `Camera:` and
+/// `Environment:` (and the older `Details:` / `Changed:`). Markdown (`**Frame 3**`, `Camera:**`) is
+/// tolerated; a block without a label is all character.
 pub fn parse_answer(answer: &str) -> Vec<(usize, FrameNote)> {
     static RES: OnceLock<Option<(Regex, Regex)>> = OnceLock::new();
     let Some((head, label)) = RES
         .get_or_init(|| {
             Some((
                 Regex::new(r"(?im)^[\s#*_>-]*frame\s+(\d+)\b[^\n]*$").ok()?,
-                Regex::new(r"(?i)[*_]*\b(details|changed|change|changes)\b[*_]*\s*:[*_]*").ok()?,
+                Regex::new(r"(?i)[*_]*\b(character|characters|camera|environment|details|changed|change|changes)\b[*_]*\s*:[*_]*")
+                    .ok()?,
             ))
         })
         .as_ref()
@@ -663,18 +771,20 @@ pub fn parse_answer(answer: &str) -> Vec<(usize, FrameNote)> {
         let mut note = FrameNote::default();
         let labels: Vec<_> = label.captures_iter(body).filter_map(|c| Some((c.get(1)?.as_str(), c.get(0)?))).collect();
         if labels.is_empty() {
-            note.details = clean(body);
+            note.character = clean(body);
         }
         for (j, (name, m)) in labels.iter().enumerate() {
             let end = labels.get(j + 1).map_or(body.len(), |l| l.1.start());
             let text = clean(&body[m.end()..end]);
-            if name.eq_ignore_ascii_case("details") {
-                note.details = text;
-            } else {
-                note.changed = text;
+            match name.to_ascii_lowercase().as_str() {
+                "character" | "characters" => note.character = text,
+                "camera" => note.camera = text,
+                "environment" => note.environment = text,
+                "details" => note.details = text,
+                _ => note.changed = text,
             }
         }
-        if note.details.is_empty() && note.changed.is_empty() {
+        if note.lines().is_empty() {
             continue;
         }
         match out.iter_mut().find(|(i, _)| *i == n - 1) {
@@ -780,22 +890,54 @@ mod tests {
         let mut n = FrameNotes { count: 10, fps: 30.0, ..Default::default() };
         n.notes.insert(2, note("She stands."));
         n.notes.insert(3, FrameNote { changed: "Hand up.".into(), ..Default::default() });
-        assert_eq!(n.details_before(3), Some((2, "She stands.")));
+        assert_eq!(n.details_before(3), Some((2, "Details: She stands.".to_string())));
         assert_eq!(n.details_before(1), None);
     }
 
     #[test]
-    fn parses_frames_with_and_without_markdown() {
-        let answer = "**Frame 13 (0.43 s)**\n**Details:** She stands facing the camera,\nleft arm raised.\n\
-                      **Changed:** Her left hand moved up a little.\n\nFrame 14 (0.47 s)\nChanged: Nothing visible.\n\
-                      ### Frame 15\nShe turns her head.";
+    fn parses_the_three_tracks_with_and_without_markdown() {
+        let answer = "**Frame 13 (0.43 s)**\n**Character:** Subject 1 stands,\nleft arm raised.\n\
+                      **Camera:** Medium shot, head to hips, she fills 90 %; it pulls back.\n\
+                      **Environment:** A lake behind her.\n\nFrame 14 (0.47 s)\nCharacter: Nothing visible.\n\
+                      Camera: Holds.\nEnvironment: Nothing visible.\n### Frame 15\nShe turns her head.\n\
+                      Frame 16\nDetails: Old style.\nChanged: Hand up.";
         let notes = parse_answer(answer);
-        assert_eq!(notes.len(), 3);
+        assert_eq!(notes.len(), 4);
         assert_eq!(notes[0].0, 12);
-        assert_eq!(notes[0].1.details, "She stands facing the camera, left arm raised.");
-        assert_eq!(notes[0].1.changed, "Her left hand moved up a little.");
-        assert_eq!((notes[1].1.details.as_str(), notes[1].1.changed.as_str()), ("", "Nothing visible."));
-        assert_eq!((notes[2].0, notes[2].1.details.as_str()), (14, "She turns her head."));
+        assert_eq!(notes[0].1.character, "Subject 1 stands, left arm raised.");
+        assert_eq!(notes[0].1.camera, "Medium shot, head to hips, she fills 90 %; it pulls back.");
+        assert_eq!(notes[0].1.environment, "A lake behind her.");
+        assert!(notes[0].1.tracked());
+        assert_eq!((notes[1].1.character.as_str(), notes[1].1.camera.as_str()), ("Nothing visible.", "Holds."));
+        assert_eq!((notes[2].0, notes[2].1.character.as_str()), (14, "She turns her head."));
+        assert_eq!((notes[3].1.details.as_str(), notes[3].1.changed.as_str()), ("Old style.", "Hand up."));
+        assert!(!notes[3].1.tracked());
+        assert_eq!(notes[1].1.lines(), "Character: Nothing visible.\nCamera: Holds.\nEnvironment: Nothing visible.");
+    }
+
+    #[test]
+    fn a_full_note_is_the_context_and_a_short_one_is_not() {
+        let mut n = FrameNotes { count: 10, fps: 30.0, ..Default::default() };
+        n.notes.insert(2, FrameNote { character: "Stands.".into(), camera: "Wide.".into(), ..Default::default() });
+        n.notes.insert(3, FrameNote { character: "Hand up.".into(), short: true, ..Default::default() });
+        assert_eq!(n.details_before(3), Some((2, "Character: Stands.\nCamera: Wide.".to_string())));
+    }
+
+    #[test]
+    fn the_camera_reference_is_a_second_back_in_the_same_shot() {
+        let mut c = Cuts::new(200);
+        c.add(100);
+        let all: Vec<usize> = (0..200).collect();
+        // 30 fps: frame 60 (2.00 s) asks frame 30 (1.00 s), before the frame shown before (59).
+        assert_eq!(camera_ref(&all, 60, Some(59), &c, 30.0), Some(30));
+        // Shot 2 began at frame 100: frame 110 gets the shot's first frame.
+        assert_eq!(camera_ref(&all, 110, Some(109), &c, 30.0), Some(100));
+        // Too close to the shot's start, or the first frame of a shot: none.
+        assert_eq!(camera_ref(&all, 103, Some(102), &c, 30.0), None);
+        assert_eq!(camera_ref(&all, 100, None, &c, 30.0), None);
+        // At a lower rate the nearest kept frame.
+        let kept = kept_frames(200, 30.0, Some(6));
+        assert_eq!(camera_ref(&kept, 60, Some(55), &c, 30.0), Some(30));
     }
 
     #[test]
@@ -813,6 +955,7 @@ mod tests {
             frames: &[12, 13, 14],
             full: &[true, true, true],
             motion: &[None, None, None],
+            camera_ref: None,
             previous: Some(11),
             context: Some((11, "She stands.")),
             fps: 30.0,
@@ -823,13 +966,26 @@ mod tests {
         assert!(text.starts_with("Picture 1 is frame 12 (0.37 s), the frame before, only to compare with. It was"));
         assert!(text.contains("Pictures 2 to 4 are frames 13 to 15 (0.40 s to 0.47 s, 1/30 s apart)"));
         assert!(text.contains("For each of frames 13 to 15, in order"));
-        assert!(text.contains("Frame 13 (0.40 s)\nDetails: everything visible"));
-        assert!(!text.contains("only Changed"));
+        assert!(text.contains("Frame 13 (0.40 s)\nCharacter: each person (Subject 1, Subject 2"));
+        assert!(text.contains("\nCamera: the framing of this frame - the shot size, which part of each person"));
+        assert!(text.contains("\nEnvironment: the place, the background"));
+        assert!(text.contains("Track the camera on its own: compare each frame's framing with the frames before it. A"));
+        assert!(!text.contains("short form"));
         assert!(!text.contains("Measured"));
+        // With the camera's reference first.
+        let b = Batch { camera_ref: Some(0), ..b };
+        let text = batch_text(&b);
+        assert!(text.starts_with(
+            "Picture 1 is frame 1 (0.00 s), about a second earlier in the same shot, only for the camera"
+        ));
+        assert!(text.contains("Picture 2 is frame 12 (0.37 s), the frame before"));
+        assert!(text.contains("Pictures 3 to 5 are frames 13 to 15"));
+        assert!(text.contains("with the frames before it and with picture 1."));
         let first = batch_text(&Batch {
             frames: &[0],
             full: &[true],
             motion: &[None],
+            camera_ref: None,
             previous: None,
             context: None,
             fps: 30.0,
@@ -837,7 +993,7 @@ mod tests {
             new_shot: None,
         });
         assert!(first.starts_with("Picture 1 is frame 1 (0.00 s)."));
-        assert!(first.contains("write \"First frame\" after its Changed"));
+        assert!(first.contains("Frame 1 is the start of the video: nothing came before it"));
     }
 
     #[test]
@@ -848,6 +1004,7 @@ mod tests {
             frames: &[3, 5, 8],
             full: &[true, false, false],
             motion: &[Some((0, moved)), Some((3, same)), None],
+            camera_ref: None,
             previous: Some(0),
             context: Some((0, "She stands.")),
             fps: 30.0,
@@ -857,12 +1014,13 @@ mod tests {
         let text = batch_text(&b);
         assert!(text.contains(
             "Measured from the pixels: from frame 1 to 4, 3.8 % of the picture changed, most in the top and the \
-             middle; frame 6 looks the same as frame 4 (a repeated frame). Use this for Changed"
+             middle; frame 6 looks the same as frame 4 (a repeated frame). Where the picture changed"
         ));
+        assert!(text.contains("that is the camera, not the person."));
         assert!(text.contains("Pictures 2 to 4 are frames 4, 6, 9 (0.10 s to 0.27 s, 1/12 s apart)"));
-        assert!(text.contains("Frame 4 (0.10 s)\nDetails:"));
-        assert!(text.contains("Frame 6 (0.17 s)\nChanged:"));
-        assert!(text.contains("Write Details and Changed for frame 4; only Changed for frame 6, 9."));
+        assert!(text.contains("Frame 4 (0.10 s)\nCharacter: each person"));
+        assert!(text.contains("Frame 6 (0.17 s)\nCharacter: only what each person moved"));
+        assert!(text.contains("Use the long form for frame 4; the short form for frame 6, 9."));
         assert_eq!(params(1, 2).max_tokens, TOKENS_PER_FRAME + 2 * TOKENS_PER_CHANGE + 120);
     }
 
@@ -896,7 +1054,7 @@ mod tests {
     fn text_and_json_export() {
         let mut n =
             FrameNotes { video: PathBuf::from("clip.mp4"), count: 3, fps: 30.0, side: 512, ..Default::default() };
-        n.notes.insert(1, FrameNote { details: "She waves.".into(), changed: "Hand up.".into(), edited: false });
+        n.notes.insert(1, FrameNote { details: "She waves.".into(), changed: "Hand up.".into(), ..Default::default() });
         n.notes.insert(2, FrameNote { changed: "Hand down.".into(), ..Default::default() });
         let text = n.text(&[0, 1, 2], &Cuts::new(3));
         assert!(text.starts_with("clip.mp4: frames 1 to 3 (every frame, 30 fps)"));
@@ -961,6 +1119,7 @@ mod tests {
             frames: &[10, 11],
             full: &[true, true],
             motion: &[None, None],
+            camera_ref: None,
             previous: None,
             context: None,
             fps: 30.0,
@@ -970,8 +1129,8 @@ mod tests {
         let text = batch_text(&b);
         assert!(text.starts_with("Pictures 1 to 2 are frames 11 to 12"));
         assert!(text.contains(
-            "Frame 11 is the first frame of shot 2, right after a cut to another shot: write \"New shot (cut)\" \
-             after its Changed."
+            "Frame 11 is the first frame of shot 2, right after a cut to another shot: begin its Camera with \"New \
+             shot (cut).\" and write no movement for it."
         ));
         assert!(!text.contains("Not shown"));
     }
@@ -1015,6 +1174,7 @@ mod tests {
             frames: &batch,
             full: &full,
             motion: &motion,
+            camera_ref: None,
             previous: None,
             context: None,
             fps: frames.fps,
