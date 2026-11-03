@@ -22,6 +22,7 @@ pub mod lint;
 pub mod lora;
 pub mod lora_scan;
 pub mod lora_words;
+pub mod motion_text;
 pub mod nodes;
 pub mod plan;
 pub mod request;
