@@ -49,7 +49,11 @@ enum RateChoice {
     Custom,
 }
 
-type Decoded = Result<(VideoInfo, PlayFrames), String>;
+/// The frames, and the tiny ones of the filmstrip (`None` when ffmpeg could not make them).
+type Decoded = Result<(VideoInfo, PlayFrames, Option<PlayFrames>), String>;
+/// Height of the filmstrip's frames as decoded (px), and as shown (points).
+const THUMB_H: u32 = 96;
+const STRIP_IMG_H: f32 = 64.0;
 /// A copy's progress (seconds done) and result.
 type CopyShared = Arc<Mutex<(f32, Option<Result<(), String>>)>>;
 
@@ -57,6 +61,8 @@ pub struct FramesState {
     src: Option<PathBuf>,
     info: Option<VideoInfo>,
     frames: Option<PlayFrames>,
+    /// Every frame tiny, for the filmstrip.
+    thumbs: Option<PlayFrames>,
     decoding: Option<Arc<Mutex<Option<Decoded>>>>,
     error: Option<String>,
     env_checked: bool,
@@ -90,6 +96,8 @@ pub struct FramesState {
     speed: f32,
     shown: VecDeque<String>,
     page: usize,
+    /// The frame the filmstrip last scrolled to (it follows the player).
+    strip_held: Option<usize>,
     copy: Option<CopyJob>,
     copy_error: Option<String>,
 }
@@ -100,6 +108,7 @@ impl Default for FramesState {
             src: None,
             info: None,
             frames: None,
+            thumbs: None,
             decoding: None,
             error: None,
             env_checked: false,
@@ -125,6 +134,7 @@ impl Default for FramesState {
             speed: 1.0,
             shown: VecDeque::new(),
             page: 0,
+            strip_held: None,
             copy: None,
             copy_error: None,
         }
@@ -225,7 +235,9 @@ impl FramesState {
         let slot: Arc<Mutex<Option<Decoded>>> = Arc::new(Mutex::new(None));
         let (out, repaint, side) = (slot.clone(), ctx.clone(), self.side);
         let work = move || {
-            let result = frames::decode(&ffmpeg, &src, side).map_err(|e| format!("{e:#}"));
+            let result = frames::decode(&ffmpeg, &src, side)
+                .map(|(info, frames)| (info, frames, video::playback_frames(&ffmpeg, &src, THUMB_H).ok()))
+                .map_err(|e| format!("{e:#}"));
             if let Ok(mut g) = out.lock() {
                 *g = Some(result);
             }
@@ -246,12 +258,14 @@ impl FramesState {
         let Some(result) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         self.decoding = None;
         match result {
-            Ok((info, frames)) => {
+            Ok((info, frames, thumbs)) => {
                 if !self.part {
                     self.to_s = frames.length_s;
                 }
                 self.pos_s = self.pos_s.min(frames.length_s);
                 self.info = Some(info);
+                // The same frames, or none (the filmstrip then shows the big ones).
+                self.thumbs = thumbs.filter(|t| t.count == frames.count);
                 self.frames = Some(frames);
                 self.load_notes();
                 self.page = self.page_of_player();
@@ -304,6 +318,8 @@ struct Acts {
     again: Option<usize>,
     clear: bool,
     seek: Option<f32>,
+    /// Show this page of frame cards.
+    page: Option<usize>,
     toggle_play: bool,
     copy_all: bool,
     save_txt: bool,
@@ -853,6 +869,8 @@ fn player(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, views_h: f32, acts:
         let text = format!("{:.2} s / {:.2} s", st.pos_s, f.length_s);
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
     });
+    ui.add_space(4.0);
+    filmstrip(ui, st, f, held, acts);
     // The explanation of the frame shown at the rate.
     if let Some(note) = st.notes.as_ref().and_then(|n| n.notes.get(&held)) {
         egui::Frame::new()
@@ -873,6 +891,76 @@ fn player(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, views_h: f32, acts:
                 });
             });
     }
+}
+
+/// Every kept frame of the range as a thumbnail in a row (only the visible ones are drawn): the
+/// one the player shows framed in blue, a dot (green: explained, orange: being explained) and its
+/// number under each. A click shows that frame in the player and its card. The row follows the
+/// player.
+fn filmstrip(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, held: usize, acts: &mut Acts) {
+    let kept = st.kept(&st.kept_all());
+    if kept.is_empty() {
+        return;
+    }
+    let aspect = st.info.map_or(0.67, |i| i.width as f32 / i.height.max(1) as f32);
+    let img = egui::vec2((STRIP_IMG_H * aspect).clamp(24.0, 140.0), STRIP_IMG_H);
+    let item_w = img.x + 4.0;
+    let strip_h = img.y + 16.0;
+    let mut area = ScrollArea::horizontal().id_salt("frames-strip").auto_shrink([false, true]);
+    if st.strip_held != Some(held) {
+        st.strip_held = Some(held);
+        if let Some(p) = kept.iter().position(|&i| i == held) {
+            let x = p as f32 * item_w + img.x / 2.0 - ui.available_width() / 2.0;
+            area = area.horizontal_scroll_offset(x.max(0.0));
+        }
+    }
+    let asking = st.asking().to_vec();
+    let thumbs = st.thumbs.clone();
+    area.show_viewport(ui, |ui, viewport| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(item_w * kept.len() as f32, strip_h), Sense::hover());
+        let first = (viewport.min.x / item_w).floor().max(0.0) as usize;
+        let last = ((viewport.max.x / item_w).ceil().max(0.0) as usize).min(kept.len());
+        for (p, &i) in kept.iter().enumerate().take(last).skip(first) {
+            let at = egui::pos2(rect.left() + p as f32 * item_w, rect.top());
+            let r = egui::Rect::from_min_size(at, img);
+            let path = match &thumbs {
+                Some(t) => t.frame(i),
+                None => f.frame(i),
+            };
+            let uri = util::file_uri(&path);
+            if thumbs.is_none() {
+                remember(&mut st.shown, &uri);
+            }
+            let image = egui::Image::new(uri).fit_to_exact_size(img).corner_radius(CornerRadius::same(3));
+            let resp = ui.put(r, image.sense(Sense::click()));
+            let explained = st.notes.as_ref().is_some_and(|n| n.notes.contains_key(&i));
+            let painter = ui.painter();
+            if i == held {
+                let stroke = egui::Stroke::new(2.0_f32, Palette::BLUE);
+                painter.rect_stroke(r.expand(1.0), CornerRadius::same(4), stroke, egui::StrokeKind::Outside);
+            }
+            let color = match () {
+                _ if asking.contains(&i) => Palette::WARN,
+                _ if explained => Palette::OK,
+                _ => Palette::TEXT_FAINT,
+            };
+            let y = r.bottom() + 8.0;
+            painter.circle_filled(egui::pos2(r.left() + 5.0, y), 2.5, color);
+            let number = egui::FontId::proportional(9.5);
+            let text_color = if i == held { Palette::TEXT } else { Palette::TEXT_DIM };
+            painter.text(egui::pos2(r.center().x + 3.0, y), egui::Align2::CENTER_CENTER, i + 1, number, text_color);
+            let state = match () {
+                _ if asking.contains(&i) => "Bonsai is explaining it",
+                _ if explained => "explained",
+                _ => "not explained yet",
+            };
+            let tip = format!("Frame {} · {:.2} s · {state}", i + 1, frames::frame_time(i, f.fps));
+            if resp.on_hover_text(tip).clicked() {
+                acts.seek = Some(frames::frame_time(i, f.fps) + 1e-3);
+                acts.page = Some(p / PER_PAGE);
+            }
+        }
+    });
 }
 
 /// One frame, as big as fits, with its title above.
@@ -928,6 +1016,11 @@ fn cards(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
     let asking: Vec<usize> = st.asking().to_vec();
     let page: Vec<usize> = kept.iter().copied().skip(st.page * PER_PAGE).take(PER_PAGE).collect();
     let fps = f.fps;
+    // A fixed size from the video's shape: sized to the room left, the cards low in the list got
+    // tiny pictures.
+    let aspect = st.info.map_or(0.67, |i| i.width as f32 / i.height.max(1) as f32).max(0.1);
+    let thumb_w = (150.0 * aspect).min(200.0);
+    let thumb = egui::vec2(thumb_w, thumb_w / aspect);
     ScrollArea::vertical().id_salt(("frames-cards", st.page)).auto_shrink([false, false]).show(ui, |ui| {
         for i in page {
             let pos = all.iter().position(|&k| k == i).unwrap_or(0);
@@ -943,8 +1036,7 @@ fn cards(ui: &mut Ui, st: &mut FramesState, f: &PlayFrames, acts: &mut Acts) {
                         remember(&mut st.shown, &uri);
                         let img = ui.add(
                             egui::Image::new(uri)
-                                .max_height(150.0)
-                                .max_width(110.0)
+                                .fit_to_exact_size(thumb)
                                 .corner_radius(CornerRadius::same(4))
                                 .sense(Sense::click()),
                         );
@@ -1045,6 +1137,9 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
     }
     if acts.edited {
         st.dirty_since = Some(now);
+    }
+    if let Some(page) = acts.page {
+        st.page = page;
     }
     if let Some(pos) = acts.seek {
         st.pos_s = pos.clamp(0.0, st.length());

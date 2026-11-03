@@ -446,6 +446,9 @@ connected to the other workspaces: copy or save what it wrote.
 - **Player**: the original beside the video at the chosen rate (each kept frame held until the
   next, so you see what the rate loses), Play (Space), one kept frame back / on (Left / Right),
   speed 1x, 1/2x, 1/4x, and the shown frame's explanation under it.
+- **Filmstrip**: every kept frame of the range as a thumbnail in a row under the player, with its
+  number and a dot (green: explained, orange: being explained); the player's frame is framed in
+  blue and the row follows it. A click shows that frame in the player and its card.
 - **Range**: the whole video, a start and end, or one shot from **Find shots**.
 - **Bonsai**: frame size (384 / 512 / 768 px, the longest side), frames per request (6 by default),
   **Full details** on every frame or only on every Nth (the frames between get only what changed:
