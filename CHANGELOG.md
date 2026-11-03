@@ -10,6 +10,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Motion text: Combine** - the parts joined into one complete motion text of the whole video:
+  each shot's parts merged smoothly, then the shots combined (in groups when the video is too long
+  for one request) into Look, Motion (each person and the camera moment by moment, cuts as
+  transitions), Camera, Environment and Beats. Runs by itself after the last part is written, or
+  with Combine; the Complete motion card is editable with Copy and Save .txt and says when it is out
+  of date (`motion_text::shot_messages`, `video_messages`, `groups`; saved with what it was made
+  from).
 - **Frames: work is never lost, and saved JSON loads back** - the page saves its session (the
   video's location, frame size, rate, range, Loop, the player's position, the card page) as it
   changes and reopens it at the next start; Copy and save shows that the explanations save

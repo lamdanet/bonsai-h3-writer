@@ -529,9 +529,17 @@ other workspaces: copy or save the text.
   times and relative to whom, read from every frame's framing), **Environment** (the place,
   background and light and what changes in them) and **Beats** (`2.00-2.40 s: ...`, one line per
   stretch where the movement changes). Only what the notes say; thinking off.
-- One card per part, its text editable, **Write again**; **Copy all** and **Save .txt** give the
-  whole text, shot by shot with `--- cut ---` between shots. The texts are saved per input (by
-  its content), so the same JSON reopens with them.
+- **Combine** (it runs by itself when the last part is written): Bonsai joins the parts of each
+  shot into one smooth text, then the shots into one **complete motion** text of the whole video -
+  **Look** once per person, **Motion** (everything in order with times, what each person and the
+  camera do at the same moment, each cut told as a transition), **Camera**, **Environment** and
+  **Beats** for the whole video with a line per cut. Each movement and time is kept and told once
+  where parts meet. A long video is combined in groups first (Bonsai reads ~16k tokens at once).
+  The **Complete motion** card on top is editable, with **Copy** and **Save .txt**; when a part is
+  written again or edited it says the text is out of date: **Combine again**.
+- One card per part under it, its text editable, **Write again**; **Copy parts** and **Save parts
+  .txt** give the parts shot by shot with `--- cut ---` between shots. All texts are saved per
+  input (by its content), so the same JSON reopens with them.
 
 ### History
 

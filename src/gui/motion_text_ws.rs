@@ -9,7 +9,8 @@
 
 use std::path::PathBuf;
 
-use bh3::motion_text::{self, FramesDoc, Part, Saved};
+use bh3::gen::ChatMessage;
+use bh3::motion_text::{self, FramesDoc, Part, Piece, Saved};
 use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use eframe::egui::{self, Align, Layout, Margin, RichText, ScrollArea, TextEdit, Ui};
@@ -41,6 +42,73 @@ pub struct MotionTextState {
     env_checked: bool,
     /// `BH3_MOTION_TEXT_START=1`: write once Bonsai's status is known.
     env_start: bool,
+    /// Combining the parts into the complete text.
+    combine: Option<Combine>,
+    combine_error: Option<String>,
+    /// The complete text being edited (the saved one, `Saved::combined(0)`).
+    complete: String,
+}
+
+/// Combining, one request at a time: the shots with several parts merged first, then the shots
+/// combined into the whole video (in groups when they do not fit one request).
+struct Combine {
+    ask: Option<CombineAsk>,
+    started: f64,
+    /// The key of the shots' texts the whole text is made from, the pieces of this round and the
+    /// groups' texts written so far.
+    from: String,
+    round: Vec<Piece>,
+    next: Vec<Piece>,
+}
+
+struct CombineAsk {
+    id: JobId,
+    kind: Kind,
+    live: String,
+}
+
+/// What a combine request is for.
+#[derive(Clone)]
+enum Kind {
+    /// A shot's parts merged (made from `from`).
+    Shot { shot: usize, from: String },
+    /// A group of the round's pieces.
+    Group(std::ops::Range<usize>),
+    /// The whole video.
+    Final,
+}
+
+impl Kind {
+    fn label(&self, round: &[Piece]) -> String {
+        match self {
+            Kind::Shot { shot, .. } => format!("joining the parts of shot {shot}"),
+            Kind::Group(r) => {
+                let (a, b) = (round[r.start].shots.0, round[r.end - 1].shots.1);
+                format!("combining shots {a} to {b}")
+            }
+            Kind::Final => "writing the complete text".to_string(),
+        }
+    }
+}
+
+/// Where combining stands.
+enum Next {
+    /// A part is not written yet.
+    NotWritten,
+    /// This shot's parts are to be merged.
+    MergeShot { shot: usize, from: String, messages: Vec<ChatMessage> },
+    /// Every shot has its text.
+    Pieces(Vec<Piece>),
+}
+
+/// The complete text against the parts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    NotWritten,
+    NotCombined,
+    /// Combined from parts that changed since.
+    Stale,
+    Current,
 }
 
 impl Default for MotionTextState {
@@ -62,6 +130,9 @@ impl Default for MotionTextState {
             dirty_since: None,
             env_checked: false,
             env_start: false,
+            combine: None,
+            combine_error: None,
+            complete: String::new(),
         }
     }
 }
@@ -117,6 +188,49 @@ impl MotionTextState {
         let Some(doc) = &self.doc else { return };
         self.parts = motion_text::parts(doc, self.part_frames);
         self.texts = self.parts.iter().map(|p| self.saved.get(p).map(|s| s.text.clone())).collect();
+        self.complete = self.saved.combined(0).map(|c| c.text.clone()).unwrap_or_default();
+    }
+
+    /// Each shot's text for combining (its parts merged, or its only part), or what is missing.
+    fn next(&self) -> Next {
+        let Some(doc) = &self.doc else { return Next::NotWritten };
+        let mut pieces = Vec::new();
+        for shot in doc.shots() {
+            let Some(parts) = motion_text::shot_parts(&self.parts, &self.texts, shot) else { return Next::NotWritten };
+            let (Some(first), Some(last)) = (parts.first(), parts.last()) else { return Next::NotWritten };
+            let (start_s, end_s) = (first.0.start_s, last.0.end_s);
+            let text = if parts.len() == 1 {
+                first.1.to_string()
+            } else {
+                let from = motion_text::from_key(&parts.iter().map(|(_, t)| *t).collect::<Vec<_>>());
+                match self.saved.combined(shot) {
+                    Some(c) if c.from == from => c.text.clone(),
+                    _ => {
+                        let messages = motion_text::shot_messages(doc, shot, &parts);
+                        return Next::MergeShot { shot, from, messages };
+                    }
+                }
+            };
+            pieces.push(Piece { shots: (shot, shot), start_s, end_s, text });
+        }
+        Next::Pieces(pieces)
+    }
+
+    fn status(&self) -> Status {
+        let combined = self.saved.combined(0);
+        match self.next() {
+            Next::NotWritten => Status::NotWritten,
+            _ if combined.is_none() => Status::NotCombined,
+            Next::MergeShot { .. } => Status::Stale,
+            Next::Pieces(p) => {
+                let from = motion_text::from_key(&p.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
+                if combined.is_some_and(|c| c.from == from) {
+                    Status::Current
+                } else {
+                    Status::Stale
+                }
+            }
+        }
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -147,6 +261,12 @@ struct Acts {
     save_txt: bool,
     /// Part `n`'s text was typed in.
     edited: Option<usize>,
+    combine: bool,
+    stop_combine: bool,
+    /// The complete text was typed in.
+    edited_complete: bool,
+    copy_complete: bool,
+    save_complete: bool,
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
@@ -176,12 +296,15 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         }
     }
     drive(app);
+    drive_combine(app);
     let now = app.time;
-    if app.motion_text.run.is_some() {
+    if app.motion_text.run.is_some() || app.motion_text.combine.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
     let temp = app.status.gpu.as_ref().map(|g| g.temp_c);
-    let mut acts = Acts { write_all: env_start, ..Acts::default() };
+    // The start switch writes the parts, or combines them when they are all written.
+    let all_written = app.motion_text.texts.iter().all(Option::is_some);
+    let mut acts = Acts { write_all: env_start && !all_written, combine: env_start && all_written, ..Acts::default() };
     egui::SidePanel::left("motion-text-left")
         .resizable(true)
         .default_width(330.0)
@@ -254,7 +377,8 @@ fn left_panel(ui: &mut Ui, st: &mut MotionTextState, temp: Option<u32>, now: f64
             None => "rate unknown".to_string(),
         };
         ui.label(RichText::new(doc.name()).strong());
-        let details = doc.frames.iter().filter(|f| !f.details.trim().is_empty()).count();
+        let details =
+            doc.frames.iter().filter(|f| if f.tracked() { !f.short } else { !f.details.trim().is_empty() }).count();
         let text = format!("{} explained frames ({rate}); {details} with full details.", doc.frames.len());
         ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
         let step = doc.step_s();
@@ -317,6 +441,41 @@ fn left_panel(ui: &mut Ui, st: &mut MotionTextState, temp: Option<u32>, now: f64
             }
         }
     }
+    // Combine: the parts into one complete text.
+    ui.add_space(4.0);
+    match &st.combine {
+        Some(c) => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0));
+                let what = c.ask.as_ref().map_or_else(|| "starting".to_string(), |a| a.kind.label(&c.round));
+                let secs = widgets::fmt_secs((now - c.started).max(0.0) as u64);
+                ui.label(RichText::new(format!("Combining: {what} · {secs}")).small().color(Palette::TEXT_DIM));
+            });
+            if ui.button(format!("{} Stop combining", icons::STOP)).clicked() {
+                acts.stop_combine = true;
+            }
+        }
+        None => {
+            let status = st.status();
+            let label = match status {
+                Status::Current => format!("{} Combine again", icons::RESTART),
+                _ => format!("{} Combine into one text", icons::NOTE),
+            };
+            let tip = match status {
+                Status::NotWritten => "Write every part first",
+                Status::Current => "The complete text is up to date; combine it again anyway",
+                _ => "Bonsai joins the parts of each shot, then the shots, into one smooth text of the whole video",
+            };
+            let ready = status != Status::NotWritten && st.run.is_none();
+            if ui.add_enabled(ready, egui::Button::new(label)).on_hover_text(tip).on_disabled_hover_text(tip).clicked()
+            {
+                acts.combine = true;
+            }
+        }
+    }
+    if let Some(e) = &st.combine_error {
+        ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
+    }
     if let Some(t) = temp {
         let color = if t >= 87 {
             Palette::ERR
@@ -332,6 +491,58 @@ fn left_panel(ui: &mut Ui, st: &mut MotionTextState, temp: Option<u32>, now: f64
     }
 }
 
+/// The complete text of the whole video: being combined, editable, or what is missing.
+fn complete_card(ui: &mut Ui, st: &mut MotionTextState, now: f64, acts: &mut Acts) {
+    let status = st.status();
+    widgets::card_frame().inner_margin(Margin::same(10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Complete motion").strong());
+            let (text, color) = match status {
+                Status::NotWritten => ("write every part first", Palette::TEXT_FAINT),
+                Status::NotCombined => ("not combined yet", Palette::TEXT_FAINT),
+                Status::Stale => ("a part changed since: Combine again", Palette::WARN),
+                Status::Current => ("the whole video in one text", Palette::TEXT_DIM),
+            };
+            ui.label(RichText::new(text).small().color(color));
+            if st.saved.combined(0).is_some_and(|c| c.edited) {
+                ui.label(RichText::new("edited").small().color(Palette::TEXT_FAINT));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let has = !st.complete.trim().is_empty();
+                if ui.add_enabled(has, egui::Button::new(format!("{} Save .txt", icons::SAVE))).clicked() {
+                    acts.save_complete = true;
+                }
+                if ui.add_enabled(has, egui::Button::new(format!("{} Copy", icons::COPY))).clicked() {
+                    acts.copy_complete = true;
+                }
+            });
+        });
+        if let Some(c) = &st.combine {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0));
+                let what = c.ask.as_ref().map_or_else(|| "starting".to_string(), |a| a.kind.label(&c.round));
+                let secs = widgets::fmt_secs((now - c.started).max(0.0) as u64);
+                ui.label(RichText::new(format!("Bonsai is {what}... {secs}")).small());
+            });
+            if let Some(a) = c.ask.as_ref().filter(|a| !a.live.is_empty()) {
+                ui.label(RichText::new(a.live.trim()).small().color(Palette::TEXT_DIM));
+            }
+            return;
+        }
+        if st.complete.trim().is_empty() {
+            let text = "Combine (left) joins the parts of each shot, then the shots, into one smooth text of the \
+                        whole video: Look, Motion with each cut as a transition, Camera, Environment and timed Beats.";
+            ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
+            return;
+        }
+        let edit = TextEdit::multiline(&mut st.complete).desired_rows(14).desired_width(f32::INFINITY);
+        if ui.add(edit).changed() {
+            acts.edited_complete = true;
+        }
+    });
+}
+
 fn middle(ui: &mut Ui, st: &mut MotionTextState, now: f64, acts: &mut Acts) {
     if st.doc.is_none() {
         ui.centered_and_justified(|ui| {
@@ -342,24 +553,27 @@ fn middle(ui: &mut Ui, st: &mut MotionTextState, now: f64, acts: &mut Acts) {
         return;
     }
     let written = st.texts.iter().filter(|t| t.is_some()).count();
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Motion text").strong());
-        let text = format!("{written} of {} parts written", st.parts.len());
-        ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add_enabled(written > 0, egui::Button::new(format!("{} Save .txt", icons::SAVE))).clicked() {
-                acts.save_txt = true;
-            }
-            if ui.add_enabled(written > 0, egui::Button::new(format!("{} Copy all", icons::COPY))).clicked() {
-                acts.copy_all = true;
-            }
-        });
-    });
-    ui.add_space(6.0);
     let running = st.run.is_some();
     let asking = st.run.as_ref().and_then(|r| r.ask.as_ref()).map(|a| (a.part, a.live.clone(), a.since));
     let queued: Vec<usize> = st.run.as_ref().map_or_else(Vec::new, |r| r.queue.clone());
     ScrollArea::vertical().id_salt("motion-text-parts").auto_shrink([false, false]).show(ui, |ui| {
+        complete_card(ui, st, now, acts);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Parts").strong());
+            let text = format!("{written} of {} parts written", st.parts.len());
+            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let save = ui.add_enabled(written > 0, egui::Button::new(format!("{} Save parts .txt", icons::SAVE)));
+                if save.on_hover_text("The parts one after another, shot by shot").clicked() {
+                    acts.save_txt = true;
+                }
+                if ui.add_enabled(written > 0, egui::Button::new(format!("{} Copy parts", icons::COPY))).clicked() {
+                    acts.copy_all = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
         let mut last_shot = None;
         for k in 0..st.parts.len() {
             let part = st.parts[k].clone();
@@ -461,6 +675,36 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Acts) {
     if acts.write_all || acts.again.is_some() {
         start_run(app, acts.again);
     }
+    let st = &mut app.motion_text;
+    if acts.edited_complete {
+        let from = st.saved.combined(0).map(|c| c.from.clone()).unwrap_or_default();
+        st.saved.put_combined(0, from, st.complete.clone(), true);
+        st.dirty_since = Some(now);
+    }
+    if acts.stop_combine {
+        if let Some(ask) = st.combine.take().and_then(|c| c.ask) {
+            app.cancel(ask.id);
+        }
+    }
+    if acts.combine {
+        start_combine(app);
+    }
+    if acts.copy_complete || acts.save_complete {
+        let st = &app.motion_text;
+        let text = st.complete.trim().to_string();
+        if acts.copy_complete {
+            ctx.copy_text(text);
+            app.toast(ToastKind::Ok, "Copied the complete motion text");
+        } else if let Some(doc) = &st.doc {
+            let name = motion_text::default_name(doc).replace(" - motion text.txt", " - complete motion.txt");
+            if let Some(path) = util::pick_save_txt("Save the complete motion text", &name) {
+                match util::write_text_for_windows(&path, &text) {
+                    Ok(()) => app.toast(ToastKind::Ok, format!("Saved {}", path.display())),
+                    Err(e) => app.toast(ToastKind::Error, format!("{e:#}")),
+                }
+            }
+        }
+    }
     if acts.copy_all || acts.save_txt {
         let st = &app.motion_text;
         let text = st.whole_text();
@@ -512,7 +756,12 @@ fn drive(app: &mut AppState) {
     if run.queue.is_empty() {
         let n = run.total;
         st.run = None;
+        // Every part written: combine them into the complete text.
+        let combine = st.texts.iter().all(Option::is_some) && st.status() != Status::Current;
         app.toast(ToastKind::Ok, format!("Wrote {n} part{}", if n == 1 { "" } else { "s" }));
+        if combine {
+            start_combine(app);
+        }
         return;
     }
     let k = run.queue.remove(0);
@@ -530,8 +779,126 @@ fn drive(app: &mut AppState) {
     }
 }
 
+/// Start combining the parts into the complete text (Bonsai started when stopped and auto-start
+/// is off).
+fn start_combine(app: &mut AppState) {
+    if app.motion_text.combine.is_some() || app.motion_text.run.is_some() || app.motion_text.doc.is_none() {
+        return;
+    }
+    let stopped = matches!(app.status.state, ServerState::Stopped | ServerState::Failed(_));
+    if stopped && !app.config.auto_start && app.status.install_ok {
+        app.send(Command::StartServer);
+    }
+    let now = app.time;
+    let st = &mut app.motion_text;
+    st.combine_error = None;
+    // A forced Combine again: forget the complete text's source so it is written anew.
+    if st.status() == Status::Current {
+        let text = st.complete.clone();
+        st.saved.put_combined(0, String::new(), text, false);
+    }
+    st.combine = Some(Combine { ask: None, started: now, from: String::new(), round: Vec::new(), next: Vec::new() });
+}
+
+/// Send the next combine request when none is on its way (or finish).
+fn drive_combine(app: &mut AppState) {
+    let st = &mut app.motion_text;
+    if st.run.is_some() || st.combine.as_ref().is_none_or(|c| c.ask.is_some()) {
+        return;
+    }
+    let Some(doc) = st.doc.clone() else { return };
+    let (kind, messages) = match st.next() {
+        Next::NotWritten => {
+            st.combine = None;
+            st.combine_error = Some("Write every part first.".into());
+            return;
+        }
+        Next::MergeShot { shot, from, messages } => (Kind::Shot { shot, from }, messages),
+        Next::Pieces(pieces) => {
+            let from = motion_text::from_key(&pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
+            if st.saved.combined(0).is_some_and(|c| c.from == from) {
+                st.combine = None;
+                app.toast(ToastKind::Ok, "The complete motion text is ready");
+                return;
+            }
+            let Some(c) = st.combine.as_mut() else { return };
+            if c.from != from {
+                c.from = from;
+                c.round = pieces;
+                c.next.clear();
+            }
+            // Groups until the pieces fit one request (one piece is written as it is).
+            loop {
+                if c.round.len() <= 1 || motion_text::fits(&c.round) {
+                    break (Kind::Final, motion_text::video_messages(&doc, &c.round, true));
+                }
+                let ranges = motion_text::groups(&c.round);
+                if let Some(r) = ranges.get(c.next.len()).cloned() {
+                    break (Kind::Group(r.clone()), motion_text::video_messages(&doc, &c.round[r], false));
+                }
+                c.round = std::mem::take(&mut c.next);
+            }
+        }
+    };
+    let id = app.submit(JobKind::Chat { messages, params: motion_text::combine_params() });
+    if let Some(c) = app.motion_text.combine.as_mut() {
+        c.ask = Some(CombineAsk { id, kind, live: String::new() });
+    }
+}
+
+/// A combine request's answer: a shot's merged text, a group's, or the complete text.
+fn on_combine_event(app: &mut AppState, ev: &Event) {
+    let st = &mut app.motion_text;
+    let Some((ask_id, kind)) = st.combine.as_ref().and_then(|c| c.ask.as_ref()).map(|a| (a.id, a.kind.clone())) else {
+        return;
+    };
+    match ev {
+        Event::JobDelta { id, content, .. } if *id == ask_id => {
+            if let Some(a) = st.combine.as_mut().and_then(|c| c.ask.as_mut()) {
+                a.live.push_str(content);
+            }
+        }
+        Event::ChatDone { id, result } if *id == ask_id => {
+            let text = motion_text::clean_answer(&result.content);
+            let Some(c) = st.combine.as_mut() else { return };
+            c.ask = None;
+            if text.is_empty() {
+                st.combine = None;
+                st.combine_error = Some("Bonsai gave an empty answer: Combine again.".into());
+                return;
+            }
+            if result.finish_reason == "length" {
+                st.combine_error = Some("The combined text hit the token limit and may end mid-sentence.".into());
+            }
+            match kind {
+                Kind::Shot { shot, from } => st.saved.put_combined(shot, from, text, false),
+                Kind::Group(r) => {
+                    let piece = motion_text::group_piece(&c.round, r, text);
+                    c.next.push(piece);
+                    return;
+                }
+                Kind::Final => {
+                    let from = c.from.clone();
+                    st.saved.put_combined(0, from, text.clone(), false);
+                    st.complete = text;
+                }
+            }
+            if let Err(e) = st.save() {
+                app.toast(ToastKind::Error, e);
+            }
+        }
+        Event::JobFailed { id, error } if *id == ask_id => {
+            st.combine = None;
+            st.combine_error = Some(format!("Bonsai could not answer: {error}"));
+        }
+        Event::JobCancelled(id) if *id == ask_id => st.combine = None,
+        _ => {}
+    }
+}
+
 /// Bonsai's answers.
 pub fn on_event(app: &mut AppState, ev: &Event) {
+    on_combine_event(app, ev);
     let now = app.time;
     let st = &mut app.motion_text;
     let Some((ask_id, k)) = st.run.as_ref().and_then(|r| r.ask.as_ref()).map(|a| (a.id, a.part)) else { return };
