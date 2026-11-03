@@ -11,8 +11,11 @@
 //!   With "full details every N frames" the frames between only get `Changed:`.
 //! - [`FrameNotes`]: the explanations, saved in the video's frame folder per rate after every
 //!   request ([`notes_path`]), so a stopped run goes on where it was.
+//! - [`Cuts`]: the video's cuts (found by ffmpeg or set by hand) and the shots left out, saved per
+//!   video. A request never compares frames across a cut: the first frame of a shot is asked as
+//!   a new shot.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -138,8 +141,9 @@ impl FrameNotes {
             .map(|(i, n)| (*i, n.details.trim()))
     }
 
-    /// The explanations of `kept` as plain text (`Frame 12 · 0.37 s` headings).
-    pub fn text(&self, kept: &[usize]) -> String {
+    /// The explanations of `kept` as plain text (`Frame 12 · 0.37 s` headings, and a
+    /// `Shot 2 (frames 120 to 245)` heading where a shot starts when the video has cuts).
+    pub fn text(&self, kept: &[usize], cuts: &Cuts) -> String {
         let name = self.video.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let (first, last) = (kept.first().map_or(0, |i| i + 1), kept.last().map_or(0, |i| i + 1));
         let rate = match self.rate {
@@ -147,8 +151,16 @@ impl FrameNotes {
             None => format!("every frame, {:.0} fps", self.fps),
         };
         let mut out = format!("{name}: frames {first} to {last} ({rate})\n");
+        let shots = cuts.shots();
+        let mut shot_shown = None;
         for i in kept {
             let Some(note) = self.notes.get(i) else { continue };
+            let shot = cuts.shot_index(*i);
+            if !cuts.at.is_empty() && shot_shown != Some(shot) {
+                shot_shown = Some(shot);
+                let (a, b) = shots.get(shot).copied().unwrap_or((*i, *i));
+                out.push_str(&format!("\n=== Shot {} (frames {} to {}) ===\n", shot + 1, a + 1, b + 1));
+            }
             out.push_str(&format!("\nFrame {} · {:.2} s\n", i + 1, self.time_of(*i)));
             if !note.details.trim().is_empty() {
                 out.push_str(&format!("Details: {}\n", note.details.trim()));
@@ -160,14 +172,15 @@ impl FrameNotes {
         out
     }
 
-    /// The explanations of `kept` as JSON (frame number from 1, time, details, changed).
-    pub fn json(&self, kept: &[usize]) -> String {
+    /// The explanations of `kept` as JSON (frame number from 1, shot from 1, time, details, changed).
+    pub fn json(&self, kept: &[usize], cuts: &Cuts) -> String {
         let frames: Vec<serde_json::Value> = kept
             .iter()
             .filter_map(|i| self.notes.get(i).map(|n| (i, n)))
             .map(|(i, n)| {
                 serde_json::json!({
                     "frame": i + 1,
+                    "shot": cuts.shot_index(*i) + 1,
                     "time_s": (self.time_of(*i) * 1000.0).round() / 1000.0,
                     "details": n.details.trim(),
                     "changed": n.changed.trim(),
@@ -177,6 +190,133 @@ impl FrameNotes {
         let doc = serde_json::json!({ "video": self.video, "fps": self.fps, "rate": self.rate, "frames": frames });
         serde_json::to_string_pretty(&doc).unwrap_or_default()
     }
+}
+
+/// A video's cuts and the shots left out, saved per video ([`cuts_path`]). Frames are indexes of
+/// the whole video at its own rate; a cut is the first frame of a new shot.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cuts {
+    /// The video's frame count (saved cuts of another decode of the video are not used).
+    pub count: usize,
+    /// The first frame of every shot after the first (sorted, each above 0 and below `count`).
+    pub at: Vec<usize>,
+    /// The shots left out, by their first frame (0 for the first shot).
+    #[serde(default)]
+    pub off: BTreeSet<usize>,
+}
+
+impl Cuts {
+    pub fn new(count: usize) -> Self {
+        Self { count, ..Self::default() }
+    }
+
+    /// The saved cuts of `video`, when they are for the same frames.
+    pub fn load(video: &Path, count: usize) -> Self {
+        std::fs::read_to_string(cuts_path(video))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Cuts>(&text).ok())
+            .filter(|c| c.count == count)
+            .map(|mut c| {
+                c.tidy();
+                c
+            })
+            .unwrap_or_else(|| Self::new(count))
+    }
+
+    pub fn save(&self, video: &Path) -> anyhow::Result<()> {
+        let path = cuts_path(video);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(self)?)
+            .with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// Sorted and unique, inside the video; left-out shots that no longer start a shot dropped.
+    fn tidy(&mut self) {
+        let count = self.count;
+        self.at.retain(|&f| f > 0 && f < count);
+        self.at.sort_unstable();
+        self.at.dedup();
+        let at = self.at.clone();
+        self.off.retain(|s| *s == 0 || at.binary_search(s).is_ok());
+    }
+
+    /// A cut before `frame` (it starts a shot). False when there is one already.
+    pub fn add(&mut self, frame: usize) -> bool {
+        if frame == 0 || frame >= self.count || self.at.binary_search(&frame).is_ok() {
+            return false;
+        }
+        self.at.push(frame);
+        self.tidy();
+        true
+    }
+
+    /// Remove the cut before `frame` (its shot joins the one before).
+    pub fn remove(&mut self, frame: usize) -> bool {
+        let Ok(pos) = self.at.binary_search(&frame) else { return false };
+        self.at.remove(pos);
+        self.off.remove(&frame);
+        true
+    }
+
+    /// The cuts of ffmpeg's cut times (seconds; cuts closer than [`video::MIN_SHOT_S`] dropped), in
+    /// place of all cuts. Every shot is used again.
+    pub fn set_found(&mut self, times: &[f32], fps: f32) {
+        let length = frame_time(self.count, fps);
+        let starts = video::shot_starts(times, length);
+        self.at = starts.iter().skip(1).map(|t| (t * fps).round() as usize).collect();
+        self.off.clear();
+        self.tidy();
+    }
+
+    /// The shots as (first frame, last frame).
+    pub fn shots(&self) -> Vec<(usize, usize)> {
+        let mut firsts = vec![0];
+        firsts.extend(self.at.iter().copied());
+        firsts
+            .iter()
+            .enumerate()
+            .map(|(k, &a)| (a, firsts.get(k + 1).map_or(self.count.saturating_sub(1), |n| n - 1)))
+            .collect()
+    }
+
+    /// The shot `frame` is in (0-based).
+    pub fn shot_index(&self, frame: usize) -> usize {
+        self.at.partition_point(|&c| c <= frame)
+    }
+
+    /// The first frame of the shot `frame` is in.
+    pub fn shot_first(&self, frame: usize) -> usize {
+        match self.shot_index(frame) {
+            0 => 0,
+            k => self.at[k - 1],
+        }
+    }
+
+    /// `frame` is the first frame of a shot after a cut.
+    pub fn starts_shot(&self, frame: usize) -> bool {
+        frame > 0 && self.at.binary_search(&frame).is_ok()
+    }
+
+    /// The shot of `frame` is used (not left out).
+    pub fn used(&self, frame: usize) -> bool {
+        !self.off.contains(&self.shot_first(frame))
+    }
+
+    /// Use or leave out the shot that starts at `first`.
+    pub fn set_used(&mut self, first: usize, used: bool) {
+        if used {
+            self.off.remove(&first);
+        } else {
+            self.off.insert(first);
+        }
+    }
+}
+
+/// Where a video's cuts are saved: its frame folder ([`video::frames_dir`]).
+pub fn cuts_path(video: &Path) -> PathBuf {
+    video::frames_dir(video).join("cuts.json")
 }
 
 /// Seconds of frame `index` at `fps`.
@@ -322,16 +462,35 @@ pub fn measure(a: &Path, b: &Path) -> Option<Motion> {
     Some(Motion { changed_pct, parts })
 }
 
-/// [`measure`] for each of `batch` against the kept frame before it (none for the first frame).
-pub fn batch_motion(frames: &PlayFrames, kept: &[usize], batch: &[usize]) -> Vec<Option<(usize, Motion)>> {
+/// [`measure`] for each of `batch` against the kept frame before it (none for the video's first
+/// frame and across a cut).
+pub fn batch_motion(frames: &PlayFrames, kept: &[usize], batch: &[usize], cuts: &Cuts) -> Vec<Option<(usize, Motion)>> {
     batch
         .iter()
         .map(|&i| {
             let pos = kept.iter().position(|&k| k == i)?;
             let before = *kept.get(pos.checked_sub(1)?)?;
+            if cuts.shot_index(before) != cuts.shot_index(i) {
+                return None;
+            }
             measure(&frames.frame(before), &frames.frame(i)).map(|m| (before, m))
         })
         .collect()
+}
+
+/// One request within one shot: `batch` up to its first frame in another shot, the kept frame
+/// before them when it is in the same shot, and the shot number (from 1) when the first frame
+/// begins a shot after a cut.
+pub fn request_frames(kept: &[usize], batch: &[usize], cuts: &Cuts) -> (Vec<usize>, Option<usize>, Option<usize>) {
+    let Some(&first) = batch.first() else { return (Vec::new(), None, None) };
+    let shot = cuts.shot_index(first);
+    let frames: Vec<usize> = batch.iter().copied().take_while(|&i| cuts.shot_index(i) == shot).collect();
+    let before = kept.iter().position(|&k| k == first).and_then(|p| p.checked_sub(1)).map(|p| kept[p]);
+    match before {
+        Some(b) if cuts.shot_index(b) == shot => (frames, Some(b), None),
+        _ if shot > 0 => (frames, None, Some(shot + 1)),
+        _ => (frames, None, None),
+    }
 }
 
 /// One request: what it asks about.
@@ -350,6 +509,8 @@ pub struct Batch<'a> {
     /// The video's frame rate, and the rate looked at (`None`: every frame).
     pub fps: f32,
     pub rate: Option<u32>,
+    /// The first frame starts this shot (from 1) right after a cut: nothing before it is shown.
+    pub new_shot: Option<usize>,
 }
 
 /// The request for `batch`, with the pictures of `frames`.
@@ -450,6 +611,12 @@ pub fn batch_text(b: &Batch) -> String {
     }
     if b.previous.is_none() && first == 0 {
         out.push_str("Frame 1 is the start of the video: write \"First frame\" after its Changed.\n");
+    } else if let (None, Some(shot)) = (b.previous, b.new_shot) {
+        out.push_str(&format!(
+            "Frame {} is the first frame of shot {shot}, right after a cut to another shot: write \"New shot \
+             (cut)\" after its Changed.\n",
+            first + 1
+        ));
     } else if b.previous.is_none() {
         out.push_str(&format!(
             "The frame before frame {} is not shown: write \"Not shown\" after its Changed.\n",
@@ -650,6 +817,7 @@ mod tests {
             context: Some((11, "She stands.")),
             fps: 30.0,
             rate: None,
+            new_shot: None,
         };
         let text = batch_text(&b);
         assert!(text.starts_with("Picture 1 is frame 12 (0.37 s), the frame before, only to compare with. It was"));
@@ -666,6 +834,7 @@ mod tests {
             context: None,
             fps: 30.0,
             rate: None,
+            new_shot: None,
         });
         assert!(first.starts_with("Picture 1 is frame 1 (0.00 s)."));
         assert!(first.contains("write \"First frame\" after its Changed"));
@@ -683,6 +852,7 @@ mod tests {
             context: Some((0, "She stands.")),
             fps: 30.0,
             rate: Some(12),
+            new_shot: None,
         };
         let text = batch_text(&b);
         assert!(text.contains(
@@ -728,11 +898,11 @@ mod tests {
             FrameNotes { video: PathBuf::from("clip.mp4"), count: 3, fps: 30.0, side: 512, ..Default::default() };
         n.notes.insert(1, FrameNote { details: "She waves.".into(), changed: "Hand up.".into(), edited: false });
         n.notes.insert(2, FrameNote { changed: "Hand down.".into(), ..Default::default() });
-        let text = n.text(&[0, 1, 2]);
+        let text = n.text(&[0, 1, 2], &Cuts::new(3));
         assert!(text.starts_with("clip.mp4: frames 1 to 3 (every frame, 30 fps)"));
         assert!(text.contains("Frame 2 · 0.03 s\nDetails: She waves.\nChanged: Hand up."));
         assert!(text.contains("Frame 3 · 0.07 s\nChanged: Hand down."));
-        let json: serde_json::Value = serde_json::from_str(&n.json(&[0, 1, 2])).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&n.json(&[0, 1, 2], &Cuts::new(3))).unwrap();
         assert_eq!(json["frames"][0]["frame"], 2);
         assert_eq!(json["frames"][0]["changed"], "Hand up.");
         assert_eq!(json["frames"].as_array().map(Vec::len), Some(2));
@@ -744,6 +914,83 @@ mod tests {
         let b = notes_path(Path::new("clip.mp4"), 512, Some(12));
         assert!(a.ends_with("frame-notes-512-all.json"));
         assert!(b.ends_with("frame-notes-512-12fps.json"));
+    }
+
+    #[test]
+    fn cuts_make_shots() {
+        let mut c = Cuts::new(100);
+        assert_eq!(c.shots(), vec![(0, 99)]);
+        assert!(c.add(40) && c.add(70) && !c.add(40) && !c.add(0) && !c.add(100));
+        assert_eq!(c.shots(), vec![(0, 39), (40, 69), (70, 99)]);
+        assert_eq!((c.shot_index(39), c.shot_index(40), c.shot_index(99)), (0, 1, 2));
+        assert_eq!((c.shot_first(55), c.shot_first(10)), (40, 0));
+        assert!(c.starts_shot(70) && !c.starts_shot(71) && !c.starts_shot(0));
+        // Leaving a shot out, and its cut removed: the shot joins the one before and is used.
+        c.set_used(40, false);
+        assert!(!c.used(45) && c.used(39) && c.used(70));
+        assert!(c.remove(40) && !c.remove(41));
+        assert!(c.used(45));
+        assert_eq!(c.shots(), vec![(0, 69), (70, 99)]);
+        // Found cuts (seconds at 30 fps) replace all cuts; a cut closer than half a second is dropped.
+        c.set_used(70, false);
+        c.set_found(&[1.0, 1.2, 2.5], 30.0);
+        assert_eq!(c.at, vec![30, 75]);
+        assert!(c.off.is_empty());
+    }
+
+    #[test]
+    fn a_request_stays_in_one_shot() {
+        let mut c = Cuts::new(20);
+        c.add(10);
+        let all: Vec<usize> = (0..20).collect();
+        // Frames 7 to 12: only 7, 8, 9 (the shot of 7), frame 6 before them.
+        assert_eq!(request_frames(&all, &[7, 8, 9, 10, 11, 12], &c), (vec![7, 8, 9], Some(6), None));
+        // Frame 10 begins shot 2: nothing before it is shown.
+        assert_eq!(request_frames(&all, &[10, 11], &c), (vec![10, 11], None, Some(2)));
+        // The video's first frame.
+        assert_eq!(request_frames(&all, &[0, 1], &c), (vec![0, 1], None, None));
+        // At a lower rate the cut falls between kept frames 8 and 11.
+        let kept = [0, 3, 5, 8, 11, 13];
+        assert_eq!(request_frames(&kept, &[11, 13], &c), (vec![11, 13], None, Some(2)));
+        assert_eq!(request_frames(&kept, &[5, 8, 11], &c), (vec![5, 8], Some(3), None));
+    }
+
+    #[test]
+    fn the_first_frame_of_a_shot_is_asked_as_a_new_shot() {
+        let b = Batch {
+            frames: &[10, 11],
+            full: &[true, true],
+            motion: &[None, None],
+            previous: None,
+            context: None,
+            fps: 30.0,
+            rate: None,
+            new_shot: Some(2),
+        };
+        let text = batch_text(&b);
+        assert!(text.starts_with("Pictures 1 to 2 are frames 11 to 12"));
+        assert!(text.contains(
+            "Frame 11 is the first frame of shot 2, right after a cut to another shot: write \"New shot (cut)\" \
+             after its Changed."
+        ));
+        assert!(!text.contains("Not shown"));
+    }
+
+    #[test]
+    fn text_has_shot_headings_with_cuts() {
+        let mut n =
+            FrameNotes { video: PathBuf::from("clip.mp4"), count: 6, fps: 30.0, side: 512, ..Default::default() };
+        for i in [1, 4] {
+            n.notes.insert(i, FrameNote { details: "x".into(), ..Default::default() });
+        }
+        let mut c = Cuts::new(6);
+        c.add(3);
+        let text = n.text(&[0, 1, 2, 3, 4, 5], &c);
+        assert!(text.contains("=== Shot 1 (frames 1 to 3) ===\n\nFrame 2"));
+        assert!(text.contains("=== Shot 2 (frames 4 to 6) ===\n\nFrame 5"));
+        assert!(!n.text(&[0, 1], &Cuts::new(6)).contains("==="));
+        let json: serde_json::Value = serde_json::from_str(&n.json(&[1, 4], &c)).unwrap();
+        assert_eq!((json["frames"][0]["shot"].as_u64(), json["frames"][1]["shot"].as_u64()), (Some(1), Some(2)));
     }
 
     /// Live: one request of real frames. `BH3_FRAMES_VIDEO=<file> cargo test --lib frames:: -- --ignored
@@ -763,7 +1010,7 @@ mod tests {
         let size = env("BH3_FRAMES_BATCH").unwrap_or(DEFAULT_BATCH);
         let batch: Vec<usize> = kept.iter().copied().skip(from).take(size).collect();
         let full = vec![true; batch.len()];
-        let motion = batch_motion(&frames, &kept, &batch);
+        let motion = batch_motion(&frames, &kept, &batch, &Cuts::new(frames.count));
         let b = Batch {
             frames: &batch,
             full: &full,
@@ -772,6 +1019,7 @@ mod tests {
             context: None,
             fps: frames.fps,
             rate,
+            new_shot: None,
         };
         let messages = batch_messages(&frames, &b).unwrap();
         println!("{}\n----", messages[1].content);
