@@ -245,6 +245,9 @@ fn video_finds_the_shots_of_a_clip() {
         return;
     };
     let dir = ConfigDir::new("video-scan");
+    // The ffmpeg found here may be the app's own (in the real runtime folder, which bh3 does not
+    // see with this config folder): name it in the config.
+    dir.run(&["config", "set", "ffmpeg_path", &ffmpeg.to_string_lossy()]).expect(0);
     let clip = dir.path().join("two shots.mp4");
     let made = std::process::Command::new(&ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=2:r=24"])
