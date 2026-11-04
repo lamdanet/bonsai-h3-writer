@@ -10,6 +10,10 @@
 //! - Middle, Compare: the complete text beside the Motion text page's text of the same video.
 //! - Every answer is saved per video as it comes (Stop or a crash loses at most the request on its
 //!   way); a merged or combined text is out of date when what it was made from changes.
+//! - Left, under the watching, and the Prompt tab: the watched shots as an H3 prompt, with the
+//!   person or place changed when asked ([`prompt`]).
+
+mod prompt;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -44,6 +48,7 @@ type Found = Slot<Result<Vec<f32>, String>>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Text,
+    Prompt,
     Compare,
 }
 
@@ -83,6 +88,8 @@ pub struct WatchState {
     env_checked: bool,
     /// `BH3_WATCH_START=1`: start once the frames and Bonsai's status are in.
     env_start: bool,
+    /// The prompt's describe and write jobs.
+    prompt_jobs: prompt::PromptJobs,
 }
 
 impl Default for WatchState {
@@ -115,7 +122,16 @@ impl Default for WatchState {
             compare_looked: false,
             env_checked: false,
             env_start: false,
+            prompt_jobs: Default::default(),
         }
+    }
+}
+
+/// Bonsai starts when it is off and does not start by itself (the user's click).
+fn wake_bonsai(app: &AppState) {
+    let stopped = matches!(app.status.state, ServerState::Stopped | ServerState::Failed(_));
+    if stopped && !app.config.auto_start && app.status.install_ok {
+        app.send(Command::StartServer);
     }
 }
 
@@ -413,15 +429,7 @@ struct Acts {
     restart: bool,
     find_compare: bool,
     open_compare: bool,
-}
-
-/// Open `path` on the Watch page (from another page; not while it runs).
-pub fn open_video(app: &mut AppState, path: PathBuf, ctx: &egui::Context) {
-    if app.watch.run.is_some() || app.watch.combine.is_some() || app.watch.src.as_ref() == Some(&path) {
-        return;
-    }
-    let ffmpeg = video::find_ffmpeg(app.config.ffmpeg_path.as_deref());
-    app.watch.open(path, ffmpeg.as_deref(), ctx);
+    prompt: prompt::PromptActs,
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
@@ -438,11 +446,15 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             app.watch.tab = Tab::Compare;
         }
     }
-    let dropped = ctx.input(|i| video_panel::dropped_video(&i.raw.dropped_files));
+    let (dropped, pictures) =
+        ctx.input(|i| (video_panel::dropped_video(&i.raw.dropped_files), util::dropped_images(&i.raw.dropped_files)));
     if let Some(path) = dropped {
         if app.watch.run.is_none() && app.watch.combine.is_none() {
             app.watch.open(path, ffmpeg.as_deref(), ctx);
         }
+    }
+    if let Some(path) = pictures.into_iter().next().filter(|_| app.watch.frames.is_some()) {
+        prompt::dropped_picture(app, path);
     }
     app.watch.poll_decode();
     app.watch.poll_find();
@@ -454,7 +466,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     drive_combine(app);
     let now = app.time;
     let busy = app.watch.decoding.is_some() || app.watch.finding.is_some();
-    if busy || app.watch.run.is_some() || app.watch.combine.is_some() {
+    if busy || app.watch.run.is_some() || app.watch.combine.is_some() || app.watch.prompt_jobs.busy() {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
     if app.watch.tab == Tab::Compare && !app.watch.compare_looked && app.watch.src.is_some() {
@@ -538,8 +550,17 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     }
 
     shots_panel(ui, st, busy, env.now, acts);
+    run_controls(ui, st, env, acts);
+    ui.add_space(8.0);
+    prompt::left(ui, st, env.now, &mut acts.prompt);
+    ui.add_space(8.0);
+    settings_panel(ui, st, busy, acts);
+    video_input_panel(ui, st, env, acts);
+}
 
-    widgets::panel(ui, "watch-settings", "Bonsai", true, |ui| {
+/// How Bonsai watches (folded at first).
+fn settings_panel(ui: &mut Ui, st: &mut WatchState, busy: bool, acts: &mut Acts) {
+    widgets::panel(ui, "watch-settings", "How Bonsai watches", false, |ui| {
         ui.add_enabled_ui(!busy, |ui| {
             widgets::prop_row(ui, "Piece length (s)", |ui| {
                 let range = watch::PIECE_S_RANGE;
@@ -576,9 +597,10 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
         );
         ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
     });
+}
 
-    video_input_panel(ui, st, env, acts);
-
+/// Watch / Stop with progress, Combine, the GPU's temperature.
+fn run_controls(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     match &st.run {
         Some(run) => {
             let fraction = if run.total > 0 { run.done as f32 / run.total as f32 } else { 0.0 };
@@ -823,12 +845,20 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
         return;
     }
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut st.tab, Tab::Text, format!("{} Text", icons::FILE_TEXT));
+        ui.selectable_value(&mut st.tab, Tab::Text, format!("{} What Bonsai saw", icons::FILE_TEXT));
+        ui.selectable_value(&mut st.tab, Tab::Prompt, format!("{} Prompt", icons::WRITE));
         ui.selectable_value(&mut st.tab, Tab::Compare, format!("{} Compare with Motion text", icons::MOTION_TEXT));
     });
     ui.add_space(6.0);
     match st.tab {
         Tab::Text => text_tab(ui, st, now, acts),
+        Tab::Prompt => {
+            ScrollArea::vertical()
+                .id_salt("watch-prompt-tab")
+                .auto_shrink([false, false])
+                .show(ui, |ui| prompt::tab(ui, st, now, &mut acts.prompt))
+                .inner
+        }
         Tab::Compare => compare_tab(ui, st, acts),
     }
 }
@@ -1039,8 +1069,9 @@ fn find_compare(st: &mut WatchState) {
     });
 }
 
-fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: Acts) {
+fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut acts: Acts) {
     let now = app.time;
+    prompt::apply(app, ctx, std::mem::take(&mut acts.prompt));
     if acts.choose {
         let start = app.watch.src.clone();
         if let Some(path) = video_panel::pick_video(start.as_deref()) {
@@ -1468,6 +1499,7 @@ fn on_combine_event(app: &mut AppState, ev: &Event) {
 
 /// Bonsai's answers.
 pub fn on_event(app: &mut AppState, ev: &Event) {
+    prompt::on_event(app, ev);
     on_combine_event(app, ev);
     let st = &mut app.watch;
     let Some((ask_id, k, step)) = st.run.as_ref().and_then(|r| r.ask.as_ref()).map(|a| (a.id, a.piece, a.step)) else {

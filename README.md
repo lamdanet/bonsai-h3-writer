@@ -76,29 +76,6 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
 
 ## Workspaces
 
-### Prompt
-
-The start page: pick a job, give it the few things it needs, get the prompt. It replaces Write
-and Motion step by step; for now **Move her like the video** is built, the other jobs (give the
-video's woman her look, remake the video, her doing what you say) are marked *Coming next*.
-
-1. **Job**: one big button per job.
-2. **Video and her**: a video the **Watch** page has watched (its shots and texts; not watched yet:
-   **Watch it** opens it there), her picture (choose or drop; Bonsai describes her and her place
-   once, editable) and which prompt: **r2v with the video** (the motion transfer workflow), **r2v
-   without the video** or **f2v** (her picture as the first frame; f2v takes no video). The clip
-   length follows the watched shots (at least 3.04 s).
-3. **Plan**: Bonsai rewrites each watched shot for her, one request per shot - every movement,
-   time and camera move kept, the other woman's looks, clothes and place left out, what a movement
-   does to the clothes said of her clothes. Edit any shot or **Redo** it; **What the Watch page
-   saw** shows the source.
-4. **Prompt**: written part by part like Motion (r2v), or in one request (f2v), with Copy, the score
-   and the check. An r2v prompt with the video also comes **without the video** and as **cut
-   prompts** (one 5 s clip per cut). **In ComfyUI** says the duration, the pictures and the video
-   (and where to cut the video when the clip starts later in it).
-
-The page keeps its inputs, plan and prompt in `prompt_draft.json`.
-
 ### Write
 
 Turn a request into a prompt, laid out like Motion.
@@ -594,6 +571,17 @@ right where the video alone did not, so each does what it is good at.
   text), with **Copy** and **Save .txt**.
 - **Compare with Motion text** shows the complete text beside the Motion text page's text of the
   same video (found by the video of its Frames JSON), or any `.txt` (**Open .txt...**).
+- **The video's prompt** (under the watching, left; the result in the **Prompt** tab):
+  - **Change** (optional): **Swap the person with the one in a picture** (choose or drop it;
+    Bonsai describes it once, editable) and tick what to take from it - **face & hair**, **body**,
+    **outfit**; the rest stays as in the video. **Place**: the video's, the same picture's or
+    another picture's.
+  - **Prompt**: **with the video as reference** (`<Video 1>`) or **without the video**, then
+    **Make the prompt**. The ticked shots go in with every movement and camera move at its time
+    (about 90-220 words per shot); the shots must follow each other, and a part shorter than 3 s
+    holds its last moment.
+  - The Prompt tab: the prompt, **Copy**, its score and check, and what ComfyUI needs (the
+    duration, the pictures, the video and where to cut it when the shots start later in it).
 - **Bonsai's video input**: llama-server decodes a clip with ffmpeg and ffprobe found on its PATH.
   **Download ffmpeg** (or `bh3 runtime ffmpeg`) puts gyan.dev's build (110 MB, checksum checked) in
   `%LOCALAPPDATA%\BonsaiH3Writer\runtime\ffmpeg\bin`, and the app puts that folder on Bonsai's PATH

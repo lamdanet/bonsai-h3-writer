@@ -52,7 +52,6 @@ pub mod icons {
     pub const FRAMES: &str = ph::FRAME_CORNERS;
     pub const MOTION_TEXT: &str = ph::ARTICLE;
     pub const WATCH: &str = ph::EYE;
-    pub const PROMPT: &str = ph::MAGIC_WAND;
     pub const PAPERCLIP: &str = ph::PAPERCLIP;
     pub const TUNE: &str = ph::SLIDERS_HORIZONTAL;
     pub const LORAS: &str = ph::SPARKLE;

@@ -25,7 +25,6 @@ pub mod lora_words;
 pub mod motion_text;
 pub mod nodes;
 pub mod plan;
-pub mod prompt_job;
 pub mod request;
 pub mod runtime;
 pub mod sections;
@@ -34,6 +33,7 @@ pub mod service;
 pub mod variants;
 pub mod video;
 pub mod video_prep;
+pub mod video_prompt;
 pub mod watch;
 pub mod writer;
 

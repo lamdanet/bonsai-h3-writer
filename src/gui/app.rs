@@ -23,9 +23,6 @@ const TOASTS_ID: &str = "bh3-toasts";
 /// The workspaces (icons in the sidebar).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Workspace {
-    /// Pick a job, give what it needs, get the prompt: first in the sidebar and the start page.
-    #[default]
-    Prompt,
     Write,
     /// Her picture + a video: a motion prompt.
     Motion,
@@ -44,16 +41,19 @@ pub enum Workspace {
     Frames,
     /// The Frames page's JSON as a smooth text of the video's motion.
     MotionText,
-    /// Bonsai watches a video shot by shot (its video input and still frames) and writes the motion.
+    /// A video to its prompt: Bonsai watches it shot by shot (its video input and still frames),
+    /// then the prompt, the person or place changed when asked. First in the sidebar and the start
+    /// page.
+    #[default]
     Watch,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 17] {
+    pub fn all() -> [Workspace; 16] {
         [
-            Workspace::Prompt,
+            Workspace::Watch,
             Workspace::Motion,
             Workspace::Write,
             Workspace::Review,
@@ -67,14 +67,12 @@ impl Workspace {
             Workspace::Convert,
             Workspace::Frames,
             Workspace::MotionText,
-            Workspace::Watch,
             Workspace::Server,
             Workspace::Settings,
         ]
     }
     pub fn label(&self) -> &'static str {
         match self {
-            Workspace::Prompt => "Prompt",
             Workspace::Write => "Write",
             Workspace::Motion => "Motion",
             Workspace::Review => "Review",
@@ -96,7 +94,6 @@ impl Workspace {
     pub fn icon(&self) -> &'static str {
         use super::widgets::icons;
         match self {
-            Workspace::Prompt => icons::PROMPT,
             Workspace::Write => icons::WRITE,
             Workspace::Motion => icons::MOTION,
             Workspace::Review => icons::REVIEW,
@@ -118,7 +115,6 @@ impl Workspace {
     /// What the workspace is for (shown next to its name in the top bar).
     pub fn subtitle(&self) -> &'static str {
         match self {
-            Workspace::Prompt => "Pick a job, give it a video and her picture, get the H3 prompt",
             Workspace::Write => "Write an H3 prompt from pictures and a shot",
             Workspace::Motion => "Her picture + another person's video: a motion prompt",
             Workspace::Review => "A render beside its reference video: what each shot got wrong",
@@ -131,9 +127,7 @@ impl Workspace {
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Frames => "Every frame of a video explained by Bonsai, and the video at another frame rate",
             Workspace::MotionText => "The Frames page's JSON as a smooth text of the video: look, movement and camera",
-            Workspace::Watch => {
-                "Bonsai watches a video shot by shot and writes its motion: people from the video, camera from frames"
-            }
+            Workspace::Watch => "A video to its prompt: Bonsai watches it shot by shot, you change the person or place",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The Bonsai server, its models and the GPU",
             Workspace::Settings => "Look, prompt writing and the Bonsai server",
@@ -142,7 +136,6 @@ impl Workspace {
     /// From a name like `write`, `chat`, `bonsai` / `server`.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "prompt" | "jobs" => Some(Workspace::Prompt),
             "write" => Some(Workspace::Write),
             "motion" => Some(Workspace::Motion),
             "review" => Some(Workspace::Review),
@@ -242,8 +235,6 @@ pub struct AppState {
     /// The Motion text workspace.
     pub motion_text: super::motion_text_ws::MotionTextState,
     pub watch: super::watch_ws::WatchState,
-    /// The Prompt workspace.
-    pub prompt: super::prompt_ws::PromptState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -448,7 +439,6 @@ impl BonsaiApp {
             frames: Default::default(),
             motion_text: Default::default(),
             watch: Default::default(),
-            prompt: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -522,7 +512,6 @@ impl BonsaiApp {
                     super::frames_ws::on_event(&mut self.state, &other);
                     super::motion_text_ws::on_event(&mut self.state, &other);
                     super::watch_ws::on_event(&mut self.state, &other);
-                    super::prompt_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);
@@ -715,7 +704,6 @@ impl eframe::App for BonsaiApp {
         topbar::show(&mut self.state, ctx);
         statusbar::show(&mut self.state, ctx);
         match self.state.workspace {
-            Workspace::Prompt => super::prompt_ws::show(&mut self.state, ctx),
             Workspace::Write => write::show(&mut self.state, ctx),
             Workspace::Motion => write::show_motion(&mut self.state, ctx),
             Workspace::Review => review_ws::show(&mut self.state, ctx),

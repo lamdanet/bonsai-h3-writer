@@ -10,13 +10,16 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
-- **Prompt page** (the new start page) - pick a job, give it what it needs, get the prompt
-  (`bh3::prompt_job`). **Move her like the video**: a video the Watch page watched and her picture
-  (described as person and place); Bonsai rewrites each watched shot for her (every movement, time
-  and camera move kept; the other woman's looks, clothes and place left out), the plan is editable
-  shot by shot, then the prompt as r2v with the video (also without it and as cut prompts) or f2v
-  with her picture as the first frame. The Watch page now keeps every shot's text with its times
-  (`watch::Saved::shots`) when it combines. The other jobs are shown as coming next.
+- **Watch page: the video's prompt** (the Watch page is now the start page, first in the
+  sidebar) - under the watching, **Change** (optional): swap the person for the one in a picture,
+  taking only what is ticked (face & hair, body, outfit), and the place from the video, the same
+  picture or another picture (each picture described by Bonsai once, editable); **Prompt**: with
+  the video as reference or without it, **Make the prompt**. The ticked shots' Watch texts go into
+  the request in full - every movement and camera move at its time, about 90-220 words per shot -
+  as a video to recreate (`bh3::video_prompt`); the Prompt tab shows it with Copy, the score, the
+  check and what ComfyUI needs (where to cut the video when the shots start later in it). A part
+  shorter than H3's 3 s holds its last moment. The Watch page keeps every shot's text with its
+  times (`watch::Saved::shots`) and the prompt's setup per video.
 - **Watch page** - Bonsai watches a video shot by shot and writes its motion, with no frame notes.
   The shots come from the Frames page's cuts (Find cuts, tick the shots); a shot longer than the
   piece length (3 s) is split. Per piece three requests: its clip through Bonsai's video input
