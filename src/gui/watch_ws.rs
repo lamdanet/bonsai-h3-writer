@@ -59,6 +59,8 @@ pub struct WatchState {
     sensitivity: f32,
     piece_s: f32,
     frames_n: usize,
+    /// The clip plays this many times slower (Bonsai sees more of its frames).
+    slow: u32,
     pause_hot: bool,
     pieces: Vec<Piece>,
     /// The saved answers' key (the video's).
@@ -96,6 +98,7 @@ impl Default for WatchState {
             sensitivity: video::DEFAULT_THRESHOLD,
             piece_s: watch::PIECE_S,
             frames_n: watch::FRAMES,
+            slow: watch::SLOW,
             pause_hot: false,
             pieces: Vec::new(),
             key: String::new(),
@@ -136,8 +139,10 @@ struct Ask {
     step: Step,
     since: f64,
     live: String,
-    /// Frames sent (camera), and the key of the answers merged (merge).
+    /// Frames sent (camera), how many times slower the clip played (people) and the key of the
+    /// answers merged (merge).
     frames_sent: usize,
+    slow: u32,
     from: String,
 }
 
@@ -217,6 +222,7 @@ impl WatchState {
             sensitivity: self.sensitivity,
             piece_s: self.piece_s,
             frames_n: self.frames_n,
+            slow: self.slow,
             pause_hot: self.pause_hot,
             env_checked: true,
             env_start: self.env_start,
@@ -530,10 +536,18 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
                 let refs: Vec<(usize, &str)> = options.iter().map(|(n, s)| (*n, s.as_str())).collect();
                 widgets::enum_buttons(ui, &mut st.frames_n, &refs);
             });
+            widgets::prop_row(ui, "Clip speed", |ui| {
+                let options: Vec<(u32, String)> =
+                    watch::SLOW_CHOICES.iter().map(|&n| (n, watch::slow_label(n))).collect();
+                let refs: Vec<(u32, &str)> = options.iter().map(|(n, s)| (*n, s.as_str())).collect();
+                widgets::enum_buttons(ui, &mut st.slow, &refs);
+            });
             ui.checkbox(&mut st.pause_hot, format!("Pause when hot ({HOT_C} °C, go on at {COOL_C} °C)"));
         });
         let text = "Each piece: its clip as video (what the people do), its frames with their times (the camera), \
-                    then both merged. A shot longer than the piece length is split.";
+                    then both merged. A shot longer than the piece length is split. Bonsai takes only a few frames \
+                    a second from a clip: at a slower clip speed it sees more of them, and the times of its answer \
+                    are put back to normal speed (Redo a piece's people step to use a new speed).";
         ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
         let left: usize = (0..st.pieces.len()).map(|k| st.steps_left(k)).sum();
         let text = format!(
@@ -943,6 +957,7 @@ fn piece_card(
             }
             let title = match which {
                 Step::Camera if s.frames_sent > 0 => format!("{title}, {} frames", s.frames_sent),
+                Step::Body if s.body_slow > 1 => format!("{title}, clip at {} speed", watch::slow_label(s.body_slow)),
                 _ => title.to_string(),
             };
             egui::CollapsingHeader::new(RichText::new(title).small())
@@ -1196,8 +1211,9 @@ fn drive(app: &mut AppState, ffmpeg: Option<&Path>) {
         run.clip = None;
         match result.and_then(|path| ImageAttachment::video_from_file(&path).map_err(|e| format!("{e:#}"))) {
             Ok(clip) => {
-                let messages = watch::body_messages(&name, shots, &st.pieces[k], clip);
-                send(app, k, Step::Body, messages, 0, String::new());
+                let slow = st.slow;
+                let messages = watch::body_messages(&name, shots, &st.pieces[k], clip, slow);
+                send(app, k, Step::Body, messages, (0, slow), String::new());
             }
             Err(e) => {
                 st.run = None;
@@ -1232,14 +1248,15 @@ fn drive(app: &mut AppState, ffmpeg: Option<&Path>) {
                 st.run_error = Some(video::NO_FFMPEG.to_string());
                 return;
             };
-            let path = watch::clip_path(&src, &piece);
+            let slow = st.slow;
+            let path = watch::clip_path(&src, &piece, slow);
             let slot: Slot<Result<PathBuf, String>> = Arc::new(Mutex::new(None));
             let out = slot.clone();
             let work = move || {
                 let ready = std::fs::metadata(&path).is_ok_and(|m| m.len() > 0);
                 let result = match ready {
                     true => Ok(path),
-                    false => video::encode_clip(&ffmpeg, &f, piece.first, piece.frames(), &path)
+                    false => video::encode_clip(&ffmpeg, &f, piece.first, piece.frames(), slow, &path)
                         .map(|()| path)
                         .map_err(|e| format!("{e:#}")),
                 };
@@ -1266,7 +1283,7 @@ fn drive(app: &mut AppState, ffmpeg: Option<&Path>) {
                 Ok(images) => {
                     let n = images.len();
                     let messages = watch::camera_messages(&name, shots, &piece, images, fps);
-                    send(app, k, Step::Camera, messages, n, String::new());
+                    send(app, k, Step::Camera, messages, (n, 0), String::new());
                 }
                 Err(e) => {
                     st.run = None;
@@ -1283,16 +1300,18 @@ fn drive(app: &mut AppState, ffmpeg: Option<&Path>) {
                 return;
             }
             let messages = watch::merge_messages(&name, shots, &piece, &body, &camera);
-            send(app, k, Step::Merge, messages, 0, from);
+            send(app, k, Step::Merge, messages, (0, 0), from);
         }
     }
 }
 
-fn send(app: &mut AppState, piece: usize, step: Step, messages: Vec<ChatMessage>, frames_sent: usize, from: String) {
+/// Ask `step` of `piece`; `sent` is the frames sent (camera) and the clip's slow-down (people).
+fn send(app: &mut AppState, piece: usize, step: Step, messages: Vec<ChatMessage>, sent: (usize, u32), from: String) {
     let id = app.submit(JobKind::Chat { messages, params: watch::params(step) });
     let now = app.time;
+    let (frames_sent, slow) = sent;
     if let Some(run) = app.watch.run.as_mut() {
-        run.ask = Some(Ask { id, piece, step, since: now, live: String::new(), frames_sent, from });
+        run.ask = Some(Ask { id, piece, step, since: now, live: String::new(), frames_sent, slow, from });
     }
 }
 
@@ -1451,7 +1470,10 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
             }
             let entry = st.saved.entry(&piece);
             match step {
-                Step::Body => entry.body = text,
+                Step::Body => {
+                    entry.body = watch::body_text(&text, ask.slow);
+                    entry.body_slow = ask.slow;
+                }
                 Step::Camera => {
                     entry.camera = text;
                     entry.frames_sent = ask.frames_sent;

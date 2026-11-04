@@ -18,7 +18,9 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   Camera / Environment / Beats (short beat lines) with the times moved to the video's; where the
   clip's text ends a body part somewhere the frames do not show it, the merge follows the frames,
   and the Look is the frames' (sharper on hair and clothing). The clip's request runs at
-  temperature 0.1 so its body movements repeat from run to run.
+  temperature 0.1. llama-server takes a clip's frames at a fixed rate, so the clip plays slower
+  (**Clip speed** ½ by default, normal or ⅓; the same frames, each held longer) for Bonsai to see
+  more of them, and the answer's times are scaled back (`watch::body_text`).
   Pieces are joined per shot and combined into one complete text (editable, Copy / Save
   .txt); Redo a step; every answer saved per video. **Compare with Motion text** puts it beside
   the Motion text of the same video (`bh3::watch`, `motion_text::find_for_video`).

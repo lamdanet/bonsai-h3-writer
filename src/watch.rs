@@ -4,7 +4,9 @@
 //! - [`pieces`]: the shots of the Frames page's cuts, a long one split into pieces of about
 //!   [`PIECE_S`] (Bonsai's video input looks at only a few frames of a clip).
 //! - Three requests per piece ([`Step`]): [`body_messages`] sends the piece as a clip (made from
-//!   the decoded frames, [`crate::video::encode_clip`]) and asks what each person does;
+//!   the decoded frames, [`crate::video::encode_clip`]) and asks what each person does - slowed
+//!   down ([`SLOW`]) so Bonsai, which samples a clip at a fixed rate, sees more of its frames, the
+//!   answer's times scaled back ([`body_text`]);
 //!   [`camera_messages`] sends [`FRAMES`] frames with their times and asks for the framing and
 //!   every camera move; [`merge_messages`] joins the two into Look / Motion / Camera / Environment
 //!   / Beats. Times are the piece's own (from 0.00 s); [`piece_text`] moves them to the video's.
@@ -30,6 +32,11 @@ pub const PIECE_S_RANGE: std::ops::RangeInclusive<f32> = 2.0..=5.0;
 /// Frames sent for the camera of a piece, and the counts offered.
 pub const FRAMES: usize = 16;
 pub const FRAME_CHOICES: [usize; 4] = [8, 12, 16, 24];
+/// The clip plays this many times slower (each frame held longer, none made up): llama-server
+/// samples a clip at a fixed rate, so a slower clip gives Bonsai more of its frames. The choices
+/// offered: normal, half and a third of the speed.
+pub const SLOW: u32 = 2;
+pub const SLOW_CHOICES: [u32; 3] = [1, 2, 3];
 pub const TEMPERATURE: f32 = 0.3;
 /// The clip's request runs cooler: its body movements varied from run to run at 0.3.
 pub const BODY_TEMPERATURE: f32 = 0.1;
@@ -124,9 +131,21 @@ pub fn pick_frames(first: usize, last: usize, n: usize) -> Vec<usize> {
     out
 }
 
-/// Where the clip of `piece` is kept: the video's frame folder (shared with the Frames page).
-pub fn clip_path(video: &Path, piece: &Piece) -> PathBuf {
-    crate::video::frames_dir(video).join("watch").join(format!("clip-{:05}-{:05}.mp4", piece.first, piece.last))
+/// `normal` / `½` / `⅓` (of the speed).
+pub fn slow_label(slow: u32) -> String {
+    match slow {
+        0 | 1 => "normal".into(),
+        2 => "½".into(),
+        3 => "⅓".into(),
+        n => format!("1/{n}"),
+    }
+}
+
+/// Where the clip of `piece` played `slow` times slower is kept: the video's frame folder (shared
+/// with the Frames page).
+pub fn clip_path(video: &Path, piece: &Piece, slow: u32) -> PathBuf {
+    let speed = if slow > 1 { format!("-x{slow}") } else { String::new() };
+    crate::video::frames_dir(video).join("watch").join(format!("clip-{:05}-{:05}{speed}.mp4", piece.first, piece.last))
 }
 
 /// The three requests of a piece.
@@ -169,12 +188,24 @@ fn where_line(name: &str, shots: usize, piece: &Piece) -> String {
     )
 }
 
-/// The clip of `piece` with the question of what the people do (the camera is asked separately).
-pub fn body_messages(name: &str, shots: usize, piece: &Piece, clip: ImageAttachment) -> Vec<ChatMessage> {
-    let len = piece.length_s();
+/// The clip of `piece` (played `slow` times slower) with the question of what the people do (the
+/// camera is asked separately). The answer's times are the clip's: [`body_text`] scales them back.
+pub fn body_messages(name: &str, shots: usize, piece: &Piece, clip: ImageAttachment, slow: u32) -> Vec<ChatMessage> {
+    let slow = slow.max(1);
+    let len = piece.length_s() * slow as f32;
+    let speed = match slow {
+        1 => String::new(),
+        2 => " played at half speed, so every movement can be seen".into(),
+        n => format!(" played at 1/{n} of its speed, so every movement can be seen"),
+    };
+    let speeds = match slow {
+        1 => "",
+        _ => " Describe how fast each movement is as it would be at normal speed.",
+    };
     let text = format!(
-        "{}\n\nThis clip is that piece; its times run from 0.00 s to {len:.2} s. The camera is described \
-         separately from still frames, so here watch the people. Describe the clip in exactly this form:\n\n\
+        "{}\n\nThis clip is that piece{speed}; its times run from 0.00 s to {len:.2} s. The camera is \
+         described separately from still frames, so here watch the people.{speeds} Describe the clip in exactly \
+         this form:\n\n\
          Look: each person's whole look (Subject 1, Subject 2) - hair, face, body, clothing and how it sits.\n\
          Motion: one continuous paragraph of everything each person does from 0.00 to {len:.2} s, in order with \
          times: each body part (head, arms, hands, hips, legs, feet), which way, how far, how fast, and what the \
@@ -282,7 +313,24 @@ pub fn shift_times(text: &str, offset: f32) -> String {
     if offset.abs() < 0.005 {
         return text.to_string();
     }
-    let shift = |t: &str| t.parse::<f32>().map_or_else(|_| t.to_string(), |v| format!("{:.2}", v + offset));
+    map_times(text, |v| v + offset)
+}
+
+/// `text` with every time (as [`shift_times`]) multiplied by `factor`, two decimals.
+pub fn scale_times(text: &str, factor: f32) -> String {
+    if (factor - 1.0).abs() < 1e-6 {
+        return text.to_string();
+    }
+    map_times(text, |v| v * factor)
+}
+
+/// The people's answer of a clip played `slow` times slower, cleaned, its times the piece's.
+pub fn body_text(answer: &str, slow: u32) -> String {
+    scale_times(&motion_text::clean_answer(answer), 1.0 / slow.max(1) as f32)
+}
+
+fn map_times(text: &str, f: impl Fn(f32) -> f32) -> String {
+    let shift = |t: &str| t.parse::<f32>().map_or_else(|_| t.to_string(), |v| format!("{:.2}", f(v)));
     time_re()
         .replace_all(text, |c: &regex::Captures<'_>| {
             let mut out = shift(&c[1]);
@@ -338,9 +386,12 @@ pub struct SavedPiece {
     pub shot: usize,
     pub first: usize,
     pub last: usize,
-    /// What the people do (from the clip).
+    /// What the people do (from the clip; its times the piece's), and how many times slower the
+    /// clip played (0: before clips were slowed, normal speed).
     #[serde(default)]
     pub body: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub body_slow: u32,
     /// The camera (from the frames), and how many frames were sent.
     #[serde(default)]
     pub camera: String,
@@ -353,6 +404,10 @@ pub struct SavedPiece {
     pub from: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl SavedPiece {
@@ -562,18 +617,35 @@ mod tests {
             piece_text("Sure!\n**Look:** a\nBeats:\n0.00-1.60 s: hold", &piece),
             "Look: a\nBeats:\n3.07-4.67 s: hold"
         );
+        // A clip at half speed: its times halved back to the piece's.
+        assert_eq!(
+            body_text("Motion: From 0.60 to 1.20 s she steps; she holds until 3.14 seconds. 2 legs.", 2),
+            "Motion: From 0.30 to 0.60 s she steps; she holds until 1.57 seconds. 2 legs."
+        );
+        assert_eq!(body_text("0.90-1.20 s: x", 3), "0.30-0.40 s: x");
+        assert_eq!(body_text("0.90-1.20 s: x", 1), "0.90-1.20 s: x");
     }
 
     #[test]
     fn requests_carry_the_clip_frames_and_answers() {
         let piece = Piece { shot: 2, index: 1, of: 2, first: 91, last: 138, start_s: 3.04, end_s: 4.64 };
         let video = ImageAttachment { mime: "video/mp4".into(), ..img() };
-        let body = body_messages("v.mp4", 5, &piece, video);
+        let body = body_messages("v.mp4", 5, &piece, video.clone(), 1);
         let json = body[1].to_json();
         assert_eq!(json["content"][0]["type"], "input_video");
         let ask = json["content"][1]["text"].as_str().unwrap();
         assert!(ask.starts_with("Video: v.mp4. Shot 2 of 5, 3.04 to 4.64 s of the video (piece 1 of 2 of the shot)."));
-        assert!(ask.contains("from 0.00 s to 1.60 s") && ask.contains("leg crossings"));
+        assert!(ask.contains("This clip is that piece; its times run from 0.00 s to 1.60 s"));
+        assert!(ask.contains("leg crossings") && !ask.contains("normal speed"));
+        let slow = body_messages("v.mp4", 5, &piece, video, 2);
+        let ask = slow[1].content.as_str();
+        assert!(ask.contains(
+            "piece played at half speed, so every movement can be seen; its times run from 0.00 s to 3.20 s"
+        ));
+        assert!(ask.contains("as it would be at normal speed") && ask.contains("never past 3.20 s"));
+        let clip = clip_path(Path::new("v.mp4"), &piece, 2);
+        assert!(clip.ends_with("watch/clip-00091-00138-x2.mp4"));
+        assert!(clip_path(Path::new("v.mp4"), &piece, 1).ends_with("watch/clip-00091-00138.mp4"));
 
         let frames = pick_frames(91, 138, 3).into_iter().map(|f| (f, img())).collect();
         let camera = camera_messages("v.mp4", 5, &piece, frames, 30.0);
@@ -654,9 +726,10 @@ mod tests {
             start_s: frame_time(first, fps),
             end_s: frame_time(last + 1, fps),
         };
-        let clip = clip_path(&video, &piece);
+        let slow = env("BH3_WATCH_SLOW").map_or(SLOW, |s| s as u32);
+        let clip = clip_path(&video, &piece, slow);
         let t = std::time::Instant::now();
-        crate::video::encode_clip(&ffmpeg, &frames, first, piece.frames(), &clip).unwrap();
+        crate::video::encode_clip(&ffmpeg, &frames, first, piece.frames(), slow, &clip).unwrap();
         let info = crate::video::probe(&ffmpeg, &clip).unwrap();
         println!(
             "{} ({} frames): {:.2} s at {} fps, {} ms",
@@ -666,7 +739,7 @@ mod tests {
             info.fps,
             t.elapsed().as_millis()
         );
-        assert!((info.length_s - piece.length_s()).abs() < 0.1, "{info:?}");
+        assert!((info.length_s - piece.length_s() * slow as f32).abs() < 0.1, "{info:?}");
         if std::env::var("BH3_WATCH_ASK").as_deref() != Ok("1") {
             return;
         }
@@ -676,13 +749,14 @@ mod tests {
             p.stream = false;
             let r = client.chat(messages, &p).unwrap();
             println!("== {} ({} ms, {:?})\n{}\n", step.label(), r.elapsed_ms, r.timings, r.content);
-            motion_text::clean_answer(&r.content)
+            r.content
         };
         let name = video.file_name().unwrap().to_string_lossy().into_owned();
-        let body = ask(&body_messages(&name, 1, &piece, ImageAttachment::video_from_file(&clip).unwrap()), Step::Body);
+        let clip = ImageAttachment::video_from_file(&clip).unwrap();
+        let body = body_text(&ask(&body_messages(&name, 1, &piece, clip, slow), Step::Body), slow);
         let picked = pick_frames(first, last, env("BH3_WATCH_FRAMES").unwrap_or(FRAMES));
         let images = picked.iter().map(|&f| (f, ImageAttachment::from_file(&frames.frame(f)).unwrap())).collect();
-        let camera = ask(&camera_messages(&name, 1, &piece, images, fps), Step::Camera);
+        let camera = motion_text::clean_answer(&ask(&camera_messages(&name, 1, &piece, images, fps), Step::Camera));
         let merged = ask(&merge_messages(&name, 1, &piece, &body, &camera), Step::Merge);
         let text = piece_text(&merged, &piece);
         if let Ok(out) = std::env::var("BH3_WATCH_OUT") {

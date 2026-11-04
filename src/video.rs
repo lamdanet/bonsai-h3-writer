@@ -1029,13 +1029,21 @@ pub fn playback_frames(ffmpeg: &Path, video: &Path, height: u32) -> anyhow::Resu
     Ok(PlayFrames { dir, count, fps, length_s: info.length_s.max(count as f32 / fps) })
 }
 
-/// An mp4 of `count` decoded frames from frame `first` (0-based) at the video's rate, for
-/// llama-server's video input: H.264 (yuv420p), else MPEG-4 when this ffmpeg has no libx264.
-pub fn encode_clip(ffmpeg: &Path, frames: &PlayFrames, first: usize, count: usize, out: &Path) -> anyhow::Result<()> {
+/// An mp4 of `count` decoded frames from frame `first` (0-based) at the video's rate `slow` times
+/// slower (every frame held longer, none made up), for llama-server's video input: H.264
+/// (yuv420p), else MPEG-4 when this ffmpeg has no libx264.
+pub fn encode_clip(
+    ffmpeg: &Path,
+    frames: &PlayFrames,
+    first: usize,
+    count: usize,
+    slow: u32,
+    out: &Path,
+) -> anyhow::Result<()> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    let rate = format!("{}", frames.fps);
+    let rate = format!("{}", frames.fps / slow.max(1) as f32);
     let start = format!("{}", first + 1);
     let n = format!("{}", count.max(1));
     let pattern = frames.dir.join("f%05d.jpg");

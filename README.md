@@ -555,7 +555,10 @@ right where the video alone did not, so each does what it is good at.
 - Bonsai's video input looks at only a few frames of a clip, so a shot longer than the **piece
   length** (3 s by default, 2 to 5 s) is split into pieces. Each piece takes three requests
   (thinking off): its **clip** (made from the decoded frames) - what each person does: every body
-  part, weight shifts, steps, leg crossings, what it does to the clothing, body and hair; **frames
+  part, weight shifts, steps, leg crossings, what it does to the clothing, body and hair. llama-server
+  takes a clip's frames at a fixed rate, so the clip plays slower (**clip speed** ½ by default;
+  normal or ⅓) for Bonsai to see more of them, and the times of its answer are put back to normal
+  speed; **frames
   per piece** (16 by default; 8, 12 or 24) with their times - the framing at the start and end and
   every zoom, push in, pull back, pan or hold; and a **merge** of both into Look, Motion, Camera,
   Environment and Beats, the people from the first and the camera from the second. Times are moved
