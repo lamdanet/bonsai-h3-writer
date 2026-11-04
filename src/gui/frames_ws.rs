@@ -280,6 +280,11 @@ impl FramesState {
         self.frames.as_ref().map_or(0.0, |f| f.fps)
     }
 
+    /// The video open on the page (the Watch page offers it).
+    pub fn video(&self) -> Option<&Path> {
+        self.src.as_deref()
+    }
+
     fn count(&self) -> usize {
         self.frames.as_ref().map_or(0, |f| f.count)
     }

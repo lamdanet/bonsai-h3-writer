@@ -42,12 +42,14 @@ pub enum Workspace {
     Frames,
     /// The Frames page's JSON as a smooth text of the video's motion.
     MotionText,
+    /// Bonsai watches a video shot by shot (its video input and still frames) and writes the motion.
+    Watch,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 15] {
+    pub fn all() -> [Workspace; 16] {
         [
             Workspace::Motion,
             Workspace::Write,
@@ -62,6 +64,7 @@ impl Workspace {
             Workspace::Convert,
             Workspace::Frames,
             Workspace::MotionText,
+            Workspace::Watch,
             Workspace::Server,
             Workspace::Settings,
         ]
@@ -80,6 +83,7 @@ impl Workspace {
             Workspace::Convert => "Convert",
             Workspace::Frames => "Frames",
             Workspace::MotionText => "Motion text",
+            Workspace::Watch => "Watch",
             Workspace::History => "History",
             Workspace::Server => "Bonsai",
             Workspace::Settings => "Settings",
@@ -100,6 +104,7 @@ impl Workspace {
             Workspace::Convert => icons::FILM_STRIP,
             Workspace::Frames => icons::FRAMES,
             Workspace::MotionText => icons::MOTION_TEXT,
+            Workspace::Watch => icons::WATCH,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
             Workspace::Settings => icons::SETTINGS,
@@ -120,6 +125,9 @@ impl Workspace {
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Frames => "Every frame of a video explained by Bonsai, and the video at another frame rate",
             Workspace::MotionText => "The Frames page's JSON as a smooth text of the video: look, movement and camera",
+            Workspace::Watch => {
+                "Bonsai watches a video shot by shot and writes its motion: people from the video, camera from frames"
+            }
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The Bonsai server, its models and the GPU",
             Workspace::Settings => "Look, prompt writing and the Bonsai server",
@@ -140,6 +148,7 @@ impl Workspace {
             "convert" | "prep" => Some(Workspace::Convert),
             "frames" | "frame" => Some(Workspace::Frames),
             "motion text" | "motiontext" | "motion-text" => Some(Workspace::MotionText),
+            "watch" => Some(Workspace::Watch),
             "history" => Some(Workspace::History),
             "server" | "bonsai" | "models" => Some(Workspace::Server),
             "settings" => Some(Workspace::Settings),
@@ -225,6 +234,7 @@ pub struct AppState {
     pub frames: super::frames_ws::FramesState,
     /// The Motion text workspace.
     pub motion_text: super::motion_text_ws::MotionTextState,
+    pub watch: super::watch_ws::WatchState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -428,6 +438,7 @@ impl BonsaiApp {
             convert: Default::default(),
             frames: Default::default(),
             motion_text: Default::default(),
+            watch: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -500,6 +511,7 @@ impl BonsaiApp {
                     super::convert_ws::on_event(&mut self.state, &other);
                     super::frames_ws::on_event(&mut self.state, &other);
                     super::motion_text_ws::on_event(&mut self.state, &other);
+                    super::watch_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);
@@ -704,6 +716,7 @@ impl eframe::App for BonsaiApp {
             Workspace::Convert => super::convert_ws::show(&mut self.state, ctx),
             Workspace::Frames => super::frames_ws::show(&mut self.state, ctx),
             Workspace::MotionText => super::motion_text_ws::show(&mut self.state, ctx),
+            Workspace::Watch => super::watch_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),
             Workspace::Settings => settings::show(&mut self.state, ctx),

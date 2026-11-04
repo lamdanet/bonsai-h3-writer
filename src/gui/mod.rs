@@ -25,6 +25,7 @@ pub mod theme;
 pub mod topbar;
 pub mod util;
 pub mod video_panel;
+pub mod watch_ws;
 pub mod widgets;
 pub mod write;
 

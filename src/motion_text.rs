@@ -621,6 +621,48 @@ pub fn default_name(doc: &FramesDoc) -> String {
     format!("{stem} - motion text.txt")
 }
 
+/// The same video file (paths compared as written, then as resolved).
+fn same_video(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    plain(a) == plain(b) || std::fs::canonicalize(a).is_ok_and(|x| std::fs::canonicalize(b).is_ok_and(|y| x == y))
+}
+
+/// The newest motion text written for `video` (in `dir`, the saved texts' folder): its complete
+/// text, else its parts one after another, with the Frames JSON it was made from.
+pub fn find_for_video_in(dir: &Path, video: &Path) -> Option<(PathBuf, String)> {
+    let mut found: Vec<(std::time::SystemTime, PathBuf, String)> = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.filter_map(Result::ok) {
+        let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        let Some(saved) =
+            std::fs::read_to_string(entry.path()).ok().and_then(|t| serde_json::from_str::<Saved>(&t).ok())
+        else {
+            continue;
+        };
+        let Some(input) = saved.input.clone() else { continue };
+        let Some(doc) = std::fs::read_to_string(&input).ok().and_then(|t| parse_doc(&t).ok()) else { continue };
+        if !same_video(&doc.video, video) {
+            continue;
+        }
+        let text = match saved.combined(0).filter(|c| !c.text.trim().is_empty()) {
+            Some(c) => c.text.clone(),
+            None => {
+                let mut parts = saved.parts.clone();
+                parts.sort_by_key(|p| (p.shot, p.first_frame));
+                parts.iter().map(|p| p.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
+            }
+        };
+        if !text.is_empty() {
+            found.push((modified, input, text));
+        }
+    }
+    found.into_iter().max_by_key(|(m, _, _)| *m).map(|(_, input, text)| (input, text))
+}
+
+/// [`find_for_video_in`] the app's saved motion texts.
+pub fn find_for_video(video: &Path) -> Option<(PathBuf, String)> {
+    find_for_video_in(&crate::config::config_dir().join(SAVED_DIR), video)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -851,5 +893,36 @@ mod tests {
         // One piece longer than a request is a group of its own.
         assert_eq!(groups(&[piece(1, 0.0, 1.0, 50_000), piece(2, 1.0, 2.0, 10)]), vec![0..1, 1..2]);
         assert!(fits(&pieces[..2]));
+    }
+
+    #[test]
+    fn the_motion_text_of_a_video_is_found_by_its_frames_json() {
+        let dir = std::env::temp_dir().join(format!("bh3-motion-find-{}", std::process::id()));
+        let saved_dir = dir.join(SAVED_DIR);
+        std::fs::create_dir_all(&saved_dir).unwrap();
+        let write_json = |name: &str, video: &str| {
+            let path = dir.join(name);
+            let json = serde_json::json!({ "video": video, "fps": 30.0, "frames": [{ "frame": 1, "details": "x" }] });
+            std::fs::write(&path, json.to_string()).unwrap();
+            path
+        };
+        let ours = write_json("ours.json", "D:/clips/a.mp4");
+        let other = write_json("other.json", "D:/clips/b.mp4");
+        let mut saved = Saved { input: Some(other), ..Saved::default() };
+        saved.put(&parts(&doc(vec![frame(1, 1, "x", "")]), 60)[0], "Other video".into(), false);
+        std::fs::write(saved_dir.join("1.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        let mut saved = Saved { input: Some(ours.clone()), ..Saved::default() };
+        let d = doc(vec![frame(1, 1, "x", ""), frame(2, 2, "x", "")]);
+        let p = parts(&d, 60);
+        saved.put(&p[1], "Shot two".into(), false);
+        saved.put(&p[0], "Shot one".into(), false);
+        std::fs::write(saved_dir.join("2.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        let (input, text) = find_for_video_in(&saved_dir, Path::new(r"d:\clips\A.mp4")).unwrap();
+        assert_eq!((input, text.as_str()), (ours.clone(), "Shot one\n\nShot two"));
+        saved.put_combined(0, "k".into(), "The whole video".into(), false);
+        std::fs::write(saved_dir.join("2.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(find_for_video_in(&saved_dir, Path::new("D:/clips/a.mp4")).unwrap().1, "The whole video");
+        assert!(find_for_video_in(&saved_dir, Path::new("D:/clips/c.mp4")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
