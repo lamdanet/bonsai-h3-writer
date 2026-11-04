@@ -274,6 +274,14 @@ impl WatchState {
         let cuts = &self.cuts;
         self.pieces = watch::pieces(&cuts.shots(), |first| cuts.used(first), fps, self.piece_s);
         self.complete = self.saved.combined(0).map(|c| c.text.clone()).unwrap_or_default();
+        // Every shot written (also before shots were kept): kept with its times for the Prompt page.
+        if let Next::Pieces(pieces) = self.next() {
+            let watched: Vec<watch::SavedShot> = pieces.iter().map(watch::SavedShot::from_piece).collect();
+            if self.saved.shots != watched {
+                self.saved.shots = watched;
+                let _ = self.save();
+            }
+        }
     }
 
     fn poll_find(&mut self) {
