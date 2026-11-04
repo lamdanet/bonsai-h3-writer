@@ -93,6 +93,15 @@ pub(super) enum RuntimeCmd {
     Show,
     /// Download the llama-server build (PrismML's llama.cpp fork) and use it
     Download(RuntimeDownloadArgs),
+    /// Download ffmpeg + ffprobe for Bonsai's video input (the app puts them on Bonsai's PATH)
+    Ffmpeg(RuntimeFfmpegArgs),
+}
+
+#[derive(Debug, Args)]
+pub(super) struct RuntimeFfmpegArgs {
+    /// Download again even when they are there
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -125,6 +134,7 @@ pub(super) fn cmd_runtime(ctx: &Ctx, cmd: &RuntimeCmd) -> CliResult {
     match cmd {
         RuntimeCmd::Show => runtime_show(ctx),
         RuntimeCmd::Download(args) => runtime_download(ctx, args),
+        RuntimeCmd::Ffmpeg(args) => runtime_ffmpeg(ctx, args),
     }
 }
 
@@ -527,6 +537,8 @@ struct RuntimeJson {
     model: Option<PathBuf>,
     mmproj: Option<PathBuf>,
     builds: Vec<InstalledBuild>,
+    /// ffmpeg + ffprobe for Bonsai's video input (`bh3 runtime ffmpeg`), when there.
+    video_tools: Option<PathBuf>,
     problems: Vec<String>,
     warnings: Vec<String>,
 }
@@ -548,6 +560,7 @@ fn runtime_show(ctx: &Ctx) -> CliResult {
         model: install.models.first().cloned(),
         mmproj: install.mmproj.clone(),
         builds: runtime::installed_builds(cfg),
+        video_tools: runtime::video_tools_dir(cfg),
         problems: install.problems(),
         warnings: install.warnings(),
     };
@@ -581,6 +594,10 @@ fn runtime_show(ctx: &Ctx) -> CliResult {
         lines.push("Server builds in the app:".into());
         lines.extend(report.builds.iter().map(|b| format!("  {} {} - {}", b.tag, b.backend, b.dir.display())));
     }
+    lines.push(match &report.video_tools {
+        Some(dir) => format!("Video input: ffmpeg + ffprobe in {}", dir.display()),
+        None => "Video input: no ffmpeg + ffprobe for Bonsai (`bh3 runtime ffmpeg`)".to_string(),
+    });
     print_line(&lines.join("\n"));
     Ok(EXIT_OK)
 }
@@ -612,6 +629,20 @@ fn runtime_download(ctx: &Ctx, args: &RuntimeDownloadArgs) -> CliResult {
         outcome,
     };
     print_task(ctx, &report, install.as_ref().filter(|_| cfg.runtime.is_active()))
+}
+
+fn runtime_ffmpeg(ctx: &Ctx, args: &RuntimeFfmpegArgs) -> CliResult {
+    let cfg = load_config_strict()?;
+    let task = RuntimeTask::DownloadFfmpeg;
+    let outcome = match runtime::video_tools_dir(&cfg) {
+        Some(dir) if !args.force => TaskOutcome {
+            message: format!("ffmpeg + ffprobe are already there ({}); --force downloads them again", dir.display()),
+            ..TaskOutcome::default()
+        },
+        _ => run_with_progress(ctx, &task, &cfg)?,
+    };
+    let report = TaskJson { task: task.title(), used: false, install: None, outcome };
+    print_task(ctx, &report, None)
 }
 
 fn file_name(path: &Path) -> String {

@@ -538,6 +538,9 @@ pub struct StartOptions {
     pub vram_busy_mb: u32,
     /// Extra llama-server arguments (`AppConfig::extra_args`), appended last.
     pub extra_args: Vec<String>,
+    /// Folders put first on the server's PATH: the app's ffmpeg + ffprobe, which llama-server
+    /// decodes video input with ([`crate::runtime::video_tools_dir`]).
+    pub path_first: Vec<PathBuf>,
 }
 
 impl StartOptions {
@@ -547,8 +550,18 @@ impl StartOptions {
             force: false,
             vram_busy_mb: cfg.vram_busy_mb,
             extra_args: cfg.extra_server_args(),
+            path_first: crate::runtime::video_tools_dir(cfg).into_iter().collect(),
         }
     }
+}
+
+/// PATH with `first` before the current PATH (`None` when nothing is added or it cannot be joined).
+fn path_with(first: &[PathBuf]) -> Option<std::ffi::OsString> {
+    if first.is_empty() {
+        return None;
+    }
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(first.iter().cloned().chain(std::env::split_paths(&old))).ok()
 }
 
 /// Error of [`ServerManager::wait_ready`] / [`ServerManager::ensure_running`] when the cancel flag
@@ -793,6 +806,9 @@ impl ServerManager {
         if !opts.env.is_empty() {
             header.push_str(&format!("[bh3] env: {}\n", describe_env(&opts.env)));
         }
+        for dir in &opts.path_first {
+            header.push_str(&format!("[bh3] first on PATH: {}\n", dir.display()));
+        }
         for note in &launch.notes {
             header.push_str(&format!("[bh3] {note}\n"));
         }
@@ -825,6 +841,9 @@ impl ServerManager {
             cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(ps1).current_dir(root);
             // The launcher passes its own arguments on to llama-server (`@args`).
             cmd.args(&opts.extra_args);
+            if let Some(path) = path_with(&opts.path_first) {
+                cmd.env("PATH", path);
+            }
             cmd.envs(opts.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
             let mut shown = format!("{program} -NoProfile -ExecutionPolicy Bypass -File \"{}\"", ps1.display());
             for arg in &opts.extra_args {
@@ -870,13 +889,11 @@ impl ServerManager {
         let args = direct_args(&settings);
         let mut cmd = Command::new(exe);
         cmd.args(&args).current_dir(root);
-        // Like the launcher: the binary's folder (CUDA runtime DLLs) first on PATH.
-        if let Some(bin_dir) = exe.parent() {
-            let old = std::env::var_os("PATH").unwrap_or_default();
-            let path_dirs = std::iter::once(bin_dir.to_path_buf()).chain(std::env::split_paths(&old));
-            if let Ok(path) = std::env::join_paths(path_dirs) {
-                cmd.env("PATH", path);
-            }
+        // Like the launcher: the binary's folder (CUDA runtime DLLs) first on PATH, then ffmpeg.
+        let first: Vec<PathBuf> =
+            exe.parent().map(Path::to_path_buf).into_iter().chain(opts.path_first.clone()).collect();
+        if let Some(path) = path_with(&first) {
+            cmd.env("PATH", path);
         }
         cmd.envs(opts.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         if settings.kv_bias.is_some() {
@@ -2421,6 +2438,15 @@ mod tests {
         assert_eq!(launch.notes, vec!["ignored without the launcher script: BONSAI_SPECULATIVE".to_string()]);
         let rot = launch.cmd.get_envs().find(|(k, _)| *k == "LLAMA_ATTN_ROT_DISABLE").and_then(|(_, v)| v);
         assert_eq!(rot, Some(OsStr::new("1")));
+        // ffmpeg's folder goes on PATH after the binary's (llama-server decodes video with it).
+        let ffmpeg = root.join("ffmpeg").join("bin");
+        let with_ffmpeg = StartOptions { path_first: vec![ffmpeg.clone()], ..opts(&[]) };
+        let path_of = |launch: &Launch| -> Vec<PathBuf> {
+            let path = launch.cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v).unwrap();
+            std::env::split_paths(path).collect()
+        };
+        let path = path_of(&mgr.launch_command(&with_ffmpeg).unwrap());
+        assert_eq!(path[..2], [exe.parent().unwrap().to_path_buf(), ffmpeg.clone()]);
         let uncapped = mgr.launch_command(&opts(&[("BONSAI_IMAGE_MAX_TOKENS", "0")])).unwrap();
         assert!(
             !uncapped.shown.contains("--image-max-tokens") && !uncapped.shown.contains("q4_0"),
@@ -2785,6 +2811,7 @@ mod tests {
             force: true,
             vram_busy_mb: 0,
             extra_args: Vec::new(),
+            path_first: Vec::new(),
         }
     }
 

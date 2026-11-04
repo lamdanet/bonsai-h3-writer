@@ -53,6 +53,17 @@ pub const BUILD_INFO_FILE: &str = "build.json";
 pub const WEBUI_CONFIG_FILE: &str = "webui-config.json";
 /// Folder under `models\` for files imported from a Bonsai-demo folder.
 pub const LOCAL_MODELS_DIR: &str = "local";
+/// ffmpeg for Bonsai's video input: gyan.dev's essentials build 9.0.2 (GitHub mirror, a fixed link;
+/// sha256 from the release's asset list, the same file as gyan.dev's own).
+pub const FFMPEG_ZIP_URL: &str =
+    "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip";
+pub const FFMPEG_ZIP: CatalogFile = CatalogFile {
+    name: "ffmpeg-9.0.2-essentials_build.zip",
+    bytes: 114_768_076,
+    sha256: "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
+};
+/// The files of the ffmpeg zip that are kept (its `bin\` and the license).
+const FFMPEG_KEEP: [&str; 3] = ["ffmpeg.exe", "ffprobe.exe", "LICENSE"];
 
 const SERVER_EXE: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
 const USER_AGENT: &str = concat!("bonsai-h3-writer/", env!("CARGO_PKG_VERSION"));
@@ -354,6 +365,23 @@ pub fn bin_dir(cfg: &AppConfig) -> PathBuf {
 /// `<runtime>\bin\<tag>-<backend>`.
 pub fn build_dir(cfg: &AppConfig, tag: &str, backend: Backend) -> PathBuf {
     bin_dir(cfg).join(format!("{tag}-{}", backend.id()))
+}
+
+/// `<runtime>\ffmpeg\bin`: ffmpeg + ffprobe that llama-server decodes video input with (it runs
+/// them from its PATH, where the app puts this folder when it starts Bonsai).
+pub fn ffmpeg_dir(cfg: &AppConfig) -> PathBuf {
+    runtime_dir(cfg).join("ffmpeg").join("bin")
+}
+
+/// `dir` holds both ffmpeg and ffprobe (what llama-server's video input needs).
+pub fn has_video_tools(dir: &Path) -> bool {
+    let exe = |name: &str| dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
+    exe("ffmpeg").is_file() && exe("ffprobe").is_file()
+}
+
+/// [`ffmpeg_dir`] when it holds ffmpeg and ffprobe.
+pub fn video_tools_dir(cfg: &AppConfig) -> Option<PathBuf> {
+    Some(ffmpeg_dir(cfg)).filter(|d| has_video_tools(d))
 }
 
 /// `<runtime>\downloads` (zips while they download).
@@ -1380,6 +1408,8 @@ pub enum RuntimeTask {
     DownloadServer(Backend),
     /// The server build, model and projector of a Bonsai-demo folder into the app's storage.
     Import { dir: PathBuf, mode: ImportMode },
+    /// ffmpeg + ffprobe into [`ffmpeg_dir`] (Bonsai's video input).
+    DownloadFfmpeg,
 }
 
 impl RuntimeTask {
@@ -1390,6 +1420,7 @@ impl RuntimeTask {
             RuntimeTask::DownloadServer(backend) => format!("Download the {} server build", backend.label()),
             RuntimeTask::Import { dir, mode: ImportMode::Copy } => format!("Copy from {}", dir.display()),
             RuntimeTask::Import { dir, mode: ImportMode::Move } => format!("Move from {}", dir.display()),
+            RuntimeTask::DownloadFfmpeg => "Download ffmpeg (video input)".to_string(),
         }
     }
 
@@ -1413,6 +1444,8 @@ impl RuntimeTask {
                     .collect(),
                 Err(_) => Vec::new(),
             },
+            // Not Bonsai's files: the folder is only read when Bonsai starts.
+            RuntimeTask::DownloadFfmpeg => vec![ffmpeg_dir(cfg)],
         }
     }
 }
@@ -1525,6 +1558,8 @@ pub struct Endpoints {
     pub hf: String,
     pub release_download: String,
     pub release_api: String,
+    /// The ffmpeg zip ([`FFMPEG_ZIP_URL`]).
+    pub ffmpeg_zip: String,
 }
 
 impl Default for Endpoints {
@@ -1533,6 +1568,7 @@ impl Default for Endpoints {
             hf: HF_BASE_URL.to_string(),
             release_download: RELEASE_DOWNLOAD_URL.to_string(),
             release_api: RELEASE_API_URL.to_string(),
+            ffmpeg_zip: FFMPEG_ZIP_URL.to_string(),
         }
     }
 }
@@ -1613,7 +1649,83 @@ pub fn run_task_with(
         RuntimeTask::DownloadModel(src) => download_model(src, cfg, endpoints, cancel, progress),
         RuntimeTask::DownloadServer(backend) => download_server(*backend, cfg, endpoints, cancel, progress),
         RuntimeTask::Import { dir, mode } => import(dir, *mode, cfg, cancel, progress),
+        RuntimeTask::DownloadFfmpeg => download_ffmpeg(cfg, &endpoints.ffmpeg_zip, cancel, progress),
     }
+}
+
+fn download_ffmpeg(
+    cfg: &AppConfig,
+    url: &str,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&TaskProgress),
+) -> anyhow::Result<TaskOutcome> {
+    let spec = Download {
+        url: url.to_string(),
+        dest: downloads_dir(cfg).join(FFMPEG_ZIP.name),
+        size: Some(FFMPEG_ZIP.bytes),
+        sha256: Some(FFMPEG_ZIP.sha256.to_string()),
+        token: None,
+    };
+    check_free_space(&spec.dest, (FFMPEG_ZIP.bytes * 3).saturating_sub(part_len(&spec.dest)))?;
+    let mut reporter = Reporter::new(progress, 1, FFMPEG_ZIP.bytes);
+    reporter.begin("Downloading", FFMPEG_ZIP.name, 1);
+    let complete = fs::metadata(&spec.dest).is_ok_and(|m| m.len() == FFMPEG_ZIP.bytes);
+    if !complete {
+        download_file(&agent(), &spec, cancel, &mut |done, _| reporter.update(done))?;
+    }
+    reporter.end(FFMPEG_ZIP.bytes);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Cancelled.into());
+    }
+    reporter.begin("Extracting", FFMPEG_ZIP.name, 1);
+    let dir = ffmpeg_dir(cfg);
+    let staging = dir.with_extension("new");
+    let _ = fs::remove_dir_all(&staging);
+    extract_ffmpeg_zip(&spec.dest, &staging)?;
+    if !has_video_tools(&staging) {
+        let _ = fs::remove_dir_all(&staging);
+        bail!("the downloaded ffmpeg zip has no ffmpeg.exe and ffprobe.exe");
+    }
+    replace_dir(&staging, &dir)?;
+    let _ = fs::remove_file(&spec.dest);
+    Ok(TaskOutcome {
+        message: format!(
+            "ffmpeg is ready for Bonsai's video input ({}); a running Bonsai uses it after a restart",
+            dir.display()
+        ),
+        server_exe: None,
+        model: None,
+        mmproj: None,
+        notes: Vec::new(),
+    })
+}
+
+/// Extract ffmpeg.exe, ffprobe.exe and LICENSE of gyan.dev's zip (they sit in a version folder)
+/// into `dest`, flat.
+pub fn extract_ffmpeg_zip(zip_path: &Path, dest: &Path) -> anyhow::Result<Vec<String>> {
+    let file = File::open(zip_path).with_context(|| format!("opening {}", zip_path.display()))?;
+    let mut archive = zip::ZipArchive::new(io::BufReader::new(file))
+        .with_context(|| format!("{} is not a zip file", zip_path.display()))?;
+    fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
+    let mut written = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).with_context(|| format!("reading {}", zip_path.display()))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        else {
+            continue;
+        };
+        if !FFMPEG_KEEP.iter().any(|k| k.eq_ignore_ascii_case(&name)) || written.contains(&name) {
+            continue;
+        }
+        let out_path = dest.join(&name);
+        let mut out = File::create(&out_path).with_context(|| format!("writing {}", out_path.display()))?;
+        io::copy(&mut entry, &mut out).map_err(|e| io_error(e, &out_path))?;
+        written.push(name);
+    }
+    Ok(written)
 }
 
 fn download_model(
@@ -2439,6 +2551,29 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn ffmpeg_zip_keeps_ffmpeg_ffprobe_and_license() {
+        let dir = temp_dir("ffmpeg-zip");
+        let zip_path = dir.join(FFMPEG_ZIP.name);
+        write_zip(
+            &zip_path,
+            &[
+                ("ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe", b"ffmpeg"),
+                ("ffmpeg-9.0.2-essentials_build/bin/ffprobe.exe", b"ffprobe"),
+                ("ffmpeg-9.0.2-essentials_build/bin/ffplay.exe", b"ffplay"),
+                ("ffmpeg-9.0.2-essentials_build/LICENSE", b"license"),
+                ("ffmpeg-9.0.2-essentials_build/doc/ffmpeg.html", b"doc"),
+            ],
+        );
+        let out = dir.join("bin");
+        let mut written = extract_ffmpeg_zip(&zip_path, &out).unwrap();
+        written.sort();
+        assert_eq!(written, vec!["LICENSE", "ffmpeg.exe", "ffprobe.exe"]);
+        assert_eq!(fs::read(out.join("ffprobe.exe")).unwrap(), b"ffprobe");
+        assert_eq!(has_video_tools(&out), cfg!(windows));
+        assert!(!has_video_tools(&dir));
     }
 
     #[test]

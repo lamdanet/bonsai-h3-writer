@@ -512,8 +512,9 @@ impl VideoInfo {
     }
 }
 
-/// ffmpeg.exe: `configured` (the settings), [`FFMPEG_ENV`], the PATH, then the usual install
-/// folders (WinGet links, `C:\ffmpeg\bin`, Program Files, next to this program).
+/// ffmpeg.exe: `configured` (the settings), [`FFMPEG_ENV`], the PATH, the app's own
+/// (`<runtime>\ffmpeg\bin`), then the usual install folders (WinGet links, `C:\ffmpeg\bin`,
+/// Program Files, next to this program).
 pub fn find_ffmpeg(configured: Option<&Path>) -> Option<PathBuf> {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -522,6 +523,8 @@ pub fn find_ffmpeg(configured: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(name)));
     }
+    // The app's own (Watch > Download ffmpeg, `bh3 runtime ffmpeg`).
+    candidates.push(crate::runtime::default_runtime_dir().join("ffmpeg").join("bin").join(name));
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         candidates.push(PathBuf::from(local).join("Microsoft").join("WinGet").join("Links").join(name));
     }
