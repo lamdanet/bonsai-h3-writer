@@ -16,7 +16,9 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   (`input_video`) for what the people do, its frames with their times (16 by default) for the
   camera and each person's pose in the first and last frame, and a merge into Look / Motion /
   Camera / Environment / Beats (short beat lines) with the times moved to the video's; where the
-  clip's text ends a body part somewhere the frames do not show it, the merge follows the frames.
+  clip's text ends a body part somewhere the frames do not show it, the merge follows the frames,
+  and the Look is the frames' (sharper on hair and clothing). The clip's request runs at
+  temperature 0.1 so its body movements repeat from run to run.
   Pieces are joined per shot and combined into one complete text (editable, Copy / Save
   .txt); Redo a step; every answer saved per video. **Compare with Motion text** puts it beside
   the Motion text of the same video (`bh3::watch`, `motion_text::find_for_video`).

@@ -31,6 +31,8 @@ pub const PIECE_S_RANGE: std::ops::RangeInclusive<f32> = 2.0..=5.0;
 pub const FRAMES: usize = 16;
 pub const FRAME_CHOICES: [usize; 4] = [8, 12, 16, 24];
 pub const TEMPERATURE: f32 = 0.3;
+/// The clip's request runs cooler: its body movements varied from run to run at 0.3.
+pub const BODY_TEMPERATURE: f32 = 0.1;
 pub const MAX_TOKENS: u32 = 2_400;
 pub const MERGE_MAX_TOKENS: u32 = 3_000;
 pub const SAVED_DIR: &str = "watch";
@@ -148,10 +150,11 @@ impl Step {
     }
 }
 
-/// Sampling: thinking off, a little warmth for smooth sentences.
+/// Sampling: thinking off, a little warmth for smooth sentences (less for the clip).
 pub fn params(step: Step) -> GenParams {
     let max_tokens = if step == Step::Merge { MERGE_MAX_TOKENS } else { MAX_TOKENS };
-    GenParams { thinking: ThinkingMode::Off, temperature: TEMPERATURE, max_tokens, ..GenParams::default() }
+    let temperature = if step == Step::Body { BODY_TEMPERATURE } else { TEMPERATURE };
+    GenParams { thinking: ThinkingMode::Off, temperature, max_tokens, ..GenParams::default() }
 }
 
 /// `Video: x.mp4. Shot 2 of 5, 3.07 to 4.67 s of the video (part 1 of 2 of the shot).`
@@ -240,7 +243,9 @@ pub fn merge_messages(name: &str, shots: usize, piece: &Piece, body: &str, camer
          from still frames, of the camera. Both count time from the start of the piece (0.00 to {len:.2} s).\n\n\
          --- The people (from the clip) ---\n{}\n\n--- The camera (from the frames) ---\n{}\n\n\
          Join them into one text of the piece in exactly this form:\n\n\
-         Look: each person's whole look, once, with the details of both texts.\n\
+         Look: each person's whole look, once, as the second text has it (the still frames are sharper: hair, \
+         face and clothing as they show them), adding from the first text only details the second does not \
+         mention.\n\
          Motion: one continuous paragraph of everything that happens from 0.00 to {len:.2} s, in order with \
          times: what each person does (from the first text) and what the camera does at the same moment (from \
          the second).\n\
@@ -583,6 +588,8 @@ mod tests {
         let merge = merge_messages("v.mp4", 5, &piece, "Motion: she crosses her legs", "Camera: pulls back");
         assert!(merge[1].content.contains("she crosses her legs") && merge[1].content.contains("Camera: pulls back"));
         assert!(merge[1].content.contains("follow the Pose") && merge[1].content.contains("about 15 words"));
+        assert!(merge[1].content.contains("as the second text has it (the still frames are sharper"));
+        assert_eq!((params(Step::Body).temperature, params(Step::Camera).temperature), (0.1, 0.3));
         assert!(merge[1].images.is_empty());
     }
 
