@@ -445,6 +445,41 @@ pub struct Saved {
     /// Shots joined from their pieces, and the whole video (shot 0).
     #[serde(default)]
     pub combined: Vec<SavedCombined>,
+    /// Every watched shot's text with its times, as last combined (what the Prompt page uses).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<SavedShot>,
+}
+
+/// A watched shot: its number (from 1, over all the video's shots), times and text (the video's
+/// times).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedShot {
+    pub shot: usize,
+    pub start_s: f32,
+    pub end_s: f32,
+    pub text: String,
+}
+
+impl SavedShot {
+    pub fn from_piece(p: &motion_text::Piece) -> Self {
+        Self { shot: p.shots.0, start_s: p.start_s, end_s: p.end_s, text: p.text.clone() }
+    }
+}
+
+/// The videos the Watch page has every shot's text of (newest first).
+pub fn watched_videos() -> Vec<Saved> {
+    let Ok(dir) = std::fs::read_dir(crate::config::config_dir().join(SAVED_DIR)) else { return Vec::new() };
+    let mut out: Vec<(std::time::SystemTime, Saved)> = dir
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| {
+            let time = e.metadata().and_then(|m| m.modified()).ok()?;
+            let saved: Saved = serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?;
+            (!saved.shots.is_empty()).then_some((time, saved))
+        })
+        .collect();
+    out.sort_by_key(|e| std::cmp::Reverse(e.0));
+    out.into_iter().map(|(_, s)| s).collect()
 }
 
 impl Saved {

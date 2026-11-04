@@ -407,6 +407,15 @@ struct Acts {
     open_compare: bool,
 }
 
+/// Open `path` on the Watch page (from another page; not while it runs).
+pub fn open_video(app: &mut AppState, path: PathBuf, ctx: &egui::Context) {
+    if app.watch.run.is_some() || app.watch.combine.is_some() || app.watch.src.as_ref() == Some(&path) {
+        return;
+    }
+    let ffmpeg = video::find_ffmpeg(app.config.ffmpeg_path.as_deref());
+    app.watch.open(path, ffmpeg.as_deref(), ctx);
+}
+
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let ffmpeg = video::find_ffmpeg(app.config.ffmpeg_path.as_deref());
     // `BH3_WATCH_VIDEO=<file>` (screenshots and tests): open that video once; `BH3_WATCH_START=1`
@@ -1352,6 +1361,15 @@ fn drive_combine(app: &mut AppState) {
         Next::JoinShot { shot, from, messages } => (Kind::Shot { shot, from }, messages),
         Next::Pieces(pieces) => {
             let from = motion_text::from_key(&pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
+            // Every shot has its text: kept with its times for the Prompt page.
+            let watched: Vec<watch::SavedShot> = pieces.iter().map(watch::SavedShot::from_piece).collect();
+            if st.saved.shots != watched {
+                st.saved.shots = watched;
+                if let Err(e) = st.save() {
+                    app.toast(ToastKind::Error, e);
+                    return;
+                }
+            }
             if st.saved.combined(0).is_some_and(|c| c.from == from) {
                 st.combine = None;
                 app.toast(ToastKind::Ok, "The complete motion text is ready");

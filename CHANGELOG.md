@@ -10,6 +10,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Prompt page** (the new start page) - pick a job, give it what it needs, get the prompt
+  (`bh3::prompt_job`). **Move her like the video**: a video the Watch page watched and her picture
+  (described as person and place); Bonsai rewrites each watched shot for her (every movement, time
+  and camera move kept; the other woman's looks, clothes and place left out), the plan is editable
+  shot by shot, then the prompt as r2v with the video (also without it and as cut prompts) or f2v
+  with her picture as the first frame. The Watch page now keeps every shot's text with its times
+  (`watch::Saved::shots`) when it combines. The other jobs are shown as coming next.
 - **Watch page** - Bonsai watches a video shot by shot and writes its motion, with no frame notes.
   The shots come from the Frames page's cuts (Find cuts, tick the shots); a shot longer than the
   piece length (3 s) is split. Per piece three requests: its clip through Bonsai's video input

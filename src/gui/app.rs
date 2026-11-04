@@ -23,9 +23,11 @@ const TOASTS_ID: &str = "bh3-toasts";
 /// The workspaces (icons in the sidebar).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Workspace {
-    Write,
-    /// The main page (her picture + a video): first in the sidebar and the start page.
+    /// Pick a job, give what it needs, get the prompt: first in the sidebar and the start page.
     #[default]
+    Prompt,
+    Write,
+    /// Her picture + a video: a motion prompt.
     Motion,
     Review,
     Camera,
@@ -49,8 +51,9 @@ pub enum Workspace {
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 16] {
+    pub fn all() -> [Workspace; 17] {
         [
+            Workspace::Prompt,
             Workspace::Motion,
             Workspace::Write,
             Workspace::Review,
@@ -71,6 +74,7 @@ impl Workspace {
     }
     pub fn label(&self) -> &'static str {
         match self {
+            Workspace::Prompt => "Prompt",
             Workspace::Write => "Write",
             Workspace::Motion => "Motion",
             Workspace::Review => "Review",
@@ -92,6 +96,7 @@ impl Workspace {
     pub fn icon(&self) -> &'static str {
         use super::widgets::icons;
         match self {
+            Workspace::Prompt => icons::PROMPT,
             Workspace::Write => icons::WRITE,
             Workspace::Motion => icons::MOTION,
             Workspace::Review => icons::REVIEW,
@@ -113,6 +118,7 @@ impl Workspace {
     /// What the workspace is for (shown next to its name in the top bar).
     pub fn subtitle(&self) -> &'static str {
         match self {
+            Workspace::Prompt => "Pick a job, give it a video and her picture, get the H3 prompt",
             Workspace::Write => "Write an H3 prompt from pictures and a shot",
             Workspace::Motion => "Her picture + another person's video: a motion prompt",
             Workspace::Review => "A render beside its reference video: what each shot got wrong",
@@ -136,6 +142,7 @@ impl Workspace {
     /// From a name like `write`, `chat`, `bonsai` / `server`.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "prompt" | "jobs" => Some(Workspace::Prompt),
             "write" => Some(Workspace::Write),
             "motion" => Some(Workspace::Motion),
             "review" => Some(Workspace::Review),
@@ -235,6 +242,8 @@ pub struct AppState {
     /// The Motion text workspace.
     pub motion_text: super::motion_text_ws::MotionTextState,
     pub watch: super::watch_ws::WatchState,
+    /// The Prompt workspace.
+    pub prompt: super::prompt_ws::PromptState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -439,6 +448,7 @@ impl BonsaiApp {
             frames: Default::default(),
             motion_text: Default::default(),
             watch: Default::default(),
+            prompt: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -512,6 +522,7 @@ impl BonsaiApp {
                     super::frames_ws::on_event(&mut self.state, &other);
                     super::motion_text_ws::on_event(&mut self.state, &other);
                     super::watch_ws::on_event(&mut self.state, &other);
+                    super::prompt_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);
@@ -704,6 +715,7 @@ impl eframe::App for BonsaiApp {
         topbar::show(&mut self.state, ctx);
         statusbar::show(&mut self.state, ctx);
         match self.state.workspace {
+            Workspace::Prompt => super::prompt_ws::show(&mut self.state, ctx),
             Workspace::Write => write::show(&mut self.state, ctx),
             Workspace::Motion => write::show_motion(&mut self.state, ctx),
             Workspace::Review => review_ws::show(&mut self.state, ctx),

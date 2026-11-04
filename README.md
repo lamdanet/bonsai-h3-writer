@@ -76,6 +76,29 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
 
 ## Workspaces
 
+### Prompt
+
+The start page: pick a job, give it the few things it needs, get the prompt. It replaces Write
+and Motion step by step; for now **Move her like the video** is built, the other jobs (give the
+video's woman her look, remake the video, her doing what you say) are marked *Coming next*.
+
+1. **Job**: one big button per job.
+2. **Video and her**: a video the **Watch** page has watched (its shots and texts; not watched yet:
+   **Watch it** opens it there), her picture (choose or drop; Bonsai describes her and her place
+   once, editable) and which prompt: **r2v with the video** (the motion transfer workflow), **r2v
+   without the video** or **f2v** (her picture as the first frame; f2v takes no video). The clip
+   length follows the watched shots (at least 3.04 s).
+3. **Plan**: Bonsai rewrites each watched shot for her, one request per shot - every movement,
+   time and camera move kept, the other woman's looks, clothes and place left out, what a movement
+   does to the clothes said of her clothes. Edit any shot or **Redo** it; **What the Watch page
+   saw** shows the source.
+4. **Prompt**: written part by part like Motion (r2v), or in one request (f2v), with Copy, the score
+   and the check. An r2v prompt with the video also comes **without the video** and as **cut
+   prompts** (one 5 s clip per cut). **In ComfyUI** says the duration, the pictures and the video
+   (and where to cut the video when the clip starts later in it).
+
+The page keeps its inputs, plan and prompt in `prompt_draft.json`.
+
 ### Write
 
 Turn a request into a prompt, laid out like Motion.

@@ -362,6 +362,7 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
         Workspace::Chat => &[("Enter", "Send"), ("Shift+Enter", "New line"), ("Esc", "Stop")],
         Workspace::Library => &[("Ctrl+S", "Save")],
         Workspace::History
+        | Workspace::Prompt
         | Workspace::Loras
         | Workspace::Convert
         | Workspace::MotionText
