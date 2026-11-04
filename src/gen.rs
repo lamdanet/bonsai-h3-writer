@@ -225,6 +225,9 @@ pub struct ImageAttachment {
     pub mime: String,
     /// Base64 of the bytes sent (no data-URI prefix).
     pub base64: String,
+    /// A text part sent right before it (e.g. "Frame 3 at 0.20 s:").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
 }
 
 impl ImageAttachment {
@@ -249,7 +252,48 @@ impl ImageAttachment {
             path: Some(path.to_path_buf()),
             mime: mime.to_string(),
             base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            caption: None,
         })
+    }
+
+    /// A video file (mp4, webm) for llama-server's video input (it decodes it with ffmpeg and
+    /// looks at a few frames of it); sent as it is.
+    pub fn video_from_file(path: &Path) -> anyhow::Result<Self> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "mp4" => "video/mp4",
+            "webm" => "video/webm",
+            _ => bail!("unsupported video type '{ext}' ({}): use mp4 or webm", path.display()),
+        };
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        Ok(Self {
+            path: Some(path.to_path_buf()),
+            mime: mime.to_string(),
+            base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            caption: None,
+        })
+    }
+
+    /// With a text part sent right before it.
+    pub fn with_caption(mut self, caption: impl Into<String>) -> Self {
+        self.caption = Some(caption.into());
+        self
+    }
+
+    /// A video (sent as `input_video`) rather than a picture.
+    pub fn is_video(&self) -> bool {
+        self.mime.starts_with("video/")
+    }
+
+    /// The part(s) of a message for it: its caption, then the picture (`image_url`) or the video
+    /// (`input_video`).
+    fn parts(&self) -> Vec<Value> {
+        let mut out: Vec<Value> = self.caption.iter().map(|c| json!({ "type": "text", "text": c })).collect();
+        out.push(match self.mime.strip_prefix("video/") {
+            Some(format) => json!({ "type": "input_video", "input_video": { "data": self.base64, "format": format } }),
+            None => json!({ "type": "image_url", "image_url": { "url": self.data_uri() } }),
+        });
+        out
     }
 
     /// `data:<mime>;base64,<...>` for the OpenAI-style `image_url` part.
@@ -334,8 +378,7 @@ impl ChatMessage {
             json!({ "role": self.role.as_str(), "content": self.content })
         } else {
             let text = json!({ "type": "text", "text": self.content });
-            let images =
-                self.images.iter().map(|img| json!({ "type": "image_url", "image_url": { "url": img.data_uri() } }));
+            let images = self.images.iter().flat_map(ImageAttachment::parts);
             let parts: Vec<Value> = match self.images_first {
                 true => images.chain(std::iter::once(text)).collect(),
                 false => std::iter::once(text).chain(images).collect(),
@@ -384,12 +427,28 @@ mod tests {
 
     #[test]
     fn body_has_images_as_parts() {
-        let img = ImageAttachment { path: None, mime: "image/png".into(), base64: "AAAA".into() };
+        let img = ImageAttachment { path: None, mime: "image/png".into(), base64: "AAAA".into(), caption: None };
         let msgs = vec![ChatMessage::system("s"), ChatMessage::user("u").with_images(vec![img])];
         let body = build_chat_body(&msgs, &GenParams::prompt_writer(), true);
         assert_eq!(body["messages"][1]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
         assert_eq!(body["stream_options"]["include_usage"], true);
         assert!(body.get("seed").is_none());
+    }
+
+    #[test]
+    fn captions_go_before_their_picture_and_videos_are_input_video() {
+        let img = ImageAttachment { path: None, mime: "image/jpeg".into(), base64: "AAAA".into(), caption: None };
+        let video = ImageAttachment { mime: "video/mp4".into(), base64: "VVVV".into(), ..img.clone() };
+        let msg =
+            ChatMessage::user("ask").with_images(vec![video, img.with_caption("Frame 1 at 0.00 s:")]).images_first();
+        let content = msg.to_json()["content"].clone();
+        assert_eq!(content[0]["type"], "input_video");
+        assert_eq!(content[0]["input_video"]["format"], "mp4");
+        assert_eq!(content[0]["input_video"]["data"], "VVVV");
+        assert_eq!(content[1]["text"], "Frame 1 at 0.00 s:");
+        assert_eq!(content[2]["image_url"]["url"], "data:image/jpeg;base64,AAAA");
+        assert_eq!(content[3]["text"], "ask");
+        assert_eq!(content.as_array().unwrap().len(), 4);
     }
 
     #[test]

@@ -456,16 +456,19 @@ pub fn shot_messages(doc: &FramesDoc, shot: usize, parts: &[(&Part, &str)]) -> V
 /// The request that combines `pieces` (shots or groups of shots, in order) into one text: the whole
 /// video when `whole`, else a group that is combined again later.
 pub fn video_messages(doc: &FramesDoc, pieces: &[Piece], whole: bool) -> Vec<ChatMessage> {
+    video_messages_for(&doc.name(), doc.shots().len(), pieces, whole)
+}
+
+/// [`video_messages`] for the video `name` of `shots` shots (the Watch page has no Frames JSON).
+pub fn video_messages_for(name: &str, shots: usize, pieces: &[Piece], whole: bool) -> Vec<ChatMessage> {
     let (a, b) = (pieces.first().map_or(0.0, |p| p.start_s), pieces.last().map_or(0.0, |p| p.end_s));
-    let shots = doc.shots().len();
     let what = if whole {
         format!("the whole video ({a:.2} to {b:.2} s, {shots} shot{})", if shots == 1 { "" } else { "s" })
     } else {
         format!("this stretch of the video ({a:.2} to {b:.2} s)")
     };
     let mut text = format!(
-        "Video: {}. Below are texts of {what}, one per piece in time order; a new shot begins after a cut.\n\n",
-        doc.name()
+        "Video: {name}. Below are texts of {what}, one per piece in time order; a new shot begins after a cut.\n\n"
     );
     for p in pieces {
         text.push_str(&format!("--- {} ---\n{}\n\n", p.label(), p.text.trim()));

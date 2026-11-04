@@ -1,0 +1,676 @@
+//! Watch: Bonsai watches a video shot by shot and writes the motion text from it - its video
+//! input for what the people do, still frames for the camera - with no frame notes.
+//!
+//! - [`pieces`]: the shots of the Frames page's cuts, a long one split into pieces of about
+//!   [`PIECE_S`] (Bonsai's video input looks at only a few frames of a clip).
+//! - Three requests per piece ([`Step`]): [`body_messages`] sends the piece as a clip (made from
+//!   the decoded frames, [`crate::video::encode_clip`]) and asks what each person does;
+//!   [`camera_messages`] sends [`FRAMES`] frames with their times and asks for the framing and
+//!   every camera move; [`merge_messages`] joins the two into Look / Motion / Camera / Environment
+//!   / Beats. Times are the piece's own (from 0.00 s); [`piece_text`] moves them to the video's.
+//! - [`shot_messages`] joins a shot's pieces; the shots are combined into the whole video's text
+//!   with [`motion_text::video_messages_for`] (in groups when too long).
+//! - [`Saved`]: every answer, per video, so the page reopens them; a merged or combined text keeps
+//!   the key of what it was made from and is out of date when that changes.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use anyhow::Context;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::frames::frame_time;
+use crate::gen::{ChatMessage, GenParams, ImageAttachment, Role, ThinkingMode};
+use crate::motion_text::{self, SavedCombined};
+
+/// A shot longer than this is split into pieces about this long (seconds).
+pub const PIECE_S: f32 = 3.0;
+pub const PIECE_S_RANGE: std::ops::RangeInclusive<f32> = 2.0..=5.0;
+/// Frames sent for the camera of a piece, and the counts offered.
+pub const FRAMES: usize = 16;
+pub const FRAME_CHOICES: [usize; 4] = [8, 12, 16, 24];
+pub const TEMPERATURE: f32 = 0.3;
+pub const MAX_TOKENS: u32 = 2_400;
+pub const MERGE_MAX_TOKENS: u32 = 3_000;
+pub const SAVED_DIR: &str = "watch";
+
+pub const SYSTEM_PROMPT: &str = "You watch a video and describe its motion for someone who writes prompts for a \
+video model: how the people look, everything they do, and what the camera does, with times. You describe only \
+what the video shows.";
+
+const MERGE_SYSTEM_PROMPT: &str = "You join two descriptions of the same piece of video - one of what the people \
+do, one of the camera - into one smooth, complete description of its motion for someone who writes prompts for a \
+video model. You keep every movement, camera move and time they give and never add anything they do not say.";
+
+/// A piece of a shot: asked in three requests.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Piece {
+    /// The shot (from 1, counted over all the video's shots, as the Frames page does).
+    pub shot: usize,
+    /// The piece of the shot (from 1) and the pieces in the shot.
+    pub index: usize,
+    pub of: usize,
+    /// First and last frame (0-based, of the whole video at its own rate).
+    pub first: usize,
+    pub last: usize,
+    pub start_s: f32,
+    pub end_s: f32,
+}
+
+impl Piece {
+    pub fn frames(&self) -> usize {
+        self.last + 1 - self.first
+    }
+
+    pub fn length_s(&self) -> f32 {
+        self.end_s - self.start_s
+    }
+
+    /// `Shot 2` / `Shot 2, piece 1 of 3`, with its times.
+    pub fn label(&self) -> String {
+        match self.of {
+            1 => format!("Shot {} ({:.2} - {:.2} s)", self.shot, self.start_s, self.end_s),
+            of => {
+                format!("Shot {}, piece {} of {of} ({:.2} - {:.2} s)", self.shot, self.index, self.start_s, self.end_s)
+            }
+        }
+    }
+}
+
+/// The pieces of the used shots: `shots` as (first, last) frame (the Frames page's cuts), each
+/// split into pieces of about `piece_s` seconds, of at least 2 frames.
+pub fn pieces(shots: &[(usize, usize)], used: impl Fn(usize) -> bool, fps: f32, piece_s: f32) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for (k, &(a, b)) in shots.iter().enumerate() {
+        if !used(a) || b < a {
+            continue;
+        }
+        let frames = b + 1 - a;
+        let length = frames as f32 / fps.max(1.0);
+        let n = ((length / piece_s.max(0.5)).ceil() as usize).clamp(1, (frames / 2).max(1));
+        for i in 0..n {
+            let (first, next) = (a + i * frames / n, a + (i + 1) * frames / n);
+            out.push(Piece {
+                shot: k + 1,
+                index: i + 1,
+                of: n,
+                first,
+                last: next - 1,
+                start_s: frame_time(first, fps),
+                end_s: frame_time(next, fps),
+            });
+        }
+    }
+    out
+}
+
+/// `n` frames of `first..=last`, evenly spread, the first and the last among them (all of them
+/// when there are fewer).
+pub fn pick_frames(first: usize, last: usize, n: usize) -> Vec<usize> {
+    let count = last + 1 - first;
+    if n >= count {
+        return (first..=last).collect();
+    }
+    if n < 2 {
+        return vec![first];
+    }
+    let mut out: Vec<usize> =
+        (0..n).map(|k| first + ((k as f32 * (count - 1) as f32 / (n - 1) as f32).round() as usize)).collect();
+    out.dedup();
+    out
+}
+
+/// Where the clip of `piece` is kept: the video's frame folder (shared with the Frames page).
+pub fn clip_path(video: &Path, piece: &Piece) -> PathBuf {
+    crate::video::frames_dir(video).join("watch").join(format!("clip-{:05}-{:05}.mp4", piece.first, piece.last))
+}
+
+/// The three requests of a piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The clip: what the people do.
+    Body,
+    /// The frames: the camera.
+    Camera,
+    /// Both answers into one text.
+    Merge,
+}
+
+impl Step {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Step::Body => "people (video)",
+            Step::Camera => "camera (frames)",
+            Step::Merge => "merge",
+        }
+    }
+}
+
+/// Sampling: thinking off, a little warmth for smooth sentences.
+pub fn params(step: Step) -> GenParams {
+    let max_tokens = if step == Step::Merge { MERGE_MAX_TOKENS } else { MAX_TOKENS };
+    GenParams { thinking: ThinkingMode::Off, temperature: TEMPERATURE, max_tokens, ..GenParams::default() }
+}
+
+/// `Video: x.mp4. Shot 2 of 5, 3.07 to 4.67 s of the video (part 1 of 2 of the shot).`
+fn where_line(name: &str, shots: usize, piece: &Piece) -> String {
+    let part = match piece.of {
+        1 => String::new(),
+        of => format!(" (piece {} of {of} of the shot)", piece.index),
+    };
+    format!(
+        "Video: {name}. Shot {} of {shots}, {:.2} to {:.2} s of the video{part}.",
+        piece.shot, piece.start_s, piece.end_s
+    )
+}
+
+/// The clip of `piece` with the question of what the people do (the camera is asked separately).
+pub fn body_messages(name: &str, shots: usize, piece: &Piece, clip: ImageAttachment) -> Vec<ChatMessage> {
+    let len = piece.length_s();
+    let text = format!(
+        "{}\n\nThis clip is that piece; its times run from 0.00 s to {len:.2} s. The camera is described \
+         separately from still frames, so here watch the people. Describe the clip in exactly this form:\n\n\
+         Look: each person's whole look (Subject 1, Subject 2) - hair, face, body, clothing and how it sits.\n\
+         Motion: one continuous paragraph of everything each person does from 0.00 to {len:.2} s, in order with \
+         times: each body part (head, arms, hands, hips, legs, feet), which way, how far, how fast, and what the \
+         movement does to the clothing, the body and the hair. Notice weight shifts, steps, leg crossings, turns, \
+         bends and sways even when they are small.\n\
+         Beats:\n0.00-<time> s: what each person does\n(one line for each stretch where the movement changes, the \
+         last one ending at {len:.2} s)\n\n\
+         Give times in seconds with two decimals, never past {len:.2} s. Name body parts plainly. Plain text, no \
+         markdown, nothing before the first line of the form.",
+        where_line(name, shots, piece)
+    );
+    vec![
+        ChatMessage::new(Role::System, SYSTEM_PROMPT),
+        ChatMessage::new(Role::User, text).with_images(vec![clip]).images_first(),
+    ]
+}
+
+/// `frames` of `piece` (frame index and picture, in order) with the question of what the camera
+/// does; each picture goes with its time in the piece.
+pub fn camera_messages(
+    name: &str,
+    shots: usize,
+    piece: &Piece,
+    frames: Vec<(usize, ImageAttachment)>,
+    fps: f32,
+) -> Vec<ChatMessage> {
+    let len = piece.length_s();
+    let n = frames.len();
+    let images: Vec<ImageAttachment> = frames
+        .into_iter()
+        .enumerate()
+        .map(|(k, (f, img))| img.with_caption(format!("Frame {} at {:.2} s:", k + 1, frame_time(f - piece.first, fps))))
+        .collect();
+    let text = format!(
+        "{}\n\nThese {n} pictures are frames of that piece, in order, each with its time in the piece (from 0.00 \
+         s to {len:.2} s). Compare them with each other to see how the camera moves: a person who grows in the \
+         picture while less of them and of the place shows means the camera pushes in or zooms in; one who \
+         shrinks while more shows means it pulls back or zooms out; the place sliding sideways means a pan or a \
+         move. Describe the piece in exactly this form:\n\n\
+         Look: each person's whole look (Subject 1, Subject 2) - hair, face, body, clothing and how it sits.\n\
+         Camera: one paragraph of the camera: the framing at the start and at the end (the shot size, which part \
+         of each person is in the picture, how much of the picture's height they fill) and every zoom, push in, \
+         pull back, pan, tilt, rise, lowering or hold, with its times and relative to whom.\n\
+         Environment: one paragraph of the place, the background and the light, and what comes into view or \
+         changes, with times.\n\
+         Beats:\n0.00-<time> s: what the camera does\n(one line for each stretch where the camera changes, the \
+         last one ending at {len:.2} s)\n\n\
+         Give times in seconds with two decimals, never past {len:.2} s. Plain text, no markdown, nothing before \
+         the first line of the form.",
+        where_line(name, shots, piece)
+    );
+    vec![
+        ChatMessage::new(Role::System, SYSTEM_PROMPT),
+        ChatMessage::new(Role::User, text).with_images(images).images_first(),
+    ]
+}
+
+/// The request that joins the people's text (from the clip) and the camera's (from the frames).
+pub fn merge_messages(name: &str, shots: usize, piece: &Piece, body: &str, camera: &str) -> Vec<ChatMessage> {
+    let len = piece.length_s();
+    let text = format!(
+        "{}\n\nTwo descriptions of this piece were written: one from the clip, of what the people do, and one \
+         from still frames, of the camera. Both count time from the start of the piece (0.00 to {len:.2} s).\n\n\
+         --- The people (from the clip) ---\n{}\n\n--- The camera (from the frames) ---\n{}\n\n\
+         Join them into one text of the piece in exactly this form:\n\n\
+         Look: each person's whole look, once, with the details of both texts.\n\
+         Motion: one continuous paragraph of everything that happens from 0.00 to {len:.2} s, in order with \
+         times: what each person does (from the first text) and what the camera does at the same moment (from \
+         the second).\n\
+         Camera: one paragraph of the camera, as the second text has it: the framing at the start and at the end \
+         and every move with its times.\n\
+         Environment: one paragraph of the place, background and light and what changes, with times.\n\
+         Beats:\n0.00-<time> s: what the people and the camera do\n(one line per stretch, in order, the last one \
+         ending at {len:.2} s)\n\n\
+         The people's movement comes from the first text, the camera, the framing and the place from the second; \
+         where they disagree about the camera, follow the second. Keep every movement, camera move and time. \
+         Give times in seconds with two decimals, counted from the start of the piece. Plain text, no markdown, \
+         nothing before the first line of the form.",
+        where_line(name, shots, piece),
+        body.trim(),
+        camera.trim()
+    );
+    vec![ChatMessage::new(Role::System, MERGE_SYSTEM_PROMPT), ChatMessage::new(Role::User, text)]
+}
+
+fn time_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(\d+\.\d+)(?:(\s*(?:-|–|—|to|and)\s*)(\d+\.\d+))?(\s*(?:seconds|second|secs|sec|s)\b)")
+            .expect("valid regex")
+    })
+}
+
+/// `text` with every time (a decimal number of seconds: `1.20 s`, `0.30-0.60 s`, `0.30 to 0.60
+/// s`) moved by `offset` seconds, two decimals.
+pub fn shift_times(text: &str, offset: f32) -> String {
+    if offset.abs() < 0.005 {
+        return text.to_string();
+    }
+    let shift = |t: &str| t.parse::<f32>().map_or_else(|_| t.to_string(), |v| format!("{:.2}", v + offset));
+    time_re()
+        .replace_all(text, |c: &regex::Captures<'_>| {
+            let mut out = shift(&c[1]);
+            if let (Some(sep), Some(b)) = (c.get(2), c.get(3)) {
+                out.push_str(sep.as_str());
+                out.push_str(&shift(b.as_str()));
+            }
+            out.push_str(&c[4]);
+            out
+        })
+        .into_owned()
+}
+
+/// A merged answer as the piece's text: cleaned, its times moved to the video's.
+pub fn piece_text(answer: &str, piece: &Piece) -> String {
+    shift_times(&motion_text::clean_answer(answer), piece.start_s)
+}
+
+/// The request that joins a shot's pieces (in order, their times the video's) into one text.
+pub fn shot_messages(name: &str, pieces: &[(&Piece, &str)]) -> Vec<ChatMessage> {
+    let shot = pieces.first().map_or(0, |(p, _)| p.shot);
+    let (a, b) = (pieces.first().map_or(0.0, |(p, _)| p.start_s), pieces.last().map_or(0.0, |(p, _)| p.end_s));
+    let mut text = format!(
+        "Video: {name}. Shot {shot} ({a:.2} to {b:.2} s) was described in {} pieces, one after the other. Here \
+         they are in order:\n\n",
+        pieces.len()
+    );
+    for (p, t) in pieces {
+        text.push_str(&format!("--- Piece {} ({:.2} to {:.2} s) ---\n{}\n\n", p.index, p.start_s, p.end_s, t.trim()));
+    }
+    text.push_str(&format!(
+        "Join them into one smooth text of the whole shot in exactly this form:\n\nLook: each person's whole \
+         look, once.\nMotion: one continuous paragraph of everything that happens from {a:.2} to {b:.2} s, in \
+         order with times - what each person does and what the camera does at the same moment - each movement \
+         told once where the pieces meet.\nCamera: one paragraph of the camera from {a:.2} to {b:.2} s: the \
+         framing at the start and at the end and every move with its times, joined into continuous moves.\n\
+         Environment: one paragraph of the place, background and light and what changes, with times.\nBeats:\n\
+         {a:.2}-<time> s: what the people and the camera do\n(one line per stretch, in order, from {a:.2} to \
+         {b:.2} s)\n\nKeep every movement, camera move and time the pieces give. Plain text, no markdown, \
+         nothing before the first line of the form."
+    ));
+    vec![ChatMessage::new(Role::System, motion_text::COMBINE_SYSTEM_PROMPT), ChatMessage::new(Role::User, text)]
+}
+
+/// A shot's text as a piece to combine into the whole video.
+pub fn shot_piece(shot: usize, start_s: f32, end_s: f32, text: &str) -> motion_text::Piece {
+    motion_text::Piece { shots: (shot, shot), start_s, end_s, text: text.to_string() }
+}
+
+/// The answers of a piece, matched to the pieces by shot and frames.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedPiece {
+    pub shot: usize,
+    pub first: usize,
+    pub last: usize,
+    /// What the people do (from the clip).
+    #[serde(default)]
+    pub body: String,
+    /// The camera (from the frames), and how many frames were sent.
+    #[serde(default)]
+    pub camera: String,
+    #[serde(default)]
+    pub frames_sent: usize,
+    /// The merged text (times of the video) and the key of the two answers it was made from.
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+}
+
+impl SavedPiece {
+    /// The key of the two answers (the merged text is out of date when it changes).
+    pub fn answers_key(&self) -> String {
+        motion_text::from_key(&[&self.body, &self.camera])
+    }
+
+    /// The merged text is there and made from the answers there now (or edited by hand).
+    pub fn merged(&self) -> bool {
+        !self.text.trim().is_empty() && (self.edited || self.from == self.answers_key())
+    }
+
+    /// What is still to do for it.
+    pub fn next(&self) -> Option<Step> {
+        if self.body.trim().is_empty() {
+            Some(Step::Body)
+        } else if self.camera.trim().is_empty() {
+            Some(Step::Camera)
+        } else if !self.merged() {
+            Some(Step::Merge)
+        } else {
+            None
+        }
+    }
+}
+
+/// Everything written for one video, saved under its key ([`key_of`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    #[serde(default)]
+    pub video: PathBuf,
+    #[serde(default)]
+    pub pieces: Vec<SavedPiece>,
+    /// Shots joined from their pieces, and the whole video (shot 0).
+    #[serde(default)]
+    pub combined: Vec<SavedCombined>,
+}
+
+impl Saved {
+    pub fn load(key: &str) -> Self {
+        std::fs::read_to_string(saved_path(key)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, key: &str) -> anyhow::Result<()> {
+        let path = saved_path(key);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(self)?)
+            .with_context(|| format!("writing {}", path.display()))
+    }
+
+    pub fn get(&self, piece: &Piece) -> Option<&SavedPiece> {
+        self.pieces.iter().find(|s| s.shot == piece.shot && s.first == piece.first && s.last == piece.last)
+    }
+
+    /// The saved answers of `piece` (a new, empty one when there are none).
+    pub fn entry(&mut self, piece: &Piece) -> &mut SavedPiece {
+        let at = match self
+            .pieces
+            .iter()
+            .position(|s| s.shot == piece.shot && s.first == piece.first && s.last == piece.last)
+        {
+            Some(at) => at,
+            None => {
+                self.pieces.push(SavedPiece {
+                    shot: piece.shot,
+                    first: piece.first,
+                    last: piece.last,
+                    ..SavedPiece::default()
+                });
+                self.pieces.len() - 1
+            }
+        };
+        &mut self.pieces[at]
+    }
+
+    /// What is still to do for `piece`.
+    pub fn next_of(&self, piece: &Piece) -> Option<Step> {
+        self.get(piece).map_or(Some(Step::Body), SavedPiece::next)
+    }
+
+    /// The merged text of `piece`, when it is up to date.
+    pub fn text_of(&self, piece: &Piece) -> Option<&str> {
+        self.get(piece).filter(|s| s.merged()).map(|s| s.text.as_str())
+    }
+
+    /// The combined text of `shot` (0: the whole video), whatever it was made from.
+    pub fn combined(&self, shot: usize) -> Option<&SavedCombined> {
+        self.combined.iter().find(|c| c.shot == shot)
+    }
+
+    pub fn put_combined(&mut self, shot: usize, from: String, text: String, edited: bool) {
+        self.combined.retain(|c| c.shot != shot);
+        self.combined.push(SavedCombined { shot, from, text, edited });
+    }
+}
+
+/// The first piece with something to do, and the step.
+pub fn next_step(saved: &Saved, pieces: &[Piece]) -> Option<(usize, Step)> {
+    pieces.iter().enumerate().find_map(|(k, p)| saved.next_of(p).map(|s| (k, s)))
+}
+
+/// The text of a shot: its only piece's, or its pieces joined (`None` while one is missing or the
+/// join is not up to date), with the key of its pieces' texts.
+pub fn shot_text<'a>(saved: &'a Saved, pieces: &[Piece], shot: usize) -> Option<(&'a str, String)> {
+    let of_shot: Vec<&Piece> = pieces.iter().filter(|p| p.shot == shot).collect();
+    let texts: Vec<&str> = of_shot.iter().map(|p| saved.text_of(p)).collect::<Option<_>>()?;
+    let from = motion_text::from_key(&texts);
+    match texts.len() {
+        1 => Some((texts[0], from)),
+        _ => saved.combined(shot).filter(|c| c.edited || c.from == from).map(|c| (c.text.as_str(), from)),
+    }
+}
+
+/// The video's key: its frame folder's name (its path, size and time).
+pub fn key_of(video: &Path) -> String {
+    crate::video::frames_dir(video).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+pub fn saved_path(key: &str) -> PathBuf {
+    crate::config::config_dir().join(SAVED_DIR).join(format!("{key}.json"))
+}
+
+/// A file name for the text: `<video stem> - watch.txt`.
+pub fn default_name(video: &Path) -> String {
+    let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
+    format!("{stem} - watch.txt")
+}
+
+/// The pieces' texts as one text: a heading per shot with its times, a cut line between shots.
+pub fn assemble(name: &str, saved: &Saved, pieces: &[Piece]) -> String {
+    let mut out = format!("{name}: the video in motion, watched by Bonsai\n");
+    let mut last_shot = None;
+    for p in pieces {
+        if last_shot != Some(p.shot) {
+            if last_shot.is_some() {
+                out.push_str("\n--- cut ---\n");
+            }
+            let (a, b) = pieces
+                .iter()
+                .filter(|q| q.shot == p.shot)
+                .fold((f32::MAX, 0.0f32), |(a, b), q| (a.min(q.start_s), b.max(q.end_s)));
+            out.push_str(&format!("\nShot {} ({a:.2} - {b:.2} s)\n", p.shot));
+            last_shot = Some(p.shot);
+        }
+        if p.of > 1 {
+            out.push_str(&format!("\n(piece {} of {}, {:.2} - {:.2} s)\n", p.index, p.of, p.start_s, p.end_s));
+        }
+        match saved.text_of(p) {
+            Some(t) => out.push_str(&format!("{}\n", t.trim())),
+            None => out.push_str(&format!("(not written yet: {:.2} - {:.2} s)\n", p.start_s, p.end_s)),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn img() -> ImageAttachment {
+        ImageAttachment { path: None, mime: "image/jpeg".into(), base64: "AAAA".into(), caption: None }
+    }
+
+    #[test]
+    fn shots_split_into_pieces_of_about_the_length() {
+        // 30 fps: shot 1 = 48 frames (1.6 s), shot 2 = 200 frames (6.67 s), shot 3 left out.
+        let shots = [(0, 47), (48, 247), (248, 299)];
+        let p = pieces(&shots, |first| first != 248, 30.0, 3.0);
+        assert_eq!(p.len(), 4);
+        assert_eq!((p[0].shot, p[0].of, p[0].first, p[0].last), (1, 1, 0, 47));
+        assert!((p[0].end_s - 1.6).abs() < 1e-4);
+        let shot2: Vec<(usize, usize, usize)> = p[1..].iter().map(|q| (q.index, q.first, q.last)).collect();
+        assert_eq!(shot2, vec![(1, 48, 113), (2, 114, 180), (3, 181, 247)]);
+        assert!(p[1..].iter().all(|q| q.shot == 2 && q.of == 3));
+        assert!((p[3].end_s - 248.0 / 30.0).abs() < 1e-4);
+        assert_eq!(p[2].label(), "Shot 2, piece 2 of 3 (3.80 - 6.03 s)");
+        // A 3-frame shot stays one piece.
+        assert_eq!(pieces(&[(0, 2)], |_| true, 1.0, 2.0).len(), 1);
+    }
+
+    #[test]
+    fn frames_are_spread_with_the_first_and_last() {
+        assert_eq!(pick_frames(91, 138, 16).len(), 16);
+        let picked = pick_frames(91, 138, 16);
+        assert_eq!((picked[0], picked[15]), (91, 138));
+        assert!(picked.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(pick_frames(0, 4, 16), vec![0, 1, 2, 3, 4]);
+        assert_eq!(pick_frames(10, 20, 2), vec![10, 20]);
+    }
+
+    #[test]
+    fn times_move_to_the_video() {
+        let text = "0.00-0.30 s: she sways.\nFrom 0.30 s to 1.00 s the camera pulls back; between 1.00 and 1.60 \
+                    seconds it holds. She fills 95.5 percent. 0.5-1.0 s: x";
+        let moved = shift_times(text, 3.07);
+        assert_eq!(
+            moved,
+            "3.07-3.37 s: she sways.\nFrom 3.37 s to 4.07 s the camera pulls back; between 4.07 and 4.67 \
+                    seconds it holds. She fills 95.5 percent. 3.57-4.07 s: x"
+        );
+        assert_eq!(shift_times(text, 0.0), text);
+        let piece = Piece { shot: 2, index: 1, of: 1, first: 92, last: 139, start_s: 3.07, end_s: 4.67 };
+        assert_eq!(
+            piece_text("Sure!\n**Look:** a\nBeats:\n0.00-1.60 s: hold", &piece),
+            "Look: a\nBeats:\n3.07-4.67 s: hold"
+        );
+    }
+
+    #[test]
+    fn requests_carry_the_clip_frames_and_answers() {
+        let piece = Piece { shot: 2, index: 1, of: 2, first: 91, last: 138, start_s: 3.04, end_s: 4.64 };
+        let video = ImageAttachment { mime: "video/mp4".into(), ..img() };
+        let body = body_messages("v.mp4", 5, &piece, video);
+        let json = body[1].to_json();
+        assert_eq!(json["content"][0]["type"], "input_video");
+        let ask = json["content"][1]["text"].as_str().unwrap();
+        assert!(ask.starts_with("Video: v.mp4. Shot 2 of 5, 3.04 to 4.64 s of the video (piece 1 of 2 of the shot)."));
+        assert!(ask.contains("from 0.00 s to 1.60 s") && ask.contains("leg crossings"));
+
+        let frames = pick_frames(91, 138, 3).into_iter().map(|f| (f, img())).collect();
+        let camera = camera_messages("v.mp4", 5, &piece, frames, 30.0);
+        let json = camera[1].to_json();
+        assert_eq!(json["content"][0]["text"], "Frame 1 at 0.00 s:");
+        assert_eq!(json["content"][2]["text"], "Frame 2 at 0.80 s:");
+        assert_eq!(json["content"][4]["text"], "Frame 3 at 1.57 s:");
+        assert!(json["content"][6]["text"].as_str().unwrap().contains("These 3 pictures"));
+
+        let merge = merge_messages("v.mp4", 5, &piece, "Motion: she crosses her legs", "Camera: pulls back");
+        assert!(merge[1].content.contains("she crosses her legs") && merge[1].content.contains("Camera: pulls back"));
+        assert!(merge[1].images.is_empty());
+    }
+
+    #[test]
+    fn saved_answers_drive_the_next_step_and_go_stale() {
+        let p = pieces(&[(0, 89), (90, 119)], |_| true, 30.0, 2.0);
+        assert_eq!(p.len(), 3);
+        let mut saved = Saved::default();
+        assert_eq!(next_step(&saved, &p), Some((0, Step::Body)));
+        saved.entry(&p[0]).body = "Motion: sways".into();
+        assert_eq!(next_step(&saved, &p), Some((0, Step::Camera)));
+        saved.entry(&p[0]).camera = "Camera: holds".into();
+        assert_eq!(next_step(&saved, &p), Some((0, Step::Merge)));
+        let e = saved.entry(&p[0]);
+        e.from = e.answers_key();
+        e.text = "Look: a".into();
+        assert_eq!(next_step(&saved, &p), Some((1, Step::Body)));
+        assert_eq!(saved.pieces.len(), 1, "entry reuses the piece's answers");
+        // A new camera answer makes the merged text out of date.
+        saved.entry(&p[0]).camera = "Camera: pulls back".into();
+        assert_eq!(saved.next_of(&p[0]), Some(Step::Merge));
+        assert_eq!(saved.text_of(&p[0]), None);
+        saved.entry(&p[0]).edited = true;
+        assert_eq!(saved.text_of(&p[0]), Some("Look: a"));
+
+        // Shot 1 has two pieces: its text is their join, when made from their texts now.
+        for (k, piece) in p.iter().enumerate().skip(1) {
+            let e = saved.entry(piece);
+            e.body = "b".into();
+            e.camera = "c".into();
+            e.from = e.answers_key();
+            e.text = format!("text {k}");
+        }
+        assert_eq!(shot_text(&saved, &p, 2).map(|(t, _)| t), Some("text 2"));
+        let (none, from) = (shot_text(&saved, &p, 1), motion_text::from_key(&["Look: a", "text 1"]));
+        assert!(none.is_none());
+        saved.put_combined(1, from, "joined".into(), false);
+        assert_eq!(shot_text(&saved, &p, 1).map(|(t, _)| t), Some("joined"));
+        let text = assemble("v.mp4", &saved, &p);
+        assert!(text.contains("Shot 1 (0.00 - 3.00 s)") && text.contains("(piece 2 of 2, 1.50 - 3.00 s)"));
+        assert!(text.contains("--- cut ---") && text.contains("text 2"));
+    }
+
+    /// One piece of a real video: its clip, and with `BH3_WATCH_ASK=1` the three requests to the
+    /// running Bonsai. `BH3_WATCH_VIDEO`, `BH3_WATCH_FIRST` / `BH3_WATCH_LAST` (0-based frames),
+    /// `BH3_WATCH_FRAMES`, `BH3_WATCH_OUT` (the answers).
+    #[test]
+    #[ignore = "needs a video and ffmpeg (and Bonsai with BH3_WATCH_ASK=1)"]
+    fn live_piece() {
+        let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+        let video = PathBuf::from(std::env::var("BH3_WATCH_VIDEO").expect("BH3_WATCH_VIDEO"));
+        let ffmpeg = crate::video::require_ffmpeg(crate::config::AppConfig::load().ffmpeg_path.as_deref()).unwrap();
+        let (_, frames) = crate::frames::decode(&ffmpeg, &video, crate::frames::DEFAULT_SIDE).unwrap();
+        let (first, last) = (env("BH3_WATCH_FIRST").unwrap_or(0), env("BH3_WATCH_LAST").unwrap_or(frames.count - 1));
+        let fps = frames.fps;
+        let piece = Piece {
+            shot: 1,
+            index: 1,
+            of: 1,
+            first,
+            last,
+            start_s: frame_time(first, fps),
+            end_s: frame_time(last + 1, fps),
+        };
+        let clip = clip_path(&video, &piece);
+        let t = std::time::Instant::now();
+        crate::video::encode_clip(&ffmpeg, &frames, first, piece.frames(), &clip).unwrap();
+        let info = crate::video::probe(&ffmpeg, &clip).unwrap();
+        println!(
+            "{} ({} frames): {:.2} s at {} fps, {} ms",
+            clip.display(),
+            piece.frames(),
+            info.length_s,
+            info.fps,
+            t.elapsed().as_millis()
+        );
+        assert!((info.length_s - piece.length_s()).abs() < 0.1, "{info:?}");
+        if std::env::var("BH3_WATCH_ASK").as_deref() != Ok("1") {
+            return;
+        }
+        let client = crate::client::BonsaiClient::new("http://127.0.0.1:8080");
+        let ask = |messages: &[ChatMessage], step: Step| {
+            let mut p = params(step);
+            p.stream = false;
+            let r = client.chat(messages, &p).unwrap();
+            println!("== {} ({} ms, {:?})\n{}\n", step.label(), r.elapsed_ms, r.timings, r.content);
+            motion_text::clean_answer(&r.content)
+        };
+        let name = video.file_name().unwrap().to_string_lossy().into_owned();
+        let body = ask(&body_messages(&name, 1, &piece, ImageAttachment::video_from_file(&clip).unwrap()), Step::Body);
+        let picked = pick_frames(first, last, env("BH3_WATCH_FRAMES").unwrap_or(FRAMES));
+        let images = picked.iter().map(|&f| (f, ImageAttachment::from_file(&frames.frame(f)).unwrap())).collect();
+        let camera = ask(&camera_messages(&name, 1, &piece, images, fps), Step::Camera);
+        let merged = ask(&merge_messages(&name, 1, &piece, &body, &camera), Step::Merge);
+        let text = piece_text(&merged, &piece);
+        if let Ok(out) = std::env::var("BH3_WATCH_OUT") {
+            let all = format!("== People (video)\n{body}\n\n== Camera (frames)\n{camera}\n\n== Merged\n{text}\n");
+            std::fs::write(out, all).unwrap();
+        }
+    }
+}

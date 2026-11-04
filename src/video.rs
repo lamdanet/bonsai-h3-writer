@@ -1029,6 +1029,34 @@ pub fn playback_frames(ffmpeg: &Path, video: &Path, height: u32) -> anyhow::Resu
     Ok(PlayFrames { dir, count, fps, length_s: info.length_s.max(count as f32 / fps) })
 }
 
+/// An mp4 of `count` decoded frames from frame `first` (0-based) at the video's rate, for
+/// llama-server's video input: H.264 (yuv420p), else MPEG-4 when this ffmpeg has no libx264.
+pub fn encode_clip(ffmpeg: &Path, frames: &PlayFrames, first: usize, count: usize, out: &Path) -> anyhow::Result<()> {
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let rate = format!("{}", frames.fps);
+    let start = format!("{}", first + 1);
+    let n = format!("{}", count.max(1));
+    let pattern = frames.dir.join("f%05d.jpg");
+    let mut last = String::new();
+    for codec in [&["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"][..], &["-c:v", "mpeg4", "-q:v", "3"][..]] {
+        let head = ["-hide_banner", "-loglevel", "error", "-framerate", &rate, "-start_number", &start, "-i"];
+        let tail = ["-frames:v", n.as_str(), "-an", "-pix_fmt", "yuv420p"];
+        let mut args: Vec<&std::ffi::OsStr> = head.iter().map(std::ffi::OsStr::new).collect();
+        args.push(pattern.as_os_str());
+        args.extend(tail.iter().chain(codec).map(std::ffi::OsStr::new));
+        args.extend(["-y".as_ref(), out.as_os_str()]);
+        let (ok, log) = run_ffmpeg(ffmpeg, &args)?;
+        if ok && out.is_file() {
+            return Ok(());
+        }
+        last = last_line(&log).to_string();
+    }
+    let _ = std::fs::remove_file(out);
+    bail!("ffmpeg could not make the clip {}: {last}", out.display())
+}
+
 /// The shots of a scan that start inside a clip of `real_s` seconds (as
 /// [`RefVideo::shots_within`]), each as (start, end, still).
 pub fn stills_within(scan: &VideoScan, real_s: f32) -> Vec<(f32, f32, PathBuf)> {

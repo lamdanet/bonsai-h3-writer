@@ -1230,7 +1230,7 @@ non_diegetic_music: N/A";
     #[test]
     fn messages_for_a_request() {
         let lib = Library::builtin();
-        let img = ImageAttachment { path: None, mime: "image/png".into(), base64: "AAAA".into() };
+        let img = ImageAttachment { path: None, mime: "image/png".into(), base64: "AAAA".into(), caption: None };
         let mut job = WriteJob::from_text(Mode::R2v, "Ref 1: a woman.", GenParams::prompt_writer());
         job.images = vec![img.clone()];
         let msgs = build_messages(&lib, &job);
@@ -1252,7 +1252,7 @@ non_diegetic_music: N/A";
     #[test]
     fn messages_for_a_followup() {
         let lib = Library::builtin();
-        let img = ImageAttachment { path: None, mime: "image/jpeg".into(), base64: "BBBB".into() };
+        let img = ImageAttachment { path: None, mime: "image/jpeg".into(), base64: "BBBB".into(), caption: None };
         let mut job = WriteJob::from_text(Mode::R2v, "Remove the music.", GenParams::prompt_writer());
         job.images = vec![img.clone()];
         job.followup = Some(FollowUp {
@@ -1838,6 +1838,7 @@ non_diegetic_music: N/A";
             path: Some(PathBuf::from(name)),
             mime: "image/jpeg".into(),
             base64: "AAAA".into(),
+            caption: None,
         };
         let shown = vec![
             Shown { label: "<Picture 1> (Person + place)".into(), image: image("her.jpg") },

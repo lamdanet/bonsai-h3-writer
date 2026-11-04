@@ -939,7 +939,7 @@ mod tests {
 
     #[test]
     fn framing_requests_are_short_and_greedy() {
-        let img = ImageAttachment { path: None, mime: "image/jpeg".into(), base64: "AAAA".into() };
+        let img = ImageAttachment { path: None, mime: "image/jpeg".into(), base64: "AAAA".into(), caption: None };
         let body = crate::gen::build_chat_body(&middle_messages(img.clone()), &framing_params(), true);
         let parts = body["messages"][0]["content"].as_array().expect("parts");
         assert_eq!(body["messages"].as_array().map(Vec::len), Some(1), "no system prompt");
@@ -961,7 +961,7 @@ mod tests {
 
     #[test]
     fn requests_attach_the_picture_with_thinking_off() {
-        let img = ImageAttachment { path: None, mime: "image/png".into(), base64: "AAAA".into() };
+        let img = ImageAttachment { path: None, mime: "image/png".into(), base64: "AAAA".into(), caption: None };
         for &role in RefRole::all().iter().chain(RefRole::video_roles()) {
             let msgs = messages(img.clone(), role);
             let body = crate::gen::build_chat_body(&msgs, &params(), true);
