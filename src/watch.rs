@@ -41,7 +41,8 @@ what the video shows.";
 
 const MERGE_SYSTEM_PROMPT: &str = "You join two descriptions of the same piece of video - one of what the people \
 do, one of the camera - into one smooth, complete description of its motion for someone who writes prompts for a \
-video model. You keep every movement, camera move and time they give and never add anything they do not say.";
+video model. You keep every movement, camera move and time they give, unless the still frames show a body part \
+somewhere else, and never add anything they do not say.";
 
 /// A piece of a shot: asked in three requests.
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +200,7 @@ pub fn camera_messages(
 ) -> Vec<ChatMessage> {
     let len = piece.length_s();
     let n = frames.len();
+    let last = frames.last().map(|&(f, _)| frame_time(f - piece.first, fps)).unwrap_or(len);
     let images: Vec<ImageAttachment> = frames
         .into_iter()
         .enumerate()
@@ -211,6 +213,8 @@ pub fn camera_messages(
          shrinks while more shows means it pulls back or zooms out; the place sliding sideways means a pan or a \
          move. Describe the piece in exactly this form:\n\n\
          Look: each person's whole look (Subject 1, Subject 2) - hair, face, body, clothing and how it sits.\n\
+         Pose: for each person, where the head, arms, hands, legs and feet are in the first frame (0.00 s) and in \
+         the last frame ({last:.2} s), only as those two pictures show them.\n\
          Camera: one paragraph of the camera: the framing at the start and at the end (the shot size, which part \
          of each person is in the picture, how much of the picture's height they fill) and every zoom, push in, \
          pull back, pan, tilt, rise, lowering or hold, with its times and relative to whom.\n\
@@ -243,10 +247,13 @@ pub fn merge_messages(name: &str, shots: usize, piece: &Piece, body: &str, camer
          Camera: one paragraph of the camera, as the second text has it: the framing at the start and at the end \
          and every move with its times.\n\
          Environment: one paragraph of the place, background and light and what changes, with times.\n\
-         Beats:\n0.00-<time> s: what the people and the camera do\n(one line per stretch, in order, the last one \
-         ending at {len:.2} s)\n\n\
+         Beats:\n0.00-<time> s: what changes\n(one short line per stretch, in order, the last one ending at \
+         {len:.2} s: about 15 words of what changes in that stretch, not the Motion sentences again)\n\n\
          The people's movement comes from the first text, the camera, the framing and the place from the second; \
-         where they disagree about the camera, follow the second. Keep every movement, camera move and time. \
+         where they disagree about the camera, follow the second. The second text's Pose says where each \
+         person's head, arms, hands, legs and feet are in the first and the last frame: where the first text puts \
+         a body part somewhere else at the start or the end, follow the Pose and leave out the movement that \
+         would put it there. Keep every other movement, camera move and time. \
          Give times in seconds with two decimals, counted from the start of the piece. Plain text, no markdown, \
          nothing before the first line of the form.",
         where_line(name, shots, piece),
@@ -569,10 +576,13 @@ mod tests {
         assert_eq!(json["content"][0]["text"], "Frame 1 at 0.00 s:");
         assert_eq!(json["content"][2]["text"], "Frame 2 at 0.80 s:");
         assert_eq!(json["content"][4]["text"], "Frame 3 at 1.57 s:");
-        assert!(json["content"][6]["text"].as_str().unwrap().contains("These 3 pictures"));
+        let ask = json["content"][6]["text"].as_str().unwrap();
+        assert!(ask.contains("These 3 pictures") && ask.contains("Pose: for each person"));
+        assert!(ask.contains("in the last frame (1.57 s)"));
 
         let merge = merge_messages("v.mp4", 5, &piece, "Motion: she crosses her legs", "Camera: pulls back");
         assert!(merge[1].content.contains("she crosses her legs") && merge[1].content.contains("Camera: pulls back"));
+        assert!(merge[1].content.contains("follow the Pose") && merge[1].content.contains("about 15 words"));
         assert!(merge[1].images.is_empty());
     }
 

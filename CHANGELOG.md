@@ -14,8 +14,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   The shots come from the Frames page's cuts (Find cuts, tick the shots); a shot longer than the
   piece length (3 s) is split. Per piece three requests: its clip through Bonsai's video input
   (`input_video`) for what the people do, its frames with their times (16 by default) for the
-  camera, and a merge into Look / Motion / Camera / Environment / Beats with the times moved to the
-  video's. Pieces are joined per shot and combined into one complete text (editable, Copy / Save
+  camera and each person's pose in the first and last frame, and a merge into Look / Motion /
+  Camera / Environment / Beats (short beat lines) with the times moved to the video's; where the
+  clip's text ends a body part somewhere the frames do not show it, the merge follows the frames.
+  Pieces are joined per shot and combined into one complete text (editable, Copy / Save
   .txt); Redo a step; every answer saved per video. **Compare with Motion text** puts it beside
   the Motion text of the same video (`bh3::watch`, `motion_text::find_for_video`).
 - **ffmpeg for Bonsai's video input** - `bh3 runtime ffmpeg` (and Download ffmpeg on the Watch
