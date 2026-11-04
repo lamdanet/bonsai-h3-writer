@@ -10,6 +10,20 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Watch page** - Bonsai watches a video shot by shot and writes its motion, with no frame notes.
+  The shots come from the Frames page's cuts (Find cuts, tick the shots); a shot longer than the
+  piece length (3 s) is split. Per piece three requests: its clip through Bonsai's video input
+  (`input_video`) for what the people do, its frames with their times (16 by default) for the
+  camera, and a merge into Look / Motion / Camera / Environment / Beats with the times moved to the
+  video's. Pieces are joined per shot and combined into one complete text (editable, Copy / Save
+  .txt); Redo a step; every answer saved per video. **Compare with Motion text** puts it beside
+  the Motion text of the same video (`bh3::watch`, `motion_text::find_for_video`).
+- **ffmpeg for Bonsai's video input** - `bh3 runtime ffmpeg` (and Download ffmpeg on the Watch
+  page) installs gyan.dev's ffmpeg + ffprobe (sha256 checked) in `<runtime>\ffmpeg\bin`; the app
+  puts that folder first on Bonsai's PATH whenever it starts it, which llama-server needs to decode
+  a clip. `runtime show` lists it; `find_ffmpeg` looks there too.
+- Pictures sent to Bonsai can carry a caption (a text part right before the picture) and a video
+  file goes as `input_video` (`ImageAttachment::with_caption`, `video_from_file`).
 - **Motion text: Combine** - the parts joined into one complete motion text of the whole video:
   each shot's parts merged smoothly, then the shots combined (in groups when the video is too long
   for one request) into Look, Motion (each person and the camera moment by moment, cuts as

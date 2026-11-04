@@ -541,6 +541,41 @@ other workspaces: copy or save the text.
   .txt** give the parts shot by shot with `--- cut ---` between shots. All texts are saved per
   input (by its content), so the same JSON reopens with them.
 
+### Watch
+
+Bonsai watches a video shot by shot and writes its motion, with no frame notes: what the people do
+from its **video input**, the camera from **still frames**, the two merged. On a test shot the
+video caught a leg crossing that frame notes missed, and the frames got the camera's pull-back
+right where the video alone did not, so each does what it is good at.
+
+- **Video**: Choose or drop one, or open **the Frames page's**. Its frames are decoded once and
+  shared with the Frames page.
+- **Shots**: the Frames page's cuts (the same `cuts.json`; **Find cuts** with ffmpeg's score), each
+  with its picture and times; tick the shots to watch.
+- Bonsai's video input looks at only a few frames of a clip, so a shot longer than the **piece
+  length** (3 s by default, 2 to 5 s) is split into pieces. Each piece takes three requests
+  (thinking off): its **clip** (made from the decoded frames) - what each person does: every body
+  part, weight shifts, steps, leg crossings, what it does to the clothing, body and hair; **frames
+  per piece** (16 by default; 8, 12 or 24) with their times - the framing at the start and end and
+  every zoom, push in, pull back, pan or hold; and a **merge** of both into Look, Motion, Camera,
+  Environment and Beats, the people from the first and the camera from the second. Times are moved
+  to the video's. About 2 minutes per piece; **Pause when hot** (off by default) waits at 87 °C
+  until 75 °C.
+- One card per piece: its merged text (editable), the two answers it was made from (editable; a
+  change marks the merged text out of date), and **Redo** (the whole piece, people, camera or the
+  merge only). A shot of several pieces is joined, then the shots are combined into the **Complete
+  motion** text of the whole video (by itself after the last piece, or **Combine**; as on Motion
+  text), with **Copy** and **Save .txt**.
+- **Compare with Motion text** shows the complete text beside the Motion text page's text of the
+  same video (found by the video of its Frames JSON), or any `.txt` (**Open .txt...**).
+- **Bonsai's video input**: llama-server decodes a clip with ffmpeg and ffprobe found on its PATH.
+  **Download ffmpeg** (or `bh3 runtime ffmpeg`) puts gyan.dev's build (110 MB, checksum checked) in
+  `%LOCALAPPDATA%\BonsaiH3Writer\runtime\ffmpeg\bin`, and the app puts that folder on Bonsai's PATH
+  whenever it starts it. A Bonsai started before the download (or outside the app) cannot read a
+  clip: the page says so with **Restart Bonsai**.
+- Every answer is saved per video as it comes (`watch\<key>.json`), so Stop or a crash loses at
+  most the request on its way, and the video reopens with its texts.
+
 ### History
 
 Every written prompt is saved with its request, settings, timings and check score (unless you turn
@@ -675,7 +710,7 @@ first and only ever deletes files in the app's models folder), the catalog (27B 
 launch options (GPU layers, image tokens, 4-bit KV cache, extra arguments).
 
 From the command line: `bh3 models list | download | import | use | remove` and
-`bh3 runtime show | download` (see [docs/CLI.md](docs/CLI.md#models)).
+`bh3 runtime show | download | ffmpeg` (see [docs/CLI.md](docs/CLI.md#models)).
 
 ## New PC without Bonsai-demo
 
@@ -947,6 +982,7 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `frames_preview\` | the Frames page's copies at another frame rate (safe to delete) |
 | `frames_session.json` | the video and place the Frames page was on, reopened at the next start |
 | `motion_text\` | the Motion text page's texts, one `<key>.json` per input JSON |
+| `watch\` | the Watch page's answers and texts, one `<key>.json` per video (its clips are in `video_frames\<key>\watch\`) |
 | `server.log` | Bonsai's console output when the app starts it |
 
 Set the environment variable `BH3_CONFIG_DIR` to use another folder, for example for a portable

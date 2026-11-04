@@ -1058,7 +1058,14 @@ Range). Errors are clear: `not found (404)`, `access denied (401/403) ... set a 
 ```text
 bh3 runtime show                                          # server build in use, builds in the app, the build for this PC, storage
 bh3 runtime download [--backend cuda-13.3|cuda-12.4|vulkan|cpu] [--no-use]
+bh3 runtime ffmpeg [--force]                              # ffmpeg + ffprobe for Bonsai's video input
 ```
+
+`bh3 runtime ffmpeg` downloads gyan.dev's ffmpeg 9.0.2 essentials build (the fixed GitHub link,
+sha256 checked) and keeps `ffmpeg.exe`, `ffprobe.exe` and its license in `<runtime>\ffmpeg\bin`.
+llama-server decodes video input (the Watch page's clips) with them, found on its PATH: the app
+puts that folder first on Bonsai's PATH at every start, so a Bonsai that runs already needs a
+restart. `runtime show` says whether they are there; the app's other ffmpeg uses find them too.
 
 The server builds come from PrismML's llama.cpp fork, release `prism-b10787-73bfe6c` on GitHub
 (the Bonsai 2 formats PTQ1_0 / PQ2_0 do not load in stock llama.cpp). Without `--backend` the build
