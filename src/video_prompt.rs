@@ -483,7 +483,9 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
     lines.push(format!("Write in subject_definitions, as its last line: \"{VIDEO_LINE}\""));
     let follow = format!("in {} that follow the cuts, camera and movement of <Video 1>", plural(shots.len(), "shot"));
     match other_subject {
-        true => lines.push(format!("Write in the summary: \"{}\" and that the target video is {follow}.", excluded(setup))),
+        true => {
+            lines.push(format!("Write in the summary: \"{}\" and that the target video is {follow}.", excluded(setup)))
+        }
         false => lines.push(format!("Write in the summary that the target video is {follow}.")),
     }
     let role = if other_subject { VideoRole::Motion } else { VideoRole::Recreate };
