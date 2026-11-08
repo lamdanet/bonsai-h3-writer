@@ -5,7 +5,8 @@
 //!
 //! - Left, steps 4 and 5: **Change** (optional: a picture, the parts table, the new video in a
 //!   sentence, what Bonsai sees) and **Prompt** (with or without the video, Make the prompt).
-//!   Bonsai describes only what is used, each part on its own, once something changed on the page.
+//!   Bonsai describes only what is used, each part on its own, and only when asked (Let Bonsai
+//!   look now, or Make the prompt).
 //! - Middle, the Prompt tab: the prompt, Copy, the score, the check and what ComfyUI needs.
 
 use std::path::{Path, PathBuf};
@@ -33,8 +34,8 @@ pub(super) struct PromptJobs {
     describing: Vec<Describing>,
     /// Descriptions Bonsai could not give (key, image, why): not asked again by themselves.
     failed: Vec<(String, PathBuf, String)>,
-    /// The descriptions the prompt needs are asked for (after a change on the page, or Make the
-    /// prompt): opening a video does not start Bonsai by itself.
+    /// Ask once for the descriptions the prompt needs (Let Bonsai look now, or Make the prompt):
+    /// choosing a picture or a part does not start Bonsai by itself.
     armed: bool,
     /// Make the prompt once every description is in.
     write_after: bool,
@@ -68,6 +69,8 @@ pub(super) struct PromptActs {
     place: Option<PlaceFrom>,
     /// Ask Bonsai again for this description.
     again: Option<(Source, RefRole)>,
+    /// Let Bonsai look at what is not described yet.
+    look: bool,
     write: bool,
     stop: bool,
     edited: bool,
@@ -320,14 +323,36 @@ fn what(source: Source, role: RefRole) -> String {
     format!("the {thing} in {}", source.label())
 }
 
-/// What Bonsai sees: each description the prompt needs - being asked for, failed, or folded and
-/// editable with Ask again.
+/// What Bonsai sees: each description the prompt needs - not looked at yet (Let Bonsai look
+/// now), being asked for, failed, or folded and editable with Ask again.
 fn seen(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
     let needed = st.saved.prompt.needed();
     if needed.is_empty() {
         return;
     }
+    let todo: Vec<String> = undescribed(st).into_iter().map(|(key, _, _)| key).collect();
     let jobs = &st.prompt_jobs;
+    let waiting: Vec<String> = needed
+        .iter()
+        .filter(|(s, r)| {
+            let key = Setup::key(*s, *r);
+            todo.contains(&key) && !jobs.describing.iter().any(|d| d.key == key)
+        })
+        .map(|(s, r)| what(*s, *r))
+        .collect();
+    if !waiting.is_empty() && jobs.describing.is_empty() && !jobs.write_after {
+        ui.add_space(4.0);
+        let text = format!("Bonsai has not looked at {} yet.", waiting.join(", "));
+        ui.add(egui::Label::new(RichText::new(text).small().color(Palette::TEXT_DIM)).wrap());
+        ui.horizontal(|ui| {
+            let r = ui.button(format!("{} Let Bonsai look now", icons::IMAGE));
+            if r.on_hover_text("To check or edit what Bonsai sees before the prompt").clicked() {
+                acts.look = true;
+            }
+            let hint = "or just Make the prompt: it looks first";
+            ui.label(RichText::new(hint).small().color(Palette::TEXT_FAINT));
+        });
+    }
     for d in &jobs.describing {
         let label = needed.iter().find(|(s, r)| Setup::key(*s, *r) == d.key).map(|(s, r)| what(*s, *r));
         ui.horizontal(|ui| {
@@ -356,9 +381,10 @@ fn seen(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
                     acts.again = Some((source, role));
                 }
             });
+            let stale = todo.contains(&key);
             let entry = setup.texts.entry(key).or_default();
-            if entry.text.trim().is_empty() {
-                ui.label(RichText::new("Not described yet.").small().color(Palette::TEXT_FAINT));
+            if entry.text.trim().is_empty() || stale {
+                ui.label(RichText::new("Not looked at yet.").small().color(Palette::TEXT_FAINT));
                 continue;
             }
             let edit = TextEdit::multiline(&mut entry.text).desired_rows(3).desired_width(f32::INFINITY);
@@ -574,8 +600,12 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: PromptActs) {
         setup.place = place;
     }
     if changed {
-        app.watch.prompt_jobs.armed = true;
         app.watch.dirty_since = Some(now);
+    }
+    if acts.look {
+        // A look that failed is tried again too.
+        app.watch.prompt_jobs.failed.clear();
+        app.watch.prompt_jobs.armed = true;
     }
     if let Some((source, role)) = acts.again {
         if let Some(image) = image_of(&app.watch, source) {
@@ -611,7 +641,8 @@ pub(super) fn dropped_picture(app: &mut AppState, path: PathBuf) {
     set_picture(app, if place { Which::Place } else { Which::Picture }, Some(path));
 }
 
-/// A new picture (or none): its descriptions are asked for.
+/// A new picture (or none). Bonsai looks at it only when asked (Let Bonsai look now, Make the
+/// prompt).
 fn set_picture(app: &mut AppState, which: Which, path: Option<PathBuf>) {
     let st = &mut app.watch;
     let setup = &mut st.saved.prompt;
@@ -624,7 +655,6 @@ fn set_picture(app: &mut AppState, which: Which, path: Option<PathBuf>) {
         }
         Which::Place => setup.place_picture = path,
     }
-    st.prompt_jobs.armed = true;
     st.dirty_since = Some(app.time);
 }
 
@@ -643,23 +673,25 @@ fn ask(app: &mut AppState, key: String, image: PathBuf, role: RefRole, use_cache
     jobs.describing.push(Describing { id, since: app.time, key, image });
 }
 
-/// Ask for the descriptions the prompt needs (once something changed on the page), and make the
-/// prompt when it waited for them.
+/// Ask once for the descriptions the prompt needs (when asked to look), and make the prompt when
+/// it waited for them.
 pub(super) fn drive(app: &mut AppState) {
-    let st = &app.watch;
-    if !st.prompt_jobs.armed || st.frames.is_none() {
+    if app.watch.frames.is_none() {
         return;
     }
-    let jobs = &st.prompt_jobs;
-    let todo: Vec<(String, PathBuf, RefRole)> = undescribed(st)
-        .into_iter()
-        .filter(|(key, image, _)| {
-            let asked = jobs.describing.iter().any(|d| d.key == *key && d.image == *image);
-            !asked && !jobs.failed.iter().any(|f| f.0 == *key && f.1 == *image)
-        })
-        .collect();
-    for (key, image, role) in todo {
-        ask(app, key, image, role, true);
+    if std::mem::take(&mut app.watch.prompt_jobs.armed) {
+        let st = &app.watch;
+        let jobs = &st.prompt_jobs;
+        let todo: Vec<(String, PathBuf, RefRole)> = undescribed(st)
+            .into_iter()
+            .filter(|(key, image, _)| {
+                let asked = jobs.describing.iter().any(|d| d.key == *key && d.image == *image);
+                !asked && !jobs.failed.iter().any(|f| f.0 == *key && f.1 == *image)
+            })
+            .collect();
+        for (key, image, role) in todo {
+            ask(app, key, image, role, true);
+        }
     }
     let jobs = &app.watch.prompt_jobs;
     if jobs.write_after && jobs.describing.is_empty() {
