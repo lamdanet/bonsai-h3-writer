@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Convert page: a player and the shots** - the video plays on the page (click the picture or
+  Space; a frame back / on, 1x / 1/2x / 1/4x, Loop plays the part over and over), with a timeline
+  whose two blue handles set the part (the player shows the frame at a handle), the cuts and Start
+  here / End here (I / O). Find shots shows each shot as a picture that plays; ticking shots sets
+  the part from the first ticked to the last, Only this takes one. The cuts are kept per video, as
+  on the Frames and Watch pages; with Crop, the edges cut off are shaded in the player.
 - **Watch page prompt as the official reference-mode guide** - about 350-500 words of
   detailed_description shared by the shots (it was 3,000 and more: the shots now go in as their
   camera and short timed beats, not the long movement text), and `<Video 1>` cited in

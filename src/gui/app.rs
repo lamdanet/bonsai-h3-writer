@@ -508,7 +508,6 @@ impl BonsaiApp {
                     chat::on_event(&mut self.state, &other);
                     library_ws::on_event(&mut self.state, &other);
                     super::loras_ws::on_event(&mut self.state, &other);
-                    super::convert_ws::on_event(&mut self.state, &other);
                     super::frames_ws::on_event(&mut self.state, &other);
                     super::motion_text_ws::on_event(&mut self.state, &other);
                     super::watch_ws::on_event(&mut self.state, &other);

@@ -67,9 +67,9 @@ enum Tab {
 
 /// A shot (or part) playing over and over: its first and last frame, and since when.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Play {
-    range: (usize, usize),
-    since: f64,
+pub(super) struct Play {
+    pub(super) range: (usize, usize),
+    pub(super) since: f64,
 }
 
 /// Where the page stands: which steps are at hand.
@@ -1322,7 +1322,7 @@ fn piece_text(
 
 /// A shot (or part) as a picture that plays: click to play its frames over and over at the video's
 /// speed, click again to stop. Its middle frame when it does not play; `true` on a click.
-fn player(
+pub(super) fn player(
     ui: &mut Ui,
     f: &PlayFrames,
     range: (usize, usize),
