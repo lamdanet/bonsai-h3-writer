@@ -192,6 +192,15 @@ pub fn without_video(prompt: &str) -> Option<String> {
     let mut p = parts(prompt)?;
     p.summary = summary_without_video(&p.summary);
     p.retention.retain(|l| !l.trim_start().starts_with("<Video"));
+    // subject_definitions: <Video 1>'s own line goes, and a subject "in <Video 1>" is defined by
+    // its words alone.
+    static FROM: OnceLock<Option<Regex>> = OnceLock::new();
+    p.subjects.retain(|l| !l.trim_start().starts_with("<Video"));
+    if let Some(re) = regex(&FROM, r"\s+(?:in|from|of)\s+<Video 1>") {
+        for line in &mut p.subjects {
+            *line = re.replace_all(line, "").into_owned();
+        }
+    }
     for shot in &mut p.shots {
         if shot.text.contains("<Video 1>") {
             shot.text = drop_video_sentences(&shot.text);
@@ -473,6 +482,22 @@ mod tests {
         assert_eq!(p.shots[4].start_s, 8.041);
         assert_eq!(errors(&text, 9.0), Vec::<String>::new());
         assert!(uses_video(MOTION));
+
+        // <Video 1>'s line in subject_definitions goes; a subject from it keeps its words.
+        let cited = MOTION.replacen(
+            "subject_definitions:\n<Subject 1> is the woman in <Picture 1>,",
+            "subject_definitions:\n<Subject 1> is the woman in <Video 1>,",
+            1,
+        );
+        let cited = cited.replacen(
+            "\n\nsummary:",
+            "\n<Video 1> is the reference for the target video's cuts, camera moves, movement and timing.\n\nsummary:",
+            1,
+        );
+        assert!(cited.contains("<Video 1> is the reference") && cited.contains("woman in <Video 1>,"));
+        let text = without_video(&cited).expect("form");
+        assert!(!uses_video(&text), "{text}");
+        assert!(text.contains("<Subject 1> is the woman, a 25-year-old"), "{text}");
     }
 
     #[test]

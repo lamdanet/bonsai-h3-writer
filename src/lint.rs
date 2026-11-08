@@ -96,6 +96,7 @@
 //! | `description-short` | warning | both | description under 200 words (f2v: 100) |
 //! | `description-below-target` | info | both | under 350 words (f2v: 150) |
 //! | `description-long` | info | both | over 600 words (f2v: 400) |
+//! | `description-too-long` | warning | both | over twice that (1,200 words; f2v: 800) |
 //! | `no-subtitles-line` | info | both | "No subtitles, captions, text, watermarks or logos." (this app's rule) is missing |
 //! | `soundscape-long` | info | both | overall_soundscape over 4 sentences |
 //! | `music-long` | info | both | non_diegetic_music over 3 sentences |
@@ -1449,6 +1450,13 @@ impl<'a> Linter<'a> {
                 format!("{name} has {words} words; the guide's target is {target}"),
                 Some(offset),
             );
+        } else if words > 2 * info_above {
+            // Far past the guide: H3 reads a long prompt no better, and the shots blur together.
+            self.warn(
+                "description-too-long",
+                format!("{name} has {words} words, much more than the guide's {target}: shorten it"),
+                Some(offset),
+            );
         } else if words > info_above {
             self.info(
                 "description-long",
@@ -2375,6 +2383,9 @@ mod tests {
         );
         assert!(good.description_words > 400 && good.description_words < 450, "{}", good.description_words);
         assert_eq!(severity_of(&with_words(700), "description-long"), Some(Severity::Info));
+        let far = with_words(1300);
+        assert_eq!(severity_of(&far, "description-too-long"), Some(Severity::Warning));
+        assert!(!has(&far, "description-long"));
         // Six shots of a reference video need their words: 700 is no fault there, 900 is.
         let six = LintContext {
             video: Some(crate::video::VideoFacts {

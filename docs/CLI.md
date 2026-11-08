@@ -1208,6 +1208,7 @@ Codes are stable: scripts and agents can match on them. Severity `error` breaks 
 | `description-short` | warning | both | description under 200 words (f2v: 100) |
 | `description-below-target` | info | both | under 350 words (f2v: 150) |
 | `description-long` | info | both | over 600 words (f2v: 400) |
+| `description-too-long` | warning | both | over twice that (1,200 words; f2v: 800) |
 | `no-subtitles-line` | info | both | "No subtitles, captions, text, watermarks or logos." is missing |
 | `soundscape-long` | info | both | overall_soundscape over 4 sentences |
 | `music-long` | info | both | non_diegetic_music over 3 sentences |

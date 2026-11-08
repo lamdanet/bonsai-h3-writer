@@ -10,12 +10,19 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Watch page prompt as the official reference-mode guide** - about 350-500 words of
+  detailed_description shared by the shots (it was 3,000 and more: the shots now go in as their
+  camera and short timed beats, not the long movement text), and `<Video 1>` cited in
+  subject_definitions (its own line), the summary, retention_analysis and each shot. With the
+  face and hair from a picture, the video's subject is someone else who never appears (a motion
+  reference); the without-video prompt drops `<Video 1>` from subject_definitions too. The
+  check warns when detailed_description is twice as long as it should be.
 - **Watch page: the swap as a table** - step 4 is a picture and a small table: for Face & hair,
   Body, Clothes and Place, the video or your picture (the place also from another picture), and
   the new video in a sentence. Bonsai describes only what is used, each part on its own (the
   picture's parts taken; the video's parts kept, from a still of the shot; the place), shown under
-  What Bonsai sees, editable, with Ask again; it starts once something changes on the page or with
-  Make the prompt, which then writes when they are in.
+  What Bonsai sees, editable, with Ask again; Bonsai looks only when asked: **Let Bonsai look now**,
+  or Make the prompt, which then writes when they are in.
 - **Watch page: play the shots** - a shot's picture plays it (click; over and over at the video's
   speed, click again to stop) on the Shots tab and beside each text on What Bonsai saw, so what
   Bonsai wrote can be checked against the shot. Once watched, the page opens What Bonsai saw (the

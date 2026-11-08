@@ -576,11 +576,19 @@ greyed. The middle follows along: **Shots**, **What Bonsai saw** and **Prompt** 
    what is used, each part on its own: the picture's parts taken (so its other clothes and its
    pose stay out), the video's parts kept (from a still of the shot, so the old look of a part
    replaced stays out) and the place; **What Bonsai sees** shows each, editable, with **Ask again**.
-   It starts once you change something here, or with Make the prompt.
+   Choosing a picture or a part does not start Bonsai: it looks with **Let Bonsai look now** (to
+   check or edit what it sees first) or as the first part of Make the prompt.
 5. **Prompt**: **with the video as reference** (`<Video 1>`; ComfyUI follows its movement
-   closely) or **without the video**, then **Make the prompt**. The ticked shots go in with every
-   movement and camera move at its time (about 90-220 words per shot); the shots must follow each
-   other and last at most 30 s, and a part shorter than 3 s holds its last moment. The **Prompt**
+   closely) or **without the video**, then **Make the prompt**. Each ticked shot goes in as its
+   camera and its short timed beats (not the long movement text), and the prompt follows the
+   official [reference-mode guide](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md):
+   about 350-500 words of detailed_description shared by the shots (60-450 per shot), and
+   `<Video 1>` cited in subject_definitions (its own line), the summary, retention_analysis and
+   each shot. When the face and hair come from your picture, the subject in the video is someone
+   else who never appears (said in the summary, so H3 does not copy their look); else the video's
+   subject is recreated with the parts your picture gives. The without-video prompt drops every
+   `<Video 1>`. The shots must follow each other and last at most 30 s, and a part shorter than
+   3 s holds its last moment. The **Prompt**
    tab: the prompt, **Copy**, its score and check, and what ComfyUI needs (the duration, the
    pictures, the video and where to cut it when the shots are only part of it).
 

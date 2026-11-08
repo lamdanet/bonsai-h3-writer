@@ -284,9 +284,48 @@ pub fn fits(length: f32) -> bool {
     length <= lengths::real_seconds(MAX_DURATION as f32) + 0.05
 }
 
-/// Words per shot: as much of the Watch text as a prompt can hold.
+/// Words per shot: the guide's 350-500 words of detailed_description shared by the shots, at
+/// least 60 each (a clip of many shots goes a little over).
 pub fn words_per_shot(shots: usize) -> usize {
-    (800 / shots.max(1)).clamp(90, 220) / 10 * 10
+    (500 / shots.max(1)).clamp(60, 450) / 10 * 10
+}
+
+/// `<Video 1>`'s line in subject_definitions (the guide's video-structure item).
+pub const VIDEO_LINE: &str =
+    "<Video 1> is the reference for the target video's cuts, camera moves, movement and timing.";
+
+/// The summary sentence when the subject is another one than the video's: what of the video's
+/// subject does not appear (the parts the picture gives, the place when it is not the video's).
+fn excluded(setup: &Setup) -> String {
+    let mut gone: Vec<&str> = Vec::new();
+    if setup.from_picture(Part::FaceHair) {
+        gone.extend(["face", "hair"]);
+    }
+    if setup.from_picture(Part::Body) {
+        gone.push("figure");
+    }
+    if setup.from_picture(Part::Clothes) {
+        gone.push("clothes");
+    }
+    if setup.place != PlaceFrom::Video {
+        gone.push("place");
+    }
+    let keeps = match setup.from_picture(Part::Body) {
+        true => ", and the person from the pictures keeps exactly their own body size and proportions",
+        false => "",
+    };
+    format!(
+        "The person in <Video 1> is someone else and only a reference for the shots, camera and movement; their {} \
+         do not appear{keeps}.",
+        list(&gone)
+    )
+}
+
+fn plural(n: usize, word: &str) -> String {
+    match n {
+        1 => format!("one {word}"),
+        n => format!("{n} {word}s"),
+    }
 }
 
 /// The `name:` sections of a Watch text (`Look`, `Motion`, `Camera`, `Environment`, `Beats`),
@@ -301,9 +340,10 @@ pub fn sections(text: &str) -> Vec<(String, String)> {
             Some((h, rest)) if NAMES.contains(&h.as_str()) => out.push((h, rest)),
             _ if trimmed.is_empty() => {}
             _ => {
-                if let Some((_, body)) = out.last_mut() {
+                if let Some((head, body)) = out.last_mut() {
                     if !body.is_empty() {
-                        body.push(' ');
+                        // The beats are one per line: kept apart in the paragraph.
+                        body.push_str(if head == "beats" { "; " } else { " " });
                     }
                     body.push_str(&trimmed);
                 }
@@ -374,8 +414,19 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         lines.push(format!("Ref {n}: {text} (place). Use the place from Ref {n}."));
     }
     let place_from_video = setup.place == PlaceFrom::Video;
-    let mut video =
-        String::from("Video 1: the video to recreate shot for shot - the same cuts, camera moves, movement and timing");
+    // Another subject when the face and hair come from the picture: the one in the video is only a
+    // reference for the shots and never appears (the official guide's motion reference); else the
+    // video's subject is recreated, with the parts the picture gives.
+    let other_subject = picture_ref.is_some() && setup.from_picture(Part::FaceHair);
+    let mut video = match other_subject {
+        true => String::from(
+            "Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, cuts, \
+             camera moves, body movement and timing",
+        ),
+        false => String::from(
+            "Video 1: the video to recreate shot for shot - the same person, cuts, camera moves, movement and timing",
+        ),
+    };
     video.push_str(if place_from_video { ", and the same place." } else { "." });
     match picture_ref.filter(|_| swaps) {
         None => {
@@ -397,15 +448,29 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
                     },
                 })
                 .collect();
+            let who = if other_subject { "The person of the clip" } else { "The person in it" };
             video.push_str(&format!(
-                " The person in it looks like this - {}. Write all of it in subject_definitions and nothing else \
-                 of how the person in Video 1 looks; where a shot line names the person's face, hair, body or \
-                 clothes, use these instead.",
+                " {who} looks like this - {}. Write all of it in subject_definitions and nothing else of how the \
+                 person in Video 1 looks; where a shot line names the person's face, hair, body or clothes, use \
+                 these instead.",
                 parts.join("; ")
             ));
         }
     }
-    if !place_from_video {
+    if !other_subject {
+        video.push_str(" Begin the person's line in subject_definitions with \"<Subject 1> is the ... in <Video 1>\".");
+    }
+    if place_from_video {
+        // The place once, from the first shot that gives it.
+        let place = shots
+            .iter()
+            .find_map(|s| section(&s.text, "environment"))
+            .map(|p| one_line(&watch::shift_times(&p, -offset)))
+            .unwrap_or_default();
+        if !place.is_empty() {
+            video.push_str(&format!(" The place, as in Video 1: {place}."));
+        }
+    } else {
         let from = place_ref.or(picture_ref).unwrap_or(1);
         video.push_str(&format!(
             " The place comes from Ref {from}, never from Video 1: leave out any ground, grass, water or sky a shot \
@@ -413,11 +478,23 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         ));
     }
     lines.push(video);
-    lines.push(format!("Write in retention_analysis: \"{}\"", VideoRole::Recreate.retention_line()));
+    // <Video 1> where the guide cites it: its own line in subject_definitions, the summary, its
+    // retention line and each shot.
+    lines.push(format!("Write in subject_definitions, as its last line: \"{VIDEO_LINE}\""));
+    let follow = format!("in {} that follow the cuts, camera and movement of <Video 1>", plural(shots.len(), "shot"));
+    match other_subject {
+        true => lines.push(format!("Write in the summary: \"{}\" and that the target video is {follow}.", excluded(setup))),
+        false => lines.push(format!("Write in the summary that the target video is {follow}.")),
+    }
+    let role = if other_subject { VideoRole::Motion } else { VideoRole::Recreate };
+    lines.push(format!("Write in retention_analysis: \"{}\"", role.retention_line()));
     let words = words_per_shot(shots.len());
     lines.push(format!(
-        "Video 1 shots (one [Shot N] for each, opening at its cut time; about {words} words per shot, with every \
-         movement, its direction, size and speed, and every camera move the shot line gives, at its times):"
+        "Video 1 shots (one [Shot N] for each, opening at its cut time; about {words} words per shot and {} in all, \
+         as the guide's 350-500 words: the framing and camera move, then the beats in order at their times, in \
+         short plain sentences, and one short sentence that the shot's camera and movement follow <Video 1>; name \
+         the person by their label without describing their looks or clothes again):",
+        words * shots.len()
     ));
     for (i, shot) in shots.iter().enumerate() {
         let head = match i {
@@ -425,22 +502,24 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
             _ => format!("Shot {} (cut at {})", i + 1, lengths::shot_timestamp(shot.start_s - offset)),
         };
         let mut parts: Vec<String> = Vec::new();
-        for (name, label) in [("camera", "Camera"), ("motion", "Motion")] {
-            if let Some(body) = section(&shot.text, name) {
-                parts.push(format!("{label}: {}", one_line(&watch::shift_times(&body, -offset))));
-            }
+        if let Some(body) = section(&shot.text, "camera") {
+            parts.push(format!("Camera: {}", one_line(&watch::shift_times(&body, -offset))));
         }
-        if place_from_video {
-            if let Some(body) = section(&shot.text, "environment") {
-                parts.push(format!("Place: {}", one_line(&watch::shift_times(&body, -offset))));
+        // The short timed beats; the long Motion text only when there are none.
+        match section(&shot.text, "beats") {
+            Some(body) => parts.push(format!("Beats: {}", one_line(&watch::shift_times(&body, -offset)))),
+            None => {
+                if let Some(body) = section(&shot.text, "motion") {
+                    parts.push(format!("Motion: {}", one_line(&watch::shift_times(&body, -offset))));
+                }
             }
         }
         if parts.is_empty() {
-            // No Camera or Motion: the shot's other sections, still without the video's look (and
-            // its place when the place is not the video's); a text without sections as it is.
+            // No Camera, Beats or Motion: the shot's other sections, without the video's look and
+            // place (the place is given once, above); a text without sections as it is.
             let rest: Vec<String> = sections(&shot.text)
                 .into_iter()
-                .filter(|(h, b)| !b.is_empty() && h != "look" && (place_from_video || h != "environment"))
+                .filter(|(h, b)| !b.is_empty() && h != "look" && h != "environment")
                 .map(|(_, b)| b)
                 .collect();
             let text = if sections(&shot.text).is_empty() { shot.text.clone() } else { rest.join(" ") };
@@ -517,6 +596,11 @@ mod tests {
         );
         assert_eq!(section("Character: sways", "motion").as_deref(), Some("sways"));
         assert_eq!(section(SHOT2, "beats").as_deref(), Some("3.04-3.34 s: stands"));
+        let beats = "Beats:\n0.00-0.30 s: stands\n0.30-0.60 s: steps forward";
+        assert_eq!(section(beats, "beats").as_deref(), Some("0.00-0.30 s: stands; 0.30-0.60 s: steps forward"));
+        assert_eq!(words_per_shot(1), 450);
+        assert_eq!(words_per_shot(6), 80);
+        assert_eq!(words_per_shot(12), 60);
     }
 
     #[test]
@@ -525,18 +609,27 @@ mod tests {
         assert!(!text.contains("Ref 1"), "{text}");
         assert!(
             text.starts_with(
-                "Video 1: the video to recreate shot for shot - the same cuts, camera moves, \
-                                  movement and timing, and the same place. The person, as in Video 1: Subject 1 is a \
-                                  young woman"
+                "Video 1: the video to recreate shot for shot - the same person, cuts, camera \
+                                  moves, movement and timing, and the same place. The person, as in Video 1: Subject 1 \
+                                  is a young woman"
             ),
             "{text}"
         );
         assert!(
-            text.contains("Shot 1: Camera: The camera pulls back from 0.00 s to 1.53 s. Motion: From 0.00 to 0.30 s")
+            text.contains("Shot 1: Camera: The camera pulls back from 0.00 s to 1.53 s. Beats: 0.00-0.30 s: stands."),
+            "the beats, not the long Motion text: {text}"
         );
-        assert!(text.contains("Place: A lake behind her."));
+        assert!(!text.contains("hands behind her head"), "{text}");
+        assert!(text.contains("The place, as in Video 1: A lake behind her."), "{text}");
+        assert_eq!(text.matches("A lake").count(), 1, "the place once: {text}");
         assert!(text.contains("Shot 2 (cut at 00:01.570): Motion: she turns at 1.96 s."), "{text}");
-        assert!(text.contains("about 220 words per shot"));
+        assert!(text.contains("about 250 words per shot and 500 in all"), "{text}");
+        assert!(text.contains(&format!("Write in subject_definitions, as its last line: \"{VIDEO_LINE}\"")));
+        assert!(text.contains(
+            "Write in the summary that the target video is in 2 shots that follow the cuts, camera and movement of \
+             <Video 1>."
+        ));
+        assert!(text.contains("\"<Subject 1> is the ... in <Video 1>\""), "{text}");
         assert!(
             text.ends_with(
                 "4 s (real length 4.46 s), 1 cut as in Video 1. Style: natural live-action look, true to \
@@ -567,16 +660,28 @@ mod tests {
         );
         assert!(
             text.contains(
-                "The person in it looks like this - face and hair from Ref 1; body shape and proportions from \
-                 Ref 1; outfit as in Video 1: A pink two-piece bikini with black trim. Write all of it in \
+                "The person of the clip looks like this - face and hair from Ref 1; body shape and proportions \
+                 from Ref 1; outfit as in Video 1: A pink two-piece bikini with black trim. Write all of it in \
                  subject_definitions"
             ),
             "{text}"
         );
+        // Another subject: the video's never appears (the guide's motion reference).
+        assert!(text.starts_with("Ref 1:") && text.contains("\nVideo 1: motion reference - another person"));
+        assert!(
+            text.contains(
+                "Write in the summary: \"The person in <Video 1> is someone else and only a reference for the shots, \
+                 camera and movement; their face, hair and figure do not appear, and the person from the pictures \
+                 keeps exactly their own body size and proportions.\" and that the target video is in 2 shots"
+            ),
+            "{text}"
+        );
+        assert_eq!(crate::video::facts_from_request(&text).unwrap().role, VideoRole::Motion);
+        assert!(!text.contains("<Subject 1> is the ... in <Video 1>"));
         for leak in ["green dress", "pigtails", "Subject 1 is a young woman", "curvy"] {
             assert!(!text.contains(leak), "{leak} leaks: {text}");
         }
-        assert!(text.contains("Place: A lake"), "the place stays the video's");
+        assert!(text.contains("The place, as in Video 1: A lake"), "the place stays the video's");
         assert_eq!(keep.missing(), None);
         let needed = keep.needed();
         assert!(
@@ -599,7 +704,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("outfit from Ref 1."), "{text}");
-        assert!(text.contains("The place comes from Ref 1, never from Video 1") && !text.contains("Place: A lake"));
+        assert!(text.contains("The place comes from Ref 1, never from Video 1") && !text.contains("A lake"));
+        assert!(text.contains("their face, hair, figure, clothes and place do not appear"), "{text}");
         for leak in ["pigtails", "bikini", "round face"] {
             assert!(!text.contains(leak), "{leak} leaks: {text}");
         }
@@ -621,6 +727,9 @@ mod tests {
         assert!(text.contains("Ref 2: A snowy street (place). Use the place from Ref 2."));
         assert!(text.contains("face and hair as in Video 1: A round face. Two high pigtails;"), "{text}");
         assert!(text.contains("The place comes from Ref 2"));
+        // The video's own subject, with the picture's clothes: recreated.
+        assert!(text.contains("\nVideo 1: the video to recreate shot for shot - the same person"), "{text}");
+        assert_eq!(crate::video::facts_from_request(&text).unwrap().role, VideoRole::Recreate);
         assert_eq!(
             summary(&other, "new.jpg", "p.jpg"),
             "The subject with the clothes from new.jpg and the face & hair and body from the video, at the place \
@@ -663,7 +772,11 @@ mod tests {
         let setup = Setup { place: PlaceFrom::SamePicture, ..swap() };
         let out = request(&one, &setup).unwrap();
         let shot = out.lines().find(|l| l.starts_with("Shot 1:")).unwrap();
-        assert_eq!(shot, "Shot 1: 0.00-1.00 s: waves.");
+        assert_eq!(shot, "Shot 1: Beats: 0.00-1.00 s: waves.");
+        let only = "Look: a woman.\n\nEnvironment: a lake.\n\nNotes: she waves at 1.00 s.";
+        let one = [SavedShot { text: only.into(), ..one[0].clone() }];
+        let shot = request(&one, &setup).unwrap();
+        assert!(!shot.contains("a lake") && !shot.contains("a woman"), "{shot}");
         let plain = [SavedShot { text: "She waves at 1.00 s.".into(), ..one[0].clone() }];
         assert!(request(&plain, &Setup::default()).unwrap().contains("Shot 1: She waves at 1.00 s."));
     }
