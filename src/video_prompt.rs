@@ -311,12 +311,12 @@ fn excluded(setup: &Setup) -> String {
         gone.push("place");
     }
     let keeps = match setup.from_picture(Part::Body) {
-        true => ", and the person from the pictures keeps exactly their own body size and proportions",
+        true => ", and <Subject 1> keeps exactly their own body size and proportions",
         false => "",
     };
     format!(
-        "The person in <Video 1> is someone else and only a reference for the shots, camera and movement; their {} \
-         do not appear{keeps}.",
+        "<Subject 1> moves exactly as the person in <Video 1> does, beat for beat, with the same turns, arm and leg \
+         moves, poses and timing; that person is someone else, and their {} do not appear{keeps}.",
         list(&gone)
     )
 }
@@ -328,10 +328,10 @@ fn plural(n: usize, word: &str) -> String {
     }
 }
 
-/// The `name:` sections of a Watch text (`Look`, `Motion`, `Camera`, `Environment`, `Beats`),
+/// The `name:` sections of a Watch text (`Look`, `Pose`, `Motion`, `Camera`, `Environment`, `Beats`),
 /// each as one paragraph, in order.
 pub fn sections(text: &str) -> Vec<(String, String)> {
-    const NAMES: [&str; 6] = ["look", "motion", "character", "camera", "environment", "beats"];
+    const NAMES: [&str; 7] = ["look", "pose", "motion", "character", "camera", "environment", "beats"];
     let mut out: Vec<(String, String)> = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim().trim_start_matches(['*', '#', ' ']).replace("**", "");
@@ -342,8 +342,14 @@ pub fn sections(text: &str) -> Vec<(String, String)> {
             _ => {
                 if let Some((head, body)) = out.last_mut() {
                     if !body.is_empty() {
-                        // The beats are one per line: kept apart in the paragraph.
-                        body.push_str(if head == "beats" { "; " } else { " " });
+                        // The beats are one per line: kept apart in the paragraph (without a full
+                        // stop before the semicolon).
+                        if head == "beats" {
+                            body.truncate(body.trim_end_matches('.').len());
+                            body.push_str("; ");
+                        } else {
+                            body.push(' ');
+                        }
                     }
                     body.push_str(&trimmed);
                 }
@@ -420,8 +426,8 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
     let other_subject = picture_ref.is_some() && setup.from_picture(Part::FaceHair);
     let mut video = match other_subject {
         true => String::from(
-            "Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, cuts, \
-             camera moves, body movement and timing",
+            "Video 1: motion reference - another person, who never appears in the clip. Copy its shots, cuts, \
+             camera moves and timing, and its body movement beat for beat onto the person of the clip",
         ),
         false => String::from(
             "Video 1: the video to recreate shot for shot - the same person, cuts, camera moves, movement and timing",
@@ -457,8 +463,16 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
             ));
         }
     }
-    if !other_subject {
-        video.push_str(" Begin the person's line in subject_definitions with \"<Subject 1> is the ... in <Video 1>\".");
+    // A person from a picture moving as the one in the video: the guide's "whose appearance comes
+    // from <Picture 1> and whose walking motion comes from <Video 1>".
+    match (other_subject, picture_ref) {
+        (true, Some(n)) => video.push_str(&format!(
+            " Begin the person's line in subject_definitions with \"<Subject 1> is the ... whose look comes from \
+             <Picture {n}> and whose body movement comes from <Video 1>\"."
+        )),
+        (true, None) => {}
+        (false, _) => video
+            .push_str(" Begin the person's line in subject_definitions with \"<Subject 1> is the ... in <Video 1>\"."),
     }
     if place_from_video {
         // The place once, from the first shot that gives it.
@@ -493,9 +507,14 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
     let words = words_per_shot(shots.len());
     lines.push(format!(
         "Video 1 shots (one [Shot N] for each, opening at its cut time; about {words} words per shot and {} in all, \
-         as the guide's 350-500 words: the framing and camera move, then the beats in order at their times, in \
-         short plain sentences, and one short sentence that the shot's camera and movement follow <Video 1>; name \
-         the person by their label without describing their looks or clothes again):",
+         as the guide's 350-500 words). In each shot write the framing and the camera move once, where the body \
+         is at the start (the Pose), then every beat at its time with what moves, which way and how far - which \
+         arm or leg, to which side, how high, a turn of the body toward or away from the camera, a foot stepping \
+         or crossing - as the beat says it, never shortened to a general move, then where the body ends (the \
+         Pose; where a beat puts a body part somewhere else at the start or the end, follow the Pose), and one \
+         short sentence that the shot's camera and movement follow <Video 1>. The movement is \
+         most of each shot: do not repeat the camera move in every beat, and name the person by their label \
+         without describing their looks, hair, clothes or jewellery again:",
         words * shots.len()
     ));
     for (i, shot) in shots.iter().enumerate() {
@@ -504,11 +523,20 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
             _ => format!("Shot {} (cut at {})", i + 1, lengths::shot_timestamp(shot.start_s - offset)),
         };
         let mut parts: Vec<String> = Vec::new();
-        if let Some(body) = section(&shot.text, "camera") {
+        // The camera, where the body is at the start and the end, then the timed beats - as the
+        // watching steps wrote them (the joined text repeats the camera move in every beat, cuts
+        // the beats to a few words and leaves the poses out), else the text's; the long Motion
+        // text only when there are no beats.
+        let own = |given: &str, name: &str| {
+            Some(given.to_string()).filter(|g| !g.trim().is_empty()).or_else(|| section(&shot.text, name))
+        };
+        if let Some(body) = own(&shot.camera, "camera") {
             parts.push(format!("Camera: {}", one_line(&watch::shift_times(&body, -offset))));
         }
-        // The short timed beats; the long Motion text only when there are none.
-        match section(&shot.text, "beats") {
+        if let Some(body) = own(&shot.pose, "pose") {
+            parts.push(format!("Pose: {}", one_line(&watch::shift_times(&body, -offset))));
+        }
+        match own(&shot.beats, "beats") {
             Some(body) => parts.push(format!("Beats: {}", one_line(&watch::shift_times(&body, -offset)))),
             None => {
                 if let Some(body) = section(&shot.text, "motion") {
@@ -560,8 +588,14 @@ mod tests {
 
     fn shots() -> Vec<SavedShot> {
         vec![
-            SavedShot { shot: 2, start_s: 3.04, end_s: 4.61, text: SHOT2.into() },
-            SavedShot { shot: 3, start_s: 4.61, end_s: 8.0, text: "Motion: she turns at 5.00 s.".into() },
+            SavedShot { shot: 2, start_s: 3.04, end_s: 4.61, text: SHOT2.into(), ..SavedShot::default() },
+            SavedShot {
+                shot: 3,
+                start_s: 4.61,
+                end_s: 8.0,
+                text: "Motion: she turns at 5.00 s.".into(),
+                ..SavedShot::default()
+            },
         ]
     }
 
@@ -650,6 +684,25 @@ mod tests {
     }
 
     #[test]
+    fn the_people_steps_beats_and_the_poses_go_in_whole() {
+        // The joined text's beats are cut to a few words; the people step's and the poses are used.
+        let mut shots = shots();
+        shots[0].beats = "3.04-3.34 s: Subject 1 sweeps her right arm out to the side at shoulder height".into();
+        shots[0].pose = "At 3.04 s, her body is turned to her left. At 4.57 s, she faces the camera.".into();
+        let text = request(&shots, &swap()).unwrap();
+        assert!(
+            text.contains(
+                "Shot 1: Camera: The camera pulls back from 0.00 s to 1.53 s. Pose: At 0.00 s, her body is turned to \
+                 her left. At 1.53 s, she faces the camera. Beats: 0.00-0.30 s: Subject 1 sweeps her right arm out \
+                 to the side at shoulder height."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("0.00-0.30 s: stands"), "{text}");
+        assert!(text.contains("never shortened to a general move") && text.contains("do not repeat the camera move"));
+    }
+
+    #[test]
     fn a_kept_outfit_is_the_videos_and_the_pictures_never_comes_in() {
         let keep = Setup { outfit: false, ..swap() };
         let text = request(&shots(), &keep).unwrap();
@@ -672,12 +725,19 @@ mod tests {
         assert!(text.starts_with("Ref 1:") && text.contains("\nVideo 1: motion reference - another person"));
         assert!(
             text.contains(
-                "Write in the summary: \"The person in <Video 1> is someone else and only a reference for the shots, \
-                 camera and movement; their face, hair and figure do not appear, and the person from the pictures \
-                 keeps exactly their own body size and proportions.\" and that the target video is in 2 shots"
+                "Write in the summary: \"<Subject 1> moves exactly as the person in <Video 1> does, beat for beat, \
+                 with the same turns, arm and leg moves, poses and timing; that person is someone else, and their \
+                 face, hair and figure do not appear, and <Subject 1> keeps exactly their own body size and \
+                 proportions.\" and that the target video is in 2 shots"
             ),
             "{text}"
         );
+        // The guide's person from a picture whose movement comes from the video; the movement is a
+        // transfer, not a weak reference.
+        assert!(text.contains(
+            "\"<Subject 1> is the ... whose look comes from <Picture 1> and whose body movement comes from <Video 1>\""
+        ));
+        assert!(text.contains("): attribute_transfer - the body movement, poses, timing"), "{text}");
         assert_eq!(crate::video::facts_from_request(&text).unwrap().role, VideoRole::Motion);
         assert!(!text.contains("<Subject 1> is the ... in <Video 1>"));
         for leak in ["green dress", "pigtails", "Subject 1 is a young woman", "curvy"] {
@@ -770,7 +830,7 @@ mod tests {
     #[test]
     fn a_shot_without_camera_or_motion_leaves_out_the_swapped_look_and_place() {
         let text = "Look: a woman in a red coat.\n\nBeats: 0.00-1.00 s: waves.\n\nEnvironment: a lake.";
-        let one = [SavedShot { shot: 1, start_s: 0.0, end_s: 3.5, text: text.into() }];
+        let one = [SavedShot { shot: 1, start_s: 0.0, end_s: 3.5, text: text.into(), ..SavedShot::default() }];
         let setup = Setup { place: PlaceFrom::SamePicture, ..swap() };
         let out = request(&one, &setup).unwrap();
         let shot = out.lines().find(|l| l.starts_with("Shot 1:")).unwrap();

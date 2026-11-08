@@ -39,11 +39,11 @@ The rest of this guide explains each step and what to correct.
 ## 2. The three roles
 | Role | Use it when | The prompt gets |
 |---|---|---|
-| **Motion** (from another person) | another woman's video, your woman | her look and place from the pictures; the video's shots, cuts, camera, movement and body physics; "The person in `<Video 1>` is someone else ... keeps exactly their own body size and proportions" |
+| **Motion** (from another person) | another woman's video, your woman | her look and place from the pictures; the video's shots, cuts, camera, movement and body physics; `<Subject 1> is the woman whose look comes from <Picture 1> and whose body movement comes from <Video 1>`; "`<Subject 1>` moves exactly as the person in `<Video 1>` does, beat for beat ... that person is someone else ..." |
 | **Same person** (recreate) | remake the video with its own woman | `<Subject 1> is the woman in <Video 1>, ...` (Bonsai describes her once) and the video's place |
 | **Camera only** | only the cut times and camera moves | your action, people and place; the video's cuts and camera |
 
-All three are `[reference generation]` with a `<Video 1> (...): weak_reference - ...` retention line.
+All three are `[reference generation]` with a `<Video 1>` retention line: Motion `attribute_transfer` (the movement goes to your woman, as the guide's marker for a feature moved to another subject), Same person and Camera only `weak_reference`.
 
 ## 3. Step by step (the Motion workspace)
 The **Motion** workspace (first in the sidebar) has only what this needs: her picture, the video
@@ -142,7 +142,7 @@ prompt ~70 s. Four prompts in a row scored 98, 98, 96 and 100.
 | `video-person-not-excluded` | Motion: nothing says the video's woman is someone else |
 | `video-person-as-subject` | Motion / Camera: a person is defined from `<Video 1>` |
 | `video-subject-missing` | Same person: no subject comes from `<Video 1>` |
-| `missing-retention` | no `<Video 1> (...): weak_reference - ...` line |
+| `missing-retention` | no `<Video 1> (...): ...` retention line |
 | `bad-task-tag` | `[video editing]` / `[video continuation]`: a reference video is `[reference generation]` |
 
 ## 6. Nodes, command line, MCP
@@ -214,9 +214,9 @@ when no shot is a step or a jump.
 **5. Write prompt.** What Bonsai gets (Text tab), shortened:
 ```text
 Ref 1: <her description> (person and place). Use the place from Ref 1.
-Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, cuts, camera moves, body movement, timing and body physics. ...
-Write in the summary: "The person in <Video 1> is someone else ... keeps exactly their own body size and proportions."
-Write in retention_analysis: "<Video 1> (shots, cuts, camera moves and movement): weak_reference - ..."
+Video 1: motion reference - another person, who never appears in the clip. Copy its shots, cuts, camera moves and timing, and its body movement beat for beat onto the person of the clip. ...
+Write in the summary: "<Subject 1> moves exactly as the person in <Video 1> does, beat for beat, ... keeps exactly their own body size and proportions."
+Write in retention_analysis: "<Video 1> (shots, cuts, camera moves and movement): attribute_transfer - ..."
 Video 1 shots (one [Shot N] for each, opening at its cut time; about 70 words per shot, in the place of the pictures, without describing the person's looks or clothes again):
 Shot 1: Medium shot from the thighs up, at a three-quarter angle, eye level, steady framing. The woman ...
 Shot 2 (cut at 00:03.036): Medium shot from the thighs up, facing the camera, eye level; the camera pulls back to a wide full-body shot. ...
@@ -234,12 +234,12 @@ subject_definitions:
 <Subject 2> is the outdoor paved walkway environment in <Picture 1>, beside a building with reddish-brown walls and green shrubs under soft diffused daylight.
 
 summary:
-[reference generation] The person in <Video 1> is someone else and only a reference for the shots, camera, movement and body physics; their face, hair, figure, clothes and place do not appear, and the person from the pictures keeps exactly their own body size and proportions. ...
+[reference generation] <Subject 1> moves exactly as the person in <Video 1> does, beat for beat, with the same turns, arm and leg moves, poses and timing; that person is someone else, and their face, hair, figure, clothes and place do not appear, and <Subject 1> keeps exactly their own body size and proportions. ...
 
 retention_analysis:
 <Subject 1> (appears in [Shot 1], ... [Shot 6]): fully_preserved - ...
 <Subject 2> (appears in [Shot 1], ... [Shot 6]): fully_preserved - ...
-<Video 1> (shots, cuts, camera moves and movement): weak_reference - only the shots, cut times, camera moves, body movement, timing and body physics are kept.
+<Video 1> (shots, cuts, camera moves and movement): attribute_transfer - the body movement, poses, timing and body physics of the person in <Video 1> are transferred to <Subject 1>, and the shots, cut times and camera moves are kept.
 
 detailed_description:
 The target video is a natural live-action look with soft daylight, true colours, a 50mm lens and shallow depth of field. No subtitles, captions, text, watermarks or logos.
@@ -249,7 +249,7 @@ The target video is a natural live-action look with soft daylight, true colours,
 [Shot 6] At 00:09.810, the camera cuts to a medium shot from the thighs up, from behind (rear view), eye level, steady framing. ... and as she sways, her breasts bounce, shake, jiggle and sway.
 ```
 
-**6. Before you render, check:** score 90+; the "someone else" sentence; one `[Shot N]` per shot at
+**6. Before you render, check:** score 90+; the "moves exactly as" summary sentence and the `attribute_transfer` line; one `[Shot N]` per shot at
 00:03.036, 00:04.605 ...; her figure and outfit (this run left her figure out of `<Subject 1>`:
 add *a very full figure with a heavy chest, a narrow waist and wide hips*); no grass, lake or
 bikini; a trigger in every shot.
@@ -268,16 +268,16 @@ all checks with the video's cuts and both LoRAs). Use it as the target when you 
 
 ```text
 subject_definitions:
-<Subject 1> is the woman in <Picture 1>, an adult woman in her mid-twenties with long straight black hair worn loose over her shoulders, soft wispy bangs, fair skin and soft pink lips. She has a very full, extremely curvy, soft figure with a heavy chest, a narrow waist and wide hips, and wears a white tightly fitted ribbed-knit midi dress with short sleeves, a deep V neckline above a row of small white buttons, a snug pencil skirt below the knees, white pointed-toe high heels, a thin silver necklace and long white nails with pastel pink accents.
+<Subject 1> is the woman whose look comes from <Picture 1> and whose body movement comes from <Video 1>, an adult woman in her mid-twenties with long straight black hair worn loose over her shoulders, soft wispy bangs, fair skin and soft pink lips. She has a very full, extremely curvy, soft figure with a heavy chest, a narrow waist and wide hips, and wears a white tightly fitted ribbed-knit midi dress with short sleeves, a deep V neckline above a row of small white buttons, a snug pencil skirt below the knees, white pointed-toe high heels, a thin silver necklace and long white nails with pastel pink accents.
 <Subject 2> is the campus path environment in <Picture 1>, with a grey asphalt path, low concrete curbs, fallen leaves, trimmed green hedges, young trees and a red-brown building with tall windows under soft overcast daylight.
 
 summary:
-[reference generation] The person in <Video 1> is someone else and only a reference for the shots, camera, movement and body physics; their face, hair, figure, clothes and place do not appear, and the person from the pictures keeps exactly their own body size and proportions. The target video shows <Subject 1> posing on the path of <Subject 2> in six shots that follow the cuts, camera and movement of <Video 1>.
+[reference generation] <Subject 1> moves exactly as the person in <Video 1> does, beat for beat, with the same turns, arm and leg moves, poses and timing; that person is someone else, and their face, hair, figure, clothes and place do not appear, and <Subject 1> keeps exactly their own body size and proportions. The target video shows <Subject 1> posing on the path of <Subject 2> in six shots that follow the cuts, camera and movement of <Video 1>.
 
 retention_analysis:
 <Subject 1> (appears in [Shot 1] to [Shot 6]): fully_preserved - her face, loose black hair with bangs, full curvy figure, white ribbed-knit dress with its buttons and V neckline, white heels, necklace and nails are retained.
 <Subject 2> (appears in [Shot 1] to [Shot 6]): fully_preserved - the asphalt path, curbs, hedges, young trees and red-brown building are retained in soft overcast daylight.
-<Video 1> (shots, cuts, camera moves and movement): weak_reference - only the shots, cut times, camera moves, body movement, timing and body physics are kept.
+<Video 1> (shots, cuts, camera moves and movement): attribute_transfer - the body movement, poses, timing and body physics of the person in <Video 1> are transferred to <Subject 1>, and the shots, cut times and camera moves are kept.
 
 detailed_description:
 The target video is a photorealistic vertical clip in soft overcast daylight with natural colours and gentle depth of field. No subtitles, captions, text, watermarks or logos.

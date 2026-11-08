@@ -965,13 +965,18 @@ impl<'a> Linter<'a> {
                 let has_line = retention
                     .is_some_and(|r| numbered_matches(&re.video_line, self.body(r)).iter().any(|&(_, n)| n == 1));
                 if let (Some(r), false) = (retention, has_line) {
-                    let msg = "<Video 1> gives the shots, cuts, camera and movement but has no retention_analysis line:                                \"<Video 1> (shots, cuts, camera moves and movement): weak_reference - only ... are kept.\"";
+                    let msg = format!(
+                        "<Video 1> gives the shots, cuts, camera and movement but has no retention_analysis line: \
+                         \"{}\"",
+                        facts.role.retention_line()
+                    );
                     self.warn("missing-retention", msg, Some(r.header));
                 }
                 if let Some(&(offset, _)) = from_video.iter().find(|(_, person)| *person) {
                     let msg = "a person is defined from <Video 1>, but the person in the video is someone else \
                                (motion / camera reference): take her look from the pictures (\"<Subject 1> is the \
-                               woman in <Picture 1>, ...\") and keep <Video 1> for the shots, camera and movement";
+                               woman whose look comes from <Picture 1> and whose body movement comes from <Video \
+                               1>, ...\") and keep <Video 1> for the shots, camera and movement";
                     self.warn("video-person-as-subject", msg, Some(offset));
                 }
                 if facts.role == VideoRole::Motion && !re.not_shown.is_match(text) {

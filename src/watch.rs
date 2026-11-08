@@ -461,11 +461,72 @@ pub struct SavedShot {
     pub start_s: f32,
     pub end_s: f32,
     pub text: String,
+    /// What the people do, beat by beat, as the people step wrote it (the joined text shortens the
+    /// beats to a few words); empty when the text was edited by hand.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub beats: String,
+    /// Where each person's head, arms, hands, legs and feet are at the start and the end, as the
+    /// camera step wrote it (the joined text leaves it out); empty when the text was edited.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pose: String,
+    /// The camera as the camera step wrote it (the joined text adds the camera move again to every
+    /// beat); empty when the text was edited.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub camera: String,
 }
 
 impl SavedShot {
     pub fn from_piece(p: &motion_text::Piece) -> Self {
-        Self { shot: p.shots.0, start_s: p.start_s, end_s: p.end_s, text: p.text.clone() }
+        Self { shot: p.shots.0, start_s: p.start_s, end_s: p.end_s, text: p.text.clone(), ..Self::default() }
+    }
+
+    /// The shots' texts (`texts`, one per shot) with the beats, poses and camera of their pieces in
+    /// `saved`.
+    pub fn watched(saved: &Saved, pieces: &[Piece], texts: &[motion_text::Piece]) -> Vec<Self> {
+        texts
+            .iter()
+            .map(|t| {
+                let m = shot_motion(saved, pieces, t.shots.0);
+                Self { beats: m.beats, pose: m.pose, camera: m.camera, ..Self::from_piece(t) }
+            })
+            .collect()
+    }
+}
+
+/// A shot's movement as the people and camera steps wrote it (the video's times).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShotMotion {
+    pub beats: String,
+    pub pose: String,
+    pub camera: String,
+}
+
+/// The beats of the people step and the poses and camera of the camera step of `shot`'s pieces,
+/// in the video's times: the joined text keeps only a few words of each beat, no pose, and the
+/// camera move again in every beat, and a motion reference needs every movement. Empty when a
+/// piece or the joined shot was edited by hand (the edited text is used as it is).
+pub fn shot_motion(saved: &Saved, pieces: &[Piece], shot: usize) -> ShotMotion {
+    let of: Vec<&Piece> = pieces.iter().filter(|p| p.shot == shot).collect();
+    let Some(got) = of.iter().map(|p| saved.get(p)).collect::<Option<Vec<&SavedPiece>>>() else {
+        return ShotMotion::default();
+    };
+    let joined_edited = of.len() > 1 && saved.combined(shot).is_some_and(|c| c.edited);
+    if got.is_empty() || joined_edited || got.iter().any(|s| s.edited) {
+        return ShotMotion::default();
+    }
+    let join = |name: &str, text: fn(&SavedPiece) -> &str, sep: &str| {
+        of.iter()
+            .zip(&got)
+            .filter_map(|(p, s)| crate::video_prompt::section(text(s), name).map(|b| shift_times(&b, p.start_s)))
+            .map(|b| b.trim().trim_end_matches('.').to_string())
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    let end = |s: String| if s.is_empty() { s } else { format!("{s}.") };
+    ShotMotion {
+        beats: join("beats", |s| &s.body, "; "),
+        pose: end(join("pose", |s| &s.camera, ". ")),
+        camera: end(join("camera", |s| &s.camera, ". ")),
     }
 }
 
@@ -725,6 +786,35 @@ mod tests {
         let text = assemble("v.mp4", &saved, &p);
         assert!(text.contains("Shot 1 (0.00 - 3.00 s)") && text.contains("(piece 2 of 2, 1.50 - 3.00 s)"));
         assert!(text.contains("--- cut ---") && text.contains("text 2"));
+    }
+
+    #[test]
+    fn a_shot_keeps_the_people_steps_beats_and_the_poses() {
+        let piece = Piece { shot: 2, index: 1, of: 1, first: 90, last: 129, start_s: 3.0, end_s: 4.67 };
+        let mut saved = Saved::default();
+        let entry = saved.entry(&piece);
+        entry.body = "Look: a woman.\n\nMotion: She turns.\n\nBeats:\n0.00-0.50 s: she sweeps her right arm out \
+                      to the side\n0.50-1.67 s: she turns to face the camera"
+            .into();
+        entry.camera = "Look: a woman.\nPose: At 0.00 s, her body is turned to her left. At 1.62 s, she faces \
+                        the camera.\n\nCamera: The camera pans left.\n\nBeats:\n0.00-1.67 s: the camera pans left"
+            .into();
+        entry.text = "Beats:\n3.00-4.67 s: camera pans left as she turns".into();
+        let pieces = [piece];
+        let m = shot_motion(&saved, &pieces, 2);
+        assert_eq!(
+            m.beats,
+            "3.00-3.50 s: she sweeps her right arm out to the side; 3.50-4.67 s: she turns to face the camera"
+        );
+        assert_eq!(m.pose, "At 3.00 s, her body is turned to her left. At 4.62 s, she faces the camera.");
+        assert_eq!(m.camera, "The camera pans left.");
+        // Kept apart from the Look (a Pose line no longer runs into it).
+        assert_eq!(crate::video_prompt::section(&saved.pieces[0].camera, "look").as_deref(), Some("a woman."));
+        // Edited by hand: the edited text is used as it is.
+        saved.pieces[0].edited = true;
+        assert_eq!(shot_motion(&saved, &pieces, 2), ShotMotion::default());
+        let shots = SavedShot::watched(&saved, &pieces, &[shot_piece(2, 3.0, 4.67, "Beats: 3.00-4.67 s: turns")]);
+        assert!(shots[0].beats.is_empty() && shots[0].text.contains("turns"));
     }
 
     /// One piece of a real video: its clip, and with `BH3_WATCH_ASK=1` the three requests to the

@@ -355,7 +355,7 @@ impl WatchState {
         self.complete = self.saved.combined(0).map(|c| c.text.clone()).unwrap_or_default();
         // Every shot written (also before shots were kept): kept with its times for the Prompt page.
         if let Next::Pieces(pieces) = self.next() {
-            let watched: Vec<watch::SavedShot> = pieces.iter().map(watch::SavedShot::from_piece).collect();
+            let watched = watch::SavedShot::watched(&self.saved, &self.pieces, &pieces);
             if self.saved.shots != watched {
                 self.saved.shots = watched;
                 let _ = self.save();
@@ -1773,7 +1773,7 @@ fn drive_combine(app: &mut AppState) {
         Next::Pieces(pieces) => {
             let from = motion_text::from_key(&pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
             // Every shot has its text: kept with its times for the Prompt page.
-            let watched: Vec<watch::SavedShot> = pieces.iter().map(watch::SavedShot::from_piece).collect();
+            let watched = watch::SavedShot::watched(&st.saved, &st.pieces, &pieces);
             if st.saved.shots != watched {
                 st.saved.shots = watched;
                 if let Err(e) = st.save() {

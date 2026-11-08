@@ -122,8 +122,9 @@ impl VideoRole {
     pub fn retention_line(&self) -> &'static str {
         match self {
             VideoRole::Motion => {
-                "<Video 1> (shots, cuts, camera moves and movement): weak_reference - only the shots, cut times, \
-                 camera moves, body movement, timing and body physics are kept."
+                "<Video 1> (shots, cuts, camera moves and movement): attribute_transfer - the body movement, poses, \
+                 timing and body physics of the person in <Video 1> are transferred to <Subject 1>, and the shots, \
+                 cut times and camera moves are kept."
             }
             VideoRole::Recreate => {
                 "<Video 1> (cut and pacing structure): weak_reference - only the cuts, camera moves and timing are \
@@ -306,8 +307,9 @@ impl RefVideo {
             "Recreate Video 1 shot for shot: the same person, place, cuts, camera moves, movement and timing.";
         let mut lines = vec![match self.role {
             VideoRole::Motion => format!(
-                "Video 1: motion reference - another person, who never appears in the clip. Copy only its shots, \
-                 cuts, camera moves, body movement, timing and body physics. The person and the place come from the \
+                "Video 1: motion reference - another person, who never appears in the clip. Copy its shots, cuts, \
+                 camera moves and timing, and its body movement and body physics beat for beat onto the person of \
+                 the clip. The person's look and the place come from the \
                  pictures, never from Video 1: leave out any ground, grass, water or sky a shot line names, and the \
                  pose in the pictures is not a movement - every movement comes from the shot lines.\nWrite in the \
                  summary: \"{EXCLUDED}\""
@@ -351,9 +353,9 @@ impl RefVideo {
 
 /// The sentence a motion reference's request asks for in the summary, so H3 does not take the
 /// look of the person in the video (the check looks for it: `video-person-not-excluded`).
-pub const EXCLUDED: &str = "The person in <Video 1> is someone else and only a reference for the shots, camera, \
-     movement and body physics; their face, hair, figure, clothes and place do not appear, and the person from the \
-     pictures keeps exactly their own body size and proportions.";
+pub const EXCLUDED: &str = "<Subject 1> moves exactly as the person in <Video 1> does, beat for beat, with the same \
+     turns, arm and leg moves, poses, timing and body physics; that person is someone else, and their face, hair, \
+     figure, clothes and place do not appear, and <Subject 1> keeps exactly their own body size and proportions.";
 
 /// Start of the request line that gives every shot of a reference video its LoRA phrase
 /// ([`lora_plan`]). Not `LoRA ...`: the line is never read back as a LoRA's triggers.

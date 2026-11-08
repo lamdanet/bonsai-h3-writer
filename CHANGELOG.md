@@ -10,6 +10,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Motion from a video is copied, not loosely followed** - a Watch prompt with someone else's
+  face moved like the video only loosely: the joined text had cut each beat to a few words, put
+  the camera move in front of every beat and dropped the start and end poses, and `<Video 1>` was
+  a `weak_reference` ("only broad similarity"). The prompt now gets the people step's beats
+  whole, the camera step's poses at the start and end and its camera once, and asks for every
+  beat with which arm or leg moves, which way and how far, the Pose winning where a beat
+  disagrees. As the guide writes it, `<Subject 1>` is the person "whose look comes from
+  `<Picture 1>` and whose body movement comes from `<Video 1>`", the summary says they move
+  exactly as the person in `<Video 1>`, beat for beat, and `<Video 1>` is `attribute_transfer`
+  (the movement goes to another subject). The Motion page uses the same lines. A text edited by
+  hand is used as it is.
 - **Convert page: a player and the shots** - the video plays on the page (click the picture or
   Space; a frame back / on, 1x / 1/2x / 1/4x, Loop plays the part over and over), with a timeline
   whose two blue handles set the part (the player shows the frame at a handle), the cuts and Start
