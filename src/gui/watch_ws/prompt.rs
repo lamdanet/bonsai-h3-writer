@@ -126,116 +126,112 @@ fn may_auto(text: &str, auto: Option<&str>) -> bool {
     text.is_empty() || auto.is_some_and(|a| a.trim() == text)
 }
 
-/// The Change and Prompt cards (left panel).
-pub(super) fn left(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
-    let shots = shots_of(st);
-    let why = why_not(st, shots.as_deref());
+/// Step 4, Change (optional): the subject swapped for the one in a picture, the place.
+pub(super) fn change(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
     let (person_since, place_since) =
         (st.prompt_jobs.describing(Which::Person), st.prompt_jobs.describing(Which::Place));
     let failed = |which| st.prompt_jobs.describe_error.as_ref().filter(|e| e.0 == which).map(|e| e.1.clone());
     let (person_failed, place_failed) = (failed(Which::Person), failed(Which::Place));
+    let setup = &mut st.saved.prompt;
+    if ui.checkbox(&mut setup.swap, "Swap the subject for the one in a picture").changed() {
+        acts.edited = true;
+        if !setup.swap && setup.place == PlaceFrom::SamePicture {
+            setup.place = PlaceFrom::Video;
+        }
+    }
+    if setup.swap {
+        let state = Describe { since: person_since, failed: person_failed.as_deref(), now };
+        picture_row(ui, setup.picture.as_deref(), state, Which::Person, acts);
+        if setup.picture.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Take from it:").color(Palette::TEXT_DIM));
+                let parts =
+                    [(&mut setup.face_hair, "face & hair"), (&mut setup.body, "body"), (&mut setup.outfit, "outfit")];
+                for (on, label) in parts {
+                    if ui.checkbox(on, label).changed() {
+                        acts.edited = true;
+                    }
+                }
+            });
+            description(ui, "watch-person-text", &mut setup.person, setup.person_auto.as_deref(), acts);
+        }
+    }
+    ui.add_space(4.0);
+    let mut place = setup.place;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Place:").color(Palette::TEXT_DIM));
+        let options = [
+            (PlaceFrom::Video, "the video's", true),
+            (PlaceFrom::SamePicture, "the same picture's", setup.swap),
+            (PlaceFrom::OtherPicture, "another picture's", true),
+        ];
+        for (value, label, enabled) in options {
+            if ui.add_enabled(enabled, egui::RadioButton::new(place == value, label)).clicked() {
+                place = value;
+            }
+        }
+    });
+    if place != setup.place {
+        setup.place = place;
+        acts.edited = true;
+        // The swap picture is described with its place, or without it.
+        if setup.swap && setup.picture.is_some() && may_auto(&setup.person, setup.person_auto.as_deref()) {
+            acts.describe = Some((Which::Person, false));
+        }
+    }
+    if setup.place == PlaceFrom::OtherPicture {
+        let state = Describe { since: place_since, failed: place_failed.as_deref(), now };
+        picture_row(ui, setup.place_picture.as_deref(), state, Which::Place, acts);
+        if setup.place_picture.is_some() {
+            description(ui, "watch-place-text", &mut setup.place_text, setup.place_auto.as_deref(), acts);
+        }
+    }
+}
+
+/// Step 5, Prompt: with the video or without it, Make the prompt.
+pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
+    let shots = shots_of(st);
+    let why = why_not(st, shots.as_deref());
     let writing = st.prompt_jobs.writing;
     let setup = &mut st.saved.prompt;
-    widgets::panel(ui, "watch-change", "Change (optional)", true, |ui| {
-        if ui.checkbox(&mut setup.swap, "Swap the subject for the one in a picture").changed() {
-            acts.edited = true;
-            if !setup.swap && setup.place == PlaceFrom::SamePicture {
-                setup.place = PlaceFrom::Video;
-            }
-        }
-        if setup.swap {
-            let state = Describe { since: person_since, failed: person_failed.as_deref(), now };
-            picture_row(ui, setup.picture.as_deref(), state, Which::Person, acts);
-            if setup.picture.is_some() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Take from it:").color(Palette::TEXT_DIM));
-                    let parts = [
-                        (&mut setup.face_hair, "face & hair"),
-                        (&mut setup.body, "body"),
-                        (&mut setup.outfit, "outfit"),
-                    ];
-                    for (on, label) in parts {
-                        if ui.checkbox(on, label).changed() {
-                            acts.edited = true;
-                        }
-                    }
-                });
-                description(ui, "watch-person-text", &mut setup.person, setup.person_auto.as_deref(), acts);
-            }
-        }
-        ui.add_space(4.0);
-        let mut place = setup.place;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Place:").color(Palette::TEXT_DIM));
-            let options = [
-                (PlaceFrom::Video, "the video's", true),
-                (PlaceFrom::SamePicture, "the same picture's", setup.swap),
-                (PlaceFrom::OtherPicture, "another picture's", true),
-            ];
-            for (value, label, enabled) in options {
-                if ui.add_enabled(enabled, egui::RadioButton::new(place == value, label)).clicked() {
-                    place = value;
+    let mut with = setup.with_video;
+    let options = [(true, "with the video as reference"), (false, "without the video")];
+    if widgets::enum_buttons(ui, &mut with, &options) {
+        setup.with_video = with;
+        acts.edited = true;
+    }
+    match writing {
+        Some((_, since)) => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(RichText::new(format!("Writing the prompt... {:.0} s", now - since)).color(Palette::TEXT_DIM));
+                if ui.button(format!("{} Stop", icons::STOP)).clicked() {
+                    acts.stop = true;
                 }
-            }
-        });
-        if place != setup.place {
-            setup.place = place;
-            acts.edited = true;
-            // The swap picture is described with its place, or without it.
-            if setup.swap && setup.picture.is_some() && may_auto(&setup.person, setup.person_auto.as_deref()) {
-                acts.describe = Some((Which::Person, false));
+            });
+        }
+        None => {
+            let label = if setup.prompt.trim().is_empty() { "Make the prompt" } else { "Make the prompt again" };
+            if widgets::primary_button(ui, &format!("{} {label}", icons::WRITE), why.is_none()).clicked() {
+                acts.write = true;
             }
         }
-        if setup.place == PlaceFrom::OtherPicture {
-            let state = Describe { since: place_since, failed: place_failed.as_deref(), now };
-            picture_row(ui, setup.place_picture.as_deref(), state, Which::Place, acts);
-            if setup.place_picture.is_some() {
-                description(ui, "watch-place-text", &mut setup.place_text, setup.place_auto.as_deref(), acts);
-            }
+    }
+    let line = match (&why, &shots) {
+        (Some(w), _) => w.clone(),
+        (None, Some(s)) => {
+            let (_, length) = video_prompt::span(s).unwrap_or((0.0, 0.0));
+            let d = video_prompt::duration(length);
+            format!(
+                "{} shot{} · {length:.2} s → a {d} s prompt (real {} s)",
+                s.len(),
+                if s.len() == 1 { "" } else { "s" },
+                bh3::lengths::format_real(d as f32)
+            )
         }
-    });
-    widgets::panel(ui, "watch-prompt", "Prompt", true, |ui| {
-        let mut with = setup.with_video;
-        let options = [(true, "with the video as reference"), (false, "without the video")];
-        if widgets::enum_buttons(ui, &mut with, &options) {
-            setup.with_video = with;
-            acts.edited = true;
-        }
-        match writing {
-            Some((_, since)) => {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(12.0));
-                    ui.label(
-                        RichText::new(format!("Writing the prompt... {:.0} s", now - since)).color(Palette::TEXT_DIM),
-                    );
-                    if ui.button(format!("{} Stop", icons::STOP)).clicked() {
-                        acts.stop = true;
-                    }
-                });
-            }
-            None => {
-                let label = if setup.prompt.trim().is_empty() { "Make the prompt" } else { "Make the prompt again" };
-                if widgets::primary_button(ui, &format!("{} {label}", icons::WRITE), why.is_none()).clicked() {
-                    acts.write = true;
-                }
-            }
-        }
-        let line = match (&why, &shots) {
-            (Some(w), _) => w.clone(),
-            (None, Some(s)) => {
-                let (_, length) = video_prompt::span(s).unwrap_or((0.0, 0.0));
-                let d = video_prompt::duration(length);
-                format!(
-                    "{} shot{} · {length:.2} s → a {d} s prompt (real {} s)",
-                    s.len(),
-                    if s.len() == 1 { "" } else { "s" },
-                    bh3::lengths::format_real(d as f32)
-                )
-            }
-            (None, None) => String::new(),
-        };
-        ui.label(RichText::new(line).small().color(Palette::TEXT_DIM));
-    });
+        (None, None) => String::new(),
+    };
+    ui.label(RichText::new(line).small().color(Palette::TEXT_DIM));
 }
 
 /// Where a picture's description stands.
@@ -314,7 +310,7 @@ pub(super) fn tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptA
     let lint = st.prompt_jobs.lint.clone();
     let setup = &mut st.saved.prompt;
     if setup.prompt.trim().is_empty() {
-        let text = "No prompt yet: tick the shots, watch them, pick what to change (left) and Make the prompt.";
+        let text = "No prompt yet: Make the prompt (step 5, left) once the shots are watched.";
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         return;
     }

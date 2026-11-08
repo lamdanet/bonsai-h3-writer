@@ -10,6 +10,14 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Watch page, step by step** - the page is five numbered steps for a beginner: 1 Video,
+  2 Shots, 3 Watch, 4 Change (optional), 5 Prompt. The step at hand is open with one line saying
+  what to do, a finished one folds to a check mark and what was chosen (Change opens it again), a
+  later one waits greyed; the middle follows (Shots, What Bonsai saw, Prompt). The shots are
+  pictures to tick on the Shots tab, with whether each is watched. Watch puts a shot watched in
+  parts together right after (no Combine to press); one text of the whole video is a button on
+  What Bonsai saw, not needed for the prompt. Plain words: parts, Watch again, How Bonsai saw it;
+  the cut score, how Bonsai watches and Compare are under More options.
 - **Watch page: the video's prompt** (the Watch page is now the start page, first in the
   sidebar) - under the watching, **Change** (optional): swap the person for the one in a picture,
   taking only what is ticked (face & hair, body, outfit), and the place from the video, the same

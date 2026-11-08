@@ -1,19 +1,22 @@
-//! Watch workspace: Bonsai watches a video shot by shot and writes its motion ([`bh3::watch`]) -
-//! what the people do from its video input, the camera from still frames, the two merged - with
-//! no frame notes.
+//! Watch workspace: a video to its prompt. Bonsai watches the video shot by shot and writes its
+//! motion ([`bh3::watch`]) - what the subject does from its video input, the camera from still
+//! frames, the two merged - and the watched shots become an H3 prompt ([`prompt`]).
 //!
-//! - Left: the video (Choose, drop, or the Frames page's), its shots from the Frames page's cuts
-//!   (Find cuts; tick the shots to watch), the piece length and frames per piece, Bonsai's ffmpeg
-//!   for video input (Download ffmpeg, Restart Bonsai), Start / Stop with progress, Combine.
-//! - Middle, Text: the complete text of the whole video (editable, Copy / Save .txt) and a card
-//!   per piece with its merged text and the two answers it was made from; Redo a step.
-//! - Middle, Compare: the complete text beside the Motion text page's text of the same video.
+//! - Left, five numbered steps ([`steps`]): ① Video (Choose, drop, or the Frames page's),
+//!   ② Shots (tick them in the middle; Find shots), ③ Watch (Watch / Stop with progress; a shot
+//!   watched in parts is joined right after), ④ Change (optional: the subject or the place from a
+//!   picture), ⑤ Prompt (with the video or without it). The step at hand is open, a finished one
+//!   folds to what was chosen, a later one waits greyed. More options (folded): the cut score,
+//!   how Bonsai watches, Compare.
+//! - Middle, Shots: the shots' pictures to tick. What Bonsai saw: a card per shot (or part) with
+//!   its text and the two answers it was made from, Watch again; one text of the whole video
+//!   when asked for. Prompt: the prompt ([`prompt::tab`]). Compare (from More options): the text
+//!   beside the Motion text page's of the same video.
 //! - Every answer is saved per video as it comes (Stop or a crash loses at most the request on its
 //!   way); a merged or combined text is out of date when what it was made from changes.
-//! - Left, under the watching, and the Prompt tab: the watched shots as an H3 prompt, with the
-//!   person or place changed when asked ([`prompt`]).
 
 mod prompt;
+mod steps;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -30,26 +33,40 @@ use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, ScrollAr
 
 use super::app::{AppState, ToastKind};
 use super::models_ws::{self, TaskState, Then};
-use super::theme::Palette;
+use super::theme::{self, Palette};
 use super::util;
 use super::video_panel;
 use super::widgets::{self, icons};
+use steps::{Card, Look};
 
 /// With "Pause when hot": wait from this temperature until the GPU is down to [`COOL_C`].
 const HOT_C: u32 = 87;
 const COOL_C: u32 = 75;
-/// Height of a shot's picture in the shot list (points).
-const SHOT_IMG_H: f32 = 44.0;
+/// Width of a shot's card on the Shots tab, and the height of its picture (points).
+const SHOT_CARD_W: f32 = 170.0;
+const SHOT_IMG_H: f32 = 200.0;
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
 /// Find cuts on its thread: ffmpeg's cut times.
 type Found = Slot<Result<Vec<f32>, String>>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
+    Shots,
     Text,
     Prompt,
     Compare,
+}
+
+/// Where the page stands: which steps are at hand.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stage {
+    /// No video yet (step 1).
+    Video,
+    /// Shots to tick and watch (steps 2 and 3).
+    Watch,
+    /// Every ticked shot has its text (steps 4 and 5).
+    Prompt,
 }
 
 pub struct WatchState {
@@ -82,6 +99,14 @@ pub struct WatchState {
     /// A text was typed in: saved a moment later.
     dirty_since: Option<f64>,
     tab: Tab,
+    /// The stage last shown (a new one opens its steps and its tab).
+    stage: Stage,
+    /// Finished steps opened again (Change), by number.
+    opened: [bool; 4],
+    /// The Compare tab is shown (More options).
+    show_compare: bool,
+    /// `BH3_WATCH_TAB`: the tab to show once the video is open.
+    env_tab: Option<Tab>,
     /// The Motion text page's text of the same video (where it came from, the text), once looked for.
     compare: Option<(String, String)>,
     compare_looked: bool,
@@ -117,7 +142,11 @@ impl Default for WatchState {
             combine_error: None,
             complete: String::new(),
             dirty_since: None,
-            tab: Tab::Text,
+            tab: Tab::Shots,
+            stage: Stage::Video,
+            opened: [false; 4],
+            show_compare: false,
+            env_tab: None,
             compare: None,
             compare_looked: false,
             env_checked: false,
@@ -162,9 +191,11 @@ struct Ask {
     from: String,
 }
 
-/// Combining, one request at a time: shots of several pieces joined first, then the shots
-/// combined into the whole video (in groups when they do not fit one request).
+/// Combining, one request at a time: shots of several pieces joined first, then (`whole`) the
+/// shots combined into the whole video (in groups when they do not fit one request).
 struct Combine {
+    /// One text of the whole video too (asked for); else only the shots are joined.
+    whole: bool,
     ask: Option<CombineAsk>,
     started: f64,
     /// The key of the shots' texts the whole text is made from, the pieces of this round and the
@@ -194,7 +225,7 @@ enum Kind {
 impl Kind {
     fn label(&self, round: &[motion_text::Piece]) -> String {
         match self {
-            Kind::Shot { shot, .. } => format!("joining the pieces of shot {shot}"),
+            Kind::Shot { shot, .. } => format!("putting the parts of shot {shot} together"),
             Kind::Group(r) => format!("combining shots {} to {}", round[r.start].shots.0, round[r.end - 1].shots.1),
             Kind::Final => "writing the complete text".to_string(),
         }
@@ -251,6 +282,8 @@ impl WatchState {
             pause_hot: self.pause_hot,
             env_checked: true,
             env_start: self.env_start,
+            env_tab: self.env_tab,
+            show_compare: self.show_compare,
             ..Self::default()
         };
         let Some(ffmpeg) = ffmpeg.map(Path::to_path_buf) else {
@@ -407,6 +440,36 @@ impl WatchState {
         }
     }
 
+    /// Which steps are at hand.
+    fn stage(&self) -> Stage {
+        if self.frames.is_none() {
+            return Stage::Video;
+        }
+        let joining = self.combine.as_ref().is_some_and(|c| !c.whole);
+        if self.run.is_some() || joining || !matches!(self.next(), Next::Pieces(_)) {
+            Stage::Watch
+        } else {
+            Stage::Prompt
+        }
+    }
+
+    /// The ticked shots in a few words: "Shot 2 · 3.04 - 4.60 s", "Shots 2 to 4 · ...".
+    fn ticked(&self) -> String {
+        let shots = self.shots();
+        let (Some(first), Some(last)) = (self.pieces.first(), self.pieces.last()) else {
+            return "No shot ticked".to_string();
+        };
+        let times = format!("{:.2} - {:.2} s", first.start_s, last.end_s);
+        let follow = shots.windows(2).all(|w| w[1] == w[0] + 1);
+        match shots.as_slice() {
+            [one] => format!("Shot {one} · {times}"),
+            [a, .., b] if follow => format!("Shots {a} to {b} · {times}"),
+            many => {
+                format!("{} shots: {}", many.len(), many.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "))
+            }
+        }
+    }
+
     /// The complete text, else the pieces one after another.
     fn best_text(&self) -> String {
         match self.complete.trim() {
@@ -418,6 +481,10 @@ impl WatchState {
 
 #[derive(Default)]
 struct Acts {
+    /// Show this tab.
+    tab: Option<Tab>,
+    /// A finished step opened again (`true`) or folded (`false`).
+    open_step: Option<(usize, bool)>,
     choose: bool,
     use_frames_video: Option<PathBuf>,
     find_cuts: bool,
@@ -427,7 +494,10 @@ struct Acts {
     stop: bool,
     /// Redo piece `k`: these steps first.
     redo: Option<(usize, Vec<Step>)>,
+    /// One text of the whole video.
     combine: bool,
+    /// Put the parts of the shots watched in parts together.
+    join: bool,
     stop_combine: bool,
     edited: bool,
     edited_complete: bool,
@@ -452,9 +522,14 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             app.watch.env_start = std::env::var("BH3_WATCH_START").is_ok_and(|v| v.trim() == "1");
             app.watch.open(path, ffmpeg.as_deref(), ctx);
         }
-        if std::env::var("BH3_WATCH_TAB").is_ok_and(|v| v.trim().eq_ignore_ascii_case("compare")) {
-            app.watch.tab = Tab::Compare;
-        }
+        app.watch.env_tab = match std::env::var("BH3_WATCH_TAB").unwrap_or_default().trim() {
+            "compare" => Some(Tab::Compare),
+            "prompt" => Some(Tab::Prompt),
+            "text" => Some(Tab::Text),
+            "shots" => Some(Tab::Shots),
+            _ => None,
+        };
+        app.watch.show_compare = app.watch.env_tab == Some(Tab::Compare);
     }
     let (dropped, pictures) =
         ctx.input(|i| (video_panel::dropped_video(&i.raw.dropped_files), util::dropped_images(&i.raw.dropped_files)));
@@ -474,6 +549,23 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     }
     drive(app, ffmpeg.as_deref());
     drive_combine(app);
+    let st = &mut app.watch;
+    let stage = st.stage();
+    if stage != st.stage {
+        // A new stage: its steps open and its tab shows.
+        st.stage = stage;
+        st.opened = [false; 4];
+        st.tab = match stage {
+            Stage::Prompt => Tab::Prompt,
+            _ if st.run.is_some() || st.combine.is_some() => Tab::Text,
+            _ => Tab::Shots,
+        };
+    }
+    if st.frames.is_some() {
+        if let Some(tab) = st.env_tab.take() {
+            st.tab = tab;
+        }
+    }
     let now = app.time;
     let busy = app.watch.decoding.is_some() || app.watch.finding.is_some();
     if busy || app.watch.run.is_some() || app.watch.combine.is_some() || app.watch.prompt_jobs.busy() {
@@ -491,7 +583,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let mut acts = Acts::default();
     egui::SidePanel::left("watch-left")
         .resizable(true)
-        .default_width(340.0)
+        .default_width(350.0)
         .width_range(300.0..=460.0)
         .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::same(10)))
         .show(ctx, |ui| {
@@ -522,165 +614,195 @@ struct Env {
 }
 
 fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
-    let busy = st.run.is_some() || st.combine.is_some();
-    let fixed = !st.may_open();
-    widgets::panel(ui, "watch-video", "Video", true, |ui| {
-        ui.horizontal(|ui| {
-            let choose = ui.add_enabled(!fixed, egui::Button::new(format!("{} Choose...", icons::FOLDER)));
-            if choose.on_hover_text("Or drop a video on the window").clicked() {
-                acts.choose = true;
-            }
-            if let Some(v) = &env.frames_video {
-                let name = v.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let b = ui.add_enabled(!fixed, egui::Button::new(format!("{} The Frames page's", icons::FRAMES)));
-                if b.on_hover_text(format!("Open {name}, the video on the Frames page")).clicked() {
-                    acts.use_frames_video = Some(v.clone());
-                }
-            }
-        });
-        if let Some(src) = &st.src {
-            ui.add(egui::Label::new(RichText::new(st.name()).strong()).truncate())
-                .on_hover_text(src.display().to_string());
+    let stage = st.stage();
+    let done_or = |done: bool, open: Look| if done { Look::Done } else { open };
+    // ① Video
+    let note = match &st.frames {
+        Some(f) => format!("{} · {:.1} s", st.name(), f.length_s),
+        None if st.decoding.is_some() => "Reading the video's frames (once per video)...".to_string(),
+        None => "Choose a video, or drop one on the window.".to_string(),
+    };
+    let card = Card {
+        n: 1,
+        title: "Video",
+        look: done_or(st.frames.is_some(), Look::Open),
+        note: &note,
+        opened: st.opened[1],
+    };
+    if let Some(open) = steps::card(ui, card, |ui| video_body(ui, st, env, acts)) {
+        acts.open_step = Some((1, open));
+    }
+    // ② Shots
+    let (look, note) = match stage {
+        Stage::Video => (Look::Later, "After the video.".to_string()),
+        Stage::Watch => (Look::Open, "Tick the shots Bonsai should watch, in the middle.".to_string()),
+        Stage::Prompt => (Look::Done, st.ticked()),
+    };
+    let card = Card { n: 2, title: "Shots", look, note: &note, opened: st.opened[2] };
+    if let Some(open) = steps::card(ui, card, |ui| shots_body(ui, st, env.now, acts)) {
+        acts.open_step = Some((2, open));
+    }
+    // ③ Watch
+    let (look, note) = match stage {
+        Stage::Video => (Look::Later, "After the shots."),
+        Stage::Watch => {
+            (Look::Open, "Bonsai watches each ticked shot: the movement from the clip, the camera from its frames.")
         }
-        if st.decoding.is_some() {
+        Stage::Prompt => (Look::Done, "Watched: what Bonsai saw is in the middle."),
+    };
+    let card = Card { n: 3, title: "Watch", look, note, opened: st.opened[3] };
+    if let Some(open) = steps::card(ui, card, |ui| watch_body(ui, st, env, acts)) {
+        acts.open_step = Some((3, open));
+    }
+    // ④ Change and ⑤ Prompt
+    let ready = stage == Stage::Prompt;
+    let look = if ready { Look::Open } else { Look::Later };
+    let note = if ready { "Optional: put another subject or place in the video." } else { "After watching." };
+    let card = Card { n: 4, title: "Change (optional)", look, note, opened: false };
+    steps::card(ui, card, |ui| prompt::change(ui, st, env.now, &mut acts.prompt));
+    let note = match ready {
+        true => {
+            "With the video, ComfyUI also gets the video and follows its movement closely; without it, \
+                 the prompt alone."
+        }
+        false => "After watching.",
+    };
+    let card = Card { n: 5, title: "Prompt", look, note, opened: false };
+    steps::card(ui, card, |ui| prompt::make(ui, st, env.now, &mut acts.prompt));
+    if st.frames.is_some() {
+        more_options(ui, st, acts);
+    }
+}
+
+/// Step 1: Choose, the Frames page's video, the video's facts.
+fn video_body(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
+    let fixed = !st.may_open();
+    ui.horizontal(|ui| {
+        let label = if st.src.is_some() { "Another video..." } else { "Choose a video..." };
+        let choose = ui.add_enabled(!fixed, egui::Button::new(format!("{} {label}", icons::FOLDER)));
+        let tip = if fixed { "Wait until Bonsai is done" } else { "Or drop a video on the window" };
+        if choose.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+            acts.choose = true;
+        }
+        if let Some(v) = &env.frames_video {
+            let name = v.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let b = ui.add_enabled(!fixed, egui::Button::new(format!("{} The Frames page's", icons::FRAMES)));
+            if b.on_hover_text(format!("Open {name}, the video on the Frames page")).clicked() {
+                acts.use_frames_video = Some(v.clone());
+            }
+        }
+    });
+    if st.decoding.is_some() {
+        ui.add(egui::Spinner::new().size(14.0));
+    }
+    if let Some(f) = &st.frames {
+        let text = format!("{} frames · {:.2} fps · {:.2} s", f.count, f.fps, f.length_s);
+        ui.label(RichText::new(text).small().color(Palette::TEXT_DIM))
+            .on_hover_text(st.src.as_ref().map(|s| s.display().to_string()).unwrap_or_default());
+    }
+    if let Some(e) = &st.error {
+        ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
+    }
+}
+
+/// Step 2: what is ticked, Find shots.
+fn shots_body(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
+    let busy = st.run.is_some() || st.combine.is_some();
+    let all = st.cuts.shots().len();
+    let text = format!("{} · {all} shot{} in the video", st.ticked(), if all == 1 { "" } else { "s" });
+    ui.label(RichText::new(text).strong());
+    match &st.finding {
+        Some((_, since)) => {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
-                ui.label(RichText::new("Decoding the frames (once per video)...").small().color(Palette::TEXT_DIM));
+                let secs = widgets::fmt_secs((now - since).max(0.0) as u64);
+                ui.label(RichText::new(format!("Finding the shots... {secs}")).small().color(Palette::TEXT_DIM));
             });
         }
-        if let Some(f) = &st.frames {
-            let text = format!("{} frames · {:.2} fps · {:.2} s", f.count, f.fps, f.length_s);
+        None => {
+            let find = ui.add_enabled(!busy, egui::Button::new(format!("{} Find the shots again", icons::SEARCH)));
+            let tip = "ffmpeg looks for the cuts in the video (the shots are shared with the Frames page)";
+            if find.on_hover_text(tip).clicked() {
+                acts.find_cuts = true;
+            }
+            if all == 1 {
+                let text = "One shot: the video has no cut, or none was found yet.";
+                ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
+            }
+        }
+    }
+    if let Some(e) = &st.cuts_error {
+        ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
+    }
+}
+
+/// Step 3: Watch / Stop with what Bonsai is doing, the shots' parts put together, the GPU.
+fn watch_body(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
+    let left: usize = (0..st.pieces.len()).map(|k| st.steps_left(k)).sum();
+    if let Some(run) = &st.run {
+        let fraction = if run.total > 0 { run.done as f32 / run.total as f32 } else { 0.0 };
+        let used = widgets::fmt_secs((env.now - run.started).max(0.0) as u64);
+        ui.add(egui::ProgressBar::new(fraction).text(format!("{} of {} done · {used}", run.done, run.total)));
+        let doing = match (&run.ask, &run.clip) {
+            _ if run.cooling => Some(format!("{} Waiting for the GPU to cool to {COOL_C} °C...", icons::PAUSE)),
+            (Some(a), _) => st.pieces.get(a.piece).map(|p| {
+                let secs = widgets::fmt_secs((env.now - a.since).max(0.0) as u64);
+                format!("{}: {} · {secs}", piece_name(p), step_words(a.step))
+            }),
+            (None, Some((k, _))) => st.pieces.get(*k).map(|p| format!("{}: making its clip...", piece_name(p))),
+            _ => None,
+        };
+        if let Some(text) = doing {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            });
+        }
+        if ui.button(format!("{} Stop", icons::STOP)).on_hover_text("What is watched so far is kept").clicked() {
+            acts.stop = true;
+        }
+    } else if let Some(c) = &st.combine {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(12.0));
+            let what = c.ask.as_ref().map_or_else(|| "starting".to_string(), |a| a.kind.label(&c.round));
+            let secs = widgets::fmt_secs((env.now - c.started).max(0.0) as u64);
+            ui.label(RichText::new(format!("Bonsai is {what}... {secs}")).small().color(Palette::TEXT_DIM));
+        });
+        if ui.button(format!("{} Stop", icons::STOP)).clicked() {
+            acts.stop_combine = true;
+        }
+    } else {
+        let join = matches!(st.next(), Next::JoinShot { .. });
+        let n = st.shots().len();
+        let label = match left {
+            0 if join => format!("{} Finish watching", icons::PLAY),
+            0 if n > 0 => format!("{} Watched", icons::CHECK),
+            _ if st.pieces.iter().all(|p| st.saved.get(p).is_none()) => {
+                format!("{} Watch {n} shot{}", icons::PLAY, if n == 1 { "" } else { "s" })
+            }
+            _ => format!("{} Watch the rest", icons::PLAY),
+        };
+        let ready = n > 0 && (left > 0 || join) && st.finding.is_none();
+        if widgets::primary_button(ui, &label, ready).clicked() {
+            if left > 0 {
+                acts.start = true;
+            } else {
+                acts.join = true;
+            }
+        }
+        let text = match (n, left) {
+            (0, _) => "Tick at least one shot (middle).".to_string(),
+            (_, 0) => String::new(),
+            _ => format!(
+                "About {} with Bonsai; it starts by itself. What is watched is kept, so Stop any time.",
+                widgets::fmt_secs((left as f64 * 40.0) as u64)
+            ),
+        };
+        if !text.is_empty() {
             ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
         }
-        if let Some(e) = &st.error {
-            ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
-        }
-    });
-    if st.frames.is_none() {
-        return;
     }
-
-    shots_panel(ui, st, busy, env.now, acts);
-    run_controls(ui, st, env, acts);
-    ui.add_space(8.0);
-    prompt::left(ui, st, env.now, &mut acts.prompt);
-    ui.add_space(8.0);
-    settings_panel(ui, st, busy, acts);
-    video_input_panel(ui, st, env, acts);
-}
-
-/// How Bonsai watches (folded at first).
-fn settings_panel(ui: &mut Ui, st: &mut WatchState, busy: bool, acts: &mut Acts) {
-    widgets::panel(ui, "watch-settings", "How Bonsai watches", false, |ui| {
-        ui.add_enabled_ui(!busy, |ui| {
-            widgets::prop_row(ui, "Piece length (s)", |ui| {
-                let range = watch::PIECE_S_RANGE;
-                let drag = egui::DragValue::new(&mut st.piece_s).range(range).speed(0.1).fixed_decimals(1);
-                if ui.add(drag).changed() {
-                    acts.repiece = true;
-                }
-            });
-            widgets::prop_row(ui, "Frames per piece", |ui| {
-                let options: Vec<(usize, String)> = watch::FRAME_CHOICES.iter().map(|&n| (n, n.to_string())).collect();
-                let refs: Vec<(usize, &str)> = options.iter().map(|(n, s)| (*n, s.as_str())).collect();
-                widgets::enum_buttons(ui, &mut st.frames_n, &refs);
-            });
-            widgets::prop_row(ui, "Clip speed", |ui| {
-                let options: Vec<(u32, String)> =
-                    watch::SLOW_CHOICES.iter().map(|&n| (n, watch::slow_label(n))).collect();
-                let refs: Vec<(u32, &str)> = options.iter().map(|(n, s)| (*n, s.as_str())).collect();
-                widgets::enum_buttons(ui, &mut st.slow, &refs);
-            });
-            ui.checkbox(&mut st.pause_hot, format!("Pause when hot ({HOT_C} °C, go on at {COOL_C} °C)"));
-        });
-        let text = "Each piece: its clip as video (what the people do), its frames with their times (the camera), \
-                    then both merged. A shot longer than the piece length is split. Bonsai takes only a few frames \
-                    a second from a clip: at a slower clip speed it sees more of them, and the times of its answer \
-                    are put back to normal speed (Redo a piece's people step to use a new speed).";
-        ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
-        let left: usize = (0..st.pieces.len()).map(|k| st.steps_left(k)).sum();
-        let text = format!(
-            "{} piece{}, {left} request{} to go: about {} (thinking off).",
-            st.pieces.len(),
-            if st.pieces.len() == 1 { "" } else { "s" },
-            if left == 1 { "" } else { "s" },
-            widgets::fmt_secs((left as f64 * 40.0) as u64)
-        );
-        ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
-    });
-}
-
-/// Watch / Stop with progress, Combine, the GPU's temperature.
-fn run_controls(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
-    match &st.run {
-        Some(run) => {
-            let fraction = if run.total > 0 { run.done as f32 / run.total as f32 } else { 0.0 };
-            let used = widgets::fmt_secs((env.now - run.started).max(0.0) as u64);
-            ui.add(egui::ProgressBar::new(fraction).text(format!("{} of {} requests · {used}", run.done, run.total)));
-            let doing = match (&run.ask, &run.clip) {
-                _ if run.cooling => Some(format!("{} Waiting for the GPU to cool to {COOL_C} °C...", icons::PAUSE)),
-                (Some(a), _) => st.pieces.get(a.piece).map(|p| {
-                    let secs = widgets::fmt_secs((env.now - a.since).max(0.0) as u64);
-                    format!("Bonsai: {}: {} · {secs}", p.label(), a.step.label())
-                }),
-                (None, Some((k, _))) => st.pieces.get(*k).map(|p| format!("Making the clip of {}...", p.label())),
-                _ => None,
-            };
-            if let Some(text) = doing {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(12.0));
-                    ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
-                });
-            }
-            if ui.button(format!("{} Stop", icons::STOP)).on_hover_text("The answers so far are kept").clicked() {
-                acts.stop = true;
-            }
-        }
-        None => {
-            let left: usize = (0..st.pieces.len()).map(|k| st.steps_left(k)).sum();
-            let label = match left {
-                0 => format!("{} All pieces written", icons::CHECK),
-                _ if st.saved.pieces.is_empty() => format!("{} Watch the video", icons::PLAY),
-                _ => format!("{} Watch the rest", icons::PLAY),
-            };
-            let ready = left > 0 && st.combine.is_none() && st.finding.is_none();
-            if widgets::primary_button(ui, &label, ready).clicked() {
-                acts.start = true;
-            }
-        }
-    }
-    ui.add_space(4.0);
-    match &st.combine {
-        Some(c) => {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                let what = c.ask.as_ref().map_or_else(|| "starting".to_string(), |a| a.kind.label(&c.round));
-                let secs = widgets::fmt_secs((env.now - c.started).max(0.0) as u64);
-                ui.label(RichText::new(format!("Combining: {what} · {secs}")).small().color(Palette::TEXT_DIM));
-            });
-            if ui.button(format!("{} Stop combining", icons::STOP)).clicked() {
-                acts.stop_combine = true;
-            }
-        }
-        None => {
-            let status = st.status();
-            let label = match status {
-                Status::Current => format!("{} Combine again", icons::RESTART),
-                _ => format!("{} Combine into one text", icons::NOTE),
-            };
-            let tip = match status {
-                Status::NotWritten => "Watch every piece first",
-                Status::Current => "The complete text is up to date; combine it again anyway",
-                _ => "Bonsai joins the pieces of each shot, then the shots, into one smooth text of the whole video",
-            };
-            let ready = status != Status::NotWritten && st.run.is_none();
-            if ui.add_enabled(ready, egui::Button::new(label)).on_hover_text(tip).on_disabled_hover_text(tip).clicked()
-            {
-                acts.combine = true;
-            }
-        }
-    }
-    if let Some(e) = &st.combine_error {
+    for e in [&st.run_error, &st.combine_error].into_iter().flatten() {
         ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
     }
     if let Some(t) = env.temp {
@@ -693,72 +815,79 @@ fn run_controls(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
         };
         ui.label(RichText::new(format!("GPU {t} °C")).small().color(color));
     }
-    if let Some(e) = &st.run_error {
-        ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
+    video_input(ui, st, env, acts);
+}
+
+/// A piece in plain words: "Shot 2", "Shot 2, part 1 of 2".
+fn piece_name(p: &Piece) -> String {
+    match p.of {
+        1 => format!("Shot {}", p.shot),
+        of => format!("Shot {}, part {} of {of}", p.shot, p.index),
     }
 }
 
-/// The shots (the Frames page's cuts): Find cuts, and which are watched.
-fn shots_panel(ui: &mut Ui, st: &mut WatchState, busy: bool, now: f64, acts: &mut Acts) {
-    let Some(f) = st.frames.clone() else { return };
-    widgets::panel(ui, "watch-shots", "Shots", true, |ui| {
-        let text = "From the Frames page's cuts (shared with it). Tick the shots to watch.";
-        ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
-        ui.horizontal(|ui| match &st.finding {
-            Some((_, since)) => {
-                ui.add(egui::Spinner::new().size(12.0));
-                let secs = widgets::fmt_secs((now - since).max(0.0) as u64);
-                ui.label(RichText::new(format!("Finding cuts... {secs}")).small().color(Palette::TEXT_DIM));
-            }
-            None => {
-                let find = ui.add_enabled(!busy, egui::Button::new(format!("{} Find cuts", icons::SEARCH)));
-                if find.on_hover_text("ffmpeg finds the cuts (replaces the cuts there are)").clicked() {
-                    acts.find_cuts = true;
+/// What a step looks at, in plain words.
+fn step_words(step: Step) -> &'static str {
+    match step {
+        Step::Body => "watching the movement (the clip)",
+        Step::Camera => "watching the camera (the frames)",
+        Step::Merge => "writing the shot's text",
+    }
+}
+
+/// More options (folded): the cut score, how Bonsai watches, Compare.
+fn more_options(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
+    let busy = st.run.is_some() || st.combine.is_some();
+    widgets::panel(ui, "watch-more", "More options", false, |ui| {
+        ui.label(RichText::new("Finding the shots").strong());
+        ui.add_enabled(!busy, egui::Slider::new(&mut st.sensitivity, 0.05..=0.8).fixed_decimals(2).text("cut score"))
+            .on_hover_text("How sharp a change must be to count as a cut: lower finds more (soft) cuts");
+        ui.add_space(6.0);
+        ui.label(RichText::new("How Bonsai watches").strong());
+        ui.add_enabled_ui(!busy, |ui| {
+            widgets::prop_row(ui, "Part length (s)", |ui| {
+                let range = watch::PIECE_S_RANGE;
+                let drag = egui::DragValue::new(&mut st.piece_s).range(range).speed(0.1).fixed_decimals(1);
+                if ui.add(drag).on_hover_text("A longer shot is watched in parts of about this length").changed() {
+                    acts.repiece = true;
                 }
-                ui.add_enabled(
-                    !busy,
-                    egui::Slider::new(&mut st.sensitivity, 0.05..=0.8).fixed_decimals(2).text("score"),
-                )
-                .on_hover_text("ffmpeg's scene score a cut must pass: lower finds more (soft) cuts");
-            }
-        });
-        if let Some(e) = &st.cuts_error {
-            ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
-        }
-        let shots = st.cuts.shots();
-        for (k, &(a, b)) in shots.iter().enumerate() {
-            let mut used = st.cuts.used(a);
-            let pieces = st.pieces.iter().filter(|p| p.shot == k + 1).count();
-            ui.horizontal(|ui| {
-                let mid = f.frame((a + b) / 2);
-                ui.add(
-                    egui::Image::new(util::file_uri(&mid)).max_height(SHOT_IMG_H).corner_radius(CornerRadius::same(3)),
-                );
-                ui.vertical(|ui| {
-                    let label = format!("Shot {}", k + 1);
-                    if ui.add_enabled(!busy, egui::Checkbox::new(&mut used, label)).changed() {
-                        acts.use_shot = Some((a, used));
-                    }
-                    let (sa, sb) = (frames::frame_time(a, f.fps), frames::frame_time(b + 1, f.fps));
-                    let mut text = format!("{sa:.2} - {sb:.2} s · frames {} to {}", a + 1, b + 1);
-                    if pieces > 1 {
-                        text.push_str(&format!(" · {pieces} pieces"));
-                    }
-                    ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
-                });
             });
+            widgets::prop_row(ui, "Frames per part", |ui| {
+                let options: Vec<(usize, String)> = watch::FRAME_CHOICES.iter().map(|&n| (n, n.to_string())).collect();
+                let refs: Vec<(usize, &str)> = options.iter().map(|(n, s)| (*n, s.as_str())).collect();
+                widgets::enum_buttons(ui, &mut st.frames_n, &refs);
+            });
+            widgets::prop_row(ui, "Clip speed", |ui| {
+                let options: Vec<(u32, String)> =
+                    watch::SLOW_CHOICES.iter().map(|&n| (n, watch::slow_label(n))).collect();
+                let refs: Vec<(u32, &str)> = options.iter().map(|(n, s)| (*n, s.as_str())).collect();
+                widgets::enum_buttons(ui, &mut st.slow, &refs);
+            });
+            ui.checkbox(&mut st.pause_hot, format!("Pause when hot ({HOT_C} °C, go on at {COOL_C} °C)"));
+        });
+        let text = "Each part: its clip as video (the movement), its frames with their times (the camera), then \
+                    both written as one text. Bonsai takes only a few frames a second from a clip: at a slower \
+                    clip speed it sees more of them (Watch again > Only the movement to use a new speed).";
+        ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
+        ui.add_space(6.0);
+        ui.label(RichText::new("Compare").strong());
+        let b = ui.button(format!("{} Compare with the Motion text page", icons::MOTION_TEXT));
+        if b.on_hover_text("What Bonsai saw beside the Motion text page's text of the same video").clicked() {
+            acts.tab = Some(Tab::Compare);
         }
     });
 }
 
 /// ffmpeg + ffprobe for Bonsai's video input: there, downloading, or a restart needed.
-fn video_input_panel(ui: &mut Ui, st: &WatchState, env: &Env, acts: &mut Acts) {
+fn video_input(ui: &mut Ui, st: &WatchState, env: &Env, acts: &mut Acts) {
     let running = env.ffmpeg_task.as_ref().is_some_and(|t| t.running());
     let show = env.tools.is_none() || st.video_error || running;
     if !show {
         return;
     }
-    widgets::panel(ui, "watch-video-input", "Bonsai's video input", true, |ui| {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Bonsai's video input").strong());
+    {
         if let Some(t) = env.ffmpeg_task.as_ref().filter(|t| t.running()) {
             let (done, total) = t.progress.as_ref().map_or((0, 0), |p| (p.done, p.total));
             let fraction = if total > 0 { done as f32 / total as f32 } else { 0.0 };
@@ -791,7 +920,7 @@ fn video_input_panel(ui: &mut Ui, st: &WatchState, env: &Env, acts: &mut Acts) {
                 }
             }
         }
-    });
+    }
 }
 
 /// The complete text of the whole video: being combined, editable, or what is missing.
@@ -800,12 +929,12 @@ fn complete_card(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     widgets::card_frame().inner_margin(Margin::same(10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Complete motion").strong());
+            ui.label(RichText::new("The whole video in one text").strong());
             let (text, color) = match status {
-                Status::NotWritten => ("watch every piece first", Palette::TEXT_FAINT),
-                Status::NotCombined => ("not combined yet", Palette::TEXT_FAINT),
-                Status::Stale => ("a piece changed since: Combine again", Palette::WARN),
-                Status::Current => ("the whole video in one text", Palette::TEXT_DIM),
+                Status::NotWritten => ("watch every shot first", Palette::TEXT_FAINT),
+                Status::NotCombined => ("not written yet", Palette::TEXT_FAINT),
+                Status::Stale => ("a shot changed since: Write again", Palette::WARN),
+                Status::Current => ("", Palette::TEXT_DIM),
             };
             ui.label(RichText::new(text).small().color(color));
             if st.saved.combined(0).is_some_and(|c| c.edited) {
@@ -813,6 +942,10 @@ fn complete_card(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let has = !st.complete.trim().is_empty();
+                let again = status != Status::NotWritten && st.run.is_none() && st.combine.is_none();
+                if ui.add_enabled(again, egui::Button::new(format!("{} Write again", icons::RESTART))).clicked() {
+                    acts.combine = true;
+                }
                 if ui.add_enabled(has, egui::Button::new(format!("{} Save .txt", icons::SAVE))).clicked() {
                     acts.save_complete = true;
                 }
@@ -834,9 +967,6 @@ fn complete_card(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
             return;
         }
         if st.complete.trim().is_empty() {
-            let text = "When every piece is written, the shots are joined into one smooth text of the whole video: \
-                        Look, Motion with each cut as a transition, Camera, Environment and timed Beats.";
-            ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
             return;
         }
         let edit = TextEdit::multiline(&mut st.complete).desired_rows(14).desired_width(f32::INFINITY);
@@ -849,19 +979,28 @@ fn complete_card(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
 fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     if st.frames.is_none() {
         ui.centered_and_justified(|ui| {
-            let text = "Choose (or drop) a video: Bonsai watches it shot by shot - the people from the video, the \
-                        camera from its frames - and writes its motion";
+            let text = match st.decoding {
+                Some(_) => "Reading the video's frames...",
+                None => {
+                    "Choose (or drop) a video. Bonsai watches it shot by shot and writes everything that happens; \
+                     from that you make the prompt, with another subject or place if you like."
+                }
+            };
             ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         });
         return;
     }
     ui.horizontal(|ui| {
+        ui.selectable_value(&mut st.tab, Tab::Shots, format!("{} Shots", icons::FRAMES));
         ui.selectable_value(&mut st.tab, Tab::Text, format!("{} What Bonsai saw", icons::FILE_TEXT));
         ui.selectable_value(&mut st.tab, Tab::Prompt, format!("{} Prompt", icons::WRITE));
-        ui.selectable_value(&mut st.tab, Tab::Compare, format!("{} Compare with Motion text", icons::MOTION_TEXT));
+        if st.show_compare {
+            ui.selectable_value(&mut st.tab, Tab::Compare, format!("{} Compare", icons::MOTION_TEXT));
+        }
     });
     ui.add_space(6.0);
     match st.tab {
+        Tab::Shots => shots_tab(ui, st, acts),
         Tab::Text => text_tab(ui, st, now, acts),
         Tab::Prompt => {
             ScrollArea::vertical()
@@ -874,31 +1013,115 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     }
 }
 
+/// The shots as pictures to tick, with whether Bonsai watched them.
+fn shots_tab(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
+    let Some(f) = st.frames.clone() else { return };
+    let busy = st.run.is_some() || st.combine.is_some();
+    let text = "Tick the shots Bonsai should watch (click a picture). Shots next to each other make one prompt.";
+    ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+    ui.add_space(6.0);
+    let shots: Vec<(usize, (usize, usize))> = st.cuts.shots().into_iter().enumerate().collect();
+    let gap = 10.0;
+    // The card's width with its margin and stroke.
+    let outer = SHOT_CARD_W + 20.0;
+    ScrollArea::vertical().id_salt("watch-shots-grid").auto_shrink([false, false]).show(ui, |ui| {
+        let per_row = (((ui.available_width() + gap) / (outer + gap)).floor() as usize).max(1);
+        for row in shots.chunks(per_row) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &(k, (a, b)) in row {
+                    shot_card(ui, st, &f, k, (a, b), busy, acts);
+                }
+            });
+            ui.add_space(gap);
+        }
+    });
+}
+
+/// One shot on the Shots tab: its middle frame (click to tick), times and whether it is watched.
+fn shot_card(
+    ui: &mut Ui,
+    st: &WatchState,
+    f: &PlayFrames,
+    k: usize,
+    (a, b): (usize, usize),
+    busy: bool,
+    acts: &mut Acts,
+) {
+    let used = st.cuts.used(a);
+    let watched = st.saved.pieces.iter().any(|s| s.shot == k + 1 && !s.text.trim().is_empty());
+    let stroke = if used { theme::accent(ui.ctx()) } else { Palette::OUTLINE };
+    let frame = widgets::card_frame()
+        .inner_margin(Margin::same(8))
+        .stroke(egui::Stroke::new(if used { 2.0_f32 } else { 1.0 }, stroke));
+    frame.show(ui, |ui| {
+        ui.set_width(SHOT_CARD_W);
+        ui.vertical(|ui| {
+            let mid = f.frame((a + b) / 2);
+            let img = egui::Image::new(util::file_uri(&mid))
+                .maintain_aspect_ratio(true)
+                .corner_radius(CornerRadius::same(5))
+                .sense(egui::Sense::click());
+            let size = egui::vec2(SHOT_CARD_W, SHOT_IMG_H);
+            let mut toggle = ui.add_enabled_ui(!busy, |ui| ui.add_sized(size, img)).inner.clicked();
+            let mut tick = used;
+            if ui.add_enabled(!busy, egui::Checkbox::new(&mut tick, format!("Shot {}", k + 1))).changed() {
+                toggle = true;
+            }
+            let (sa, sb) = (frames::frame_time(a, f.fps), frames::frame_time(b + 1, f.fps));
+            let text = format!("{sa:.2} - {sb:.2} s · {:.1} s", sb - sa);
+            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            let (mark, text, color) = match watched {
+                true => (icons::CHECK, "watched", Palette::OK),
+                false => (icons::CIRCLE, "not watched yet", Palette::TEXT_FAINT),
+            };
+            ui.label(RichText::new(format!("{mark} {text}")).small().color(color));
+            if toggle {
+                acts.use_shot = Some((a, !used));
+            }
+        });
+    });
+}
+
 fn text_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     if st.pieces.is_empty() {
-        ui.label(RichText::new("No shot is ticked (left).").color(Palette::TEXT_DIM));
+        ui.label(RichText::new("No shot is ticked: tick them on the Shots tab.").color(Palette::TEXT_DIM));
         return;
     }
     let running = st.run.is_some() || st.combine.is_some();
     let asking = st.run.as_ref().and_then(|r| r.ask.as_ref()).map(|a| (a.piece, a.step, a.live.clone(), a.since));
     let merged = st.pieces.iter().filter(|p| st.saved.text_of(p).is_some()).count();
+    // One shot's whole-video text is the shot's own: shown only for several.
+    let several = st.shots().len() > 1;
+    let whole = several && (!st.complete.trim().is_empty() || st.combine.as_ref().is_some_and(|c| c.whole));
+    let can_whole = st.stage() == Stage::Prompt && !running && several;
     ScrollArea::vertical().id_salt("watch-pieces").auto_shrink([false, false]).show(ui, |ui| {
-        complete_card(ui, st, now, acts);
-        ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Pieces").strong());
-            let text = format!("{merged} of {} written", st.pieces.len());
-            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            let text = format!("{merged} of {} watched", st.pieces.len());
+            ui.label(RichText::new(text).color(Palette::TEXT_DIM));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let save = ui.add_enabled(merged > 0, egui::Button::new(format!("{} Save pieces .txt", icons::SAVE)));
-                if save.on_hover_text("The pieces one after another, shot by shot").clicked() {
+                let save = ui.add_enabled(merged > 0, egui::Button::new(format!("{} Save .txt", icons::SAVE)));
+                if save.on_hover_text("Every shot's text, one after another").clicked() {
                     acts.save_pieces = true;
                 }
-                if ui.add_enabled(merged > 0, egui::Button::new(format!("{} Copy pieces", icons::COPY))).clicked() {
+                if ui.add_enabled(merged > 0, egui::Button::new(format!("{} Copy all", icons::COPY))).clicked() {
                     acts.copy_pieces = true;
+                }
+                if !whole && can_whole {
+                    let tip = "Bonsai writes the shots as one smooth text of the whole video (the prompt does not \
+                               need it)";
+                    let b = egui::Button::new(format!("{} One text for the whole video", icons::NOTE));
+                    if ui.add(b).on_hover_text(tip).clicked() {
+                        acts.combine = true;
+                    }
                 }
             });
         });
+        ui.add_space(6.0);
+        if whole {
+            complete_card(ui, st, now, acts);
+            ui.add_space(10.0);
+        }
         ui.add_space(6.0);
         let mut last_shot = None;
         for k in 0..st.pieces.len() {
@@ -919,7 +1142,7 @@ fn text_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
                 if let Some(c) = st.saved.combined(piece.shot) {
                     widgets::card_frame().inner_margin(Margin::same(10)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("Shot {} joined", piece.shot)).strong());
+                        ui.label(RichText::new(format!("Shot {}: its parts together", piece.shot)).strong());
                         ui.label(RichText::new(c.text.trim()).small());
                     });
                     ui.add_space(6.0);
@@ -946,30 +1169,29 @@ fn piece_card(
     widgets::card_frame().inner_margin(Margin::same(10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(piece.label()).strong());
-            let text = format!("frames {} to {} ({})", piece.first + 1, piece.last + 1, piece.frames());
+            ui.label(RichText::new(piece_name(piece)).strong());
+            let text = format!("{:.2} - {:.2} s", piece.start_s, piece.end_s);
             ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
             let saved = at.map(|i| &st.saved.pieces[i]);
-            for (done, label) in [
-                (saved.is_some_and(|s| !s.body.trim().is_empty()), "people"),
-                (saved.is_some_and(|s| !s.camera.trim().is_empty()), "camera"),
-                (saved.is_some_and(|s| s.merged()), "merged"),
-            ] {
-                let (mark, color) =
-                    if done { (icons::CHECK, Palette::OK) } else { (icons::CIRCLE, Palette::TEXT_FAINT) };
-                ui.label(RichText::new(format!("{mark} {label}")).small().color(color));
-            }
+            let (mark, text, color) = match saved {
+                _ if asking.is_some_and(|a| a.0 == k) => (icons::PLAY, "watching", Palette::INFO),
+                Some(s) if s.merged() => (icons::CHECK, "watched", Palette::OK),
+                Some(s) if !s.text.trim().is_empty() => (icons::WARN, "changed: watch again", Palette::WARN),
+                Some(_) => (icons::CIRCLE, "partly watched", Palette::TEXT_FAINT),
+                None => (icons::CIRCLE, "not watched yet", Palette::TEXT_FAINT),
+            };
+            ui.label(RichText::new(format!("{mark} {text}")).small().color(color));
             if saved.is_some_and(|s| s.edited) {
                 ui.label(RichText::new("edited").small().color(Palette::TEXT_FAINT));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(!running, |ui| {
-                    ui.menu_button(format!("{} Redo", icons::RESTART), |ui| {
+                    ui.menu_button(format!("{} Watch again", icons::RESTART), |ui| {
                         let items = [
-                            ("The whole piece", vec![Step::Body, Step::Camera]),
-                            ("People (video)", vec![Step::Body]),
-                            ("Camera (frames)", vec![Step::Camera]),
-                            ("Merge only", vec![Step::Merge]),
+                            ("Everything", vec![Step::Body, Step::Camera]),
+                            ("Only the movement (the clip)", vec![Step::Body]),
+                            ("Only the camera (the frames)", vec![Step::Camera]),
+                            ("Only the shot's text", vec![Step::Merge]),
                         ];
                         for (label, steps) in items {
                             if ui.button(label).clicked() {
@@ -985,7 +1207,7 @@ fn piece_card(
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
                 let secs = widgets::fmt_secs((now - since).max(0.0) as u64);
-                ui.label(RichText::new(format!("Bonsai: {}... {secs}", step.label())).small());
+                ui.label(RichText::new(format!("Bonsai is {}... {secs}", step_words(*step))).small());
             });
             if !live.is_empty() {
                 ui.label(RichText::new(live.trim()).small().color(Palette::TEXT_DIM));
@@ -997,10 +1219,10 @@ fn piece_card(
         };
         let s = &mut st.saved.pieces[i];
         if s.text.trim().is_empty() {
-            ui.label(RichText::new("Not merged yet").small().color(Palette::TEXT_FAINT));
+            ui.label(RichText::new("No text yet: Watch the rest (left).").small().color(Palette::TEXT_FAINT));
         } else {
             if !s.merged() {
-                let text = "An answer changed since: Redo > Merge only (or Watch the rest)";
+                let text = "What Bonsai saw changed since: Watch again > Only the shot's text.";
                 ui.label(RichText::new(text).small().color(Palette::WARN));
             }
             if ui.add(TextEdit::multiline(&mut s.text).desired_rows(6).desired_width(f32::INFINITY)).changed() {
@@ -1008,25 +1230,33 @@ fn piece_card(
                 acts.edited = true;
             }
         }
-        for (title, which) in [("People (from the video)", Step::Body), ("Camera (from the frames)", Step::Camera)] {
-            let text = if which == Step::Body { &mut s.body } else { &mut s.camera };
-            if text.trim().is_empty() {
-                continue;
-            }
-            let title = match which {
-                Step::Camera if s.frames_sent > 0 => format!("{title}, {} frames", s.frames_sent),
-                Step::Body if s.body_slow > 1 => format!("{title}, clip at {} speed", watch::slow_label(s.body_slow)),
-                _ => title.to_string(),
-            };
-            egui::CollapsingHeader::new(RichText::new(title).small())
-                .id_salt(("watch-answer", k, which == Step::Body))
-                .show(ui, |ui| {
-                    let edit = TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY);
-                    if ui.add(edit).changed() {
-                        acts.edited = true;
-                    }
-                });
+        let answers = !s.body.trim().is_empty() || !s.camera.trim().is_empty();
+        if !answers {
+            return;
         }
+        let header = RichText::new("How Bonsai saw it").small().color(Palette::TEXT_DIM);
+        egui::CollapsingHeader::new(header).id_salt(("watch-answers", k)).show(ui, |ui| {
+            for (title, which) in
+                [("The movement (from the clip)", Step::Body), ("The camera (from the frames)", Step::Camera)]
+            {
+                let text = if which == Step::Body { &mut s.body } else { &mut s.camera };
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let title = match which {
+                    Step::Camera if s.frames_sent > 0 => format!("{title}, {} frames", s.frames_sent),
+                    Step::Body if s.body_slow > 1 => {
+                        format!("{title}, the clip at {} speed", watch::slow_label(s.body_slow))
+                    }
+                    _ => title.to_string(),
+                };
+                ui.label(RichText::new(title).small().strong());
+                let edit = TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY);
+                if ui.add(edit).changed() {
+                    acts.edited = true;
+                }
+            }
+        });
     });
 }
 
@@ -1083,6 +1313,16 @@ fn find_compare(st: &mut WatchState) {
 fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut acts: Acts) {
     let now = app.time;
     prompt::apply(app, ctx, std::mem::take(&mut acts.prompt));
+    if let Some(tab) = acts.tab {
+        app.watch.show_compare |= tab == Tab::Compare;
+        app.watch.tab = tab;
+    }
+    if let Some((n, open)) = acts.open_step {
+        app.watch.opened[n] = open;
+        if n == 2 && open {
+            app.watch.tab = Tab::Shots;
+        }
+    }
     if acts.choose {
         let start = app.watch.src.clone();
         if let Some(path) = video_panel::pick_video(start.as_deref()) {
@@ -1134,6 +1374,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut act
     }
     if acts.start {
         start_run(app, None, Vec::new());
+        app.watch.tab = Tab::Text;
     }
     if let Some((k, steps)) = acts.redo {
         start_run(app, Some(k), steps);
@@ -1144,7 +1385,10 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut act
         }
     }
     if acts.combine {
-        start_combine(app);
+        start_combine(app, true);
+    }
+    if acts.join {
+        start_combine(app, false);
     }
     if acts.download_ffmpeg {
         models_ws::start(app, RuntimeTask::DownloadFfmpeg, Then::Keep);
@@ -1287,11 +1531,10 @@ fn drive(app: &mut AppState, ffmpeg: Option<&Path>) {
         None => watch::next_step(&st.saved, &st.pieces),
     };
     let Some((k, step)) = next else {
-        let n = run.done;
         st.run = None;
-        app.toast(ToastKind::Ok, format!("Watched: {n} request{}", if n == 1 { "" } else { "s" }));
-        if app.watch.status() != Status::Current && app.watch.status() != Status::NotWritten {
-            start_combine(app);
+        // A shot watched in parts: the parts are put together (and the shots kept for the prompt).
+        if !matches!(app.watch.next(), Next::NotWritten) {
+            start_combine(app, false);
         }
         return;
     };
@@ -1374,8 +1617,8 @@ fn send(app: &mut AppState, piece: usize, step: Step, messages: Vec<ChatMessage>
     }
 }
 
-/// Start combining the pieces into the complete text.
-fn start_combine(app: &mut AppState) {
+/// Start joining the shots watched in parts, and (`whole`) combining the shots into one text.
+fn start_combine(app: &mut AppState, whole: bool) {
     let st = &app.watch;
     if st.combine.is_some() || st.run.is_some() || st.frames.is_none() {
         return;
@@ -1388,11 +1631,12 @@ fn start_combine(app: &mut AppState) {
     let st = &mut app.watch;
     st.combine_error = None;
     // A forced Combine again: forget the complete text's source so it is written anew.
-    if st.status() == Status::Current {
+    if whole && st.status() == Status::Current {
         let text = st.complete.clone();
         st.saved.put_combined(0, String::new(), text, false);
     }
-    st.combine = Some(Combine { ask: None, started: now, from: String::new(), round: Vec::new(), next: Vec::new() });
+    let (from, round, next) = (String::new(), Vec::new(), Vec::new());
+    st.combine = Some(Combine { whole, ask: None, started: now, from, round, next });
 }
 
 /// Send the next combine request when none is on its way (or finish).
@@ -1419,6 +1663,11 @@ fn drive_combine(app: &mut AppState) {
                     app.toast(ToastKind::Error, e);
                     return;
                 }
+            }
+            if st.combine.as_ref().is_some_and(|c| !c.whole) {
+                st.combine = None;
+                app.toast(ToastKind::Ok, "Watched: go on with step 4 or 5");
+                return;
             }
             if st.saved.combined(0).is_some_and(|c| c.from == from) {
                 st.combine = None;

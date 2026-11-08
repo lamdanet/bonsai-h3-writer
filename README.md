@@ -543,52 +543,61 @@ other workspaces: copy or save the text.
 
 ### Watch
 
-Bonsai watches a video shot by shot and writes its motion, with no frame notes: what the people do
-from its **video input**, the camera from **still frames**, the two merged. On a test shot the
-video caught a leg crossing that frame notes missed, and the frames got the camera's pull-back
-right where the video alone did not, so each does what it is good at.
+A video to its prompt, step by step (the start page). Bonsai watches the video shot by shot and
+writes its motion, with no frame notes: what the subject does from its **video input**, the camera
+from **still frames**, the two merged. On a test shot the video caught a leg crossing that frame
+notes missed, and the frames got the camera's pull-back right where the video alone did not, so
+each does what it is good at. The watched shots then become the prompt, with another subject or
+place when you like.
 
-- **Video**: Choose or drop one, or open **the Frames page's**. Its frames are decoded once and
-  shared with the Frames page.
-- **Shots**: the Frames page's cuts (the same `cuts.json`; **Find cuts** with ffmpeg's score), each
-  with its picture and times; tick the shots to watch.
-- Bonsai's video input looks at only a few frames of a clip, so a shot longer than the **piece
-  length** (3 s by default, 2 to 5 s) is split into pieces. Each piece takes three requests
-  (thinking off): its **clip** (made from the decoded frames) - what each person does: every body
-  part, weight shifts, steps, leg crossings, what it does to the clothing, body and hair. llama-server
-  takes a clip's frames at a fixed rate, so the clip plays slower (**clip speed** ½ by default;
-  normal or ⅓) for Bonsai to see more of them, and the times of its answer are put back to normal
-  speed; **frames
-  per piece** (16 by default; 8, 12 or 24) with their times - the framing at the start and end and
-  every zoom, push in, pull back, pan or hold; and a **merge** of both into Look, Motion, Camera,
-  Environment and Beats, the people from the first and the camera from the second. Times are moved
-  to the video's. About 2 minutes per piece; **Pause when hot** (off by default) waits at 87 °C
-  until 75 °C.
-- One card per piece: its merged text (editable), the two answers it was made from (editable; a
-  change marks the merged text out of date), and **Redo** (the whole piece, people, camera or the
-  merge only). A shot of several pieces is joined, then the shots are combined into the **Complete
-  motion** text of the whole video (by itself after the last piece, or **Combine**; as on Motion
-  text), with **Copy** and **Save .txt**.
-- **Compare with Motion text** shows the complete text beside the Motion text page's text of the
-  same video (found by the video of its Frames JSON), or any `.txt` (**Open .txt...**).
-- **The video's prompt** (under the watching, left; the result in the **Prompt** tab):
-  - **Change** (optional): **Swap the person with the one in a picture** (choose or drop it;
-    Bonsai describes it once, editable) and tick what to take from it - **face & hair**, **body**,
-    **outfit**; the rest stays as in the video. **Place**: the video's, the same picture's or
-    another picture's.
-  - **Prompt**: **with the video as reference** (`<Video 1>`) or **without the video**, then
-    **Make the prompt**. The ticked shots go in with every movement and camera move at its time
-    (about 90-220 words per shot); the shots must follow each other, and a part shorter than 3 s
-    holds its last moment.
-  - The Prompt tab: the prompt, **Copy**, its score and check, and what ComfyUI needs (the
-    duration, the pictures, the video and where to cut it when the shots start later in it).
-- **Bonsai's video input**: llama-server decodes a clip with ffmpeg and ffprobe found on its PATH.
-  **Download ffmpeg** (or `bh3 runtime ffmpeg`) puts gyan.dev's build (110 MB, checksum checked) in
-  `%LOCALAPPDATA%\BonsaiH3Writer\runtime\ffmpeg\bin`, and the app puts that folder on Bonsai's PATH
-  whenever it starts it. A Bonsai started before the download (or outside the app) cannot read a
-  clip: the page says so with **Restart Bonsai**.
+The left side is five numbered steps. The step at hand is open with one line saying what to do; a
+finished step folds to a ✓ and what was chosen (**Change** opens it again); a later step waits
+greyed. The middle follows along: **Shots**, **What Bonsai saw** and **Prompt** tabs.
+
+1. **Video**: Choose or drop one, or open **the Frames page's**. Its frames are decoded once and
+   shared with the Frames page.
+2. **Shots**: tick the shots to watch on the **Shots** tab (click a picture; each shows its times
+   and whether it is watched). They are the Frames page's cuts (the same `cuts.json`); **Find the
+   shots again** asks ffmpeg. Shots next to each other make one prompt.
+3. **Watch**: **Watch N shots** (or **Watch the rest**), with the time it takes; Bonsai starts by
+   itself, and **Stop** keeps what is watched. The **What Bonsai saw** tab shows each shot's text
+   as it comes (editable), with **Watch again** (everything, only the movement, only the camera or
+   only the shot's text) and **How Bonsai saw it** (the two answers it was made from; a change
+   marks the shot's text out of date). A shot watched in parts is put together right after.
+   **Copy all** and **Save .txt**; **One text for the whole video** (several shots) writes them as
+   one smooth text, which the prompt does not need.
+4. **Change** (optional): **Swap the subject for the one in a picture** (choose or drop it; Bonsai
+   describes it once, editable) and tick what to take from it - **face & hair**, **body**,
+   **outfit**; the rest stays as in the video. **Place**: the video's, the same picture's or
+   another picture's.
+5. **Prompt**: **with the video as reference** (`<Video 1>`; ComfyUI follows its movement
+   closely) or **without the video**, then **Make the prompt**. The ticked shots go in with every
+   movement and camera move at its time (about 90-220 words per shot); the shots must follow each
+   other and last at most 30 s, and a part shorter than 3 s holds its last moment. The **Prompt**
+   tab: the prompt, **Copy**, its score and check, and what ComfyUI needs (the duration, the
+   pictures, the video and where to cut it when the shots are only part of it).
+
+How Bonsai watches: its video input looks at only a few frames of a clip, so a shot longer than
+the **part length** (3 s by default, 2 to 5 s) is watched in parts. Each part takes three requests
+(thinking off): its **clip** (made from the decoded frames) - what the subject does: every body
+part, weight shifts, steps, leg crossings, what it does to the clothing, body and hair. llama-server
+takes a clip's frames at a fixed rate, so the clip plays slower (**clip speed** ½ by default;
+normal or ⅓) for Bonsai to see more of them, and the times of its answer are put back to normal
+speed; **frames per part** (16 by default; 8, 12 or 24) with their times - the framing at the start
+and end and every zoom, push in, pull back, pan or hold; and a **merge** of both into Look, Motion,
+Camera, Environment and Beats. Times are moved to the video's. About 2 minutes per part.
+
+- **More options** (folded): the **cut score** for finding the shots, the part length, frames per
+  part, clip speed, **Pause when hot** (off by default; waits at 87 °C until 75 °C), and **Compare
+  with the Motion text page** (a Compare tab: the text beside the Motion text page's text of the
+  same video, found by the video of its Frames JSON, or any `.txt` with **Open .txt...**).
+- **Bonsai's video input** (in step 3 when needed): llama-server decodes a clip with ffmpeg and
+  ffprobe found on its PATH. **Download ffmpeg** (or `bh3 runtime ffmpeg`) puts gyan.dev's build
+  (110 MB, checksum checked) in `%LOCALAPPDATA%\BonsaiH3Writer\runtime\ffmpeg\bin`, and the app puts
+  that folder on Bonsai's PATH whenever it starts it. A Bonsai started before the download (or
+  outside the app) cannot read a clip: the page says so with **Restart Bonsai**.
 - Every answer is saved per video as it comes (`watch\<key>.json`), so Stop or a crash loses at
-  most the request on its way, and the video reopens with its texts.
+  most the request on its way, and the video reopens with its texts and its prompt.
 
 ### History
 
