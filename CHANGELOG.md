@@ -10,6 +10,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **A short shot is its own length** - a Watch prompt for a shot under 3.04 s asks for the H3
+  length that fits it (0.9, 1.6 or 2.3 s: 22, 39 or 56 frames) instead of 3 s: a 3 s render of a
+  1.67 s motion video stretched the movement and made up the rest. Watch's camera step now also
+  writes which way the body and face are turned in the first and last frame (a render started
+  facing the camera where the video's woman stood side-on).
 - **Motion from a video is copied, not loosely followed** - a Watch prompt with someone else's
   face moved like the video only loosely: the joined text had cut each beat to a few words, put
   the camera move in front of every beat and dropped the start and end poses, and `<Video 1>` was

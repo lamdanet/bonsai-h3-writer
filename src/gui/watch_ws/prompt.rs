@@ -432,10 +432,11 @@ pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Prompt
             let (_, length) = video_prompt::span(s).unwrap_or((0.0, 0.0));
             let d = video_prompt::duration(length);
             format!(
-                "{} shot{} · {length:.2} s → a {d} s prompt (real {} s)",
+                "{} shot{} · {length:.2} s → a {} s prompt (real {} s)",
                 s.len(),
                 if s.len() == 1 { "" } else { "s" },
-                bh3::lengths::format_real(d as f32)
+                video_prompt::duration_text(d),
+                bh3::lengths::format_real(d)
             )
         }
         (None, None) => String::new(),
@@ -538,7 +539,8 @@ fn comfy_line(
     let Some((start, length)) = shots.and_then(video_prompt::span) else { return };
     let d = video_prompt::duration(length);
     let name = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
-    let mut parts = vec![format!("r2v · duration {d} s (real {} s)", bh3::lengths::format_real(d as f32))];
+    let mut parts =
+        vec![format!("r2v · duration {} s (real {} s)", video_prompt::duration_text(d), bh3::lengths::format_real(d))];
     let mut n = 1;
     if setup.swaps() || setup.place_from_picture() {
         if let Some(p) = name(setup.picture.as_deref()) {

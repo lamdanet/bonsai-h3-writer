@@ -270,10 +270,25 @@ pub fn span(shots: &[SavedShot]) -> Option<(f32, f32)> {
     (!gap).then_some((first.start_s, last.end_s - first.start_s))
 }
 
-/// The requested length for a clip of `length` seconds: the longest whose real H3 length fits,
-/// at least 3 s (a shorter clip holds its last moment).
-pub fn duration(length: f32) -> u32 {
-    crate::video::suggested_duration(length)
+/// The requested length (seconds) for a clip of `length` seconds: the longest whose real H3 length
+/// fits. Under 3.04 s the shorter H3 lengths (0.92, 1.63, 2.33 s) as 0.9 / 1.6 / 2.3 s: a 3 s
+/// render of a 1.67 s motion video stretched the movement and made up the rest.
+pub fn duration(length: f32) -> f32 {
+    if length + 0.06 >= lengths::real_seconds(3.0) {
+        return crate::video::suggested_duration(length) as f32;
+    }
+    // The H3 grid is 17k+5 frames: 22, 39, 56 (the nearest at or under the clip, a hair over is
+    // fine: the last frame holds).
+    let frames = [22_u32, 39, 56].into_iter().rev().find(|&f| f as f32 / 24.0 <= length + 0.06).unwrap_or(22);
+    (frames as f32 / 24.0 * 10.0).floor() / 10.0
+}
+
+/// A requested duration as written (`3`, `1.6`).
+pub fn duration_text(seconds: f32) -> String {
+    match seconds.fract().abs() < 0.01 {
+        true => format!("{seconds:.0}"),
+        false => format!("{seconds:.1}"),
+    }
 }
 
 /// The longest H3 prompt (seconds requested).
@@ -565,13 +580,15 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         2 => "1 cut as in Video 1".to_string(),
         n => format!("{} cuts as in Video 1", n - 1),
     };
-    let hold = match lengths::real_seconds(d as f32) > length + 0.05 {
+    let hold = match lengths::real_seconds(d) > length + 0.07 {
         true => format!(" The video's part lasts {length:.2} s: the last moment holds to the end."),
         false => String::new(),
     };
     lines.push(format!(
-        "{d} s (real length {} s), {take}. Style: natural live-action look, true to Video 1's light and colours.{hold}",
-        lengths::format_real(d as f32)
+        "{} s (real length {} s), {take}. Style: natural live-action look, true to Video 1's light and \
+         colours.{hold}",
+        duration_text(d),
+        lengths::format_real(d)
     ));
     Some(lines.join("\n"))
 }
@@ -681,6 +698,29 @@ mod tests {
         let unused = Setup { face_hair: false, body: false, outfit: false, ..swap() };
         assert_eq!(request(&shots(), &unused).unwrap(), text);
         assert!(unused.needed().is_empty());
+    }
+
+    #[test]
+    fn a_short_clip_asks_for_the_h3_length_that_fits_it() {
+        // 1.67 s of video: 39 frames (1.63 s), not 3 s with the movement stretched.
+        assert_eq!(duration(1.67), 1.6);
+        assert_eq!(lengths::frames_for_seconds(1.6), 39);
+        assert_eq!(duration(2.4), 2.3);
+        assert_eq!(lengths::frames_for_seconds(2.3), 56);
+        assert_eq!(duration(0.5), 0.9);
+        assert_eq!(duration(3.1), 3.0);
+        assert_eq!(duration(11.75), 11.0);
+        assert_eq!((duration_text(1.6).as_str(), duration_text(3.0).as_str()), ("1.6", "3"));
+        let short = [SavedShot {
+            shot: 1,
+            start_s: 0.0,
+            end_s: 1.67,
+            text: "Beats: 0.00-1.67 s: turns".into(),
+            ..SavedShot::default()
+        }];
+        let text = request(&short, &Setup::default()).unwrap();
+        assert!(text.contains("\n1.6 s (real length 1.63 s), one take as in Video 1."), "{text}");
+        assert!(!text.contains("holds to the end"), "{text}");
     }
 
     #[test]
@@ -818,11 +858,12 @@ mod tests {
     }
 
     #[test]
-    fn a_short_part_holds_its_last_moment() {
+    fn a_short_part_is_its_own_length_and_spans_need_no_gaps() {
+        // 1.57 s: 1.6 s (39 frames, 1.63 s), a frame more than the video, not 3 s.
         let one = &shots()[..1];
         let text = request(one, &Setup::default()).unwrap();
-        assert!(text.contains("3 s (real length 3.04 s), one take as in Video 1."));
-        assert!(text.contains("The video's part lasts 1.57 s: the last moment holds to the end."));
+        assert!(text.contains("1.6 s (real length 1.63 s), one take as in Video 1."), "{text}");
+        assert!(!text.contains("holds to the end"), "{text}");
         assert!(span(&[shots()[0].clone(), SavedShot { start_s: 9.0, end_s: 10.0, ..shots()[1].clone() }]).is_none());
         assert!(fits(30.6) && !fits(31.0), "30 s is really 30.67 s");
     }

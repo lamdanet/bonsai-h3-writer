@@ -247,8 +247,10 @@ pub fn camera_messages(
          shrinks while more shows means it pulls back or zooms out; the place sliding sideways means a pan or a \
          move. Describe the piece in exactly this form:\n\n\
          Look: each person's whole look (Subject 1, Subject 2) - hair, face, body, clothing and how it sits.\n\
-         Pose: for each person, where the head, arms, hands, legs and feet are in the first frame (0.00 s) and in \
-         the last frame ({last:.2} s), only as those two pictures show them.\n\
+         Pose: for each person, in the first frame (0.00 s) and in the last frame ({last:.2} s), which way the \
+         body and the face are turned (to the camera, three-quarter or side-on toward the picture's left or right \
+         side, or the back to the camera), then where the head, arms, hands, legs and feet are, only as those two \
+         pictures show them.\n\
          Camera: one paragraph of the camera: the framing at the start and at the end (the shot size, which part \
          of each person is in the picture, how much of the picture's height they fill) and every zoom, push in, \
          pull back, pan, tilt, rise, lowering or hold, with its times and relative to whom.\n\
