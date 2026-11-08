@@ -232,8 +232,17 @@ impl WatchState {
         self.frames.as_ref().map_or(30.0, |f| f.fps)
     }
 
-    /// Open `path`: its frames are decoded once (shared with the Frames page).
+    /// Another video may be opened: nothing runs for this one.
+    fn may_open(&self) -> bool {
+        self.run.is_none() && self.combine.is_none() && !self.prompt_jobs.busy()
+    }
+
+    /// Open `path`: its frames are decoded once (shared with the Frames page). This video's
+    /// unsaved edits are saved first.
     fn open(&mut self, path: PathBuf, ffmpeg: Option<&Path>, ctx: &egui::Context) {
+        if self.dirty_since.is_some() {
+            let _ = self.save();
+        }
         *self = Self {
             sensitivity: self.sensitivity,
             piece_s: self.piece_s,
@@ -279,6 +288,7 @@ impl WatchState {
                 self.saved.video = src;
                 self.frames = Some(f);
                 self.repiece();
+                prompt::relint(self);
             }
             Err(e) => self.error = Some(e),
         }
@@ -449,7 +459,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let (dropped, pictures) =
         ctx.input(|i| (video_panel::dropped_video(&i.raw.dropped_files), util::dropped_images(&i.raw.dropped_files)));
     if let Some(path) = dropped {
-        if app.watch.run.is_none() && app.watch.combine.is_none() {
+        if app.watch.may_open() {
             app.watch.open(path, ffmpeg.as_deref(), ctx);
         }
     }
@@ -513,15 +523,16 @@ struct Env {
 
 fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     let busy = st.run.is_some() || st.combine.is_some();
+    let fixed = !st.may_open();
     widgets::panel(ui, "watch-video", "Video", true, |ui| {
         ui.horizontal(|ui| {
-            let choose = ui.add_enabled(!busy, egui::Button::new(format!("{} Choose...", icons::FOLDER)));
+            let choose = ui.add_enabled(!fixed, egui::Button::new(format!("{} Choose...", icons::FOLDER)));
             if choose.on_hover_text("Or drop a video on the window").clicked() {
                 acts.choose = true;
             }
             if let Some(v) = &env.frames_video {
                 let name = v.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let b = ui.add_enabled(!busy, egui::Button::new(format!("{} The Frames page's", icons::FRAMES)));
+                let b = ui.add_enabled(!fixed, egui::Button::new(format!("{} The Frames page's", icons::FRAMES)));
                 if b.on_hover_text(format!("Open {name}, the video on the Frames page")).clicked() {
                     acts.use_frames_video = Some(v.clone());
                 }
@@ -1494,6 +1505,13 @@ fn on_combine_event(app: &mut AppState, ev: &Event) {
         }
         Event::JobCancelled(id) if *id == ask_id => st.combine = None,
         _ => {}
+    }
+}
+
+/// Save edits not saved yet (on closing the app).
+pub fn flush(app: &mut AppState) {
+    if app.watch.dirty_since.is_some() {
+        let _ = app.watch.save();
     }
 }
 

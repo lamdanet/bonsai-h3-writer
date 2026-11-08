@@ -89,7 +89,7 @@ impl Setup {
     pub fn missing(&self) -> Option<&'static str> {
         if self.swap {
             if self.picture.is_none() {
-                return Some("Pick the picture of the person to swap in.");
+                return Some("Pick the picture of the subject to swap in.");
             }
             if !(self.face_hair || self.body || self.outfit) {
                 return Some("Tick what to take from the picture.");
@@ -125,6 +125,14 @@ pub fn span(shots: &[SavedShot]) -> Option<(f32, f32)> {
 /// at least 3 s (a shorter clip holds its last moment).
 pub fn duration(length: f32) -> u32 {
     crate::video::suggested_duration(length)
+}
+
+/// The longest H3 prompt (seconds requested).
+pub const MAX_DURATION: u32 = 30;
+
+/// A clip of `length` seconds fits in one prompt.
+pub fn fits(length: f32) -> bool {
+    length <= lengths::real_seconds(MAX_DURATION as f32) + 0.05
 }
 
 /// Words per shot: as much of the Watch text as a prompt can hold.
@@ -211,7 +219,8 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         }
         line.push('.');
         if !keep.is_empty() {
-            line.push_str(&format!(" The person's {} stay as in Video 1.", list(&keep)));
+            let verb = if keep.len() == 1 { "stays" } else { "stay" };
+            line.push_str(&format!(" The person's {} {verb} as in Video 1.", list(&keep)));
         }
         lines.push(line);
     }
@@ -283,7 +292,17 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
             }
         }
         if parts.is_empty() {
-            parts.push(one_line(&watch::shift_times(&shot.text, -offset)));
+            // No Camera or Motion: the shot's other sections, still without the video's look (and
+            // its place when the place is not the video's); a text without sections as it is.
+            let rest: Vec<String> = sections(&shot.text)
+                .into_iter()
+                .filter(|(h, b)| !b.is_empty() && h != "look" && (place_from_video || h != "environment"))
+                .map(|(_, b)| b)
+                .collect();
+            let text = if sections(&shot.text).is_empty() { shot.text.clone() } else { rest.join(" ") };
+            if !text.trim().is_empty() {
+                parts.push(one_line(&watch::shift_times(&text, -offset)));
+            }
         }
         lines.push(format!("{head}: {}.", parts.join(". ")));
     }
@@ -378,7 +397,7 @@ mod tests {
         };
         let text = request(&shots(), &setup).unwrap();
         assert!(text.starts_with("Ref 1: A woman with a red bob in a green dress (person). From Ref 1 take only the \
-                                  person's face and hair and body shape and proportions. The person's outfit stay as in \
+                                  person's face and hair and body shape and proportions. The person's outfit stays as in \
                                   Video 1."), "{text}");
         assert!(text.contains(
             "The person is the one from Ref 1 with the outfit of the person in Video 1 (the person in \
@@ -423,5 +442,24 @@ mod tests {
         assert!(text.contains("3 s (real length 3.04 s), one take as in Video 1."));
         assert!(text.contains("The video's part lasts 1.57 s: the last moment holds to the end."));
         assert!(span(&[shots()[0].clone(), SavedShot { start_s: 9.0, end_s: 10.0, ..shots()[1].clone() }]).is_none());
+        assert!(fits(30.6) && !fits(31.0), "30 s is really 30.67 s");
+    }
+
+    #[test]
+    fn a_shot_without_camera_or_motion_leaves_out_the_swapped_look_and_place() {
+        let text = "Look: a woman in a red coat.\n\nBeats: 0.00-1.00 s: waves.\n\nEnvironment: a lake.";
+        let one = [SavedShot { shot: 1, start_s: 0.0, end_s: 3.5, text: text.into() }];
+        let setup = Setup {
+            swap: true,
+            picture: Some("p.jpg".into()),
+            person: "A man in a blue suit.".into(),
+            place: PlaceFrom::SamePicture,
+            ..Setup::default()
+        };
+        let out = request(&one, &setup).unwrap();
+        let shot = out.lines().find(|l| l.starts_with("Shot 1:")).unwrap();
+        assert_eq!(shot, "Shot 1: 0.00-1.00 s: waves.");
+        let plain = [SavedShot { text: "She waves at 1.00 s.".into(), ..one[0].clone() }];
+        assert!(request(&plain, &Setup::default()).unwrap().contains("Shot 1: She waves at 1.00 s."));
     }
 }

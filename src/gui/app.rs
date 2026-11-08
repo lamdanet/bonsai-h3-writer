@@ -127,7 +127,7 @@ impl Workspace {
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Frames => "Every frame of a video explained by Bonsai, and the video at another frame rate",
             Workspace::MotionText => "The Frames page's JSON as a smooth text of the video: look, movement and camera",
-            Workspace::Watch => "A video to its prompt: Bonsai watches it shot by shot, you change the person or place",
+            Workspace::Watch => "A video to its prompt: Bonsai watches it shot by shot, you change the subject or place",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The Bonsai server, its models and the GPU",
             Workspace::Settings => "Look, prompt writing and the Bonsai server",
@@ -745,6 +745,7 @@ impl eframe::App for BonsaiApp {
         write::autosave(&mut self.state, true);
         nodes_ws::autosave(&mut self.state, true);
         chat::flush_pending(&mut self.state);
+        super::watch_ws::flush(&mut self.state);
         self.state.service.send(Command::Shutdown);
         // Give the service time to stop a server we started (stop-on-exit).
         self.state.service.wait_shutdown(Duration::from_secs(15));
