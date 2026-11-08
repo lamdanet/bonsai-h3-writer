@@ -556,12 +556,14 @@ greyed. The middle follows along: **Shots**, **What Bonsai saw** and **Prompt** 
 
 1. **Video**: Choose or drop one, or open **the Frames page's**. Its frames are decoded once and
    shared with the Frames page.
-2. **Shots**: tick the shots to watch on the **Shots** tab (click a picture; each shows its times
-   and whether it is watched). They are the Frames page's cuts (the same `cuts.json`); **Find the
+2. **Shots**: on the **Shots** tab, click a shot's picture to play it (over and over; click again
+   to stop) and tick the shots to watch (each shows its times and whether it is watched). They are the Frames page's cuts (the same `cuts.json`); **Find the
    shots again** asks ffmpeg. Shots next to each other make one prompt.
 3. **Watch**: **Watch N shots** (or **Watch the rest**), with the time it takes; Bonsai starts by
    itself, and **Stop** keeps what is watched. The **What Bonsai saw** tab shows each shot's text
-   as it comes (editable), with **Watch again** (everything, only the movement, only the camera or
+   as it comes (editable) beside the shot, which plays when you click it, so you can check what
+   Bonsai wrote: the look, every movement with its time, the camera and the place. Once watched,
+   the page opens this tab. Each card has **Watch again** (everything, only the movement, only the camera or
    only the shot's text) and **How Bonsai saw it** (the two answers it was made from; a change
    marks the shot's text out of date). A shot watched in parts is put together right after.
    **Copy all** and **Save .txt**; **One text for the whole video** (several shots) writes them as

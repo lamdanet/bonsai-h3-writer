@@ -10,6 +10,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Watch page: play the shots** - a shot's picture plays it (click; over and over at the video's
+  speed, click again to stop) on the Shots tab and beside each text on What Bonsai saw, so what
+  Bonsai wrote can be checked against the shot. Once watched, the page opens What Bonsai saw (the
+  prompt when there is one), which says what the texts are and that the prompt is made from them.
 - **Watch page, step by step** - the page is five numbered steps for a beginner: 1 Video,
   2 Shots, 3 Watch, 4 Change (optional), 5 Prompt. The step at hand is open with one line saying
   what to do, a finished one folds to a check mark and what was chosen (Change opens it again), a

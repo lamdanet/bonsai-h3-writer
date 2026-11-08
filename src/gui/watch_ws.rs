@@ -18,6 +18,7 @@
 mod prompt;
 mod steps;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -29,7 +30,9 @@ use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use bh3::video::{self, PlayFrames};
 use bh3::watch::{self, Piece, Saved, Step};
-use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, ScrollArea, TextEdit, Ui};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, ScrollArea, TextEdit, Ui,
+};
 
 use super::app::{AppState, ToastKind};
 use super::models_ws::{self, TaskState, Then};
@@ -45,6 +48,10 @@ const COOL_C: u32 = 75;
 /// Width of a shot's card on the Shots tab, and the height of its picture (points).
 const SHOT_CARD_W: f32 = 170.0;
 const SHOT_IMG_H: f32 = 200.0;
+/// A shot's player beside its text on What Bonsai saw (points).
+const PIECE_PLAYER: egui::Vec2 = egui::vec2(190.0, 250.0);
+/// Frames kept as textures after they were shown (older ones are let go).
+const KEEP_TEXTURES: usize = 120;
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
 /// Find cuts on its thread: ffmpeg's cut times.
@@ -56,6 +63,13 @@ enum Tab {
     Text,
     Prompt,
     Compare,
+}
+
+/// A shot (or part) playing over and over: its first and last frame, and since when.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Play {
+    range: (usize, usize),
+    since: f64,
 }
 
 /// Where the page stands: which steps are at hand.
@@ -107,6 +121,10 @@ pub struct WatchState {
     show_compare: bool,
     /// `BH3_WATCH_TAB`: the tab to show once the video is open.
     env_tab: Option<Tab>,
+    /// The shot playing.
+    play: Option<Play>,
+    /// The frames shown while playing, oldest first (let go past [`KEEP_TEXTURES`]).
+    shown: VecDeque<String>,
     /// The Motion text page's text of the same video (where it came from, the text), once looked for.
     compare: Option<(String, String)>,
     compare_looked: bool,
@@ -147,6 +165,8 @@ impl Default for WatchState {
             opened: [false; 4],
             show_compare: false,
             env_tab: None,
+            play: None,
+            shown: VecDeque::new(),
             compare: None,
             compare_looked: false,
             env_checked: false,
@@ -483,6 +503,8 @@ impl WatchState {
 struct Acts {
     /// Show this tab.
     tab: Option<Tab>,
+    /// Play these frames over and over (or stop when they play).
+    play: Option<(usize, usize)>,
     /// A finished step opened again (`true`) or folded (`false`).
     open_step: Option<(usize, bool)>,
     choose: bool,
@@ -556,7 +578,8 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         st.stage = stage;
         st.opened = [false; 4];
         st.tab = match stage {
-            Stage::Prompt => Tab::Prompt,
+            Stage::Prompt if !st.saved.prompt.prompt.trim().is_empty() => Tab::Prompt,
+            Stage::Prompt => Tab::Text,
             _ if st.run.is_some() || st.combine.is_some() => Tab::Text,
             _ => Tab::Shots,
         };
@@ -570,6 +593,9 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let busy = app.watch.decoding.is_some() || app.watch.finding.is_some();
     if busy || app.watch.run.is_some() || app.watch.combine.is_some() || app.watch.prompt_jobs.busy() {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    if app.watch.play.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(15));
     }
     if app.watch.tab == Tab::Compare && !app.watch.compare_looked && app.watch.src.is_some() {
         find_compare(&mut app.watch);
@@ -596,6 +622,12 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(12)))
         .show(ctx, |ui| middle(ui, &mut app.watch, now, &mut acts));
     apply(app, ctx, ffmpeg.as_deref(), acts);
+    let shown = &mut app.watch.shown;
+    while shown.len() > KEEP_TEXTURES {
+        if let Some(uri) = shown.pop_front() {
+            ctx.forget_image(&uri);
+        }
+    }
     if app.watch.dirty_since.is_some_and(|t| now - t > 1.5) {
         if let Err(e) = app.watch.save() {
             app.toast(ToastKind::Error, e);
@@ -645,10 +677,12 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     // ③ Watch
     let (look, note) = match stage {
         Stage::Video => (Look::Later, "After the shots."),
-        Stage::Watch => {
-            (Look::Open, "Bonsai watches each ticked shot: the movement from the clip, the camera from its frames.")
-        }
-        Stage::Prompt => (Look::Done, "Watched: what Bonsai saw is in the middle."),
+        Stage::Watch => (
+            Look::Open,
+            "Bonsai watches each ticked shot and writes down what happens in it: the look, every movement \
+             with its time, the camera and the place. The prompt is made from that.",
+        ),
+        Stage::Prompt => (Look::Done, "Bonsai wrote down what happens in each shot: What Bonsai saw (middle)."),
     };
     let card = Card { n: 3, title: "Watch", look, note, opened: st.opened[3] };
     if let Some(open) = steps::card(ui, card, |ui| watch_body(ui, st, env, acts)) {
@@ -1000,7 +1034,7 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     });
     ui.add_space(6.0);
     match st.tab {
-        Tab::Shots => shots_tab(ui, st, acts),
+        Tab::Shots => shots_tab(ui, st, now, acts),
         Tab::Text => text_tab(ui, st, now, acts),
         Tab::Prompt => {
             ScrollArea::vertical()
@@ -1014,10 +1048,11 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
 }
 
 /// The shots as pictures to tick, with whether Bonsai watched them.
-fn shots_tab(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
+fn shots_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     let Some(f) = st.frames.clone() else { return };
     let busy = st.run.is_some() || st.combine.is_some();
-    let text = "Tick the shots Bonsai should watch (click a picture). Shots next to each other make one prompt.";
+    let text = "Click a picture to play its shot. Tick the shots Bonsai should watch; shots next to each other \
+                make one prompt.";
     ui.label(RichText::new(text).color(Palette::TEXT_DIM));
     ui.add_space(6.0);
     let shots: Vec<(usize, (usize, usize))> = st.cuts.shots().into_iter().enumerate().collect();
@@ -1030,7 +1065,7 @@ fn shots_tab(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for &(k, (a, b)) in row {
-                    shot_card(ui, st, &f, k, (a, b), busy, acts);
+                    shot_card(ui, st, &f, k, (a, b), (busy, now), acts);
                 }
             });
             ui.add_space(gap);
@@ -1038,14 +1073,14 @@ fn shots_tab(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
     });
 }
 
-/// One shot on the Shots tab: its middle frame (click to tick), times and whether it is watched.
+/// One shot on the Shots tab: it plays (click), its tick, times and whether it is watched.
 fn shot_card(
     ui: &mut Ui,
-    st: &WatchState,
+    st: &mut WatchState,
     f: &PlayFrames,
     k: usize,
     (a, b): (usize, usize),
-    busy: bool,
+    (busy, now): (bool, f64),
     acts: &mut Acts,
 ) {
     let used = st.cuts.used(a);
@@ -1057,13 +1092,11 @@ fn shot_card(
     frame.show(ui, |ui| {
         ui.set_width(SHOT_CARD_W);
         ui.vertical(|ui| {
-            let mid = f.frame((a + b) / 2);
-            let img = egui::Image::new(util::file_uri(&mid))
-                .maintain_aspect_ratio(true)
-                .corner_radius(CornerRadius::same(5))
-                .sense(egui::Sense::click());
             let size = egui::vec2(SHOT_CARD_W, SHOT_IMG_H);
-            let mut toggle = ui.add_enabled_ui(!busy, |ui| ui.add_sized(size, img)).inner.clicked();
+            if player(ui, f, (a, b), st.play, now, size, &mut st.shown) {
+                acts.play = Some((a, b));
+            }
+            let mut toggle = false;
             let mut tick = used;
             if ui.add_enabled(!busy, egui::Checkbox::new(&mut tick, format!("Shot {}", k + 1))).changed() {
                 toggle = true;
@@ -1096,9 +1129,14 @@ fn text_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     let whole = several && (!st.complete.trim().is_empty() || st.combine.as_ref().is_some_and(|c| c.whole));
     let can_whole = st.stage() == Stage::Prompt && !running && several;
     ScrollArea::vertical().id_salt("watch-pieces").auto_shrink([false, false]).show(ui, |ui| {
+        let text = "What Bonsai wrote down for each shot: the look, every movement with its time, the camera and \
+                    the place. Play the shot (click its picture) to check it, and fix anything wrong in the text: \
+                    the prompt is made from these texts.";
+        ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let text = format!("{merged} of {} watched", st.pieces.len());
-            ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+            ui.label(RichText::new(text).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let save = ui.add_enabled(merged > 0, egui::Button::new(format!("{} Save .txt", icons::SAVE)));
                 if save.on_hover_text("Every shot's text, one after another").clicked() {
@@ -1203,61 +1241,132 @@ fn piece_card(
                 });
             });
         });
-        if let Some((_, step, live, since)) = asking.filter(|a| a.0 == k) {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                let secs = widgets::fmt_secs((now - since).max(0.0) as u64);
-                ui.label(RichText::new(format!("Bonsai is {}... {secs}", step_words(*step))).small());
-            });
-            if !live.is_empty() {
-                ui.label(RichText::new(live.trim()).small().color(Palette::TEXT_DIM));
+        ui.horizontal_top(|ui| {
+            if let Some(f) = st.frames.clone() {
+                if player(ui, &f, (piece.first, piece.last), st.play, now, PIECE_PLAYER, &mut st.shown) {
+                    acts.play = Some((piece.first, piece.last));
+                }
             }
+            ui.vertical(|ui| piece_text(ui, st, k, at, asking, now, acts));
+        });
+    });
+}
+
+/// A piece's text beside its player: what Bonsai is writing, the text (editable) and the two
+/// answers it was made from.
+fn piece_text(
+    ui: &mut Ui,
+    st: &mut WatchState,
+    k: usize,
+    at: Option<usize>,
+    asking: Option<&(usize, Step, String, f64)>,
+    now: f64,
+    acts: &mut Acts,
+) {
+    if let Some((_, step, live, since)) = asking.filter(|a| a.0 == k) {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(12.0));
+            let secs = widgets::fmt_secs((now - since).max(0.0) as u64);
+            ui.label(RichText::new(format!("Bonsai is {}... {secs}", step_words(*step))).small());
+        });
+        if !live.is_empty() {
+            ui.label(RichText::new(live.trim()).small().color(Palette::TEXT_DIM));
         }
-        let Some(i) = at else {
-            ui.label(RichText::new("Not watched yet").small().color(Palette::TEXT_FAINT));
-            return;
-        };
-        let s = &mut st.saved.pieces[i];
-        if s.text.trim().is_empty() {
-            ui.label(RichText::new("No text yet: Watch the rest (left).").small().color(Palette::TEXT_FAINT));
-        } else {
-            if !s.merged() {
-                let text = "What Bonsai saw changed since: Watch again > Only the shot's text.";
-                ui.label(RichText::new(text).small().color(Palette::WARN));
+    }
+    let Some(i) = at else {
+        ui.label(RichText::new("Not watched yet").small().color(Palette::TEXT_FAINT));
+        return;
+    };
+    let s = &mut st.saved.pieces[i];
+    if s.text.trim().is_empty() {
+        ui.label(RichText::new("No text yet: Watch the rest (left).").small().color(Palette::TEXT_FAINT));
+    } else {
+        if !s.merged() {
+            let text = "What Bonsai saw changed since: Watch again > Only the shot's text.";
+            ui.label(RichText::new(text).small().color(Palette::WARN));
+        }
+        if ui.add(TextEdit::multiline(&mut s.text).desired_rows(6).desired_width(f32::INFINITY)).changed() {
+            s.edited = true;
+            acts.edited = true;
+        }
+    }
+    let answers = !s.body.trim().is_empty() || !s.camera.trim().is_empty();
+    if !answers {
+        return;
+    }
+    let header = RichText::new("How Bonsai saw it").small().color(Palette::TEXT_DIM);
+    egui::CollapsingHeader::new(header).id_salt(("watch-answers", k)).show(ui, |ui| {
+        for (title, which) in
+            [("The movement (from the clip)", Step::Body), ("The camera (from the frames)", Step::Camera)]
+        {
+            let text = if which == Step::Body { &mut s.body } else { &mut s.camera };
+            if text.trim().is_empty() {
+                continue;
             }
-            if ui.add(TextEdit::multiline(&mut s.text).desired_rows(6).desired_width(f32::INFINITY)).changed() {
-                s.edited = true;
+            let title = match which {
+                Step::Camera if s.frames_sent > 0 => format!("{title}, {} frames", s.frames_sent),
+                Step::Body if s.body_slow > 1 => {
+                    format!("{title}, the clip at {} speed", watch::slow_label(s.body_slow))
+                }
+                _ => title.to_string(),
+            };
+            ui.label(RichText::new(title).small().strong());
+            let edit = TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY);
+            if ui.add(edit).changed() {
                 acts.edited = true;
             }
         }
-        let answers = !s.body.trim().is_empty() || !s.camera.trim().is_empty();
-        if !answers {
-            return;
-        }
-        let header = RichText::new("How Bonsai saw it").small().color(Palette::TEXT_DIM);
-        egui::CollapsingHeader::new(header).id_salt(("watch-answers", k)).show(ui, |ui| {
-            for (title, which) in
-                [("The movement (from the clip)", Step::Body), ("The camera (from the frames)", Step::Camera)]
-            {
-                let text = if which == Step::Body { &mut s.body } else { &mut s.camera };
-                if text.trim().is_empty() {
-                    continue;
-                }
-                let title = match which {
-                    Step::Camera if s.frames_sent > 0 => format!("{title}, {} frames", s.frames_sent),
-                    Step::Body if s.body_slow > 1 => {
-                        format!("{title}, the clip at {} speed", watch::slow_label(s.body_slow))
-                    }
-                    _ => title.to_string(),
-                };
-                ui.label(RichText::new(title).small().strong());
-                let edit = TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY);
-                if ui.add(edit).changed() {
-                    acts.edited = true;
-                }
-            }
-        });
     });
+}
+
+/// A shot (or part) as a picture that plays: click to play its frames over and over at the video's
+/// speed, click again to stop. Its middle frame when it does not play; `true` on a click.
+fn player(
+    ui: &mut Ui,
+    f: &PlayFrames,
+    range: (usize, usize),
+    play: Option<Play>,
+    now: f64,
+    size: egui::Vec2,
+    shown: &mut VecDeque<String>,
+) -> bool {
+    let (first, last) = range;
+    let playing = play.filter(|p| p.range == range);
+    let n = last.saturating_sub(first) + 1;
+    let at = match playing {
+        Some(p) => first + (((now - p.since).max(0.0) * f64::from(f.fps)) as usize) % n,
+        None => (first + last) / 2,
+    };
+    let uri = util::file_uri(&f.frame(at));
+    remember(shown, &uri);
+    let img = egui::Image::new(uri)
+        .maintain_aspect_ratio(true)
+        .corner_radius(CornerRadius::same(5))
+        .sense(egui::Sense::click());
+    let tip = if playing.is_some() { "Stop" } else { "Play the shot" };
+    let resp = ui.add_sized(size, img).on_hover_text(tip);
+    let rect = resp.rect;
+    let painter = ui.painter();
+    if playing.is_none() || resp.hovered() {
+        let icon = if playing.is_some() { icons::PAUSE } else { icons::PLAY };
+        painter.circle_filled(rect.center(), 22.0, Color32::from_black_alpha(160));
+        painter.text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(22.0), Color32::WHITE);
+    }
+    if playing.is_some() {
+        let done = (at - first + 1) as f32 / n as f32;
+        let bar =
+            egui::Rect::from_min_size(rect.left_bottom() - egui::vec2(0.0, 3.0), egui::vec2(rect.width() * done, 3.0));
+        painter.rect_filled(bar, 0.0, theme::accent(ui.ctx()));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// `uri` was just shown (moved to the newest).
+fn remember(shown: &mut VecDeque<String>, uri: &str) {
+    if let Some(at) = shown.iter().position(|u| u == uri) {
+        shown.remove(at);
+    }
+    shown.push_back(uri.to_string());
 }
 
 fn compare_tab(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
@@ -1316,6 +1425,13 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut act
     if let Some(tab) = acts.tab {
         app.watch.show_compare |= tab == Tab::Compare;
         app.watch.tab = tab;
+    }
+    if let Some(range) = acts.play {
+        let st = &mut app.watch;
+        st.play = match st.play {
+            Some(p) if p.range == range => None,
+            _ => Some(Play { range, since: now }),
+        };
     }
     if let Some((n, open)) = acts.open_step {
         app.watch.opened[n] = open;
@@ -1666,7 +1782,7 @@ fn drive_combine(app: &mut AppState) {
             }
             if st.combine.as_ref().is_some_and(|c| !c.whole) {
                 st.combine = None;
-                app.toast(ToastKind::Ok, "Watched: go on with step 4 or 5");
+                app.toast(ToastKind::Ok, "Watched: read What Bonsai saw, then make the prompt (step 5)");
                 return;
             }
             if st.saved.combined(0).is_some_and(|c| c.from == from) {
