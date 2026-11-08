@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Watch page: the swap as a table** - step 4 is a picture and a small table: for Face & hair,
+  Body, Clothes and Place, the video or your picture (the place also from another picture), and
+  the new video in a sentence. Bonsai describes only what is used, each part on its own (the
+  picture's parts taken; the video's parts kept, from a still of the shot; the place), shown under
+  What Bonsai sees, editable, with Ask again; it starts once something changes on the page or with
+  Make the prompt, which then writes when they are in.
 - **Watch page: play the shots** - a shot's picture plays it (click; over and over at the video's
   speed, click again to stop) on the Shots tab and beside each text on What Bonsai saw, so what
   Bonsai wrote can be checked against the shot. Once watched, the page opens What Bonsai saw (the
@@ -449,6 +455,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Fixed
 
+- **Watch page swap: no bleed between the old look and the new** - a swap that kept the video's
+  outfit lost it: the request gave the picture's whole description (its own clothes and pose) next
+  to "the outfit stays as in Video 1", and the video's look only in brackets with the parts being
+  replaced, and Bonsai wrote no outfit at all. Now the request has only the picture's parts taken
+  and the video's kept parts written out ("outfit as in Video 1: a pink two-piece ..."); tested
+  with Bonsai, the prompt kept the video's swimwear with the picture's face, hair and body, and
+  nothing of the picture's dress or the old pigtails. The body description leaves out the pose.
 - **Nodes**, after an audit:
   - **Run:** it starts Bonsai on its click when Bonsai is off (before, every job failed), and it uses the section writer. It finds the shots of a video that has none, and only the run's own video errors stop it.
   - **Two people:** a person given only hair or build is that picture's person, and with several people every picture says whose it is.

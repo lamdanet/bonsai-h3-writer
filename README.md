@@ -568,10 +568,15 @@ greyed. The middle follows along: **Shots**, **What Bonsai saw** and **Prompt** 
    marks the shot's text out of date). A shot watched in parts is put together right after.
    **Copy all** and **Save .txt**; **One text for the whole video** (several shots) writes them as
    one smooth text, which the prompt does not need.
-4. **Change** (optional): **Swap the subject for the one in a picture** (choose or drop it; Bonsai
-   describes it once, editable) and tick what to take from it - **face & hair**, **body**,
-   **outfit**; the rest stays as in the video. **Place**: the video's, the same picture's or
-   another picture's.
+4. **Change** (optional): drop or choose a picture, then pick in a small table where each part
+   comes from - **the video** (its still heads the column) or **your picture**: **Face & hair**,
+   **Body**, **Clothes** and **Place** (or **the place from another picture**). **The new video**
+   says the result in a sentence ("The subject with the face & hair and body from new.jpg and the
+   clothes from the video, at the video's place, moving like the video."). Bonsai describes only
+   what is used, each part on its own: the picture's parts taken (so its other clothes and its
+   pose stay out), the video's parts kept (from a still of the shot, so the old look of a part
+   replaced stays out) and the place; **What Bonsai sees** shows each, editable, with **Ask again**.
+   It starts once you change something here, or with Make the prompt.
 5. **Prompt**: **with the video as reference** (`<Video 1>`; ComfyUI follows its movement
    closely) or **without the video**, then **Make the prompt**. The ticked shots go in with every
    movement and camera move at its time (about 90-220 words per shot); the shots must follow each

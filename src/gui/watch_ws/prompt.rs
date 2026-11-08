@@ -1,9 +1,11 @@
 //! The Watch page's prompt ([`bh3::video_prompt`]): the watched shots as an H3 prompt, as they
-//! are or with the person swapped for the one in a picture (the parts ticked) and the place from
-//! the video, the same picture or another one; with the video as a reference or without it.
+//! are or with parts of the subject from a picture (face & hair, body, clothes: each from the
+//! video or the picture) and the place from the video, the picture or another one; with the video
+//! as a reference or without it.
 //!
-//! - Left, under the watching: **Change** (optional) and **Prompt** (with or without the video,
-//!   Make the prompt).
+//! - Left, steps 4 and 5: **Change** (optional: a picture, the parts table, the new video in a
+//!   sentence, what Bonsai sees) and **Prompt** (with or without the video, Make the prompt).
+//!   Bonsai describes only what is used, each part on its own, once something changed on the page.
 //! - Middle, the Prompt tab: the prompt, Copy, the score, the check and what ComfyUI needs.
 
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use bh3::lint::LintReport;
 use bh3::request::{self, RefRole};
 use bh3::service::{Event, JobId, JobKind};
 use bh3::variants;
-use bh3::video_prompt::{self, PlaceFrom};
+use bh3::video_prompt::{self, Part, PlaceFrom, Setup, Source, Text};
 use bh3::watch::SavedShot;
 use bh3::writer::WriteJob;
 use eframe::egui::{self, CornerRadius, Margin, RichText, TextEdit, Ui};
@@ -27,10 +29,15 @@ use crate::gui::widgets::{self, icons};
 /// What runs for the prompt (not saved).
 #[derive(Default)]
 pub(super) struct PromptJobs {
-    /// Pictures being described.
+    /// Descriptions being asked for.
     describing: Vec<Describing>,
-    /// A picture Bonsai could not describe, and why.
-    describe_error: Option<(Which, String)>,
+    /// Descriptions Bonsai could not give (key, image, why): not asked again by themselves.
+    failed: Vec<(String, PathBuf, String)>,
+    /// The descriptions the prompt needs are asked for (after a change on the page, or Make the
+    /// prompt): opening a video does not start Bonsai by itself.
+    armed: bool,
+    /// Make the prompt once every description is in.
+    write_after: bool,
     writing: Option<(JobId, f64)>,
     lint: Option<LintReport>,
     error: Option<String>,
@@ -39,14 +46,14 @@ pub(super) struct PromptJobs {
 struct Describing {
     id: JobId,
     since: f64,
-    which: Which,
-    /// Asked for (Describe it again): the answer replaces an edited description too.
-    force: bool,
+    key: String,
+    image: PathBuf,
 }
 
+/// Which picture a button is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Which {
-    Person,
+    Picture,
     Place,
 }
 
@@ -54,8 +61,13 @@ pub(super) enum Which {
 #[derive(Default)]
 pub(super) struct PromptActs {
     pick: Option<Which>,
-    /// Describe a picture: `true` asks Bonsai again (Describe it again), `false` takes the cache.
-    describe: Option<(Which, bool)>,
+    /// Take the picture away.
+    clear: Option<Which>,
+    /// A part from the picture (`true`) or the video.
+    part: Option<(Part, bool)>,
+    place: Option<PlaceFrom>,
+    /// Ask Bonsai again for this description.
+    again: Option<(Source, RefRole)>,
     write: bool,
     stop: bool,
     edited: bool,
@@ -69,10 +81,36 @@ impl PromptJobs {
     pub fn busy(&self) -> bool {
         self.writing.is_some() || !self.describing.is_empty()
     }
+}
 
-    fn describing(&self, which: Which) -> Option<f64> {
-        self.describing.iter().find(|d| d.which == which).map(|d| d.since)
+/// The image a description is of: the picture, the place's picture, or a still of the first
+/// ticked shot (the video's parts kept).
+fn image_of(st: &WatchState, source: Source) -> Option<PathBuf> {
+    match source {
+        Source::Picture => st.saved.prompt.picture.clone(),
+        Source::PlacePicture => st.saved.prompt.place_picture.clone(),
+        Source::Video => {
+            let p = st.pieces.first()?;
+            st.frames.as_ref().map(|f| f.frame((p.first + p.last) / 2))
+        }
     }
+}
+
+/// The descriptions the prompt needs that are not there (or are of another image): key, image
+/// and role.
+fn undescribed(st: &WatchState) -> Vec<(String, PathBuf, RefRole)> {
+    let setup = &st.saved.prompt;
+    setup
+        .needed()
+        .into_iter()
+        .filter_map(|(source, role)| {
+            let image = image_of(st, source)?;
+            let key = Setup::key(source, role);
+            let have =
+                setup.texts.get(&key).is_some_and(|t| t.from.as_ref() == Some(&image) && !t.text.trim().is_empty());
+            (!have).then_some((key, image, role))
+        })
+        .collect()
 }
 
 /// The ticked shots with their texts, when every one is written.
@@ -87,9 +125,7 @@ fn shots_of(st: &WatchState) -> Option<Vec<SavedShot>> {
 fn why_not(st: &WatchState, shots: Option<&[SavedShot]>) -> Option<String> {
     let setup = &st.saved.prompt;
     let why = match shots {
-        None if matches!(st.next(), Next::JoinShot { .. }) => {
-            "Combine first: a shot's pieces are not joined into its text yet.".to_string()
-        }
+        None if matches!(st.next(), Next::JoinShot { .. }) => "Finish watching first (step 3).".to_string(),
         None => "Watch every ticked shot first.".to_string(),
         Some(s) => match video_prompt::span(s) {
             None => "The ticked shots leave a gap: tick shots that follow each other.".to_string(),
@@ -98,11 +134,12 @@ fn why_not(st: &WatchState, shots: Option<&[SavedShot]>) -> Option<String> {
                 video_prompt::MAX_DURATION,
                 bh3::lengths::format_real(video_prompt::MAX_DURATION as f32)
             ),
+            // Descriptions still to come do not stop it: Make the prompt asks for them first.
             Some(_) => match setup.missing() {
-                Some(m) => m.to_string(),
-                None if !st.prompt_jobs.describing.is_empty() => "Wait until the picture is described.".to_string(),
-                None if st.run.is_some() || st.combine.is_some() => "Wait until the watching is done.".to_string(),
-                None => return None,
+                Some(m) if !m.starts_with("Bonsai has not") => m.to_string(),
+                _ if !st.prompt_jobs.failed.is_empty() => "Bonsai could not look at a picture: see step 4.".to_string(),
+                _ if st.run.is_some() || st.combine.is_some() => "Wait until the watching is done.".to_string(),
+                _ => return None,
             },
         },
     };
@@ -121,71 +158,215 @@ pub(super) fn relint(st: &mut WatchState) {
     };
 }
 
-fn may_auto(text: &str, auto: Option<&str>) -> bool {
-    let text = text.trim();
-    text.is_empty() || auto.is_some_and(|a| a.trim() == text)
+/// Step 4, Change (optional): a picture, and for each part of the subject and the place where it
+/// comes from - the video or the picture; the new video in a sentence; what Bonsai sees.
+pub(super) fn change(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
+    let still = image_of(st, Source::Video);
+    let setup = &st.saved.prompt;
+    let name = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+    let picture_name = name(setup.picture.as_deref()).unwrap_or_default();
+    picture_box(ui, setup.picture.as_deref(), Which::Picture, acts);
+    ui.add_space(6.0);
+    let has = setup.picture.is_some();
+    // The parts table: a row per part, a column for the video and one for the picture.
+    ui.horizontal(|ui| {
+        ui.add_space(LABEL_W);
+        cell(ui, 96.0, |ui| column_head(ui, still.as_deref(), "The video"));
+        cell(ui, 96.0, |ui| column_head(ui, setup.picture.as_deref(), "Your picture"));
+    });
+    let pic_tip = if has { "From your picture" } else { "Choose a picture first" };
+    for part in Part::ALL {
+        let from_picture = setup.from_picture(part);
+        ui.horizontal(|ui| {
+            row_label(ui, part.label());
+            if cell(ui, 20.0, |ui| ui.radio(!from_picture, "").on_hover_text("From the video")).clicked()
+                && from_picture
+            {
+                acts.part = Some((part, false));
+            }
+            let r = cell(ui, 20.0, |ui| {
+                let r = ui.add_enabled(has, egui::RadioButton::new(from_picture, ""));
+                r.on_hover_text(pic_tip).on_disabled_hover_text(pic_tip)
+            });
+            if r.clicked() && !from_picture {
+                acts.part = Some((part, true));
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        row_label(ui, "Place");
+        let video_place = setup.place == PlaceFrom::Video;
+        if cell(ui, 20.0, |ui| ui.radio(video_place, "").on_hover_text("The video's place")).clicked() {
+            acts.place = Some(PlaceFrom::Video);
+        }
+        let r = cell(ui, 20.0, |ui| {
+            let r = ui.add_enabled(has, egui::RadioButton::new(setup.place == PlaceFrom::SamePicture, ""));
+            r.on_hover_text(pic_tip).on_disabled_hover_text(pic_tip)
+        });
+        if r.clicked() {
+            acts.place = Some(PlaceFrom::SamePicture);
+        }
+    });
+    let other = setup.place == PlaceFrom::OtherPicture;
+    if ui.radio(other, "The place from another picture").clicked() && !other {
+        acts.place = Some(PlaceFrom::OtherPicture);
+    }
+    if other {
+        picture_box(ui, setup.place_picture.as_deref(), Which::Place, acts);
+    }
+    ui.add_space(6.0);
+    let place_name = name(setup.place_picture.as_deref()).unwrap_or_default();
+    let sentence = video_prompt::summary(setup, &picture_name, &place_name);
+    egui::Frame::new()
+        .fill(Palette::INPUT)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("The new video").small().color(Palette::TEXT_DIM));
+            ui.add(egui::Label::new(RichText::new(sentence).strong()).wrap());
+        });
+    seen(ui, st, now, acts);
 }
 
-/// Step 4, Change (optional): the subject swapped for the one in a picture, the place.
-pub(super) fn change(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
-    let (person_since, place_since) =
-        (st.prompt_jobs.describing(Which::Person), st.prompt_jobs.describing(Which::Place));
-    let failed = |which| st.prompt_jobs.describe_error.as_ref().filter(|e| e.0 == which).map(|e| e.1.clone());
-    let (person_failed, place_failed) = (failed(Which::Person), failed(Which::Place));
-    let setup = &mut st.saved.prompt;
-    if ui.checkbox(&mut setup.swap, "Swap the subject for the one in a picture").changed() {
-        acts.edited = true;
-        if !setup.swap && setup.place == PlaceFrom::SamePicture {
-            setup.place = PlaceFrom::Video;
-        }
-    }
-    if setup.swap {
-        let state = Describe { since: person_since, failed: person_failed.as_deref(), now };
-        picture_row(ui, setup.picture.as_deref(), state, Which::Person, acts);
-        if setup.picture.is_some() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Take from it:").color(Palette::TEXT_DIM));
-                let parts =
-                    [(&mut setup.face_hair, "face & hair"), (&mut setup.body, "body"), (&mut setup.outfit, "outfit")];
-                for (on, label) in parts {
-                    if ui.checkbox(on, label).changed() {
-                        acts.edited = true;
+/// A picture: drop or choose it, or its thumbnail with Other picture and Remove.
+fn picture_box(ui: &mut Ui, path: Option<&Path>, which: Which, acts: &mut PromptActs) {
+    let Some(path) = path else {
+        egui::Frame::new()
+            .stroke(egui::Stroke::new(1.0_f32, Palette::OUTLINE))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let text = match which {
+                    Which::Picture => {
+                        "Drop a picture here: who should be in the video, or the clothes or place to use."
                     }
+                    Which::Place => "Drop the picture of the place here.",
+                };
+                ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+                if ui.button(format!("{} Choose a picture...", icons::IMAGE)).clicked() {
+                    acts.pick = Some(which);
                 }
             });
-            description(ui, "watch-person-text", &mut setup.person, setup.person_auto.as_deref(), acts);
+        return;
+    };
+    ui.horizontal(|ui| {
+        let img = egui::Image::new(util::file_uri(path)).max_height(64.0).max_width(64.0);
+        ui.add(img.corner_radius(CornerRadius::same(5)));
+        ui.vertical(|ui| {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.add(egui::Label::new(RichText::new(name).small()).truncate());
+            ui.horizontal(|ui| {
+                if ui.button(format!("{} Other picture...", icons::IMAGE)).clicked() {
+                    acts.pick = Some(which);
+                }
+                if ui.button(format!("{} Remove", icons::CLOSE)).clicked() {
+                    acts.clear = Some(which);
+                }
+            });
+        });
+    });
+}
+
+/// Width of the parts table's row names and of a column (points).
+const LABEL_W: f32 = 92.0;
+const COLUMN_W: f32 = 96.0;
+
+/// A row's name in the parts table.
+fn row_label(ui: &mut Ui, text: &str) {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(LABEL_W, 20.0), layout, |ui| {
+        ui.set_min_width(LABEL_W);
+        ui.label(text);
+    });
+}
+
+/// A cell of the parts table, `h` high: its content centred in the column.
+fn cell<R>(ui: &mut Ui, h: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let layout = egui::Layout::top_down(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(COLUMN_W, h), layout, |ui| {
+        ui.set_min_size(egui::vec2(COLUMN_W, h));
+        add(ui)
+    })
+    .inner
+}
+
+/// A column's head in the parts table: its picture and name.
+fn column_head(ui: &mut Ui, image: Option<&Path>, title: &str) {
+    let size = egui::vec2(COLUMN_W, 72.0);
+    match image {
+        Some(p) => {
+            let img = egui::Image::new(util::file_uri(p)).maintain_aspect_ratio(true);
+            ui.add_sized(size, img.corner_radius(CornerRadius::same(4)));
+        }
+        None => {
+            ui.add_sized(size, egui::Label::new(RichText::new("no picture").small().color(Palette::TEXT_FAINT)));
         }
     }
-    ui.add_space(4.0);
-    let mut place = setup.place;
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Place:").color(Palette::TEXT_DIM));
-        let options = [
-            (PlaceFrom::Video, "the video's", true),
-            (PlaceFrom::SamePicture, "the same picture's", setup.swap),
-            (PlaceFrom::OtherPicture, "another picture's", true),
-        ];
-        for (value, label, enabled) in options {
-            if ui.add_enabled(enabled, egui::RadioButton::new(place == value, label)).clicked() {
-                place = value;
+    ui.label(RichText::new(title).small().color(Palette::TEXT_DIM));
+}
+
+/// A description's name on the page: "clothes in your picture".
+fn what(source: Source, role: RefRole) -> String {
+    let thing = match role {
+        RefRole::Face => "face",
+        RefRole::Hair => "hair",
+        RefRole::Body => "body",
+        RefRole::Outfit => "clothes",
+        RefRole::Place => "place",
+        _ => "look",
+    };
+    format!("the {thing} in {}", source.label())
+}
+
+/// What Bonsai sees: each description the prompt needs - being asked for, failed, or folded and
+/// editable with Ask again.
+fn seen(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
+    let needed = st.saved.prompt.needed();
+    if needed.is_empty() {
+        return;
+    }
+    let jobs = &st.prompt_jobs;
+    for d in &jobs.describing {
+        let label = needed.iter().find(|(s, r)| Setup::key(*s, *r) == d.key).map(|(s, r)| what(*s, *r));
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(11.0));
+            let text = format!("Bonsai is looking at {}... {:.0} s", label.unwrap_or_default(), now - d.since);
+            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+        });
+    }
+    for (key, _, e) in &jobs.failed {
+        let label = needed.iter().find(|(s, r)| Setup::key(*s, *r) == *key).map(|(s, r)| what(*s, *r));
+        let text = format!("{} Bonsai could not look at {}: {e}", icons::WARN, label.unwrap_or_default());
+        ui.add(egui::Label::new(RichText::new(text).small().color(Palette::ERR)).wrap());
+    }
+    let header = RichText::new("What Bonsai sees (edit if wrong)").small().color(Palette::TEXT_DIM);
+    egui::CollapsingHeader::new(header).id_salt("watch-seen").show(ui, |ui| {
+        let setup = &mut st.saved.prompt;
+        for (source, role) in needed {
+            let key = Setup::key(source, role);
+            ui.horizontal(|ui| {
+                let mut title = what(source, role);
+                if let Some(first) = title.get(..1) {
+                    title = first.to_uppercase() + &title[1..];
+                }
+                ui.label(RichText::new(title).small().strong());
+                if widgets::icon_button(ui, icons::RESTART, "Ask Bonsai again").clicked() {
+                    acts.again = Some((source, role));
+                }
+            });
+            let entry = setup.texts.entry(key).or_default();
+            if entry.text.trim().is_empty() {
+                ui.label(RichText::new("Not described yet.").small().color(Palette::TEXT_FAINT));
+                continue;
+            }
+            let edit = TextEdit::multiline(&mut entry.text).desired_rows(3).desired_width(f32::INFINITY);
+            if ui.add(edit).changed() {
+                acts.edited = true;
             }
         }
     });
-    if place != setup.place {
-        setup.place = place;
-        acts.edited = true;
-        // The swap picture is described with its place, or without it.
-        if setup.swap && setup.picture.is_some() && may_auto(&setup.person, setup.person_auto.as_deref()) {
-            acts.describe = Some((Which::Person, false));
-        }
-    }
-    if setup.place == PlaceFrom::OtherPicture {
-        let state = Describe { since: place_since, failed: place_failed.as_deref(), now };
-        picture_row(ui, setup.place_picture.as_deref(), state, Which::Place, acts);
-        if setup.place_picture.is_some() {
-            description(ui, "watch-place-text", &mut setup.place_text, setup.place_auto.as_deref(), acts);
-        }
-    }
 }
 
 /// Step 5, Prompt: with the video or without it, Make the prompt.
@@ -217,8 +398,10 @@ pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Prompt
             }
         }
     }
+    let waiting = st.prompt_jobs.write_after;
     let line = match (&why, &shots) {
         (Some(w), _) => w.clone(),
+        (None, _) if waiting => "Bonsai looks at the pictures first, then writes the prompt.".to_string(),
         (None, Some(s)) => {
             let (_, length) = video_prompt::span(s).unwrap_or((0.0, 0.0));
             let d = video_prompt::duration(length);
@@ -232,64 +415,6 @@ pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Prompt
         (None, None) => String::new(),
     };
     ui.label(RichText::new(line).small().color(Palette::TEXT_DIM));
-}
-
-/// Where a picture's description stands.
-struct Describe<'a> {
-    since: Option<f64>,
-    failed: Option<&'a str>,
-    now: f64,
-}
-
-/// A picture's thumbnail, Choose and its describe state.
-fn picture_row(ui: &mut Ui, path: Option<&Path>, state: Describe, which: Which, acts: &mut PromptActs) {
-    let (describing, now) = (state.since, state.now);
-    ui.horizontal(|ui| {
-        if let Some(p) = path {
-            let img = egui::Image::new(util::file_uri(p)).max_height(64.0).max_width(64.0);
-            ui.add(img.corner_radius(CornerRadius::same(5)));
-        }
-        ui.vertical(|ui| {
-            if let Some(p) = path {
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                ui.add(egui::Label::new(RichText::new(name).small()).truncate());
-            }
-            ui.horizontal(|ui| {
-                let label = if path.is_some() { "Other picture..." } else { "Choose picture..." };
-                if ui.button(format!("{} {label}", icons::IMAGE)).clicked() {
-                    acts.pick = Some(which);
-                }
-                let again = path.is_some() && describing.is_none();
-                if again && widgets::icon_button(ui, icons::RESTART, "Describe it again").clicked() {
-                    acts.describe = Some((which, true));
-                }
-            });
-            if let Some(since) = describing {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(11.0));
-                    let text = format!("Bonsai is describing it... {:.0} s", now - since);
-                    ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
-                });
-            } else if let Some(e) = state.failed {
-                let text = format!("{} Not described: {e}", icons::WARN);
-                ui.add(egui::Label::new(RichText::new(text).small().color(Palette::ERR)).wrap());
-            }
-        });
-    });
-}
-
-/// A picture's description: folded, editable.
-fn description(ui: &mut Ui, id: &str, text: &mut String, auto: Option<&str>, acts: &mut PromptActs) {
-    if text.trim().is_empty() {
-        return;
-    }
-    let title = if may_auto(text, auto) { "Description (Bonsai's - edit freely)" } else { "Description (yours)" };
-    egui::CollapsingHeader::new(RichText::new(title).small().color(Palette::TEXT_DIM)).id_salt(id).show(ui, |ui| {
-        let edit = TextEdit::multiline(text).desired_rows(5).desired_width(f32::INFINITY);
-        if ui.add(edit).changed() {
-            acts.edited = true;
-        }
-    });
 }
 
 /// The Prompt tab (middle).
@@ -389,7 +514,7 @@ fn comfy_line(
     let name = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
     let mut parts = vec![format!("r2v · duration {d} s (real {} s)", bh3::lengths::format_real(d as f32))];
     let mut n = 1;
-    if setup.swap {
+    if setup.swaps() || setup.place_from_picture() {
         if let Some(p) = name(setup.picture.as_deref()) {
             parts.push(format!("Picture {n}: {p}"));
             n += 1;
@@ -422,23 +547,40 @@ fn comfy_line(
 /// Do what the prompt part asked.
 pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: PromptActs) {
     let now = app.time;
+    let changed = acts.pick.is_some() || acts.clear.is_some() || acts.part.is_some() || acts.place.is_some();
     if let Some(which) = acts.pick {
         let setup = &app.watch.saved.prompt;
         let current = match which {
-            Which::Person => setup.picture.clone(),
+            Which::Picture => setup.picture.clone(),
             Which::Place => setup.place_picture.clone(),
         };
         let start = current.as_deref().and_then(Path::parent).map(Path::to_path_buf);
         let title = match which {
-            Which::Person => "The subject to swap in",
+            Which::Picture => "Who should be in the video (or the clothes or place to use)",
             Which::Place => "The place",
         };
         if let Some(path) = util::pick_file(title, "Pictures", &util::IMAGE_EXTENSIONS, start.as_deref()) {
-            set_picture(app, which, path);
+            set_picture(app, which, Some(path));
         }
     }
-    if let Some((which, again)) = acts.describe {
-        describe(app, which, !again);
+    if let Some(which) = acts.clear {
+        set_picture(app, which, None);
+    }
+    let setup = &mut app.watch.saved.prompt;
+    if let Some((part, on)) = acts.part {
+        setup.set_from_picture(part, on);
+    }
+    if let Some(place) = acts.place {
+        setup.place = place;
+    }
+    if changed {
+        app.watch.prompt_jobs.armed = true;
+        app.watch.dirty_since = Some(now);
+    }
+    if let Some((source, role)) = acts.again {
+        if let Some(image) = image_of(&app.watch, source) {
+            ask(app, Setup::key(source, role), image, role, false);
+        }
     }
     if acts.edited {
         app.watch.dirty_since = Some(now);
@@ -447,6 +589,7 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: PromptActs) {
         relint(&mut app.watch);
     }
     if acts.stop {
+        app.watch.prompt_jobs.write_after = false;
         if let Some((id, _)) = app.watch.prompt_jobs.writing.take() {
             app.cancel(id);
         }
@@ -460,61 +603,82 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: PromptActs) {
     }
 }
 
-/// A picture dropped on the page goes to the swap, or to the place when the place is another
-/// picture's and the swap is off or has its picture already.
+/// A picture dropped on the page is the picture, or the place's when the place is another
+/// picture's and that one is still missing.
 pub(super) fn dropped_picture(app: &mut AppState, path: PathBuf) {
     let setup = &app.watch.saved.prompt;
-    let place_wanted = setup.place == PlaceFrom::OtherPicture
-        && (!setup.swap || (setup.picture.is_some() && setup.place_picture.is_none()));
-    let which = if place_wanted { Which::Place } else { Which::Person };
-    if which == Which::Person && !setup.swap {
-        app.watch.saved.prompt.swap = true;
-    }
-    set_picture(app, which, path);
+    let place = setup.place == PlaceFrom::OtherPicture && setup.place_picture.is_none() && setup.picture.is_some();
+    set_picture(app, if place { Which::Place } else { Which::Picture }, Some(path));
 }
 
-fn set_picture(app: &mut AppState, which: Which, path: PathBuf) {
-    let setup = &mut app.watch.saved.prompt;
-    let (slot, text, auto) = match which {
-        Which::Person => (&mut setup.picture, &mut setup.person, &mut setup.person_auto),
-        Which::Place => (&mut setup.place_picture, &mut setup.place_text, &mut setup.place_auto),
-    };
-    if slot.as_ref() == Some(&path) {
-        return;
+/// A new picture (or none): its descriptions are asked for.
+fn set_picture(app: &mut AppState, which: Which, path: Option<PathBuf>) {
+    let st = &mut app.watch;
+    let setup = &mut st.saved.prompt;
+    match which {
+        Which::Picture => {
+            setup.picture = path;
+            if setup.picture.is_none() && setup.place == PlaceFrom::SamePicture {
+                setup.place = PlaceFrom::Video;
+            }
+        }
+        Which::Place => setup.place_picture = path,
     }
-    *slot = Some(path);
-    // The old description (Bonsai's or edited) is of the old picture.
-    text.clear();
-    *auto = None;
-    app.watch.dirty_since = Some(app.time);
-    describe(app, which, true);
+    st.prompt_jobs.armed = true;
+    st.dirty_since = Some(app.time);
 }
 
-/// Bonsai describes a picture (from its cache when it has; `use_cache` false asks again, and its
-/// answer replaces an edited description).
-fn describe(app: &mut AppState, which: Which, use_cache: bool) {
-    let setup = &app.watch.saved.prompt;
-    let (image, role) = match which {
-        Which::Person => (setup.picture.clone(), setup.person_role()),
-        Which::Place => (setup.place_picture.clone(), RefRole::Place),
-    };
-    let Some(image) = image else { return };
+/// Ask Bonsai to describe `image` as `role` for `key` (from its cache when it has; `use_cache`
+/// false asks again); one on its way for the same key is cancelled.
+fn ask(app: &mut AppState, key: String, image: PathBuf, role: RefRole, use_cache: bool) {
     super::wake_bonsai(app);
-    let replaced: Vec<JobId> =
-        app.watch.prompt_jobs.describing.iter().filter(|d| d.which == which).map(|d| d.id).collect();
-    for id in replaced {
+    let old: Vec<JobId> = app.watch.prompt_jobs.describing.iter().filter(|d| d.key == key).map(|d| d.id).collect();
+    for id in old {
         app.cancel(id);
     }
-    let id = app.submit(JobKind::Describe { image, role, use_cache, look: Default::default() });
+    let id = app.submit(JobKind::Describe { image: image.clone(), role, use_cache, look: Default::default() });
     let jobs = &mut app.watch.prompt_jobs;
-    jobs.describing.retain(|d| d.which != which);
-    jobs.describing.push(Describing { id, since: app.time, which, force: !use_cache });
-    jobs.describe_error = jobs.describe_error.take().filter(|e| e.0 != which);
+    jobs.describing.retain(|d| d.key != key);
+    jobs.failed.retain(|f| f.0 != key);
+    jobs.describing.push(Describing { id, since: app.time, key, image });
 }
 
+/// Ask for the descriptions the prompt needs (once something changed on the page), and make the
+/// prompt when it waited for them.
+pub(super) fn drive(app: &mut AppState) {
+    let st = &app.watch;
+    if !st.prompt_jobs.armed || st.frames.is_none() {
+        return;
+    }
+    let jobs = &st.prompt_jobs;
+    let todo: Vec<(String, PathBuf, RefRole)> = undescribed(st)
+        .into_iter()
+        .filter(|(key, image, _)| {
+            let asked = jobs.describing.iter().any(|d| d.key == *key && d.image == *image);
+            !asked && !jobs.failed.iter().any(|f| f.0 == *key && f.1 == *image)
+        })
+        .collect();
+    for (key, image, role) in todo {
+        ask(app, key, image, role, true);
+    }
+    let jobs = &app.watch.prompt_jobs;
+    if jobs.write_after && jobs.describing.is_empty() {
+        app.watch.prompt_jobs.write_after = false;
+        if undescribed(&app.watch).is_empty() {
+            write(app);
+        }
+    }
+}
+
+/// Make the prompt (the descriptions it needs first).
 fn write(app: &mut AppState) {
     let st = &mut app.watch;
-    if st.prompt_jobs.writing.is_some() || !st.prompt_jobs.describing.is_empty() {
+    if st.prompt_jobs.writing.is_some() {
+        return;
+    }
+    if !undescribed(st).is_empty() {
+        st.prompt_jobs.armed = true;
+        st.prompt_jobs.write_after = true;
         return;
     }
     let Some(shots) = shots_of(st) else { return };
@@ -543,16 +707,10 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
         Event::DescribeDone { id, outcome } => {
             let Some(at) = jobs.describing.iter().position(|d| d.id == *id) else { return };
             let done = jobs.describing.remove(at);
-            let setup = &mut st.saved.prompt;
-            let (slot, text, auto) = match done.which {
-                Which::Person => (&setup.picture, &mut setup.person, &mut setup.person_auto),
-                Which::Place => (&setup.place_picture, &mut setup.place_text, &mut setup.place_auto),
-            };
-            if slot.as_deref() == Some(outcome.path.as_path()) && (done.force || may_auto(text, auto.as_deref())) {
-                *text = outcome.description.clone();
-                *auto = Some(outcome.description.clone());
-                save = true;
-            }
+            let text = outcome.description.clone();
+            let entry = Text { text: text.clone(), auto: Some(text), from: Some(done.image) };
+            st.saved.prompt.texts.insert(done.key, entry);
+            save = true;
         }
         Event::WriteDone { id, outcome } if jobs.writing.is_some_and(|w| w.0 == *id) => {
             jobs.writing = None;
@@ -566,7 +724,8 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
                 jobs.error = Some(format!("The prompt could not be written: {error}"));
             } else if let Some(at) = jobs.describing.iter().position(|d| d.id == *id) {
                 let failed = jobs.describing.remove(at);
-                jobs.describe_error = Some((failed.which, error.clone()));
+                jobs.failed.push((failed.key, failed.image, error.clone()));
+                jobs.write_after = false;
             }
         }
         Event::JobCancelled(id) => {

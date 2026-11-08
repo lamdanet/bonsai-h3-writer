@@ -571,6 +571,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     }
     drive(app, ffmpeg.as_deref());
     drive_combine(app);
+    prompt::drive(app);
     let st = &mut app.watch;
     let stage = st.stage();
     if stage != st.stage {

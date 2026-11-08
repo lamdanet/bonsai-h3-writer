@@ -90,7 +90,7 @@ pub fn instruction(role: RefRole) -> &'static str {
         }
         RefRole::Body => {
             "Describe only the build: overall body type, proportions, height impression and skin tone. Leave out the \
-             face, the clothing details and the background."
+             face, the clothing details, the pose (how the body is bent, turned or placed) and the background."
         }
         RefRole::Pose => {
             "Describe only the pose: the body position (standing, sitting, kneeling, lying), where the arms, hands, \

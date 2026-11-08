@@ -1,16 +1,24 @@
 //! The prompt of a watched video ([`crate::watch`]): the video as it is, in as much detail as the
 //! Watch page wrote - every movement and camera move of each ticked shot, at its time - or with
-//! the person swapped for the one in a picture (only the parts picked: face and hair, body,
-//! outfit) and the place kept, taken from the same picture or from another one.
+//! parts of the subject taken from a picture (face and hair, body, clothes: each from the video or
+//! from the picture) and the place from the video, the same picture or another one.
+//!
+//! Only what is used is described: the picture's parts taken, the video's parts kept (from a still
+//! of the shot) and the place, each by Bonsai on its own ([`Setup::needed`]), so the picture's
+//! other clothes or pose and the video's replaced looks never reach the request.
 //!
 //! [`request`] builds the request in the lines the r2v writer reads: the pictures (`Ref N:`), the
 //! video to recreate (`Video 1: ... recreate ...`, its retention line, one `Shot N` line per shot
 //! with its cut time) and the length line. The writer writes it in one request; the form without
 //! the video comes from [`crate::variants::without_video`].
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::lengths;
+use crate::request::RefRole;
 use crate::video::VideoRole;
 use crate::watch::{self, SavedShot};
 
@@ -21,29 +29,111 @@ pub enum PlaceFrom {
     /// The video's place.
     #[default]
     Video,
-    /// The swap picture's place.
+    /// The picture's place.
     SamePicture,
     /// Another picture.
     OtherPicture,
+}
+
+/// A part of the subject's look: from the video or from the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    FaceHair,
+    Body,
+    Clothes,
+}
+
+impl Part {
+    pub const ALL: [Part; 3] = [Part::FaceHair, Part::Body, Part::Clothes];
+
+    /// On the page.
+    pub fn label(self) -> &'static str {
+        match self {
+            Part::FaceHair => "Face & hair",
+            Part::Body => "Body",
+            Part::Clothes => "Clothes",
+        }
+    }
+
+    /// In the request.
+    pub fn words(self) -> &'static str {
+        match self {
+            Part::FaceHair => "face and hair",
+            Part::Body => "body shape and proportions",
+            Part::Clothes => "outfit",
+        }
+    }
+
+    /// What Bonsai describes for it.
+    pub fn roles(self) -> &'static [RefRole] {
+        match self {
+            Part::FaceHair => &[RefRole::Face, RefRole::Hair],
+            Part::Body => &[RefRole::Body],
+            Part::Clothes => &[RefRole::Outfit],
+        }
+    }
+}
+
+/// What a description is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The picture (the subject's parts taken, its place).
+    Picture,
+    /// A still of the video's first ticked shot (the subject's parts kept).
+    Video,
+    /// The place's own picture.
+    PlacePicture,
+}
+
+impl Source {
+    pub fn id(self) -> &'static str {
+        match self {
+            Source::Picture => "picture",
+            Source::Video => "video",
+            Source::PlacePicture => "place",
+        }
+    }
+
+    /// On the page.
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Picture => "your picture",
+            Source::Video => "the video",
+            Source::PlacePicture => "the place's picture",
+        }
+    }
+}
+
+/// A description: the text used (Bonsai's or edited), Bonsai's own and the image it is of.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Text {
+    pub text: String,
+    pub auto: Option<String>,
+    pub from: Option<PathBuf>,
+}
+
+impl Text {
+    /// Edited by hand.
+    pub fn edited(&self) -> bool {
+        self.auto.as_deref().is_some_and(|a| a.trim() != self.text.trim())
+    }
 }
 
 /// What the prompt changes, and the prompt last written (kept per video in [`watch::Saved`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Setup {
-    /// Swap the person for the one in `picture`, taking only the parts ticked.
-    pub swap: bool,
-    pub picture: Option<std::path::PathBuf>,
-    /// The picture described (Bonsai's, then the user's) and Bonsai's text.
-    pub person: String,
-    pub person_auto: Option<String>,
+    /// The picture the subject's parts (or the place) can come from.
+    pub picture: Option<PathBuf>,
+    /// The parts taken from the picture (the others stay as in the video).
     pub face_hair: bool,
     pub body: bool,
     pub outfit: bool,
     pub place: PlaceFrom,
-    pub place_picture: Option<std::path::PathBuf>,
-    pub place_text: String,
-    pub place_auto: Option<String>,
+    pub place_picture: Option<PathBuf>,
+    /// What Bonsai sees, by [`Setup::key`] (`picture:face`, `video:outfit`, `place:place`).
+    pub texts: BTreeMap<String, Text>,
     /// Write it with the video as a reference (`<Video 1>`); else the prompt alone.
     pub with_video: bool,
     /// The prompt as written (with the video; [`crate::variants::without_video`] gives the other).
@@ -53,17 +143,13 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
-            swap: false,
             picture: None,
-            person: String::new(),
-            person_auto: None,
             face_hair: true,
             body: true,
             outfit: true,
             place: PlaceFrom::Video,
             place_picture: None,
-            place_text: String::new(),
-            place_auto: None,
+            texts: BTreeMap::new(),
             with_video: true,
             prompt: String::new(),
         }
@@ -71,46 +157,109 @@ impl Default for Setup {
 }
 
 impl Setup {
-    /// The picture to describe for the swap with its role: the person, and the place too when it
-    /// comes from the same picture.
-    pub fn person_role(&self) -> crate::request::RefRole {
-        match self.place {
-            PlaceFrom::SamePicture => crate::request::RefRole::PersonAndPlace,
-            _ => crate::request::RefRole::Person,
+    /// The key of a description.
+    pub fn key(source: Source, role: RefRole) -> String {
+        format!("{}:{}", source.id(), role.id())
+    }
+
+    /// `part` comes from the picture (there is one and it is picked).
+    pub fn from_picture(&self, part: Part) -> bool {
+        self.picture.is_some()
+            && match part {
+                Part::FaceHair => self.face_hair,
+                Part::Body => self.body,
+                Part::Clothes => self.outfit,
+            }
+    }
+
+    pub fn set_from_picture(&mut self, part: Part, on: bool) {
+        match part {
+            Part::FaceHair => self.face_hair = on,
+            Part::Body => self.body = on,
+            Part::Clothes => self.outfit = on,
         }
     }
 
-    /// The place's own picture is used.
-    pub fn uses_place_picture(&self) -> bool {
-        self.place == PlaceFrom::OtherPicture
+    /// Some part of the subject comes from the picture.
+    pub fn swaps(&self) -> bool {
+        Part::ALL.into_iter().any(|p| self.from_picture(p))
+    }
+
+    /// The place comes from the picture (there is one).
+    pub fn place_from_picture(&self) -> bool {
+        self.place == PlaceFrom::SamePicture && self.picture.is_some()
+    }
+
+    /// The descriptions the request needs: with a swap every part of the subject (from the
+    /// picture or, kept, from the video), and the place from a picture.
+    pub fn needed(&self) -> Vec<(Source, RefRole)> {
+        let mut out = Vec::new();
+        if self.swaps() {
+            for part in Part::ALL {
+                let source = if self.from_picture(part) { Source::Picture } else { Source::Video };
+                out.extend(part.roles().iter().map(|&r| (source, r)));
+            }
+        }
+        if self.place_from_picture() {
+            out.push((Source::Picture, RefRole::Place));
+        }
+        if self.place == PlaceFrom::OtherPicture && self.place_picture.is_some() {
+            out.push((Source::PlacePicture, RefRole::Place));
+        }
+        out
+    }
+
+    /// A description's text ("" when there is none).
+    pub fn text(&self, source: Source, role: RefRole) -> &str {
+        self.texts.get(&Self::key(source, role)).map_or("", |t| t.text.as_str())
+    }
+
+    /// A part's description from `source` (its roles' texts one after another).
+    pub fn part_text(&self, source: Source, part: Part) -> String {
+        let texts: Vec<String> =
+            part.roles().iter().map(|&r| one_line(self.text(source, r))).filter(|t| !t.is_empty()).collect();
+        texts.join(". ")
     }
 
     /// Why it cannot be written yet (`None`: it can).
     pub fn missing(&self) -> Option<&'static str> {
-        if self.swap {
-            if self.picture.is_none() {
-                return Some("Pick the picture of the subject to swap in.");
+        match self.place {
+            PlaceFrom::SamePicture if self.picture.is_none() => {
+                return Some("The place is your picture's, but there is no picture: choose one, or another place.");
             }
-            if !(self.face_hair || self.body || self.outfit) {
-                return Some("Tick what to take from the picture.");
+            PlaceFrom::OtherPicture if self.place_picture.is_none() => {
+                return Some("Choose the picture of the place.");
             }
-            if self.person.trim().is_empty() {
-                return Some("The picture is not described yet.");
-            }
+            _ => {}
         }
-        if self.place == PlaceFrom::SamePicture && !self.swap {
-            return Some("The place from the same picture needs the swap picture.");
-        }
-        if self.uses_place_picture() {
-            if self.place_picture.is_none() {
-                return Some("Pick the picture of the place.");
-            }
-            if self.place_text.trim().is_empty() {
-                return Some("The place picture is not described yet.");
-            }
+        if self.needed().into_iter().any(|(s, r)| self.text(s, r).trim().is_empty()) {
+            return Some("Bonsai has not described the pictures yet.");
         }
         None
     }
+}
+
+/// The new video in a sentence, for the page: who, where, and that it moves like the video.
+pub fn summary(setup: &Setup, picture: &str, place_picture: &str) -> String {
+    let (taken, kept): (Vec<Part>, Vec<Part>) = Part::ALL.into_iter().partition(|&p| setup.from_picture(p));
+    let names = |parts: &[Part]| {
+        let labels: Vec<String> = parts.iter().map(|p| p.label().to_lowercase()).collect();
+        list(&labels.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let who = match (taken.is_empty(), kept.is_empty()) {
+        (true, _) => "The subject as in the video".to_string(),
+        (false, true) => format!("The subject from {picture} (face & hair, body and clothes)"),
+        (false, false) => {
+            format!("The subject with the {} from {picture} and the {} from the video", names(&taken), names(&kept))
+        }
+    };
+    let place = match setup.place {
+        PlaceFrom::Video => "at the video's place".to_string(),
+        PlaceFrom::SamePicture if setup.picture.is_some() => format!("at the place in {picture}"),
+        PlaceFrom::OtherPicture if setup.place_picture.is_some() => format!("at the place in {place_picture}"),
+        _ => "at a place still to choose".to_string(),
+    };
+    format!("{who}, {place}, moving like the video.")
 }
 
 /// The ticked shots make one clip: where it starts in the video and how long it is (`None` when
@@ -173,15 +322,6 @@ pub fn section(text: &str, name: &str) -> Option<String> {
         .filter(|b| !b.is_empty())
 }
 
-/// What is taken from the picture and what is kept from the video, as words.
-fn parts(setup: &Setup) -> (Vec<&'static str>, Vec<&'static str>) {
-    let all =
-        [(setup.face_hair, "face and hair"), (setup.body, "body shape and proportions"), (setup.outfit, "outfit")];
-    let take = all.iter().filter(|(t, _)| *t).map(|(_, n)| *n).collect();
-    let keep = all.iter().filter(|(t, _)| !*t).map(|(_, n)| *n).collect();
-    (take, keep)
-}
-
 fn list(words: &[&str]) -> String {
     match words {
         [] => String::new(),
@@ -194,75 +334,79 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches('.').to_string()
 }
 
-/// The request for the ticked `shots` of `video_name` (in order, without gaps) with `setup`'s
-/// changes. Times are the clip's: from the first shot's start.
+/// The request for the ticked `shots` (in order, without gaps) with `setup`'s changes. Times are
+/// the clip's: from the first shot's start.
 pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
     let (offset, length) = span(shots)?;
     let mut lines: Vec<String> = Vec::new();
+    let taken: Vec<Part> = Part::ALL.into_iter().filter(|&p| setup.from_picture(p)).collect();
+    let swaps = !taken.is_empty();
+    let pic_place = setup.place_from_picture();
     let mut next_ref = 1;
-    let (take, keep) = parts(setup);
-    let swap_all = setup.swap && keep.is_empty();
-    let person_ref = setup.swap.then(|| {
+    let mut new_ref = || {
         let n = next_ref;
         next_ref += 1;
         n
-    });
-    if let Some(n) = person_ref {
-        let role = match setup.place {
-            PlaceFrom::SamePicture => "person + place",
-            _ => "person",
+    };
+    // The picture: only what is taken from it.
+    let picture_ref = (swaps || pic_place).then(&mut new_ref);
+    if let Some(n) = picture_ref {
+        let mut what: Vec<String> =
+            taken.iter().map(|&p| setup.part_text(Source::Picture, p)).filter(|t| !t.is_empty()).collect();
+        if pic_place {
+            what.push(format!("The place: {}", one_line(setup.text(Source::Picture, RefRole::Place))));
+        }
+        let role = match (swaps, pic_place) {
+            (true, true) => "person + place",
+            (true, false) if taken == [Part::Clothes] => "outfit",
+            (true, false) => "person",
+            _ => "place",
         };
-        let mut line = format!("Ref {n}: {} ({role}).", one_line(&setup.person));
-        line.push_str(&format!(" From Ref {n} take only the person's {}", list(&take)));
-        if setup.place == PlaceFrom::SamePicture {
-            line.push_str(" and the place");
+        let mut take: Vec<&str> = taken.iter().map(|p| p.words()).collect();
+        if pic_place {
+            take.push("the place");
         }
-        line.push('.');
-        if !keep.is_empty() {
-            let verb = if keep.len() == 1 { "stays" } else { "stay" };
-            line.push_str(&format!(" The person's {} {verb} as in Video 1.", list(&keep)));
-        }
-        lines.push(line);
+        lines.push(format!("Ref {n}: {} ({role}). From Ref {n} take only the {}.", what.join(". "), list(&take)));
     }
-    let place_ref = setup.uses_place_picture().then(|| {
-        let n = next_ref;
-        next_ref += 1;
-        n
-    });
+    let place_ref = (setup.place == PlaceFrom::OtherPicture && setup.place_picture.is_some()).then(&mut new_ref);
     if let Some(n) = place_ref {
-        lines.push(format!("Ref {n}: {} (place). Use the place from Ref {n}.", one_line(&setup.place_text)));
+        let text = one_line(setup.text(Source::PlacePicture, RefRole::Place));
+        lines.push(format!("Ref {n}: {text} (place). Use the place from Ref {n}."));
     }
-    let _ = next_ref;
-    // The person of the video (the first Look the shots give).
-    let look = shots.iter().find_map(|s| section(&s.text, "look")).map(|l| one_line(&l)).unwrap_or_default();
     let place_from_video = setup.place == PlaceFrom::Video;
     let mut video =
         String::from("Video 1: the video to recreate shot for shot - the same cuts, camera moves, movement and timing");
-    video.push_str(if place_from_video { ", and the same place" } else { "" });
-    video.push('.');
-    match person_ref {
-        None if !look.is_empty() => video.push_str(&format!(" The person, as in Video 1: {look}.")),
-        None => {}
-        Some(n) if swap_all => video.push_str(&format!(
-            " The person in Video 1 is replaced by the person from Ref {n}: describe only Ref {n}'s person and never \
-             the look, hair or clothes of the person in Video 1; where a shot line names them, use Ref {n}'s instead."
-        )),
-        Some(n) => {
-            video.push_str(&format!(
-                " The person is the one from Ref {n} with the {} of the person in Video 1",
-                list(&keep)
-            ));
+    video.push_str(if place_from_video { ", and the same place." } else { "." });
+    match picture_ref.filter(|_| swaps) {
+        None => {
+            // The person of the video (the first Look the shots give).
+            let look = shots.iter().find_map(|s| section(&s.text, "look")).map(|l| one_line(&l)).unwrap_or_default();
             if !look.is_empty() {
-                video.push_str(&format!(" (the person in Video 1: {look})"));
+                video.push_str(&format!(" The person, as in Video 1: {look}."));
             }
+        }
+        Some(n) => {
+            // Each part with where it comes from; the video's kept parts written out.
+            let parts: Vec<String> = Part::ALL
+                .into_iter()
+                .map(|p| match setup.from_picture(p) {
+                    true => format!("{} from Ref {n}", p.words()),
+                    false => match setup.part_text(Source::Video, p) {
+                        t if t.is_empty() => format!("{} as in Video 1", p.words()),
+                        t => format!("{} as in Video 1: {t}", p.words()),
+                    },
+                })
+                .collect();
             video.push_str(&format!(
-                ". Where a shot line names the {} of the person in Video 1, use Ref {n}'s instead.",
-                list(&take)
+                " The person in it looks like this - {}. Write all of it in subject_definitions and nothing else \
+                 of how the person in Video 1 looks; where a shot line names the person's face, hair, body or \
+                 clothes, use these instead.",
+                parts.join("; ")
             ));
         }
     }
     if !place_from_video {
-        let from = place_ref.or(person_ref).unwrap_or(1);
+        let from = place_ref.or(picture_ref).unwrap_or(1);
         video.push_str(&format!(
             " The place comes from Ref {from}, never from Video 1: leave out any ground, grass, water or sky a shot \
              line names."
@@ -340,6 +484,26 @@ mod tests {
         ]
     }
 
+    /// A swap picture with every description there.
+    fn swap() -> Setup {
+        let mut setup = Setup { picture: Some("new.jpg".into()), ..Setup::default() };
+        let texts = [
+            (Source::Picture, RefRole::Face, "An oval face with brown eyes."),
+            (Source::Picture, RefRole::Hair, "A short red bob."),
+            (Source::Picture, RefRole::Body, "A slim build."),
+            (Source::Picture, RefRole::Outfit, "A green dress."),
+            (Source::Picture, RefRole::Place, "A beach at dusk."),
+            (Source::Video, RefRole::Face, "A round face."),
+            (Source::Video, RefRole::Hair, "Two high pigtails."),
+            (Source::Video, RefRole::Body, "A curvy build."),
+            (Source::Video, RefRole::Outfit, "A pink two-piece bikini with black trim."),
+        ];
+        for (source, role, text) in texts {
+            setup.texts.insert(Setup::key(source, role), Text { text: text.into(), ..Text::default() });
+        }
+        setup
+    }
+
     #[test]
     fn a_watch_text_splits_into_its_sections() {
         let s = sections(SHOT2);
@@ -384,54 +548,101 @@ mod tests {
         let facts = crate::video::facts_from_request(&text).unwrap();
         assert_eq!(facts.role, VideoRole::Recreate);
         assert_eq!(facts.shot_starts.len(), 2);
+        // A picture with nothing taken from it changes nothing.
+        let unused = Setup { face_hair: false, body: false, outfit: false, ..swap() };
+        assert_eq!(request(&shots(), &unused).unwrap(), text);
+        assert!(unused.needed().is_empty());
     }
 
     #[test]
-    fn a_swap_takes_only_the_parts_ticked() {
-        let setup = Setup {
-            swap: true,
-            picture: Some("her.jpg".into()),
-            person: "A woman with a red bob in a green dress.".into(),
-            outfit: false,
-            ..Setup::default()
-        };
-        let text = request(&shots(), &setup).unwrap();
-        assert!(text.starts_with("Ref 1: A woman with a red bob in a green dress (person). From Ref 1 take only the \
-                                  person's face and hair and body shape and proportions. The person's outfit stays as in \
-                                  Video 1."), "{text}");
-        assert!(text.contains(
-            "The person is the one from Ref 1 with the outfit of the person in Video 1 (the person in \
-                               Video 1: Subject 1 is a young woman"
-        ));
-        assert!(text.contains("Place: A lake"), "the place stays the video's");
-
-        // Everything and the place from the same picture.
-        let all = Setup { outfit: true, place: PlaceFrom::SamePicture, ..setup.clone() };
-        let text = request(&shots(), &all).unwrap();
+    fn a_kept_outfit_is_the_videos_and_the_pictures_never_comes_in() {
+        let keep = Setup { outfit: false, ..swap() };
+        let text = request(&shots(), &keep).unwrap();
         assert!(
-            text.contains(
-                "(person + place). From Ref 1 take only the person's face and hair, body shape and \
-                               proportions and outfit and the place."
+            text.starts_with(
+                "Ref 1: An oval face with brown eyes. A short red bob. A slim build (person). From Ref 1 take \
+                 only the face and hair and body shape and proportions."
             ),
             "{text}"
         );
-        assert!(text.contains("is replaced by the person from Ref 1") && !text.contains("Subject 1 is a young woman"));
-        assert!(text.contains("The place comes from Ref 1, never from Video 1") && !text.contains("Place: A lake"));
+        assert!(
+            text.contains(
+                "The person in it looks like this - face and hair from Ref 1; body shape and proportions from \
+                 Ref 1; outfit as in Video 1: A pink two-piece bikini with black trim. Write all of it in \
+                 subject_definitions"
+            ),
+            "{text}"
+        );
+        for leak in ["green dress", "pigtails", "Subject 1 is a young woman", "curvy"] {
+            assert!(!text.contains(leak), "{leak} leaks: {text}");
+        }
+        assert!(text.contains("Place: A lake"), "the place stays the video's");
+        assert_eq!(keep.missing(), None);
+        let needed = keep.needed();
+        assert!(
+            needed.contains(&(Source::Video, RefRole::Outfit)) && !needed.contains(&(Source::Picture, RefRole::Outfit))
+        );
+        let mut bare = keep.clone();
+        bare.texts.remove(&Setup::key(Source::Video, RefRole::Outfit));
+        assert_eq!(bare.missing(), Some("Bonsai has not described the pictures yet."));
+    }
 
-        // The place from another picture.
-        let other = Setup {
+    #[test]
+    fn everything_and_the_place_from_pictures() {
+        let all = Setup { place: PlaceFrom::SamePicture, ..swap() };
+        let text = request(&shots(), &all).unwrap();
+        assert!(
+            text.contains(
+                "A green dress. The place: A beach at dusk (person + place). From Ref 1 take only the face and \
+                 hair, body shape and proportions, outfit and the place."
+            ),
+            "{text}"
+        );
+        assert!(text.contains("outfit from Ref 1."), "{text}");
+        assert!(text.contains("The place comes from Ref 1, never from Video 1") && !text.contains("Place: A lake"));
+        for leak in ["pigtails", "bikini", "round face"] {
+            assert!(!text.contains(leak), "{leak} leaks: {text}");
+        }
+
+        // Only the clothes from the picture, the place from another one.
+        let mut other = Setup {
+            face_hair: false,
+            body: false,
             place: PlaceFrom::OtherPicture,
             place_picture: Some("p.jpg".into()),
-            place_text: "A beach at dusk.".into(),
-            ..all
+            ..swap()
         };
+        other.texts.insert(
+            Setup::key(Source::PlacePicture, RefRole::Place),
+            Text { text: "A snowy street.".into(), ..Text::default() },
+        );
         let text = request(&shots(), &other).unwrap();
-        assert!(text.contains("Ref 2: A beach at dusk (place). Use the place from Ref 2."));
+        assert!(text.starts_with("Ref 1: A green dress (outfit). From Ref 1 take only the outfit."), "{text}");
+        assert!(text.contains("Ref 2: A snowy street (place). Use the place from Ref 2."));
+        assert!(text.contains("face and hair as in Video 1: A round face. Two high pigtails;"), "{text}");
         assert!(text.contains("The place comes from Ref 2"));
-        assert_eq!(other.missing(), None);
         assert_eq!(
-            Setup { place_text: String::new(), ..other }.missing(),
-            Some("The place picture is not described yet.")
+            summary(&other, "new.jpg", "p.jpg"),
+            "The subject with the clothes from new.jpg and the face & hair and body from the video, at the place \
+             in p.jpg, moving like the video."
+        );
+    }
+
+    #[test]
+    fn the_summary_says_who_and_where() {
+        assert_eq!(
+            summary(&Setup::default(), "", ""),
+            "The subject as in the video, at the video's place, moving like the video."
+        );
+        assert_eq!(
+            summary(&swap(), "new.jpg", ""),
+            "The subject from new.jpg (face & hair, body and clothes), at the video's place, moving like the video."
+        );
+        let keep = Setup { outfit: false, ..swap() };
+        assert_eq!(
+            summary(&keep, "new.jpg", ""),
+            "The subject with the face & hair and body from new.jpg and the clothes from the video, at the video's \
+             place, moving like the video."
         );
     }
 
@@ -449,13 +660,7 @@ mod tests {
     fn a_shot_without_camera_or_motion_leaves_out_the_swapped_look_and_place() {
         let text = "Look: a woman in a red coat.\n\nBeats: 0.00-1.00 s: waves.\n\nEnvironment: a lake.";
         let one = [SavedShot { shot: 1, start_s: 0.0, end_s: 3.5, text: text.into() }];
-        let setup = Setup {
-            swap: true,
-            picture: Some("p.jpg".into()),
-            person: "A man in a blue suit.".into(),
-            place: PlaceFrom::SamePicture,
-            ..Setup::default()
-        };
+        let setup = Setup { place: PlaceFrom::SamePicture, ..swap() };
         let out = request(&one, &setup).unwrap();
         let shot = out.lines().find(|l| l.starts_with("Shot 1:")).unwrap();
         assert_eq!(shot, "Shot 1: 0.00-1.00 s: waves.");
