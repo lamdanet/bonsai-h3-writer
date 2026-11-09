@@ -551,7 +551,7 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 - **Frames and Motion text pages**: the Watch page does what they were for (Bonsai watches the video
   itself: the movement from its video input, the camera from still frames), so they are gone, with
-  Watch's Compare tab and its "the Frames page's video" button. Convert and Improve show the shots.
+  Watch's Compare tab and its "the Frames page's video" button. Convert and Fix (from a render) show the shots.
 
 ## [0.1.0] - 2026-10-28
 

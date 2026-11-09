@@ -278,7 +278,7 @@ impl WatchState {
         self.run.is_none() && self.combine.is_none() && !self.prompt_jobs.busy()
     }
 
-    /// Open `path`: its frames are decoded once (shared with Convert and Improve). This video's
+    /// Open `path`: its frames are decoded once (shared with Convert and Fix). This video's
     /// unsaved edits are saved first.
     fn open(&mut self, path: PathBuf, ffmpeg: Option<&Path>, ctx: &egui::Context) {
         if self.dirty_since.is_some() {

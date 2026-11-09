@@ -470,7 +470,7 @@ finished step folds to a ✓ and what was chosen (**Change** opens it again); a 
 greyed. The middle follows along: **Shots**, **What Bonsai saw** and **Prompt** tabs.
 
 1. **Video**: Choose or drop one. Its frames are decoded once and shared with Convert and
-   Improve.
+   Fix (from a render).
 2. **Shots**: on the **Shots** tab, click a shot's picture to play it (over and over; click again
    to stop) and tick the shots to watch (each shows its times and whether it is watched). They are the video's cuts (`cuts.json`, also Convert's); **Find the
    shots again** asks ffmpeg. Shots next to each other make one prompt.
