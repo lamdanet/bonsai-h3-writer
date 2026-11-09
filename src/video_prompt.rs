@@ -383,6 +383,20 @@ pub fn section(text: &str, name: &str) -> Option<String> {
         .filter(|b| !b.is_empty())
 }
 
+/// A Pose note as the pose at the start and the one at the end: split at its last `At <time> s`
+/// (one time only: all of it is the start). Several pieces' poses keep their middle ones in the
+/// start's part.
+fn split_pose(pose: &str) -> (String, Option<String>) {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"(?i)\bat\s+\d+(?:\.\d+)?\s*s\b").expect("pose time"));
+    let starts: Vec<usize> = re.find_iter(pose).map(|m| m.start()).collect();
+    let tidy = |s: &str| s.trim().trim_end_matches(['.', ';', ' ']).to_string();
+    match starts.as_slice() {
+        [_, .., last] if *last > 0 => (tidy(&pose[..*last]), Some(tidy(&pose[*last..]))),
+        _ => (tidy(pose), None),
+    }
+}
+
 fn list(words: &[&str]) -> String {
     match words {
         [] => String::new(),
@@ -522,14 +536,18 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
     let words = words_per_shot(shots.len());
     lines.push(format!(
         "Video 1 shots (one [Shot N] for each, opening at its cut time; about {words} words per shot and {} in all, \
-         as the guide's 350-500 words). In each shot write the framing and the camera move once, where the body \
-         is at the start (the Pose), then every beat at its time with what moves, which way and how far - which \
-         arm or leg, to which side, how high, a turn of the body toward or away from the camera, a foot stepping \
-         or crossing - as the beat says it, never shortened to a general move, then where the body ends (the \
-         Pose; where a beat puts a body part somewhere else at the start or the end, follow the Pose), and one \
-         short sentence that the shot's camera and movement follow <Video 1>. The movement is \
-         most of each shot: do not repeat the camera move in every beat, and name the person by their label \
-         without describing their looks, hair, clothes or jewellery again:",
+         as the guide's 350-500 words). Write each [Shot N] as plain sentences in this order: (1) the framing, \
+         the camera's height and angle and the camera move from its Camera note, in its words (\"from head to \
+         feet\", \"above, looking down\", \"arcs around her to the right\" stay as they are; an arc is not a pan), \
+         once - never again in the beats; (2) \"At <start> s\" and the Start pose: which way the body and face are \
+         turned, and where the arms and legs are; (3) one sentence for each beat, opening with its times (\"From \
+         0.25 to 0.50 s\"), with what moves, which way and how far as the beat says it - the arm or leg by the \
+         person's own right or left, every direction by the picture's sides and the camera - never shortened to \
+         a general move; (4) \"The shot ends with\" the End pose (where a beat puts a body part somewhere else at \
+         the start or the end, follow the pose); (5) one short sentence that the shot's camera and movement \
+         follow <Video 1>. Name the person by their label and nothing else of them in a shot: no light, skin, \
+         fabric, hair or jewellery, and nothing of the video person's look a beat names (a ponytail, a \
+         swimsuit):",
         words * shots.len()
     ));
     for (i, shot) in shots.iter().enumerate() {
@@ -548,8 +566,10 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         if let Some(body) = own(&shot.camera, "camera") {
             parts.push(format!("Camera: {}", one_line(&watch::shift_times(&body, -offset))));
         }
-        if let Some(body) = own(&shot.pose, "pose") {
-            parts.push(format!("Pose: {}", one_line(&watch::shift_times(&body, -offset))));
+        // The pose at the start and at the end as two notes (Bonsai skipped one Pose note).
+        let poses = own(&shot.pose, "pose").map(|p| split_pose(&one_line(&watch::shift_times(&p, -offset))));
+        if let Some((start, _)) = &poses {
+            parts.push(format!("Start pose: {start}"));
         }
         match own(&shot.beats, "beats") {
             Some(body) => parts.push(format!("Beats: {}", one_line(&watch::shift_times(&body, -offset)))),
@@ -558,6 +578,9 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
                     parts.push(format!("Motion: {}", one_line(&watch::shift_times(&body, -offset))));
                 }
             }
+        }
+        if let Some((_, Some(end))) = &poses {
+            parts.push(format!("End pose: {end}"));
         }
         if parts.is_empty() {
             // No Camera, Beats or Motion: the shot's other sections, without the video's look and
@@ -590,6 +613,8 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         duration_text(d),
         lengths::format_real(d)
     ));
+    // Music Bonsai made up (marimba by a pool) was not in the video.
+    lines.push("Write non_diegetic_music: N/A.".to_string());
     Some(lines.join("\n"))
 }
 
@@ -686,7 +711,7 @@ mod tests {
         assert!(
             text.ends_with(
                 "4 s (real length 4.46 s), 1 cut as in Video 1. Style: natural live-action look, true to \
-                                Video 1's light and colours."
+                                Video 1's light and colours.\nWrite non_diegetic_music: N/A."
             ),
             "{text}"
         );
@@ -698,6 +723,22 @@ mod tests {
         let unused = Setup { face_hair: false, body: false, outfit: false, ..swap() };
         assert_eq!(request(&shots(), &unused).unwrap(), text);
         assert!(unused.needed().is_empty());
+    }
+
+    #[test]
+    fn a_pose_note_splits_into_the_start_and_the_end() {
+        let pose = "At 0.00 s, her body is turned side-on. At 1.62 s, she faces the camera, left hand on hip.";
+        assert_eq!(
+            split_pose(pose),
+            (
+                "At 0.00 s, her body is turned side-on".to_string(),
+                Some("At 1.62 s, she faces the camera, left hand on hip".to_string())
+            )
+        );
+        assert_eq!(split_pose("She stands side-on."), ("She stands side-on".to_string(), None));
+        // Two pieces: the middle poses stay with the start.
+        let (start, end) = split_pose("At 0.00 s, side-on. At 1.00 s, turning. At 1.00 s, turning. At 2.00 s, front.");
+        assert!(start.ends_with("At 1.00 s, turning") && end.as_deref() == Some("At 2.00 s, front"));
     }
 
     #[test]
@@ -732,14 +773,17 @@ mod tests {
         let text = request(&shots, &swap()).unwrap();
         assert!(
             text.contains(
-                "Shot 1: Camera: The camera pulls back from 0.00 s to 1.53 s. Pose: At 0.00 s, her body is turned to \
-                 her left. At 1.53 s, she faces the camera. Beats: 0.00-0.30 s: Subject 1 sweeps her right arm out \
-                 to the side at shoulder height."
+                "Shot 1: Camera: The camera pulls back from 0.00 s to 1.53 s. Start pose: At 0.00 s, her body is \
+                 turned to her left. Beats: 0.00-0.30 s: Subject 1 sweeps her right arm out to the side at shoulder \
+                 height. End pose: At 1.53 s, she faces the camera."
             ),
             "{text}"
         );
         assert!(!text.contains("0.00-0.30 s: stands"), "{text}");
-        assert!(text.contains("never shortened to a general move") && text.contains("do not repeat the camera move"));
+        // The shot's sentences in order: the camera once, the start pose, each beat, the end pose.
+        assert!(text.contains("never shortened to a general move") && text.contains("once - never again in the beats"));
+        assert!(text.contains("an arc is not a pan") && text.contains("\"The shot ends with\" the End pose"));
+        assert!(text.ends_with("\nWrite non_diegetic_music: N/A."), "{text}");
     }
 
     #[test]

@@ -10,6 +10,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Watch sees the camera's angle and arcs, and Bonsai writes the shot in a fixed order** - the
+  camera step called a camera arcing around the woman a "pan" and never said it was above her
+  looking down, so renders came out level and still; it now tells an arc (the person stays in the
+  middle while the background swings) from a pan or a truck, gives the camera's height and angle
+  from the horizon, and says "from head to feet" only when the feet are in the picture. The people
+  step names a limb by the person's own right or left but every direction by the picture ("from
+  facing the picture's right side to facing the camera"), after "turns her torso left" for a turn
+  toward the camera. The prompt request gives the start and end pose as two notes and asks for each
+  shot as: framing, angle and camera move once (an arc is not a pan), the start pose, one sentence
+  per beat, "The shot ends with" the end pose, and the `<Video 1>` sentence - no looks, light or
+  fabric in a shot - and `non_diegetic_music: N/A`.
 - **A short shot is its own length** - a Watch prompt for a shot under 3.04 s asks for the H3
   length that fits it (0.9, 1.6 or 2.3 s: 22, 39 or 56 frames) instead of 3 s: a 3 s render of a
   1.67 s motion video stretched the movement and made up the rest. Watch's camera step now also

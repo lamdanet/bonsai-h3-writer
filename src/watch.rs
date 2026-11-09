@@ -210,7 +210,10 @@ pub fn body_messages(name: &str, shots: usize, piece: &Piece, clip: ImageAttachm
          Motion: one continuous paragraph of everything each person does from 0.00 to {len:.2} s, in order with \
          times: each body part (head, arms, hands, hips, legs, feet), which way, how far, how fast, and what the \
          movement does to the clothing, the body and the hair. Notice weight shifts, steps, leg crossings, turns, \
-         bends and sways even when they are small.\n\
+         bends and sways even when they are small. Say which arm, hand, leg or foot by the person's own right \
+         and left, but every direction as the picture shows it: toward the camera, away from it, or toward the \
+         picture's left or right side - for a turn, which way the body faces before and after it (\"from facing \
+         the picture's right side to facing the camera\"), never only \"turns left\".\n\
          Beats:\n0.00-<time> s: what each person does\n(one line for each stretch where the movement changes, the \
          last one ending at {len:.2} s)\n\n\
          Give times in seconds with two decimals, never past {len:.2} s. Name body parts plainly. Plain text, no \
@@ -244,16 +247,24 @@ pub fn camera_messages(
         "{}\n\nThese {n} pictures are frames of that piece, in order, each with its time in the piece (from 0.00 \
          s to {len:.2} s). Compare them with each other to see how the camera moves: a person who grows in the \
          picture while less of them and of the place shows means the camera pushes in or zooms in; one who \
-         shrinks while more shows means it pulls back or zooms out; the place sliding sideways means a pan or a \
-         move. Describe the piece in exactly this form:\n\n\
+         shrinks while more shows means it pulls back or zooms out. A person who stays in the middle while the \
+         background swings behind them - the lines of the ground and the place turning, a new side of the place \
+         coming into view - means the camera arcs (orbits) around them, to the left or to the right; a pan turns \
+         the camera from one spot, so the person slides across the picture; a truck moves it sideways, the near \
+         things passing faster than the far ones. Look at where the horizon sits and how much ground shows to \
+         tell the camera's height and angle: a high horizon and much ground means above, looking down; a low \
+         horizon and much sky means below, looking up. Describe the piece in exactly this form:\n\n\
          Look: each person's whole look (Subject 1, Subject 2) - hair, face, body, clothing and how it sits.\n\
          Pose: for each person, in the first frame (0.00 s) and in the last frame ({last:.2} s), which way the \
          body and the face are turned (to the camera, three-quarter or side-on toward the picture's left or right \
          side, or the back to the camera), then where the head, arms, hands, legs and feet are, only as those two \
          pictures show them.\n\
          Camera: one paragraph of the camera: the framing at the start and at the end (the shot size, which part \
-         of each person is in the picture, how much of the picture's height they fill) and every zoom, push in, \
-         pull back, pan, tilt, rise, lowering or hold, with its times and relative to whom.\n\
+         of each person is in the picture - look at the bottom edge: \"from head to feet\" when the feet are in \
+         it, \"from the knees up\" only when the legs are cut at the knees - how much of the picture's height \
+         they fill), the camera's height and angle (eye level, above looking down, below looking up), and every \
+         zoom, push in, pull back, arc (orbit) to the left or right, pan, truck, tilt, rise, lowering or hold, \
+         with its times and relative to whom.\n\
          Environment: one paragraph of the place, the background and the light, and what comes into view or \
          changes, with times.\n\
          Beats:\n0.00-<time> s: what the camera does\n(one line for each stretch where the camera changes, the \
