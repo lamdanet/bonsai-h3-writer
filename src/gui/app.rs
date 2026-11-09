@@ -46,14 +46,18 @@ pub enum Workspace {
     /// page.
     #[default]
     Watch,
+    /// A render of a Watch prompt beside the video it copies: Bonsai finds what differs and the
+    /// prompt is fixed (planned first).
+    Improve,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 16] {
+    pub fn all() -> [Workspace; 17] {
         [
             Workspace::Watch,
+            Workspace::Improve,
             Workspace::Motion,
             Workspace::Write,
             Workspace::Review,
@@ -86,6 +90,7 @@ impl Workspace {
             Workspace::Frames => "Frames",
             Workspace::MotionText => "Motion text",
             Workspace::Watch => "Watch",
+            Workspace::Improve => "Improve",
             Workspace::History => "History",
             Workspace::Server => "Bonsai",
             Workspace::Settings => "Settings",
@@ -107,6 +112,7 @@ impl Workspace {
             Workspace::Frames => icons::FRAMES,
             Workspace::MotionText => icons::MOTION_TEXT,
             Workspace::Watch => icons::WATCH,
+            Workspace::Improve => icons::IMPROVE,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
             Workspace::Settings => icons::SETTINGS,
@@ -128,6 +134,7 @@ impl Workspace {
             Workspace::Frames => "Every frame of a video explained by Bonsai, and the video at another frame rate",
             Workspace::MotionText => "The Frames page's JSON as a smooth text of the video: look, movement and camera",
             Workspace::Watch => "A video to its prompt, step by step: Bonsai watches it, you change what you like",
+            Workspace::Improve => "A render beside the video it copies: Bonsai finds what differs, the prompt is fixed",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The Bonsai server, its models and the GPU",
             Workspace::Settings => "Look, prompt writing and the Bonsai server",
@@ -149,6 +156,7 @@ impl Workspace {
             "frames" | "frame" => Some(Workspace::Frames),
             "motion text" | "motiontext" | "motion-text" => Some(Workspace::MotionText),
             "watch" => Some(Workspace::Watch),
+            "improve" => Some(Workspace::Improve),
             "history" => Some(Workspace::History),
             "server" | "bonsai" | "models" => Some(Workspace::Server),
             "settings" => Some(Workspace::Settings),
@@ -235,6 +243,7 @@ pub struct AppState {
     /// The Motion text workspace.
     pub motion_text: super::motion_text_ws::MotionTextState,
     pub watch: super::watch_ws::WatchState,
+    pub improve: super::improve_ws::ImproveState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -439,6 +448,7 @@ impl BonsaiApp {
             frames: Default::default(),
             motion_text: Default::default(),
             watch: Default::default(),
+            improve: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -511,6 +521,7 @@ impl BonsaiApp {
                     super::frames_ws::on_event(&mut self.state, &other);
                     super::motion_text_ws::on_event(&mut self.state, &other);
                     super::watch_ws::on_event(&mut self.state, &other);
+                    super::improve_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);
@@ -716,6 +727,7 @@ impl eframe::App for BonsaiApp {
             Workspace::Frames => super::frames_ws::show(&mut self.state, ctx),
             Workspace::MotionText => super::motion_text_ws::show(&mut self.state, ctx),
             Workspace::Watch => super::watch_ws::show(&mut self.state, ctx),
+            Workspace::Improve => super::improve_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),
             Workspace::Settings => settings::show(&mut self.state, ctx),

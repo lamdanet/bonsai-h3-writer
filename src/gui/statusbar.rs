@@ -366,6 +366,7 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
         | Workspace::Convert
         | Workspace::MotionText
         | Workspace::Watch
+        | Workspace::Improve
         | Workspace::Server
         | Workspace::Settings => &[],
     };

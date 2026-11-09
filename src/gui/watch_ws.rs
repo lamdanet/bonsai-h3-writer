@@ -16,7 +16,7 @@
 //!   way); a merged or combined text is out of date when what it was made from changes.
 
 mod prompt;
-mod steps;
+pub(super) mod steps;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};

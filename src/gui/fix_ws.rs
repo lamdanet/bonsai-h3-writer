@@ -43,7 +43,7 @@ use super::video_panel;
 use super::widgets::{self, icons};
 use super::write::{self, SentRequest};
 
-mod planning;
+pub(crate) mod planning;
 
 /// The fix offered while the video is shown: every shot checked against its still.
 const MATCH_VIDEO: &str = "Compare every [Shot N] with the frames of <Video 1> shot N above. Where the prompt says \

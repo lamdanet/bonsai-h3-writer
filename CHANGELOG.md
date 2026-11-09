@@ -10,6 +10,19 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Improve page** (second in the sidebar, after Watch): drop a ComfyUI render of a Watch prompt
+  and fix the prompt from what it got wrong, in Watch's numbered steps. 1 Render: its ComfyUI
+  metadata gives the prompt (v1) and the motion video, whose Watch notes are what the render
+  should copy. 2 Side by side: the video and the render play together (click or Space, frame
+  steps, speed, Loop; the timeline shows the pieces). 3 What's off: Bonsai watches the render as
+  Watch watched the video - each piece's people from the clip, its camera from still frames -
+  then compares the two notes piece by piece and lists the differences in movement, pose,
+  timing, framing and camera with their times (What Bonsai saw shows both notes beside the
+  piece playing; Differences has a tick and Show for each); and what you saw, in your words.
+  4 Fix: the ticked differences and your words go to Bonsai as one fix, planned first as on the
+  Fix page (options with their changes, ideas, ask again; Fix now skips it); any section may
+  change. 5 Prompt: each fix is a version with its check and Copy; render it and drop the render
+  in for the next round. Kept per render (`improve\<key>.json`).
 - **The shots of a Watch prompt are what Bonsai saw** - Bonsai writes the prompt as before, and
   each `[Shot N]` in it is then made from what Bonsai wrote watching that shot: its camera, the pose
   at the start, every beat with its times and the pose at the end, in those words (`Subject 1`

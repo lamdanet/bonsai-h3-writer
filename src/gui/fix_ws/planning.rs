@@ -27,11 +27,11 @@ struct Choice {
 }
 
 /// A fix being planned.
-pub(super) struct Planning {
+pub(crate) struct Planning {
     /// The version it fixes.
-    pub from: usize,
+    pub(crate) from: usize,
     /// The fix as the user gave it.
-    pub fix: String,
+    pub(crate) fix: String,
     /// The plan request running, and when it was sent.
     job: Option<(JobId, f64)>,
     messages: Vec<ChatMessage>,
@@ -54,7 +54,7 @@ pub(super) struct Planning {
 }
 
 impl Planning {
-    fn new(from: usize, fix: String, job: Option<(JobId, f64)>, messages: Vec<ChatMessage>) -> Self {
+    pub(crate) fn new(from: usize, fix: String, job: Option<(JobId, f64)>, messages: Vec<ChatMessage>) -> Self {
         Planning {
             from,
             fix,
@@ -73,7 +73,7 @@ impl Planning {
         }
     }
 
-    pub(super) fn job_id(&self) -> Option<JobId> {
+    pub(crate) fn job_id(&self) -> Option<JobId> {
         self.job.map(|(id, _)| id)
     }
 
@@ -95,17 +95,42 @@ impl Planning {
         out
     }
 
+    /// The next round's request (`prompt`: the version planned on, for a first round again):
+    /// the user's own words, or the option picked with what to change.
+    pub(crate) fn next_messages(&mut self, prompt: &str) -> Vec<ChatMessage> {
+        let messages = if self.plan.is_none() {
+            fix_plan::first_messages(prompt, &self.fix)
+        } else if self.own_chosen() {
+            fix_plan::reread_messages(&self.messages, &self.answer, &self.own, &self.change)
+        } else {
+            let picked = self
+                .choices
+                .get(self.chosen)
+                .map_or(String::new(), |c| fix_plan::option_text(&c.option, &self.ticked()));
+            fix_plan::revise_messages(&self.messages, &self.answer, &picked, &self.change)
+        };
+        self.messages = messages.clone();
+        self.error = None;
+        self.thinking.clear();
+        messages
+    }
+
+    /// The plan request `id` was sent at `now`.
+    pub(crate) fn set_job(&mut self, id: JobId, now: f64) {
+        self.job = Some((id, now));
+    }
+
     fn keep(&self) -> &str {
         self.plan.as_ref().map_or("", |p| p.keep.as_str())
     }
 
     /// The picked option's changes as the edit list the prompt is written with.
-    pub(super) fn edits(&self) -> String {
+    pub(crate) fn edits(&self) -> String {
         fix_plan::edit_list(&self.ticked(), self.keep())
     }
 
     /// The fix with the option picked.
-    pub(super) fn agreed(&self) -> String {
+    pub(crate) fn agreed(&self) -> String {
         let mut picked = self.choices.get(self.chosen).map_or(String::new(), |c| {
             format!("{} - {}", c.option.title.trim(), c.option.looks.trim()).trim_matches([' ', '-']).to_string()
         });
@@ -155,7 +180,7 @@ fn same_text(a: &str, b: &str) -> bool {
 }
 
 /// What the plan view asked for.
-pub(super) enum PlanAct {
+pub(crate) enum PlanAct {
     /// Make the fix with the option picked.
     Apply,
     /// Make the fix as written, without the plan.
@@ -192,21 +217,12 @@ pub(super) fn again(app: &mut AppState) {
         return;
     }
     let Some(p) = app.fix.planning.as_mut().filter(|p| p.job.is_none()) else { return };
-    let messages = if p.plan.is_none() {
-        fix_plan::first_messages(app.fix.versions.get(p.from).map_or("", |v| v.prompt.as_str()), &p.fix)
-    } else if p.own_chosen() {
-        fix_plan::reread_messages(&p.messages, &p.answer, &p.own, &p.change)
-    } else {
-        let picked = p.choices.get(p.chosen).map_or(String::new(), |c| fix_plan::option_text(&c.option, &p.ticked()));
-        fix_plan::revise_messages(&p.messages, &p.answer, &picked, &p.change)
-    };
-    p.messages = messages.clone();
-    p.error = None;
-    p.thinking.clear();
+    let prompt = app.fix.versions.get(p.from).map_or(String::new(), |v| v.prompt.clone());
+    let messages = p.next_messages(&prompt);
     let id = app.submit(JobKind::Chat { messages, params: fix_plan::params() });
     let now = app.time;
     if let Some(p) = app.fix.planning.as_mut() {
-        p.job = Some((id, now));
+        p.set_job(id, now);
     }
 }
 
@@ -219,7 +235,11 @@ pub(super) fn cancel(app: &mut AppState) {
 
 /// The plan's answer arrived (true when `ev` was the plan request's).
 pub(super) fn on_event(fs: &mut FixState, ev: &Event) -> bool {
-    let Some(p) = fs.planning.as_mut() else { return false };
+    fs.planning.as_mut().is_some_and(|p| plan_event(p, ev))
+}
+
+/// The answer of `p`'s plan request (true when `ev` was that request's).
+pub(crate) fn plan_event(p: &mut Planning, ev: &Event) -> bool {
     let Some(id) = p.job_id() else { return false };
     match ev {
         Event::ChatDone { id: done, result } if *done == id => {
@@ -258,7 +278,7 @@ pub(super) fn on_event(fs: &mut FixState, ev: &Event) -> bool {
 // ---------------------------------------------------------------------------------------------
 
 /// The plan in the centre.
-pub(super) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str>) -> Option<PlanAct> {
+pub(crate) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str>) -> Option<PlanAct> {
     let mut act = None;
     let title = match p.rounds {
         0 | 1 => format!("Options  ·  fix of v{}", p.from + 1),

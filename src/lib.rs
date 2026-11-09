@@ -16,6 +16,7 @@ pub mod frames;
 pub mod gen;
 pub mod gpu;
 pub mod history;
+pub mod improve;
 pub mod lengths;
 pub mod library;
 pub mod lint;

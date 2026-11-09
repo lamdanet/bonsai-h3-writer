@@ -8,7 +8,7 @@ use crate::gui::theme::{self, Palette};
 use crate::gui::widgets::{self, icons};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Look {
+pub(crate) enum Look {
     /// The step at hand.
     Open,
     /// Finished (shown folded unless opened again).
@@ -18,7 +18,7 @@ pub(super) enum Look {
 }
 
 /// One step's card.
-pub(super) struct Card<'a> {
+pub(crate) struct Card<'a> {
     pub n: u8,
     pub title: &'a str,
     pub look: Look,
@@ -29,7 +29,7 @@ pub(super) struct Card<'a> {
 }
 
 /// Draw `card`, its body when it is open; `Some(open)` when Change / Done was clicked.
-pub(super) fn card(ui: &mut Ui, card: Card, add: impl FnOnce(&mut Ui)) -> Option<bool> {
+pub(crate) fn card(ui: &mut Ui, card: Card, add: impl FnOnce(&mut Ui)) -> Option<bool> {
     let mut toggled = None;
     let accent = theme::accent(ui.ctx());
     let body = card.look == Look::Open || (card.look == Look::Done && card.opened);
