@@ -1,11 +1,13 @@
-//! Fix plans before it changes the prompt ([`bh3::fix_plan`]), unless "Show options first" is off
-//! in the Your fix card: a fix (typed, from the library, Fix from check, Write's Fix card) asks
-//! Bonsai for three ways to carry it out. The centre shows them as cards like Write's plan: a short
-//! name, what you will see and how it differs; the picked one opens to show its changes (the words
-//! now struck through, the new words to edit). **Fix with this** writes the prompt with that
-//! option's changes only (the second step of a two-step fix, whatever the fix setting) and every
-//! other word kept: one round is enough. Options of earlier rounds stay with their changes;
-//! **In my words** and "Not quite?" ask Bonsai again. **Fix as I wrote it** skips the plan.
+//! Fix plans before it changes the prompt ([`bh3::fix_plan`]), unless "Plan first" is off in the
+//! Your fix card: a fix (typed, from the library, Fix from check, a render's differences) asks
+//! Bonsai for one plan: what it will do, then its steps in order, each with its changes (the words
+//! now struck through, the new words to edit, a tick to leave one out). When parts of the fix go
+//! against each other or the prompt, or something is unclear, Bonsai asks (and says which way it
+//! planned meanwhile): **Answer and plan on** sends the answer and Bonsai goes on with the plan,
+//! asking again only when something still conflicts; without a question, **Plan again** takes what
+//! to change. **Fix with this plan** writes the prompt with the ticked changes only (the second
+//! step of a two-step fix, whatever the fix setting) and every other word kept. Older plans of
+//! options are still shown as options to pick. **Fix as I wrote it** skips the plan.
 //! Changing the LoRAs in the LoRAs card is not planned (it says exactly what to do).
 
 use bh3::fix_plan::{self, FixChange, FixOption, FixPlan};
@@ -49,6 +51,8 @@ pub(crate) struct Planning {
     rounds: usize,
     /// Bonsai's thinking: streamed while it plans, then the last plan's.
     thinking: String,
+    /// The plan's steps, each with its changes ticked (all of them are made).
+    steps: Vec<Choice>,
     /// The ideas of the last plan, ticked to add them, with their changes ticked.
     ideas: Vec<(bool, Choice)>,
 }
@@ -70,6 +74,7 @@ impl Planning {
             rounds: 0,
             thinking: String::new(),
             ideas: Vec::new(),
+            steps: Vec::new(),
         }
     }
 
@@ -82,13 +87,24 @@ impl Planning {
         self.chosen >= self.choices.len()
     }
 
-    /// The picked option's ticked changes, then those of the ticked ideas.
+    /// A plan in steps (or only a question), not options to pick from.
+    fn steps_mode(&self) -> bool {
+        !self.steps.is_empty() || self.plan.as_ref().is_some_and(|p| p.options.is_empty())
+    }
+
+    /// The ticked changes: of every step of a plan in steps, else of the picked option; then those
+    /// of the ticked ideas.
     fn ticked(&self) -> Vec<FixChange> {
-        let Some(c) = self.choices.get(self.chosen) else { return Vec::new() };
         let of = |c: &Choice| -> Vec<FixChange> {
             c.option.changes.iter().zip(&c.ticked).filter(|(_, on)| **on).map(|(ch, _)| ch.clone()).collect()
         };
-        let mut out = of(c);
+        let mut out: Vec<FixChange> = match self.steps_mode() {
+            true => self.steps.iter().flat_map(of).collect(),
+            false => match self.choices.get(self.chosen) {
+                Some(c) => of(c),
+                None => return Vec::new(),
+            },
+        };
         for (_, idea) in self.ideas.iter().filter(|(on, _)| *on) {
             out.extend(of(idea));
         }
@@ -100,6 +116,9 @@ impl Planning {
     pub(crate) fn next_messages(&mut self, prompt: &str) -> Vec<ChatMessage> {
         let messages = if self.plan.is_none() {
             fix_plan::first_messages(prompt, &self.fix)
+        } else if self.steps_mode() {
+            // The answer to Bonsai's question, or what to change: it goes on with the plan.
+            fix_plan::answer_messages(&self.messages, &self.answer, &self.change)
         } else if self.own_chosen() {
             fix_plan::reread_messages(&self.messages, &self.answer, &self.own, &self.change)
         } else {
@@ -131,6 +150,10 @@ impl Planning {
 
     /// The fix with the option picked.
     pub(crate) fn agreed(&self) -> String {
+        if self.steps_mode() {
+            let steps: Vec<&str> = self.steps.iter().map(|s| s.option.title.trim()).collect();
+            return fix_plan::agreed_fix(&self.fix, &steps.join("; "), &self.ticked(), self.keep());
+        }
         let mut picked = self.choices.get(self.chosen).map_or(String::new(), |c| {
             format!("{} - {}", c.option.title.trim(), c.option.looks.trim()).trim_matches([' ', '-']).to_string()
         });
@@ -146,6 +169,19 @@ impl Planning {
     fn take_plan(&mut self, plan: FixPlan, answer: &str) {
         self.rounds += 1;
         let round = self.rounds;
+        // One plan in steps (or only a question): it replaces the last one.
+        if !plan.steps.is_empty() || plan.options.is_empty() {
+            let choice = |o: &FixOption| Choice { option: o.clone(), ticked: vec![true; o.changes.len()], round };
+            self.steps = plan.steps.iter().map(choice).collect();
+            self.choices.clear();
+            self.ideas = plan.ideas.iter().map(|o| (false, choice(o))).collect();
+            self.chosen = 0;
+            self.answer = answer.to_string();
+            self.plan = Some(plan);
+            self.change.clear();
+            return;
+        }
+        self.steps.clear();
         let mut choices: Vec<Choice> = plan
             .options
             .iter()
@@ -281,8 +317,8 @@ pub(crate) fn plan_event(p: &mut Planning, ev: &Event) -> bool {
 pub(crate) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str>) -> Option<PlanAct> {
     let mut act = None;
     let title = match p.rounds {
-        0 | 1 => format!("Options  ·  fix of v{}", p.from + 1),
-        n => format!("Options  ·  fix of v{}  ·  round {n}", p.from + 1),
+        0 | 1 => format!("Plan  ·  fix of v{}", p.from + 1),
+        n => format!("Plan  ·  fix of v{}  ·  round {n}", p.from + 1),
     };
     widgets::area_header(ui, &title, |ui| {
         if ui.small_button(icons::CLOSE).on_hover_text("Close: the prompt stays as it is (Esc)").clicked() {
@@ -290,7 +326,7 @@ pub(crate) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str
         }
         if let Some((_, started)) = p.job {
             let secs = widgets::fmt_secs((now - started).max(0.0) as u64);
-            ui.label(RichText::new(format!("Bonsai is working out options... {secs}")).color(Palette::TEXT_DIM));
+            ui.label(RichText::new(format!("Bonsai is planning... {secs}")).color(Palette::TEXT_DIM));
             ui.add(egui::Spinner::new().size(14.0).color(theme::accent(ui.ctx())));
         }
     });
@@ -308,7 +344,11 @@ pub(crate) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str
                 } else if let Some(plan) = p.plan.clone() {
                     ui.add_space(10.0);
                     reading(ui, &p.fix, &plan, &p.thinking);
-                    options(ui, p);
+                    if p.steps_mode() {
+                        steps(ui, p);
+                    } else {
+                        options(ui, p);
+                    }
                     ideas(ui, p);
                 }
                 ui.add_space(12.0);
@@ -324,8 +364,8 @@ fn thinking_live(ui: &mut Ui, thinking: &str) {
     callout(ui, Palette::INFO, |ui| {
         ui.label(
             RichText::new(
-                "Bonsai reads the whole prompt, sees what the scene does now, works out what you mean and three ways \
-                 to do it, each with the words it would change.",
+                "Bonsai reads the whole prompt, sees what the scene does now and plans the fix step by step, with \
+                 the words it would change; it asks when something in the fix goes against something else.",
             )
             .color(Palette::TEXT_DIM),
         );
@@ -362,7 +402,7 @@ fn reading(ui: &mut Ui, fix: &str, plan: &FixPlan, thinking: &str) {
             row(ui, "Your fix", &plan.fix);
         }
         row(ui, "The scene now", &plan.scene);
-        row(ui, "You mean", &plan.understood);
+        row(ui, "It will", &plan.understood);
         let thought = thinking.trim();
         if !thought.is_empty() {
             egui::CollapsingHeader::new(
@@ -443,6 +483,64 @@ fn callout(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
             ui.set_width(ui.available_width());
             add(ui);
         });
+}
+
+/// The plan: each step with its changes (ticked: made), Bonsai's question with the answer field,
+/// and what stays.
+fn steps(ui: &mut Ui, p: &mut Planning) {
+    let Some(plan) = p.plan.clone() else { return };
+    if !plan.question.is_empty() {
+        ui.add_space(10.0);
+        callout(ui, Palette::WARN, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(icons::INFO).color(Palette::WARN));
+                ui.label(RichText::new("Bonsai asks").strong().color(Palette::TEXT));
+            });
+            ui.add(egui::Label::new(RichText::new(&plan.question).color(Palette::TEXT)).wrap());
+            ui.add_space(4.0);
+            ui.add(
+                TextEdit::multiline(&mut p.change)
+                    .id_salt("fix-plan-answer")
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Your answer: Bonsai goes on with the plan"),
+            );
+        });
+    }
+    if !p.steps.is_empty() {
+        ui.add_space(10.0);
+        widgets::section_label(ui, "The plan");
+        ui.add_space(2.0);
+    }
+    for (i, step) in p.steps.iter_mut().enumerate() {
+        egui::Frame::new()
+            .fill(Palette::WIDGET.gamma_multiply(0.5))
+            .stroke(Stroke::new(1.0_f32, Palette::OUTLINE))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    ui.label(
+                        RichText::new(format!("{}.", i + 1)).font(theme::semibold(14.0)).color(theme::accent(ui.ctx())),
+                    );
+                    let title = RichText::new(&step.option.title).font(theme::semibold(14.0)).color(Palette::TEXT);
+                    ui.add(egui::Label::new(title).wrap());
+                });
+                ui.add_space(4.0);
+                for (j, (change, on)) in step.option.changes.iter_mut().zip(step.ticked.iter_mut()).enumerate() {
+                    change_row(ui, (200 + i, j), change, on, true);
+                }
+            });
+        ui.add_space(6.0);
+    }
+    if !plan.keep.is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(icons::CHECK).small().color(Palette::OK));
+            ui.label(RichText::new(format!("Stays: {}", plan.keep)).small().color(Palette::TEXT_DIM));
+        });
+    }
 }
 
 /// The options, In my words, the question and what stays.
@@ -629,8 +727,74 @@ fn change_row(ui: &mut Ui, id: (usize, usize), change: &mut FixChange, on: &mut 
     ui.add_space(4.0);
 }
 
+/// The buttons of a plan in steps: answer Bonsai's question (or say what to change) and plan on,
+/// fix with this plan, fix as written, cancel.
+fn steps_footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<PlanAct> {
+    let mut act = None;
+    let busy = p.job.is_some();
+    let why = if busy { Some("Wait for Bonsai's plan") } else { blocked };
+    let asks = p.plan.as_ref().is_some_and(|pl| !pl.question.is_empty());
+    if p.plan.is_some() {
+        if !asks {
+            ui.add(
+                TextEdit::singleline(&mut p.change)
+                    .id_salt("fix-plan-change")
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Change the plan? e.g. bigger moves, only at the end"),
+            );
+            ui.add_space(4.0);
+        }
+        let label = if asks { "Answer and plan on" } else { "Plan again" };
+        let ready = why.is_none() && !p.change.trim().is_empty();
+        let again = ui
+            .add_enabled(ready, egui::Button::new(format!("{} {label}", icons::RESTART)))
+            .on_hover_text(
+                "Bonsai goes on with the plan with what you wrote, and asks again if something still conflicts",
+            )
+            .on_disabled_hover_text(why.unwrap_or("Write your answer (or what to change) first"));
+        if again.clicked() {
+            act = Some(PlanAct::Again);
+        }
+        ui.add_space(10.0);
+    }
+    let ticked = p.ticked().len();
+    ui.horizontal_wrapped(|ui| {
+        let label = format!("{} Fix with this plan", icons::FIX);
+        let primary = egui::Button::new(RichText::new(label).font(theme::semibold(13.5)).color(Color32::WHITE))
+            .fill(theme::accent(ui.ctx()))
+            .stroke(Stroke::NONE)
+            .min_size(egui::vec2(0.0, 30.0));
+        let tip = if asks {
+            "Makes the plan's changes as Bonsai planned them meanwhile, without answering; every other word stays"
+        } else {
+            "Makes the plan's ticked changes; every other word stays"
+        };
+        let resp = ui
+            .add_enabled(why.is_none() && ticked > 0, primary)
+            .on_hover_text(tip)
+            .on_disabled_hover_text(why.unwrap_or("No change in the plan yet: answer Bonsai's question"));
+        if resp.clicked() {
+            act = Some(PlanAct::Apply);
+        }
+        let raw = ui
+            .add_enabled(why.is_none(), egui::Button::new("Fix as I wrote it").min_size(egui::vec2(0.0, 30.0)))
+            .on_hover_text("Skip the plan: send the fix as you wrote it")
+            .on_disabled_hover_text(why.unwrap_or_default());
+        if raw.clicked() {
+            act = Some(PlanAct::AsWritten);
+        }
+        if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(0.0, 30.0))).clicked() {
+            act = Some(PlanAct::Cancel);
+        }
+    });
+    act
+}
+
 /// "Not quite?" and the buttons.
 fn footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<PlanAct> {
+    if p.plan.is_none() || p.steps_mode() {
+        return steps_footer(ui, p, blocked);
+    }
     let mut act = None;
     let busy = p.job.is_some();
     let why = if busy { Some("Wait for Bonsai's options") } else { blocked };

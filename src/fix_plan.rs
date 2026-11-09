@@ -1,19 +1,19 @@
 //! Planning a fix before the prompt is changed, like a director would: the user writes a fix in a
 //! few quick words (maybe misspelled or vague); Bonsai thinks it through with the whole prompt -
 //! the fix spelled right, what the scene does now where the fix is about, what the user most
-//! likely means and why it fits - then offers three ways to carry it out, each with a short name,
-//! what the viewer will see and how it differs, and its own changes worked through the whole
-//! movement (how it starts, builds and ends), plus one or two ideas that would make the clip
-//! better along with it. The user picks an option (and ticks ideas) and the prompt is written with
-//! those changes only ([`edit_list`]); one round is enough. Asking again (with what to change, or
-//! the user's own meaning) gives new options.
+//! likely means and what it will do - then one plan in steps, in the order it will do them, each
+//! with its changes worked through the whole movement (how it starts, builds and ends). When parts
+//! of the fix go against each other or the prompt, or something is unclear, it asks one question
+//! (and says which way it planned meanwhile); the answer goes back ([`answer_messages`]) and it
+//! goes on with the plan, asking again only when something still conflicts. The prompt is written
+//! with the plan's ticked changes only ([`edit_list`]).
 //!
 //! - [`first_messages`]: the prompt and the fix, with [`SYSTEM`], which asks for fixed lines:
-//!   `FIX:`, `SCENE:`, `MEANING:`, per option `OPTION: name | what you see` and its `CHANGE: where |
-//!   now | new` lines, per idea `IDEA: name | why` and its changes, `KEEP:` and an optional
-//!   `QUESTION:`. Thinking is on ([`params`]).
+//!   `FIX:`, `SCENE:`, `MEANING:`, per step `STEP: what it does` and its `CHANGE: where | now |
+//!   new` lines, `KEEP:` and an optional `QUESTION:`. Thinking is on ([`params`]).
 //! - [`parse`]: those lines into a [`FixPlan`] (lenient: list marks, bold, numbered keys, changes
-//!   before any OPTION line, `UNDERSTOOD:` for `MEANING:`).
+//!   before any STEP line, `UNDERSTOOD:` for `MEANING:`; the `OPTION:` / `IDEA:` lines of older
+//!   plans are still read). A plan with only a question is a plan to answer first.
 //! - [`revise_messages`]: the conversation so far, the option the user picked and what to
 //!   change; [`reread_messages`] when the user says in their own words what they mean.
 
@@ -29,23 +29,20 @@ text, with no other text:
 FIX: the user's fix, spelled right, in their own words.
 SCENE: what the clip does now in the part the fix is about, in one or two plain sentences (how the movement starts, \
 builds and ends, and what that part does now).
-MEANING: what the user most likely wants and why it fits this scene, in one or two plain sentences.
-Then 3 options, the most likely first, each:
-OPTION: a short name of 2 to 5 words | what the viewer will see with this option and how it differs from the other \
-options, in one short plain sentence
+MEANING: what you will do to carry out the fix, in one or two plain sentences.
+Then the plan: how you will do it, step by step in the order you will do it (1 to 5 steps), each:
+STEP: what this step does, in one short plain sentence
 CHANGE: where in the prompt (the section name or [Shot N]) | the words there now, quoted from the prompt | the new \
 words, written out in full
-(1 to 4 CHANGE lines under each OPTION: carry the change through the whole movement - how it starts, how it builds \
+(1 to 3 CHANGE lines under each STEP: carry the change through the whole movement - how it starts, how it builds \
 with the rest of the body and how it ends - and the summary when the clip's action changes, so it is part of the \
 scene and not one clause added somewhere.)
-Then 1 or 2 ideas that would make the clip better along with the fix (not part of any option):
-IDEA: a short name of 2 to 5 words | why it makes the clip better, in one short plain sentence
-CHANGE: its changes, as above (1 or 2 lines)
 KEEP: what stays as it is, in one sentence.
-QUESTION: one short question, only when something important is unclear (else leave this line out).
-Rules for the options: they must look clearly different in the clip - where the body part is, how big or fast \
-the movement is, or when in the clip it happens; no option repeats another in other words. Rules for the CHANGE \
-lines: change only what the fix needs and keep the rest of the prompt's words. Where the prompt already says \
+QUESTION: only when two parts of the fix go against each other or against the prompt, or something important is \
+unclear: one short question that names the choice, and which way you planned it meanwhile (else leave this line \
+out). Never ask about what the fix or the prompt already says.
+Make one plan, not options. Rules for the CHANGE lines: change only what the fix needs and keep the rest of the \
+prompt's words. Where the prompt already says \
 something the change goes against, quote those words and replace them - never add new words next to old ones that \
 say the opposite. Write the new words as fully as the rest of the prompt: which body part moves, which way, how \
 far, how fast and in time with what. Move the body part the user names itself: hands means the hands and forearms \
@@ -81,7 +78,10 @@ pub struct FixPlan {
     pub scene: String,
     /// What the user most likely wants and why it fits.
     pub understood: String,
-    /// The ways to carry it out, the most likely first.
+    /// The plan: how the fix is carried out, step by step, each step with its changes (every step
+    /// is made; `title` says what the step does).
+    pub steps: Vec<FixOption>,
+    /// The ways to carry it out, the most likely first (older plans).
     pub options: Vec<FixOption>,
     /// What would make the clip better along with the fix (`looks` says why).
     pub ideas: Vec<FixOption>,
@@ -139,8 +139,14 @@ pub fn reread_messages(history: &[ChatMessage], answer: &str, meaning: &str, cha
 /// The plan in Bonsai's answer (`None` without an option that changes something).
 pub fn parse(answer: &str) -> Option<FixPlan> {
     let mut plan = FixPlan::default();
-    // The CHANGE lines belong to the last OPTION or IDEA.
-    let mut in_ideas = false;
+    // The CHANGE lines belong to the last STEP, OPTION or IDEA.
+    #[derive(PartialEq)]
+    enum In {
+        Steps,
+        Options,
+        Ideas,
+    }
+    let mut in_list = In::Steps;
     let named = |rest: &str| {
         let (title, looks) = rest.split_once('|').unwrap_or((rest, ""));
         FixOption {
@@ -161,12 +167,16 @@ pub fn parse(answer: &str) -> Option<FixPlan> {
             "FIX" => plan.fix = rest.to_string(),
             "SCENE" => plan.scene = rest.to_string(),
             "MEANING" | "UNDERSTOOD" => plan.understood = meaning(rest),
+            "STEP" => {
+                in_list = In::Steps;
+                plan.steps.push(FixOption { title: rest.trim_matches(['"', '*']).to_string(), ..FixOption::default() });
+            }
             "OPTION" => {
-                in_ideas = false;
+                in_list = In::Options;
                 plan.options.push(named(rest));
             }
             "IDEA" | "SUGGESTION" => {
-                in_ideas = true;
+                in_list = In::Ideas;
                 plan.ideas.push(named(rest));
             }
             "CHANGE" => {
@@ -174,9 +184,13 @@ pub fn parse(answer: &str) -> Option<FixPlan> {
                 if c.will.is_empty() {
                     continue;
                 }
-                let list = if in_ideas { &mut plan.ideas } else { &mut plan.options };
+                let list = match in_list {
+                    In::Steps => &mut plan.steps,
+                    In::Options => &mut plan.options,
+                    In::Ideas => &mut plan.ideas,
+                };
                 if list.is_empty() {
-                    list.push(FixOption { title: "Bonsai's plan".to_string(), ..FixOption::default() });
+                    list.push(FixOption { title: "The change".to_string(), ..FixOption::default() });
                 }
                 if let Some(option) = list.last_mut() {
                     option.changes.push(c);
@@ -187,7 +201,7 @@ pub fn parse(answer: &str) -> Option<FixPlan> {
             _ => {}
         }
     }
-    for list in [&mut plan.options, &mut plan.ideas] {
+    for list in [&mut plan.steps, &mut plan.options, &mut plan.ideas] {
         list.retain(|o| !o.changes.is_empty());
         for o in list.iter_mut() {
             o.changes.truncate(5);
@@ -196,9 +210,27 @@ pub fn parse(answer: &str) -> Option<FixPlan> {
             }
         }
     }
+    plan.steps.truncate(6);
     plan.options.truncate(4);
     plan.ideas.truncate(3);
-    (!plan.options.is_empty()).then_some(plan)
+    // A plan of steps (or options), or only a question to answer first.
+    (!plan.steps.is_empty() || !plan.options.is_empty() || !plan.question.is_empty()).then_some(plan)
+}
+
+/// The next round of a plan: the user's answer to Bonsai's question, or what to change in the
+/// plan; Bonsai goes on with the plan and asks again only when something still conflicts.
+pub fn answer_messages(history: &[ChatMessage], answer: &str, reply: &str) -> Vec<ChatMessage> {
+    let mut out = history.to_vec();
+    out.push(ChatMessage::assistant(answer.trim()));
+    let reply = match reply.trim() {
+        "" => "Plan it again.".to_string(),
+        r => r.to_string(),
+    };
+    out.push(ChatMessage::user(format!(
+        "{reply}\nGo on with the plan with this, in the same lines: one plan in steps with all its changes. Ask a \
+         QUESTION again only when something still goes against something else or is unclear."
+    )));
+    out
 }
 
 /// A description without a lead-in such as "The user might mean" (said as what happens).
@@ -315,9 +347,36 @@ QUESTION: none";
         assert_eq!(plan.keep, "Her looks, the place and the camera.");
         assert!(plan.question.is_empty());
         assert!(parse("I can not help with that.").is_none());
-        // Changes without an OPTION line are one option.
+        // Changes without a STEP or OPTION line are one step of the plan.
         let bare = parse("UNDERSTOOD: x\nCHANGE: [Shot 3] | she smiles | she laughs").unwrap();
-        assert_eq!(bare.options[0].title, "Bonsai's plan");
+        assert_eq!(bare.steps[0].title, "The change");
+        assert!(bare.options.is_empty());
+    }
+
+    #[test]
+    fn a_plan_comes_in_steps_with_a_question_when_something_conflicts() {
+        let answer = "FIX: she turns to the camera and keeps her back to it
+MEANING: She turns toward the camera at the start, then back.
+STEP: Turn her toward the camera at the start
+CHANGE: [Shot 1] | she stands side-on | she turns from side-on to face the camera
+STEP: Keep the summary in line
+CHANGE: summary | standing side-on | turning to face the camera
+KEEP: Her look and the place.
+QUESTION: Turning to the camera and keeping her back to it go against each other: which first? Planned: the turn first.";
+        let plan = parse(answer).unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.steps[0].title, "Turn her toward the camera at the start");
+        assert_eq!(plan.steps[1].changes[0].place, "summary");
+        assert!(plan.options.is_empty());
+        assert!(plan.question.starts_with("Turning to the camera"));
+        // Only a question (nothing planned yet) is a plan too: it is answered first.
+        let asks = parse("FIX: x\nQUESTION: Which shot do you mean?").unwrap();
+        assert!(asks.steps.is_empty() && asks.question == "Which shot do you mean?");
+        // The answer goes on with the plan.
+        let next = answer_messages(&first_messages("PROMPT", "x"), answer, "the turn first");
+        let last = &next[next.len() - 1].content;
+        assert!(last.starts_with("the turn first\nGo on with the plan"), "{last}");
+        assert_eq!(next[next.len() - 2].content, answer);
     }
 
     #[test]

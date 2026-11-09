@@ -273,14 +273,15 @@ video's cameras. It follows the Motion page's prompt (else Write's) and its real
 
 Fix a prompt step by step: every fix becomes a version, so nothing a fix changed is lost.
 
-- **Options first**: Bonsai thinks your fix through with the whole prompt (its thinking shows live):
-  your fix spelled right, what the scene does now and what you most likely mean. Then it offers
-  three ways to do the fix, worked through the whole movement, and ideas that would make the clip
-  better (click one to add it). Each option has a short name, what you will
-  see and how it differs, and its own changes (the words now struck through, the new words to
-  edit). Pick one and **Fix with this**: only its changes are written in, every other word stays.
-  "Not quite?" or **In my words** gets new options (earlier ones stay to pick); **Fix as I wrote
-  it** skips them. Untick **Show options first** in Your fix to fix at once.
+- **Plan first**: Bonsai thinks your fix through with the whole prompt (its thinking shows live):
+  your fix spelled right, what the scene does now and what it will do. Then one plan: its steps
+  in order, each with its changes worked through the whole movement (the words now struck through,
+  the new words to edit, a tick to leave one out). When parts of the fix go against each other or
+  the prompt, or something is unclear, **Bonsai asks** - and says which way it planned meanwhile:
+  write your answer and **Answer and plan on**, and it goes on with the plan, asking again only
+  when something still conflicts. Without a question, say what to change and **Plan again**.
+  **Fix with this plan** writes in the ticked changes, every other word stays; **Fix as I wrote
+  it** skips the plan. Untick **Plan first** in Your fix to fix at once.
 - **Where the prompt comes from**: Write (**Fix this prompt**, or **Fix from check**, which sends
   the check's problems at once), History (**Open in Fix**: the entry and the fixes before it
   that History still has become the versions) or pasted on the empty page, also cut off.
@@ -318,7 +319,9 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
 
 **From a render** (the welcome's card, the right column's first card, or drop a video on the
 page): a ComfyUI render of a prompt. Its metadata gives the prompt it was made from (v1 on an
-empty page; **Start from its prompt** otherwise). The video it copies is its motion video when
+empty page; **Start from its prompt** otherwise). The card shows what it was made with, read
+from the metadata: its pictures (thumbnails; also in **Show Bonsai**, unticked) and its motion
+video, or that it was made from the prompt alone. The video it copies is its motion video when
 Watch watched it; for a prompt Watch made without the video (or a motion video Watch never saw),
 the video Watch made the prompt from, found by the prompt; or **Choose the video it copies**.
 

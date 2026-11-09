@@ -93,6 +93,11 @@ pub(crate) struct RenderCheck {
     run_error: Option<String>,
     compare: Option<(JobId, f64)>,
     compare_error: Option<String>,
+    /// The pictures the render was made with (its metadata's Load Image files, found in ComfyUI's
+    /// input folder), and its motion video (found, and as named).
+    pictures: Vec<PathBuf>,
+    motion: Option<PathBuf>,
+    motion_named: Option<String>,
     /// Start the page from the render's prompt once it is read (opened on an empty page).
     start_page: bool,
     pub(super) tab: Tab,
@@ -293,9 +298,14 @@ pub(super) fn frame(app: &mut AppState, ctx: &egui::Context) {
             if let Some(prompt) = info.prompt.filter(|p| !p.trim().is_empty()) {
                 rc.saved.prompt = prompt;
             }
+            // What the render was made with, shown in its card: the pictures and the motion video.
+            let render = rc.render.as_ref().map(|m| m.path.clone());
+            let input = |name: &str| render.as_ref().and_then(|r| video::comfy_input_file(r, name));
+            rc.pictures = info.pictures.iter().filter_map(|p| input(p)).collect();
+            rc.motion = info.video.as_deref().and_then(input);
+            rc.motion_named = info.video.clone();
             if rc.reference.is_none() || rc.ref_notes.is_none() {
-                let render = rc.render.as_ref().map(|m| m.path.clone());
-                let motion = info.video.zip(render).and_then(|(name, render)| video::comfy_input_file(&render, &name));
+                let motion = rc.motion.clone();
                 let notes = motion.as_ref().map(|p| watch::Saved::load(&watch::key_of(p)));
                 let watched = notes.as_ref().is_some_and(|n| !n.pieces.is_empty());
                 if watched || !rc.reference_from_prompt(ffmpeg.as_deref(), ctx) {
@@ -308,7 +318,9 @@ pub(super) fn frame(app: &mut AppState, ctx: &egui::Context) {
             }
         }
         let _ = rc.save();
+        offer_pictures(&mut app.fix);
     }
+    let rc = &mut app.fix.render;
     let mut arrived = false;
     for m in [rc.render.as_mut(), rc.reference.as_mut()].into_iter().flatten() {
         arrived |= poll_media(m);
@@ -322,6 +334,7 @@ pub(super) fn frame(app: &mut AppState, ctx: &egui::Context) {
         let (prompt, lint_ctx) = (rc.saved.prompt.clone(), rc.lint_ctx());
         app.fix.start(&prompt, lint_ctx, None, None);
         app.fix.render_view = true;
+        offer_pictures(&mut app.fix);
     }
     let now = app.time;
     play_clock(&mut app.fix.render, now, ctx);
@@ -333,6 +346,52 @@ pub(super) fn frame(app: &mut AppState, ctx: &egui::Context) {
     while shown.len() > 160 {
         if let Some(uri) = shown.pop_front() {
             ctx.forget_image(&uri);
+        }
+    }
+}
+
+/// What the render was made with, from its metadata: its prompt, its pictures (as thumbnails) and
+/// its motion video (or none: the prompt alone).
+fn made_with(ui: &mut Ui, rc: &mut RenderCheck, current: &str) {
+    if rc.info.is_some() {
+        ui.label(RichText::new("Reading what it was made with...").small().color(Palette::TEXT_DIM));
+        return;
+    }
+    let prompt = match rc.prompt().trim() {
+        "" => "Its prompt: not in its metadata",
+        p if p == current.trim() => "Its prompt: the version shown",
+        _ => "Its prompt: in its metadata",
+    };
+    ui.label(RichText::new(prompt).small().color(Palette::TEXT_DIM));
+    if !rc.pictures.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for (i, path) in rc.pictures.iter().enumerate() {
+                let uri = util::file_uri(path);
+                remember(&mut rc.shown, &uri);
+                let img = egui::Image::new(uri).max_height(64.0).max_width(64.0).corner_radius(CornerRadius::same(3));
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                ui.add(img).on_hover_text(format!("<Picture {}>: {name}", i + 1));
+            }
+        });
+    }
+    let video = match (&rc.motion, &rc.motion_named) {
+        (Some(p), _) => {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            format!("{} Motion video: {name}", icons::FILM_STRIP)
+        }
+        (None, Some(name)) => format!("{} Motion video {name} (not in ComfyUI's input folder)", icons::FILM_STRIP),
+        (None, None) => format!("{} No motion video: made from the prompt alone", icons::FILM_STRIP),
+    };
+    ui.add(egui::Label::new(RichText::new(video).small().color(Palette::TEXT_DIM)).truncate());
+}
+
+/// The render's pictures in Show Bonsai (not ticked: a fix sends them only when asked), after the
+/// ones there; also after the page starts again from the render's prompt.
+pub(super) fn offer_pictures(fs: &mut super::FixState) {
+    for (i, path) in fs.render.pictures.clone().into_iter().enumerate() {
+        if !fs.show.pictures.iter().any(|p| p.path == path) {
+            let label = format!("<Picture {}> (the render's)", i + 1);
+            fs.show.pictures.push(super::ShowPicture::new(path, label));
         }
     }
 }
@@ -384,6 +443,7 @@ pub(super) fn card(ui: &mut Ui, rc: &mut RenderCheck, current: &str, viewing: bo
     if let Some(e) = rc.render.as_ref().and_then(|m| m.error.as_ref()) {
         ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
     }
+    made_with(ui, rc, current);
     let prompt = rc.prompt().trim();
     if !prompt.is_empty() && prompt != current.trim() {
         let b = ui.small_button("Start from its prompt (v1)");

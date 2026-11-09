@@ -10,6 +10,15 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **A fix is one plan, with questions** - Bonsai no longer offers three options to pick from: it
+  plans the fix in steps, in the order it will do them, each with its changes. When parts of the
+  fix go against each other or the prompt, or something is unclear, it asks (saying which way it
+  planned meanwhile); your answer goes back with **Answer and plan on** and it goes on with the
+  plan, asking again only when something still conflicts. **Fix with this plan** writes in the
+  ticked changes. The setting is now **Plan first**.
+- **A render shows what it was made with** - opening a ComfyUI render on the Fix page shows the
+  pictures and the motion video from its metadata (every Load Image picture, in the workflow's
+  order, as thumbnails, also offered in Show Bonsai), or that it was made from the prompt alone.
 - **Fix from a render** - the Fix page opens a ComfyUI render of a prompt (a welcome card, the
   From a render card, or drop it): its prompt becomes v1, and the video it copies is its motion
   video when Watch watched it, else the video Watch made the prompt from, found by the prompt (a

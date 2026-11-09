@@ -819,6 +819,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
     if acts.render.start_from_prompt {
         let (prompt, lint_ctx) = (app.fix.render.prompt().to_string(), app.fix.render.lint_ctx());
         app.fix.start(&prompt, lint_ctx, None, None);
+        render::offer_pictures(&mut app.fix);
     }
     if acts.render.use_as_fix {
         let fix = app.fix.render.fix();
@@ -826,10 +827,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
             app.fix.fix_text = fix;
             app.fix.focus_fix = true;
             app.fix.render_view = false;
-            app.toast(
-                ToastKind::Info,
-                "The ticked differences are in Your fix: add to them, then Options for this fix",
-            );
+            app.toast(ToastKind::Info, "The ticked differences are in Your fix: add to them, then Plan this fix");
         }
     }
     if acts.send.is_some() {
@@ -854,7 +852,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
     if acts.scan_video {
         scan_shown_video(app);
     }
-    // With "Show options first" a fix is planned first; "Fix as I wrote it" skips the options.
+    // With "Plan first" a fix is planned first; "Fix as I wrote it" skips the plan.
     if let Some((from, fix)) = acts.send {
         if app.config.fix_plan_first {
             planning::start(app, from, fix);
@@ -1527,8 +1525,8 @@ fn tools(
             ui.add_space(4.0);
             let (label, tip) = if plan_first {
                 (
-                    format!("{} Options for this fix", icons::FIX),
-                    "Bonsai offers three ways to do it, each with the words it changes; you pick one (Ctrl+Enter in the field)",
+                    format!("{} Plan this fix", icons::FIX),
+                    "Bonsai plans it step by step with the words it changes, and asks when something conflicts (Ctrl+Enter in the field)",
                 )
             } else {
                 (format!("{} Fix v{}", icons::FIX, index + 1), "Makes a new version at once (Ctrl+Enter in the field)")
@@ -1780,8 +1778,8 @@ fn lora_card(
 /// How a fix is sent, how much Bonsai thinks for it, and its token budget.
 fn thinking_settings(ui: &mut Ui, settings: FixSettings<'_>, acts: &mut Actions) {
     let options = ui
-        .checkbox(settings.plan_first, "Show options first")
-        .on_hover_text("Bonsai offers three ways to do the fix, with the words each changes, before anything changes");
+        .checkbox(settings.plan_first, "Plan first")
+        .on_hover_text("Bonsai plans the fix step by step, with the words it changes, and asks when something conflicts, before anything changes");
     if options.changed() {
         acts.save_config = true;
     }

@@ -864,7 +864,9 @@ pub fn scan(
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderInfo {
     pub prompt: Option<String>,
+    /// The first picture (Load Image), and every picture the render read, in the workflow's order.
     pub picture: Option<String>,
+    pub pictures: Vec<String>,
     pub video: Option<String>,
     pub seed: Option<u64>,
 }
@@ -931,7 +933,11 @@ pub fn parse_render_info(text: &str) -> RenderInfo {
         None => json,
     };
     let Ok(serde_json::Value::Object(nodes)) = serde_json::from_str::<serde_json::Value>(&json) else { return info };
-    for node in nodes.values() {
+    // In the workflow's order (node ids, `1083:1025` inside a subgraph), so Picture 1 comes first.
+    let id_key = |id: &str| id.split(':').map(|p| p.parse::<u64>().unwrap_or(u64::MAX)).collect::<Vec<_>>();
+    let mut ordered: Vec<(&String, &serde_json::Value)> = nodes.iter().collect();
+    ordered.sort_by_key(|(id, _)| id_key(id));
+    for (_, node) in ordered {
         let class = node.get("class_type").and_then(|c| c.as_str()).unwrap_or("");
         let Some(inputs) = node.get("inputs").and_then(|i| i.as_object()) else { continue };
         for value in inputs.values().filter_map(|v| v.as_str()) {
@@ -946,7 +952,12 @@ pub fn parse_render_info(text: &str) -> RenderInfo {
         }
         let text_of = |key: &str| inputs.get(key).and_then(|v| v.as_str()).map(str::to_string);
         match class {
-            "LoadImage" => info.picture = info.picture.take().or_else(|| text_of("image")),
+            "LoadImage" => {
+                if let Some(image) = text_of("image").filter(|i| !info.pictures.contains(i)) {
+                    info.picture.get_or_insert_with(|| image.clone());
+                    info.pictures.push(image);
+                }
+            }
             "LoadVideo" | "VHS_LoadVideo" => {
                 info.video = info.video.take().or_else(|| text_of("file").or_else(|| text_of("video")))
             }
@@ -1170,12 +1181,14 @@ mod tests {
         // ffmetadata escapes '\', '=' and newlines; ComfyUI's API workflow is the `prompt` field.
         let dump = r#";FFMETADATA1
 major_brand=isom
-prompt={"92": {"inputs": {"filename_prefix": "video/x"}, "class_type": "SaveVideo"}, "138": {"inputs": {"value": "subject_definitions:\\n<Subject 1> is the woman\\n\\nsummary:\\nx\=y"}, "class_type": "PrimitiveStringMultiline"}, "187": {"inputs": {"image": "her.jpg"}, "class_type": "LoadImage"}, "501": {"inputs": {"file": "dance (24fps).mp4"}, "class_type": "LoadVideo"}, "161": {"inputs": {"seed": 42, "model": ["1", 0]}, "class_type": "KSampler", "is_changed": [NaN]}}
+prompt={"92": {"inputs": {"filename_prefix": "video/x"}, "class_type": "SaveVideo"}, "138": {"inputs": {"value": "subject_definitions:\\n<Subject 1> is the woman\\n\\nsummary:\\nx\=y"}, "class_type": "PrimitiveStringMultiline"}, "1083:1074": {"inputs": {"image": "place.jpg"}, "class_type": "LoadImage"}, "187": {"inputs": {"image": "her.jpg"}, "class_type": "LoadImage"}, "501": {"inputs": {"file": "dance (24fps).mp4"}, "class_type": "LoadVideo"}, "161": {"inputs": {"seed": 42, "model": ["1", 0]}, "class_type": "KSampler", "is_changed": [NaN]}}
 encoder=Lavf61
 "#;
         let info = parse_render_info(dump);
         assert_eq!(info.prompt.as_deref(), Some("subject_definitions:\n<Subject 1> is the woman\n\nsummary:\nx=y"));
         assert_eq!(info.picture.as_deref(), Some("her.jpg"));
+        // Every picture, in the workflow's order (node 187 before the subgraph's 1083:1074).
+        assert_eq!(info.pictures, ["her.jpg", "place.jpg"]);
         assert_eq!(info.video.as_deref(), Some("dance (24fps).mp4"));
         assert_eq!(info.seed, Some(42));
         assert_eq!(parse_render_info(";FFMETADATA1\nencoder=x\n"), RenderInfo::default());
