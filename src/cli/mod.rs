@@ -121,7 +121,7 @@ Examples:
   bh3 video dance.mp4
   bh3 video dance.mp4 --role motion --describe --json > video.json
   bh3 video clip.mp4 --role recreate --cuts \"3.04, 4.61, 6.37\" --describe --stop-after
-ffmpeg finds the cuts (a scene change above --threshold), each shot becomes one still of three frames, and with
+ffmpeg decodes the frames and the cuts are found (lower --threshold finds more), each shot becomes one still of three frames, and with
 --describe Bonsai describes every shot once (its framing and movement, ~35 s each, cached like pictures). The JSON's \"video\" goes into a
 request form's \"video\" field (bh3 write --spec-file); bh3 write --video does all of it itself.
 Roles: motion (the person comes from the pictures, the video gives shots, camera, movement and body physics),

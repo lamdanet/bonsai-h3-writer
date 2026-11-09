@@ -171,7 +171,7 @@ opens on (first in the sidebar; afterwards the page used last).
   the prompt is written for. Render with exactly these: a longer duration or a video with more
   shots leaves shots without words, and H3 copies the video there.
 - **Reference video** (`<Video 1>`): choose or drop a video and **ffmpeg** finds its shots (cut
-  times from the scene changes; the 6 cuts of the test clip at the frame), each shown with one
+  times where nothing before looks like anything after; light flashes are no cuts), each shown with one
   still of three frames beside its text; the clip length follows the video (an 11.75 s video gives
   11 s, real 11.54 s). Bonsai describes every shot - its framing (shot size, facing, camera height
   and a pull-back or push-in, picked from fixed choices on big frames) and the movement - like the

@@ -523,6 +523,14 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Fixed
 
+- **Shots are found where the cuts are** (Convert, Watch, the reference video) - ffmpeg's scene
+  score put cuts on light flashes inside a shot, let a flash a few frames before a cut take the
+  cut's place (the shot began with frames of the one before) and missed cuts between alike shots and
+  cross-fades. Cuts are now found on every frame decoded small, most of the brightness taken out: a
+  frame starts a shot when none of the few frames before it looks like any of the few after it, by
+  far more than the shot's own motion; of two cuts closer than 0.5 s the stronger stays. On a
+  3.5-minute edit checked by eye every cut was found and no flash was taken for one (about as fast
+  as before). Saved cuts stay: **Find shots** again for a video found before.
 - **Fix plans and planned fixes are quick again** - a plan asked Bonsai to think first and spent all
   5,000 tokens thinking (170 s, the GPU at 89 °C) with no plan; it now plans with thinking off
   (about a minute, the plan thought through in its own lines). Writing a planned fix in no longer

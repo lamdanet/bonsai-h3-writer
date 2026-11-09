@@ -488,10 +488,11 @@ bh3 video <VIDEO> [--role motion|recreate|camera] [--cuts TIMES] [--threshold T]
           [--ffmpeg FILE] [options]
 ```
 
-A reference video for an r2v prompt (`<Video 1>`). **ffmpeg** finds its shots: a frame whose scene
-score passes `--threshold` [default 0.3] starts a shot (`select='gt(scene,T)',showinfo`; on the
-11.75 s test clip all five cuts were found at the frame in under half a second, 0.4 found one),
-and shots under 0.5 s join the one before. Each shot becomes **one still of three frames** in time
+A reference video for an r2v prompt (`<Video 1>`). **ffmpeg** decodes every frame small and its
+shots are found (`video::CutFinder`): a frame starts a shot when none of the 4 frames before it
+looks like any of the 4 after it (most of the brightness taken out, so light flashes are no
+cuts), by far more than the shot's own motion; `--threshold` [default 0.3] scales that (lower
+finds more), and of two cuts under 0.5 s apart the stronger stays. Each shot becomes **one still of three frames** in time
 order (side by side for a portrait video, stacked for a landscape one) in
 `<config folder>\video_frames\<key>\`, next to three single frames (start, middle, end, 768 px)
 and the middle frame at 1024 px. With `--describe` Bonsai describes every shot once for the role

@@ -13,8 +13,9 @@
 //!   shot.
 //! - [`VideoRole::Camera`]: only the cut times and camera moves; the action is the request's.
 //!
-//! Finding shots ([`scan`]): ffmpeg's scene score (`select='gt(scene,0.3)',showinfo`) gives the
-//! cut times (0.3 found all five cuts of the test clip at the frame, 0.4 only one), shots under
+//! Finding shots ([`scan`]): ffmpeg decodes every frame small and [`CutFinder`] finds the cuts
+//! (ffmpeg's scene score took light flashes inside a shot for cuts, let a flash next to a cut
+//! push the real cut out, and missed cuts between alike shots and cross-fades), shots under
 //! [`MIN_SHOT_S`] are merged, and each shot becomes one still of three frames in time order
 //! ([`shot_strip`]) that Bonsai describes like a picture ([`VideoRole::describe_role`]), cached
 //! by the still's bytes, plus frames for [`crate::describe::describe_shot`]'s framing questions
@@ -35,7 +36,8 @@ use sha2::{Digest, Sha256};
 use crate::lengths;
 use crate::request::RefRole;
 
-/// Scene-change score a frame must pass to start a shot (ffmpeg `select='gt(scene,T)'`).
+/// How hard a change must be to count as a cut (0.05-0.95, lower finds more): [`CutFinder`]'s
+/// limits are for this value and grow and shrink with the one given.
 pub const DEFAULT_THRESHOLD: f32 = 0.3;
 /// Shots shorter than this are merged into the one before (flashes, fades).
 pub const MIN_SHOT_S: f32 = 0.5;
@@ -599,36 +601,180 @@ pub fn parse_probe(log: &str) -> Option<VideoInfo> {
     (length_s > 0.0).then_some(VideoInfo { length_s, fps, width, height })
 }
 
-/// Cut times of `video`: frames whose scene score passes `threshold` (0-1, [`DEFAULT_THRESHOLD`]).
+/// Cut times of `video` (the first frame of each new shot, in seconds): every frame decoded small
+/// by ffmpeg goes through a [`CutFinder`] of `threshold` (0.05-0.95, [`DEFAULT_THRESHOLD`]).
 pub fn detect_cuts(ffmpeg: &Path, video: &Path, threshold: f32) -> anyhow::Result<Vec<f32>> {
-    let filter = format!("select='gt(scene,{:.3})',showinfo", threshold.clamp(0.01, 0.99));
-    let args: [&std::ffi::OsStr; 11] = [
-        "-hide_banner".as_ref(),
-        "-nostats".as_ref(),
-        "-i".as_ref(),
-        video.as_os_str(),
-        "-an".as_ref(),
-        "-sn".as_ref(),
-        "-vf".as_ref(),
-        filter.as_ref(),
-        "-f".as_ref(),
-        "null".as_ref(),
-        "-".as_ref(),
-    ];
-    let (ok, log) = run_ffmpeg(ffmpeg, &args)?;
-    if !ok {
+    use std::io::Read;
+    let info = probe(ffmpeg, video)?;
+    let (w, h) = match (info.width, info.height) {
+        (w, h) if w == h || w == 0 || h == 0 => (40, 40),
+        _ if info.portrait() => (32, 48),
+        _ => (48, 32),
+    };
+    let filter = format!("scale={w}:{h}:flags=area,format=rgb24");
+    let mut child = hidden(ffmpeg)
+        .args(["-hide_banner", "-nostats", "-loglevel", "error", "-i"])
+        .arg(video)
+        .args(["-an", "-sn", "-vf", &filter, "-f", "rawvideo", "-"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting ffmpeg ({})", ffmpeg.display()))?;
+    // Its log is read on the side: a full stderr pipe would stop ffmpeg.
+    let log = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = err.read_to_string(&mut text);
+            text
+        })
+    });
+    let mut finder = CutFinder::new(threshold / DEFAULT_THRESHOLD);
+    if let Some(mut out) = child.stdout.take() {
+        let mut frame = vec![0u8; (w * h * 3) as usize];
+        loop {
+            match out.read_exact(&mut frame) {
+                Ok(()) => finder.push(&frame),
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => {
+                    let _ = child.kill();
+                    return Err(e).context("reading ffmpeg's frames");
+                }
+            }
+        }
+    }
+    let status = child.wait().context("waiting for ffmpeg")?;
+    let log = log.and_then(|t| t.join().ok()).unwrap_or_default();
+    if !status.success() {
         bail!("ffmpeg could not find the cuts of {}: {}", video.display(), last_line(&log));
     }
-    Ok(parse_cut_times(&log))
+    let fps = if info.fps > 0.0 { info.fps } else { 24.0 };
+    Ok(finder.finish(fps).into_iter().map(|i| i as f32 / fps).collect())
 }
 
-/// The `pts_time:3.03637` values of ffmpeg's `showinfo` lines.
-pub fn parse_cut_times(log: &str) -> Vec<f32> {
-    static RE: OnceLock<Option<Regex>> = OnceLock::new();
-    let Some(re) = RE.get_or_init(|| Regex::new(r"pts_time:\s*(\d+(?:\.\d+)?)").ok()).as_ref() else {
-        return Vec::new();
-    };
-    re.captures_iter(log).filter_map(|c| c.get(1)?.as_str().parse().ok()).collect()
+/// Frames looked at on each side of a cut: a flash or a one-frame glitch is over within them.
+const CUT_SIDE: usize = 4;
+/// Frames on each side whose frame-to-frame change is the shot's own motion.
+const CUT_AROUND: usize = 15;
+/// At [`DEFAULT_THRESHOLD`]: the least change (mean step of a colour level, 0-255, with each
+/// frame's brightness mostly taken out) from every frame before a cut to every frame after it ...
+const CUT_CHANGE: f32 = 20.0;
+/// ... and how many times the motion around it (plus one level) that change must be.
+const CUT_OVER_MOTION: f32 = 4.0;
+/// The share of each frame's brightness kept (none: a cut from black to white was lost; all:
+/// light flashes became cuts again). The same cuts as none on the video it was measured on.
+const CUT_BRIGHTNESS: f32 = 0.25;
+
+/// Finds the cuts of a video from its frames, decoded small (RGB), one by one.
+///
+/// A frame starts a new shot when no frame of the few before it looks like any frame of the few
+/// after it, by far more than the shot's own motion changes it, with most of each frame's
+/// brightness taken out ([`CUT_BRIGHTNESS`] kept). Measured on a 3.5-minute music-video edit
+/// (6,443 frames, checked by eye), ffmpeg's scene score at 0.3 put cuts on light flashes inside
+/// shots, took the flash a few frames before a cut for the cut (that shot began with frames of
+/// the one before) and missed cuts between alike shots and cross-fades: with the brightness
+/// mostly out a light flash hardly changes the picture, and the picture before a white flash
+/// comes back after it. Of two cuts closer than [`MIN_SHOT_S`] the stronger one stays.
+pub struct CutFinder {
+    change: f32,
+    over_motion: f32,
+    /// The last frames (up to `2 * CUT_SIDE + 1`), brightness mostly taken out; the last is
+    /// frame `count - 1`.
+    recent: std::collections::VecDeque<Vec<f32>>,
+    /// The change from each frame's frame before to it (0 for the first).
+    steps: Vec<f32>,
+    /// Frames that changed enough from the one before, with the least change across them.
+    across: Vec<(usize, f32)>,
+    count: usize,
+}
+
+impl CutFinder {
+    /// `sensitivity`: 1 for [`DEFAULT_THRESHOLD`]; lower finds more cuts.
+    pub fn new(sensitivity: f32) -> Self {
+        let s = if sensitivity.is_finite() { sensitivity.clamp(0.1, 4.0) } else { 1.0 };
+        CutFinder {
+            change: CUT_CHANGE * s,
+            over_motion: CUT_OVER_MOTION * s,
+            recent: Default::default(),
+            steps: Vec::new(),
+            across: Vec::new(),
+            count: 0,
+        }
+    }
+
+    /// The next frame (all frames the same size).
+    pub fn push(&mut self, pixels: &[u8]) {
+        let mean = pixels.iter().map(|&p| p as f32).sum::<f32>() / pixels.len().max(1) as f32;
+        // A quarter of the brightness stays: a cut from black to white still counts.
+        let frame: Vec<f32> = pixels.iter().map(|&p| p as f32 - (1.0 - CUT_BRIGHTNESS) * mean).collect();
+        let step = self.recent.back().map_or(0.0, |last| level_change(last, &frame));
+        self.steps.push(step);
+        self.recent.push_back(frame);
+        if self.recent.len() > 2 * CUT_SIDE + 1 {
+            self.recent.pop_front();
+        }
+        self.count += 1;
+        // The frame CUT_SIDE back has its frames after it now.
+        if let Some(i) = self.count.checked_sub(CUT_SIDE + 1) {
+            self.look_across(i);
+        }
+    }
+
+    /// The least change from the frames before `i` to `i` and the frames after it, when `i`
+    /// changed enough from the frame before.
+    fn look_across(&mut self, i: usize) {
+        if i == 0 || self.steps[i] < self.change {
+            return;
+        }
+        let first = self.count - self.recent.len();
+        let before = i.saturating_sub(CUT_SIDE).max(first)..i;
+        let after = i..(i + CUT_SIDE + 1).min(self.count);
+        let mut least = f32::INFINITY;
+        for a in before {
+            for b in after.clone() {
+                least = least.min(level_change(&self.recent[a - first], &self.recent[b - first]));
+            }
+        }
+        self.across.push((i, least));
+    }
+
+    /// The cuts: the first frame of each new shot, in order (`fps`: for [`MIN_SHOT_S`]).
+    pub fn finish(mut self, fps: f32) -> Vec<usize> {
+        for i in self.count.saturating_sub(CUT_SIDE)..self.count {
+            self.look_across(i);
+        }
+        let gap = ((MIN_SHOT_S * fps).round() as usize).max(1);
+        let mut cuts: Vec<(usize, f32)> = Vec::new();
+        for &(i, least) in &self.across {
+            let mut motion: Vec<f32> = (i.saturating_sub(CUT_AROUND).max(1)..(i + CUT_AROUND + 1).min(self.count))
+                .filter(|j| j.abs_diff(i) > 2)
+                .map(|j| self.steps[j])
+                .collect();
+            motion.sort_by(f32::total_cmp);
+            let half = motion.len() / 2;
+            let motion = match motion.len() {
+                0 => 0.0,
+                n if n % 2 == 0 => (motion[half - 1] + motion[half]) / 2.0,
+                _ => motion[half],
+            };
+            if least < self.change || least < self.over_motion * (motion + 1.0) {
+                continue;
+            }
+            match cuts.last_mut() {
+                Some(last) if i - last.0 < gap => {
+                    if least > last.1 {
+                        *last = (i, least);
+                    }
+                }
+                _ => cuts.push((i, least)),
+            }
+        }
+        cuts.into_iter().map(|(i, _)| i).collect()
+    }
+}
+
+/// The mean step of a colour level between two frames (most of the brightness taken out).
+fn level_change(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len().max(1) as f32
 }
 
 fn last_line(log: &str) -> &str {
@@ -1144,10 +1290,56 @@ mod tests {
         let info = parse_probe(&rotated).expect("rotated");
         assert_eq!((info.width, info.height), (1344, 896));
         assert!(parse_probe("not a video").is_none());
+    }
 
-        let cuts = "[Parsed_showinfo_1 @ 0x1] n:   0 pts:  91000 pts_time:3.03637 duration: 1001\n\
-                    [Parsed_showinfo_1 @ 0x1] n:   1 pts: 138000 pts_time:4.604605 duration: 1001";
-        assert_eq!(parse_cut_times(cuts), vec![3.03637, 4.604605]);
+    /// Frames of 8x8 RGB: a pattern seeded by `shot`, moved `motion` levels at frame `n` (a shot's
+    /// own motion).
+    fn cut_frame(shot: u32, n: u32, motion: u32) -> Vec<u8> {
+        (0..8 * 8 * 3u32)
+            .map(|p| {
+                let base = (p * 37 + shot * 101) % 160 + 40;
+                let wave = ((p + n) % 7) * motion / 6;
+                (base + wave).min(255) as u8
+            })
+            .collect()
+    }
+
+    fn cuts_of(frames: &[Vec<u8>]) -> Vec<usize> {
+        let mut finder = CutFinder::new(1.0);
+        for f in frames {
+            finder.push(f);
+        }
+        finder.finish(30.0)
+    }
+
+    #[test]
+    fn cuts_are_found_and_flashes_are_not() {
+        let shot = |s: u32, len: u32, motion: u32| (0..len).map(move |n| cut_frame(s, n, motion));
+        // Two shots, a hard cut at frame 40.
+        let plain: Vec<Vec<u8>> = shot(1, 40, 6).chain(shot(2, 40, 6)).collect();
+        assert_eq!(cuts_of(&plain), vec![40]);
+        // A light flash inside a shot (every level up 60) is no cut, nor is a white frame the
+        // picture comes back from.
+        let mut flashes = plain.clone();
+        flashes[15] = flashes[15].iter().map(|&p| p.saturating_add(60)).collect();
+        flashes[25] = vec![255; flashes[25].len()];
+        flashes[26] = vec![250; flashes[26].len()];
+        assert_eq!(cuts_of(&flashes), vec![40]);
+        // A flash just before the cut does not take the cut's place (the shot would begin with
+        // frames of the one before), nor a white flash just after it.
+        let mut near = plain.clone();
+        near[34] = vec![255; near[34].len()];
+        near[44] = vec![255; near[44].len()];
+        assert_eq!(cuts_of(&near), vec![40]);
+        // Fast motion is no cut; a cut in it still is.
+        let fast: Vec<Vec<u8>> = shot(3, 40, 40).chain(shot(4, 40, 40)).collect();
+        assert_eq!(cuts_of(&fast), vec![40]);
+        // A cut from black to white (no picture, only brightness).
+        let flat: Vec<Vec<u8>> = (0..60).map(|n| vec![if n < 30 { 16 } else { 235 }; 8 * 8 * 3]).collect();
+        assert_eq!(cuts_of(&flat), vec![30]);
+        // Too short to tell, and empty.
+        assert!(cuts_of(&plain[..3]).is_empty());
+        assert!(cuts_of(&[]).is_empty());
     }
 
     #[test]

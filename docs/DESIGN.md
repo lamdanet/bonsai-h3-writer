@@ -119,12 +119,14 @@ server.
   `Shot 1: ...`, `Shot 2 (cut at 00:03.036): ...` for the shots inside the real length - and the
   shot line says `5 cuts as in Video 1`. `video::facts_from_request` reads the lines back, so a
   typed request and History give the same `LintContext::video` (`VideoFacts`: role, shot starts).
-- Finding shots (`video::scan`): ffmpeg's scene score (`select='gt(scene,0.3)',showinfo`; all 5
-  cuts of the 11.75 s test clip at the frame in 0.4 s, 0.4 found 1), shots under 0.5 s merged;
-  one still per shot of three frames (`select` by frame number from the shot start + `tile`, one
-  ffmpeg run, JPEG) in `config_dir()\video_frames\<key of path, size, time>`, reused; a person
-  frame (middle of the longest shot) for Recreate. A fresh scan of the test clip: 3.7 s (19
-  ffmpeg runs and joining in Rust took 7 s).
+- Finding shots (`video::scan`): ffmpeg decodes every frame to 32x48 RGB (`rawvideo` on stdout) and
+  `video::CutFinder` finds the cuts - no frame of the 4 before like any of the 4 after (most of the
+  brightness taken out), 20 levels and 4x the motion around it at 0.3 (ffmpeg's scene score took
+  flashes for cuts and missed alike shots and cross-fades); shots under 0.5 s merged; one still per
+  shot of three frames (`select` by frame number from the shot start + `tile`, one ffmpeg run, JPEG)
+  in `config_dir()\video_frames\<key of path, size, time>`, reused; a person frame (middle of the
+  longest shot) for Recreate. A fresh scan of the test clip: 3.7 s (19 ffmpeg runs and joining in
+  Rust took 7 s).
 - Stills are described like pictures (`describe` with the new non-picture roles `VideoMotion`,
   `VideoShot`, `VideoCamera`; same cache by bytes + role), but by `describe::describe_shot` (the
   service's `describe_shot_job`, the CLI's `describe_picture`): from the strip Bonsai called every
