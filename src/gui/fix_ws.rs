@@ -501,7 +501,10 @@ fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<
     let mut job = fix_job(&app.fix, &app.config, from, fix.clone());
     let planned = edits.filter(|e| !e.trim().is_empty());
     if let Some(edits) = &planned {
-        job = job.focused(app.config.fix_params());
+        // The plan worked the changes out: writing them in needs no thinking (with the fix's own
+        // thinking it took minutes and ran the GPU at 89 °C).
+        let apply = GenParams { thinking: ThinkingMode::Off, ..app.config.fix_params() };
+        job = job.focused(apply);
         if let Some(focused) = job.focused.as_mut() {
             focused.edits = Some(edits.clone());
         }

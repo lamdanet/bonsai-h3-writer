@@ -521,6 +521,22 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Fixed
 
+- **Fix plans and planned fixes are quick again** - a plan asked Bonsai to think first and spent all
+  5,000 tokens thinking (170 s, the GPU at 89 °C) with no plan; it now plans with thinking off
+  (about a minute, the plan thought through in its own lines). Writing a planned fix in no longer
+  uses the fix's own thinking setting (medium, 32,000 tokens took 10 minutes): the plan has the
+  changes, so it writes them with thinking off (about a minute).
+- **History keeps Watch's final prompt** - History saved Bonsai's answer before Watch put in the
+  shots it saw, so a fix opened from History started from the older text; the entry now gets
+  the prompt as Watch shows it, with its check.
+- **Fix plans and planned fixes are quick again** - a plan asked Bonsai to think first and spent all
+  5,000 tokens thinking (170 s, the GPU at 89 °C) with no plan; it now plans with thinking off
+  (about a minute, the plan thought through in its own lines). Writing a planned fix in no longer
+  uses the fix's own thinking setting (medium, 32,000 tokens took 10 minutes): the plan has the
+  changes, so it writes them with thinking off (about a minute).
+- **History keeps Watch's final prompt** - History saved Bonsai's answer before Watch put in the
+  shots it saw, so a fix opened from History started from the older text; the entry now gets
+  the prompt as Watch shows it, with its check.
 - **Watch page swap: no bleed between the old look and the new** - a swap that kept the video's
   outfit lost it: the request gave the picture's whole description (its own clothes and pose) next
   to "the outfit stays as in Video 1", and the video's look only in brackets with the parts being

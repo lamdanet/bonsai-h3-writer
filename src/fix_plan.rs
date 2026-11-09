@@ -89,10 +89,11 @@ pub struct FixPlan {
     pub question: String,
 }
 
-/// Generation settings of a plan: low thinking (the scene is thought through first), room for the
-/// thinking and three options with their changes.
+/// Generation settings of a plan: thinking off - the answer thinks it through in its own lines
+/// (SCENE, MEANING, then the steps) - with room for a plan of 5 steps. With low thinking a plan
+/// spent all 5,000 tokens thinking (170 s, the GPU at 89 °C) and gave no plan.
 pub fn params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Low, temperature: 0.5, max_tokens: 5000, ..GenParams::prompt_writer() }
+    GenParams { thinking: ThinkingMode::Off, temperature: 0.4, max_tokens: 2500, ..GenParams::prompt_writer() }
 }
 
 /// The first request: the rules, the prompt and the fix.

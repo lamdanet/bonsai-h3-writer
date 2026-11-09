@@ -738,7 +738,8 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
     let st = &mut app.watch;
     let jobs = &mut st.prompt_jobs;
     let mut save = false;
-    let mut written: Option<String> = None;
+    let mut written: Option<(String, Option<String>)> = None;
+    let mut history_error: Option<String> = None;
     match ev {
         Event::DescribeDone { id, outcome } => {
             let Some(at) = jobs.describing.iter().position(|d| d.id == *id) else { return };
@@ -751,7 +752,7 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
         Event::WriteDone { id, outcome } if jobs.writing.is_some_and(|w| w.0 == *id) => {
             jobs.writing = None;
             jobs.lint = Some(outcome.lint.clone());
-            written = Some(outcome.prompt.clone());
+            written = Some((outcome.prompt.clone(), outcome.history_id.clone()));
             save = true;
         }
         Event::JobFailed { id, error } => {
@@ -772,20 +773,35 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
         }
         _ => {}
     }
-    if let Some(prompt) = written {
+    if let Some((prompt, history_id)) = written {
         // Each [Shot N] as the watching steps wrote it: Bonsai's own rewrite of the notes swapped
         // arms, sides and front and back, and dropped the end pose.
         let paragraphs =
             shots_of(st).and_then(|shots| video_prompt::shot_paragraphs(&shots, &st.saved.prompt, &prompt));
         st.saved.prompt.prompt = match paragraphs {
             Some(p) => video_prompt::put_shots(&prompt, &p),
-            None => prompt,
+            None => prompt.clone(),
         };
         relint(st);
+        // History keeps the prompt as it is here (a fix opened from History starts from it).
+        let changed = st.saved.prompt.prompt != prompt;
+        if let Some(mut entry) = history_id.filter(|_| changed).and_then(|id| bh3::history::load(&id).ok()) {
+            entry.output = st.saved.prompt.prompt.clone();
+            if let Some(report) = &st.prompt_jobs.lint {
+                entry.lint_score = Some(report.score);
+                entry.lint_errors = report.issues.iter().filter(|i| i.severity == bh3::lint::Severity::Error).count();
+            }
+            if let Err(e) = bh3::history::save(&entry) {
+                history_error = Some(format!("Could not update History: {e:#}"));
+            }
+        }
     }
     if save {
         if let Err(e) = st.save() {
             app.toast(ToastKind::Error, e);
         }
+    }
+    if let Some(e) = history_error {
+        app.toast(ToastKind::Error, e);
     }
 }
