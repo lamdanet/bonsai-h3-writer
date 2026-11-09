@@ -10,19 +10,15 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
-- **Improve page** (second in the sidebar, after Watch): drop a ComfyUI render of a Watch prompt
-  and fix the prompt from what it got wrong, in Watch's numbered steps. 1 Render: its ComfyUI
-  metadata gives the prompt (v1) and the motion video, whose Watch notes are what the render
-  should copy. 2 Side by side: the video and the render play together (click or Space, frame
-  steps, speed, Loop; the timeline shows the pieces). 3 What's off: Bonsai watches the render as
-  Watch watched the video - each piece's people from the clip, its camera from still frames -
-  then compares the two notes piece by piece and lists the differences in movement, pose,
-  timing, framing and camera with their times (What Bonsai saw shows both notes beside the
-  piece playing; Differences has a tick and Show for each); and what you saw, in your words.
-  4 Fix: the ticked differences and your words go to Bonsai as one fix, planned first as on the
-  Fix page (options with their changes, ideas, ask again; Fix now skips it); any section may
-  change. 5 Prompt: each fix is a version with its check and Copy; render it and drop the render
-  in for the next round. Kept per render (`improve\<key>.json`).
+- **Fix from a render** - the Fix page opens a ComfyUI render of a prompt (a welcome card, the
+  From a render card, or drop it): its prompt becomes v1, and the video it copies is its motion
+  video when Watch watched it, else the video Watch made the prompt from, found by the prompt (a
+  prompt made without the video), or one chosen. Show the render: Side by side (both play
+  together), What Bonsai saw (each piece's notes of both) and Differences. Let Bonsai watch the
+  render: each piece's people from the clip and camera from frames, as Watch watches, then the
+  notes compared piece by piece - the differences in movement, pose, timing, framing and camera,
+  with their times, to tick. Use as the fix puts them into Your fix, planned and versioned like
+  any fix. Kept per render (`improve\<key>.json`).
 - **The shots of a Watch prompt are what Bonsai saw** - Bonsai writes the prompt as before, and
   each `[Shot N]` in it is then made from what Bonsai wrote watching that shot: its camera, the pose
   at the start, every beat with its times and the pose at the end, in those words (`Subject 1`

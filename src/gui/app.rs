@@ -42,18 +42,14 @@ pub enum Workspace {
     /// page.
     #[default]
     Watch,
-    /// A render of a Watch prompt beside the video it copies: Bonsai finds what differs and the
-    /// prompt is fixed (planned first).
-    Improve,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 15] {
+    pub fn all() -> [Workspace; 14] {
         [
             Workspace::Watch,
-            Workspace::Improve,
             Workspace::Motion,
             Workspace::Write,
             Workspace::Review,
@@ -82,7 +78,6 @@ impl Workspace {
             Workspace::Loras => "LoRAs",
             Workspace::Convert => "Convert",
             Workspace::Watch => "Watch",
-            Workspace::Improve => "Improve",
             Workspace::History => "History",
             Workspace::Server => "Bonsai",
             Workspace::Settings => "Settings",
@@ -102,7 +97,6 @@ impl Workspace {
             Workspace::Loras => icons::LORAS,
             Workspace::Convert => icons::FILM_STRIP,
             Workspace::Watch => icons::WATCH,
-            Workspace::Improve => icons::IMPROVE,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
             Workspace::Settings => icons::SETTINGS,
@@ -116,13 +110,12 @@ impl Workspace {
             Workspace::Review => "A render beside its reference video: what each shot got wrong",
             Workspace::Camera => "Each shot's camera in 3D: where it stands, how high, how it moves",
             Workspace::Nodes => "Build a prompt as a graph of pictures, people and a shot",
-            Workspace::Fix => "Fix a prompt: every fix becomes a version",
+            Workspace::Fix => "Fix a prompt, also from a render of it: every fix becomes a version",
             Workspace::Chat => "Talk with Bonsai",
             Workspace::Library => "System prompts, templates, fixes and guides",
             Workspace::Loras => "Your LoRAs, their trigger phrases, and rules to paste into Bonsai's chat",
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Watch => "A video to its prompt, step by step: Bonsai watches it, you change what you like",
-            Workspace::Improve => "A render beside the video it copies: Bonsai finds what differs, the prompt is fixed",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The Bonsai server, its models and the GPU",
             Workspace::Settings => "Look, prompt writing and the Bonsai server",
@@ -142,7 +135,7 @@ impl Workspace {
             "loras" | "lora" => Some(Workspace::Loras),
             "convert" | "prep" => Some(Workspace::Convert),
             "watch" => Some(Workspace::Watch),
-            "improve" => Some(Workspace::Improve),
+            "improve" => Some(Workspace::Fix),
             "history" => Some(Workspace::History),
             "server" | "bonsai" | "models" => Some(Workspace::Server),
             "settings" => Some(Workspace::Settings),
@@ -225,7 +218,6 @@ pub struct AppState {
     /// The Convert workspace.
     pub convert: super::convert_ws::ConvertState,
     pub watch: super::watch_ws::WatchState,
-    pub improve: super::improve_ws::ImproveState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -428,7 +420,6 @@ impl BonsaiApp {
             loras_ws: Default::default(),
             convert: Default::default(),
             watch: Default::default(),
-            improve: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -499,7 +490,6 @@ impl BonsaiApp {
                     library_ws::on_event(&mut self.state, &other);
                     super::loras_ws::on_event(&mut self.state, &other);
                     super::watch_ws::on_event(&mut self.state, &other);
-                    super::improve_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);
@@ -703,7 +693,6 @@ impl eframe::App for BonsaiApp {
             Workspace::Loras => super::loras_ws::show(&mut self.state, ctx),
             Workspace::Convert => super::convert_ws::show(&mut self.state, ctx),
             Workspace::Watch => super::watch_ws::show(&mut self.state, ctx),
-            Workspace::Improve => super::improve_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),
             Workspace::Settings => settings::show(&mut self.state, ctx),

@@ -316,6 +316,23 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   keeps the list with the version (*What Bonsai changed*). The fixes before it go along with the new fix, so a version written again whole
   (after a fix came back cut off) keeps them.
 
+**From a render** (the welcome's card, the right column's first card, or drop a video on the
+page): a ComfyUI render of a prompt. Its metadata gives the prompt it was made from (v1 on an
+empty page; **Start from its prompt** otherwise). The video it copies is its motion video when
+Watch watched it; for a prompt Watch made without the video (or a motion video Watch never saw),
+the video Watch made the prompt from, found by the prompt; or **Choose the video it copies**.
+
+- **Show the render**: the centre shows **Side by side** (the video and the render play
+  together: click or Space, Left / Right a frame, speed, Loop; the video from where the prompt's
+  clip starts), **What Bonsai saw** (each piece's notes of the video and of the render beside the
+  piece playing) and **Differences** (a tick and **Show** for each).
+- **Let Bonsai watch the render**: it watches each piece as Watch watched the video (the people
+  from the clip, the camera from still frames), then compares the notes and lists what differs in
+  movement, pose, timing, framing and camera, with the times.
+- **Use as the fix**: the ticked differences go into **Your fix**; add your own words and send it
+  like any fix (planned first, a new version). Render the new version and open that render for the
+  next round.
+
 ### Nodes
 
 Build an r2v prompt like a ComfyUI workflow: pictures are nodes, you wire what each picture gives
@@ -509,28 +526,6 @@ Camera, Environment and Beats. Times are moved to the video's. About 2 minutes p
   outside the app) cannot read a clip: the page says so with **Restart Bonsai**.
 - Every answer is saved per video as it comes (`watch\<key>.json`), so Stop or a crash loses at
   most the request on its way, and the video reopens with its texts and its prompt.
-
-### Improve
-
-After Watch: a ComfyUI render of a Watch prompt beside the video it copies, and the prompt fixed
-from what the render got wrong. Numbered steps on the left like Watch.
-
-1. **Render**: Choose or drop the render. Its ComfyUI metadata gives the prompt it was made from
-   (v1) and its motion video, found in ComfyUI's input folder; Watch's notes of that video are what
-   the render should copy. No prompt in the metadata: paste it.
-2. **Side by side**: the video and the render play together (click or Space, Left / Right a frame,
-   speed, Loop); the video from where the prompt's clip starts, the timeline with the pieces.
-3. **What's off**: **Let Bonsai watch the render** - it watches the render as Watch watched the
-   video (each piece's people from the clip, its camera from still frames), then compares the two
-   notes piece by piece and lists what differs in movement, pose, timing, framing and camera, with
-   the times. **What Bonsai saw** shows both notes beside the piece playing; **Differences** has a
-   tick and **Show** (both videos at that moment) for each. **What you saw**: your own words.
-   Watch must have watched the video for Bonsai's comparison; your words work without.
-4. **Fix**: **Plan the fix** sends the ticked differences and your words to Bonsai, which plans
-   first as on the Fix page - options with their changes, ideas, ask again - and the prompt is
-   written with the option picked; **Fix now** skips the plan. Any section may change.
-5. **Prompt**: each fix is a version (v1, v2 ...) with its check and **Copy**. Render it and drop
-   the new render in for the next round.
 
 ### History
 
@@ -936,7 +931,7 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `descriptions\` | Bonsai's picture descriptions, one `<sha256>-<role>-<asked>.json` per picture, role and instruction |
 | `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`) and cuts (`cuts.json`) |
 | `watch\` | the Watch page's answers and texts, one `<key>.json` per video (its clips are in `video_frames\<key>\watch\`) |
-| `improve\` | the Improve page's notes, differences and prompt versions, one `<key>.json` per render |
+| `improve\` | the Fix page's render checks: the render's prompt, notes and differences, one `<key>.json` per render |
 | `server.log` | Bonsai's console output when the app starts it |
 
 Set the environment variable `BH3_CONFIG_DIR` to use another folder, for example for a portable

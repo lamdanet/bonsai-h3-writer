@@ -44,6 +44,7 @@ use super::widgets::{self, icons};
 use super::write::{self, SentRequest};
 
 pub(crate) mod planning;
+mod render;
 
 /// The fix offered while the video is shown: every shot checked against its still.
 const MATCH_VIDEO: &str = "Compare every [Shot N] with the frames of <Video 1> shot N above. Where the prompt says \
@@ -149,6 +150,10 @@ pub struct FixState {
     show: ShowState,
     /// A fix being planned before it is made.
     planning: Option<planning::Planning>,
+    /// A ComfyUI render of the prompt beside the video it copies ([`render`]).
+    render: render::RenderCheck,
+    /// The centre shows the render instead of the version.
+    render_view: bool,
 }
 
 /// What can be shown to Bonsai with a fix: the pictures and the video of the request the prompt
@@ -610,6 +615,9 @@ fn cancel_fix(app: &mut AppState) {
 }
 
 pub fn on_event(app: &mut AppState, ev: &Event) {
+    if render::on_event(app, ev) {
+        return;
+    }
     if shown_video_event(&mut app.fix, ev) || planning::on_event(&mut app.fix, ev) {
         return;
     }
@@ -687,6 +695,8 @@ struct Actions {
     lora_change: Option<(usize, Vec<Lora>, Vec<Lora>)>,
     /// Make the stills of the video to show.
     scan_video: bool,
+    /// The render check's acts.
+    render: render::Acts,
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
@@ -694,8 +704,18 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         load_demo(&mut app.fix);
         planning::demo(&mut app.fix);
     }
+    render::frame(app, ctx);
+    let dropped = ctx.input(|i| video_panel::dropped_video(&i.raw.dropped_files));
+    if let Some(path) = dropped.filter(|_| !app.fix.render.busy()) {
+        let empty = app.fix.versions.is_empty();
+        render::open(app, path, empty, ctx);
+        app.fix.render_view = true;
+    }
     let mut acts = Actions::default();
     read_shortcuts(app, ctx, &mut acts);
+    if app.fix.render_view && app.fix.render.is_open() {
+        render::read_keys(ctx, &app.fix.render, &mut acts.render);
+    }
     if app.fix.versions.is_empty() {
         let from_page = write::handoff(app).map(|(_, page)| page);
         egui::CentralPanel::default()
@@ -727,7 +747,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
                 plan_first: &mut c.fix_plan_first,
             };
             let bonsai = app.status.props.as_ref().map(|p| (p.vision, p.n_ctx));
-            tools(ui, &mut app.fix, &app.library, settings, blocked.as_deref(), bonsai, &mut acts)
+            tools(ui, &mut app.fix, &app.library, settings, blocked.as_deref(), (bonsai, now), &mut acts)
         });
     let monospace = app.config.monospace_prompts;
     egui::CentralPanel::default()
@@ -792,6 +812,29 @@ fn read_shortcuts(app: &AppState, ctx: &egui::Context, acts: &mut Actions) {
 }
 
 fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
+    render::apply(app, ctx, &acts.render);
+    if let Some(show) = acts.render.view {
+        app.fix.render_view = show;
+    }
+    if acts.render.start_from_prompt {
+        let (prompt, lint_ctx) = (app.fix.render.prompt().to_string(), app.fix.render.lint_ctx());
+        app.fix.start(&prompt, lint_ctx, None, None);
+    }
+    if acts.render.use_as_fix {
+        let fix = app.fix.render.fix();
+        if !fix.is_empty() {
+            app.fix.fix_text = fix;
+            app.fix.focus_fix = true;
+            app.fix.render_view = false;
+            app.toast(
+                ToastKind::Info,
+                "The ticked differences are in Your fix: add to them, then Options for this fix",
+            );
+        }
+    }
+    if acts.send.is_some() {
+        app.fix.render_view = false;
+    }
     if acts.cancel {
         cancel_fix(app);
     }
@@ -906,6 +949,24 @@ fn welcome(ui: &mut Ui, fs: &mut FixState, from_page: Option<Workspace>, acts: &
                     .on_disabled_hover_text(format!("{page} has no prompt (or is still writing it)"));
                 if resp.clicked() {
                     acts.take_from_write = true;
+                }
+            });
+        });
+        ui.add_space(10.0);
+        widgets::card_frame().inner_margin(Margin::same(16)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                let title = RichText::new("From a ComfyUI render").font(theme::semibold(14.0)).color(Palette::TEXT);
+                ui.label(title);
+                let text = "A render of a prompt: its prompt becomes v1, and Bonsai watches the render beside the \
+                            video it copies and lists what differs - the differences become a fix. Or drop the \
+                            render here.";
+                ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+                ui.add_space(6.0);
+                let button =
+                    egui::Button::new(format!("{} Choose a render...", icons::REVIEW)).min_size(egui::vec2(0.0, 28.0));
+                if ui.add(button).clicked() {
+                    acts.render.choose_render = true;
                 }
             });
         });
@@ -1147,6 +1208,10 @@ fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, blocked: Op
                 prompt_view(ui, "fix-streamed", text, monospace);
             }
         });
+        return;
+    }
+    if fs.render_view && fs.render.is_open() {
+        render::centre(ui, &mut fs.render, now, &mut acts.render);
         return;
     }
     // The plan of a fix of this version (another version shows that version).
@@ -1393,7 +1458,7 @@ fn tools(
     library: &Library,
     settings: FixSettings<'_>,
     blocked: Option<&str>,
-    bonsai: Option<(bool, u32)>,
+    (bonsai, now): (Option<(bool, u32)>, f64),
     acts: &mut Actions,
 ) {
     let index = fs.selected.min(fs.versions.len().saturating_sub(1));
@@ -1402,6 +1467,10 @@ fn tools(
     };
     let running = fs.job.is_some();
     ScrollArea::vertical().id_salt("fix-tools-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        let viewing = fs.render_view;
+        widgets::panel(ui, "fix-render", "From a render", true, |ui| {
+            render::card(ui, &mut fs.render, &v.prompt, viewing, now, &mut acts.render);
+        });
         widgets::panel(ui, "fix-check", &format!("Check of v{}", index + 1), true, |ui| {
             check_card(ui, index, &v, running, acts);
         });

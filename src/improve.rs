@@ -1,7 +1,7 @@
-//! Improve: a ComfyUI render made from a Watch prompt, watched by Bonsai as Watch watched the
-//! reference (the people from the clip, the camera from still frames), compared with the
-//! reference's notes, and the prompt fixed from the differences or the user's own words
-//! (planned first, as on the Fix page).
+//! The Fix page's render check: a ComfyUI render made from a Watch prompt, watched by Bonsai as
+//! Watch watched the reference (the people from the clip, the camera from still frames) and
+//! compared with the reference's notes; the differences become a fix there (planned and
+//! versioned by Fix).
 //!
 //! - [`render_pieces`]: the render's pieces at the times of the reference's watched pieces (the
 //!   render starts where the reference's first watched shot starts).
@@ -9,8 +9,9 @@
 //!   which a swap changes on purpose).
 //! - [`compare_messages`] / [`parse_diffs`]: Bonsai lists what differs as `DIFF:` lines.
 //! - [`fix_text`]: the ticked differences and the user's words as one fix for the plan.
-//! - [`Saved`]: per render (`improve\<key>.json` in the config folder): the render's notes, the
-//!   differences, the user's words and the prompt's versions.
+//! - [`watch_for_prompt`]: the Watch notes of a render made without its motion video.
+//! - [`Saved`]: per render (`improve\<key>.json` in the config folder): its prompt, its notes and
+//!   the differences.
 
 use std::path::{Path, PathBuf};
 
@@ -59,26 +60,17 @@ impl Diff {
     }
 }
 
-/// A version of the prompt: v1 from the render's metadata, then one per fix.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Version {
-    pub prompt: String,
-    /// The fix that made it (empty for v1).
-    #[serde(default)]
-    pub fix: String,
-    /// The check's score.
-    #[serde(default)]
-    pub score: Option<u8>,
-}
-
-/// Everything Improve keeps for one render.
+/// Everything kept for one render.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     #[serde(default)]
     pub render: PathBuf,
-    /// The motion video the render copies.
+    /// The video the render copies (its motion video, or the video Watch made its prompt from).
     #[serde(default)]
     pub reference: Option<PathBuf>,
+    /// The prompt the render was made from (its ComfyUI metadata).
+    #[serde(default)]
+    pub prompt: String,
     /// What Bonsai saw in the render, piece by piece (people and camera; no merge).
     #[serde(default)]
     pub pieces: Vec<SavedPiece>,
@@ -87,11 +79,6 @@ pub struct Saved {
     /// What the render already copies well.
     #[serde(default)]
     pub same: String,
-    /// What the user saw, in their words.
-    #[serde(default)]
-    pub own: String,
-    #[serde(default)]
-    pub versions: Vec<Version>,
 }
 
 /// The key of a render's saved file (its frame folder's name: path, size and time).
@@ -160,11 +147,6 @@ impl Saved {
                 None => 2,
             })
             .sum()
-    }
-
-    /// The newest version's prompt.
-    pub fn prompt(&self) -> &str {
-        self.versions.last().map_or("", |v| v.prompt.as_str())
     }
 }
 
@@ -242,6 +224,53 @@ pub fn notes(piece: &SavedPiece, start: f32) -> String {
         }
     }
     out.join("\n")
+}
+
+/// The Watch notes a render's prompt was made from, when the render did not get the motion video
+/// (Watch's prompt without the video) or its motion video is a copy Watch never watched: the
+/// watched video whose prompt is the render's (the same words; else the most words in common,
+/// at least 60 %). Its `video` is the reference.
+pub fn watch_for_prompt(prompt: &str) -> Option<watch::Saved> {
+    let dir = crate::config::config_dir().join(watch::SAVED_DIR);
+    let saved: Vec<watch::Saved> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|t| serde_json::from_str::<watch::Saved>(&t).ok())
+        .filter(|s| !s.pieces.is_empty())
+        .collect();
+    best_watch_match(prompt, &saved).map(|i| saved[i].clone())
+}
+
+/// The candidate whose prompt matches `prompt` best (see [`watch_for_prompt`]).
+pub fn best_watch_match(prompt: &str, candidates: &[watch::Saved]) -> Option<usize> {
+    let words = |t: &str| -> std::collections::BTreeSet<String> {
+        t.split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+    let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let target = flat(prompt);
+    if target.is_empty() {
+        return None;
+    }
+    if let Some(i) = candidates.iter().position(|c| flat(&c.prompt.prompt) == target) {
+        return Some(i);
+    }
+    let ours = words(prompt);
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let theirs = words(&c.prompt.prompt);
+            let shared = ours.intersection(&theirs).count() as f32;
+            let all = ours.union(&theirs).count().max(1) as f32;
+            (i, shared / all)
+        })
+        .filter(|(_, score)| *score >= 0.6)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
 /// Sampling of the comparison: thinking off, little warmth (an exact list).
@@ -409,6 +438,27 @@ mod tests {
         assert!(compare_messages("PROMPT", &[("Shot 1".into(), "a".into(), "b".into())])[1]
             .content
             .contains("=== Shot 1 ===\n--- The reference (what the render should copy) ---\na\n--- The render ---\nb"));
+    }
+
+    #[test]
+    fn a_render_without_its_video_finds_the_watch_notes_by_its_prompt() {
+        let with = |prompt: &str| {
+            let mut s = reference();
+            s.prompt.prompt = prompt.into();
+            s
+        };
+        let candidates = [
+            with("subject_definitions: a man in a red coat walks along a beach at dusk"),
+            with("subject_definitions:\n<Subject 1> is the woman from <Picture 1>, turning side-on by a pool."),
+        ];
+        // The same words, whatever the spaces.
+        let render = "subject_definitions: <Subject 1> is the woman from <Picture 1>,  turning side-on by a pool.";
+        assert_eq!(best_watch_match(render, &candidates), Some(1));
+        // A fixed version: most words still in common.
+        let fixed = "subject_definitions: <Subject 1> is the woman from <Picture 1>, turning side-on by a blue pool.";
+        assert_eq!(best_watch_match(fixed, &candidates), Some(1));
+        assert_eq!(best_watch_match("a cat sleeps on a sofa", &candidates), None);
+        assert_eq!(best_watch_match("", &candidates), None);
     }
 
     #[test]
