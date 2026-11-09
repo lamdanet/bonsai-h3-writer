@@ -775,9 +775,8 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
     if let Some(prompt) = written {
         // Each [Shot N] as the watching steps wrote it: Bonsai's own rewrite of the notes swapped
         // arms, sides and front and back, and dropped the end pose.
-        let paragraphs = shots_of(st).and_then(|shots| {
-            video_prompt::shot_paragraphs(&shots, &st.saved.prompt, video_prompt::place_label(&prompt))
-        });
+        let paragraphs =
+            shots_of(st).and_then(|shots| video_prompt::shot_paragraphs(&shots, &st.saved.prompt, &prompt));
         st.saved.prompt.prompt = match paragraphs {
             Some(p) => video_prompt::put_shots(&prompt, &p),
             None => prompt,
