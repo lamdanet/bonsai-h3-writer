@@ -421,8 +421,15 @@ A copy of an original video as a ComfyUI input for the H3 workflows, like the
 clip costs ComfyUI several GB of RAM to decode.
 
 - **Original video**: Choose or drop it; ffmpeg reads its length, size and frame rate.
-- **Part**: the whole video or a start and end; **Find shots** lists its shots (ffmpeg's cuts)
-  with a still each, **Use this shot** keeps just that one (a motion reference of one shot).
+- **Player and part**: the video plays on the page (click the picture or Space; a frame back /
+  on with Left / Right; 1x, 1/2x, 1/4x; **Loop** plays the part over and over). The timeline
+  shows the cuts and the part between two blue handles to drag (the player shows the frame at a
+  handle); **Start here** / **End here** (I / O) set it at the player's frame, or type the times.
+  With **Crop to fill**, the edges cut off are shaded in the player. The player has no sound (the
+  copy keeps it).
+- **Shots**: **Find shots** (ffmpeg's cuts, kept for the video as on the Watch page) shows each
+  shot as a picture that plays when clicked. Ticking shots sets the part from the first ticked
+  to the last (one stretch: untick from its ends); **Only this** takes one shot.
 - **For ComfyUI**: size 512x768 (portrait) or 768x512 (landscape, picked from the video) or your
   own; how the picture fills it - **Crop to fill** (default: the overhang is cut off evenly),
   **Black bars**, or **Stretch** (squeezes the person when the shape differs); frame rate (24,
@@ -431,115 +438,6 @@ clip costs ComfyUI several GB of RAM to decode.
   and the name of the earlier copies (`motionref - <name>[ <start>-<end>s] (24fps 512x768).mp4`),
   or your own. **Convert** runs ffmpeg with a progress bar and Cancel; then **Show in folder** and
   **Copy the name** (for the workflow's video loader).
-
-### Frames
-
-Every frame of a video explained by Bonsai: what is visible in it and what changed since the
-frame before, so the whole motion is written down instead of guessed from a few stills. Not
-connected to the other workspaces: copy or save what it wrote.
-
-- **Video**: Choose or drop it; ffmpeg decodes every frame once (small JPEGs, reused next time).
-- **Frame rate**: the video's own (every frame) or 24 / 16 / 12 / 8 / 6 / Other; at a lower rate
-  the frame nearest each step is kept, as ffmpeg's `fps` filter does (11.75 s at 30 fps: 352
-  frames; at 12 fps: 141). **Play a real copy at 12 fps** makes a copy at that rate with its sound
-  and opens it in your video player.
-- **Player**: the original beside the video at the chosen rate (each kept frame held until the
-  next, so you see what the rate loses), Play (Space), one kept frame back / on (Left / Right),
-  speed 1x, 1/2x, 1/4x, and the shown frame's explanation under it.
-- **Timeline and range**: every frame from left to right with the range between two handles (drag
-  them; the rest is dimmed), the cuts as amber lines with the shot's number, the shots left out in
-  red, the explained frames as a green line and the player's position (click or drag to move it).
-  Under it: the range as frame numbers, **Start here (I)** / **End here (O)** at the player's frame,
-  **Whole video**, and **Loop (L)**, which plays only the range over and over (also at 1/2x, 1/4x).
-- **Filmstrip**: every kept frame as a thumbnail in a row under the player, with its number and a
-  dot (green: explained, orange: being explained); the frames outside the range or in a shot left
-  out are dimmed, each cut is marked with its shot; the player's frame is framed in blue and the
-  row follows it. A click shows that frame in the player and its card.
-- **Cuts and shots**: **Find cuts** (ffmpeg, with a **Sensitivity**: lower finds more cuts, soft
-  ones too; it replaces the cuts there are), **Cut before frame N (C)** at the player's frame, and
-  the shots, one row each: a tick to use it, its first frame, its frames and length, a loop button
-  (the range becomes the shot, played over and over) and the cut's remove button. Saved per video.
-- What is explained, copied and saved: the kept frames inside the range **and** in a ticked shot.
-  A request never compares across a cut: the first frame of a shot is shown alone and gets
-  "New shot (cut)" as its Changed.
-- **Bonsai**: frame size (384 / 512 / 768 px, the longest side), frames per request (6 by default),
-  **Full details** on every frame or only on every Nth (the frames between get only what changed:
-  faster), and **Pause when hot** (waits between requests from 87 °C until 75 °C; off by default).
-  The estimate says how many requests and about how long (one request of 6 frames takes ~45 s on
-  the RTX 4060 laptop, and the GPU runs at ~88 °C).
-- Each request shows Bonsai a run of frames, the kept frame before them (with the last full
-  description written) and, for the camera only, a frame about **1 second earlier** in the same
-  shot (one frame to the next a slow zoom is a few pixels; over a second it shows). It also says
-  what the pixels say changed between frames (how much of the picture, and where, or that a frame
-  is a repeat). Each frame gets three tracks:
-  - **Character**: each person (Subject 1, Subject 2) - how they look, their whole pose, what moved
-    since the frame before and what that did to the clothing, the body and the hair (movement and
-    look stay together);
-  - **Camera**: the framing of the frame - shot size, which part of each person is in the picture
-    from top to bottom, about how much of the picture's height they fill (a percentage), where they
-    are, angle and height - and how the camera moved relative to the people (zooming out from
-    Subject 1, following, panning, holding). Written for every frame, so a zoom out and back in, or
-    a pan left then right, shows in the order of the frames;
-  - **Environment**: the place, background and light, and what changed in them (more coming into
-    view as the camera pulls back, the horizon moving).
-
-  Thinking is off. Explanations written before the tracks (Details / Changed) still open and
-  export; **Explain again** gives them the tracks.
-- **Explain / Continue / Stop**: progress, time left, the GPU temperature. The explanations are
-  saved after every request (and an edit a moment after typing), per video, frame size and rate:
-  Stop (or a crash) loses at most the request on its way, and Continue goes on with the first frame
-  not explained. **Copy and save** says so and has **Show in folder**.
-- **The page remembers where you were**: the video's location, frame size, rate, range, Loop, the
-  player's position and the card page are saved as they change; the next start (or coming back to
-  Frames) opens the same video there, with its explanations and cuts. A video that was moved is
-  named, to choose again.
-- **Frame cards**, 24 a page: the picture (click: show it in the player), Character, Camera and
-  Environment to edit, **Explain again**. **Copy all**, **Save .txt** or **.json**: the JSON has
-  the video's path, rate, frame count, size and length, and per frame `character`, `camera`,
-  `environment` and a `code` - a fingerprint of the frame's picture.
-- **Open .json...** loads such a JSON to go on editing it: its video opens at its rate (when it was
-  moved, **Find the video...**), and the frames are checked against it - the frame count, rate and
-  size, and each frame's picture against its code ("All 47 frames match the video", or "3 of 47
-  frames do not match: frame 100-102" for another video, encode or cut). Then **Load** (or
-  **Replace** / **Merge** when explanations are already saved for the video at that rate: Merge
-  keeps the others and lets the JSON's frames win), with "anyway" when something does not match,
-  or **Cancel**. An older JSON without codes is checked by its frame count and rate only. Its shots
-  become the video's cuts when it has none.
-
-Small moves between frames 1/30 s apart are hard for Bonsai to see at 512 px; a bigger frame size
-or a lower rate (bigger steps) shows more of them.
-
-### Motion text
-
-The `.json` the Frames page saves turned into a smooth, detailed text of the video: per shot the
-person's whole look, everything they do and the camera, with timed beats. Not connected to the
-other workspaces: copy or save the text.
-
-- **Frame notes (JSON)**: Choose or drop the `.json` (Frames > Copy and save > .json), or paste
-  it. **What it holds** lists the video, its rate, the explained frames and the shots.
-- All the notes of a video are far more than Bonsai reads at once, so each shot is written on its
-  own; a shot longer than **Frames per part** (60 by default) or with very long notes is split
-  into parts, each going on from the end of the one before. A request has the first frame in full,
-  one every 10 frames, and for every frame its Camera track and what moved (older notes: the
-  description and every frame's change), in time order.
-- Each shot gets **Look** (each person's hair, face, body, clothing), **Character** (one smooth
-  paragraph of everything each person does, in order with times: the tiny changes joined into
-  continuous movements, what they do to the clothing and body, still frames as holds), **Camera**
-  (the framing at the start and end and every zoom, push in, pull back, pan, tilt or hold with its
-  times and relative to whom, read from every frame's framing), **Environment** (the place,
-  background and light and what changes in them) and **Beats** (`2.00-2.40 s: ...`, one line per
-  stretch where the movement changes). Only what the notes say; thinking off.
-- **Combine** (it runs by itself when the last part is written): Bonsai joins the parts of each
-  shot into one smooth text, then the shots into one **complete motion** text of the whole video -
-  **Look** once per person, **Motion** (everything in order with times, what each person and the
-  camera do at the same moment, each cut told as a transition), **Camera**, **Environment** and
-  **Beats** for the whole video with a line per cut. Each movement and time is kept and told once
-  where parts meet. A long video is combined in groups first (Bonsai reads ~16k tokens at once).
-  The **Complete motion** card on top is editable, with **Copy** and **Save .txt**; when a part is
-  written again or edited it says the text is out of date: **Combine again**.
-- One card per part under it, its text editable, **Write again**; **Copy parts** and **Save parts
-  .txt** give the parts shot by shot with `--- cut ---` between shots. All texts are saved per
-  input (by its content), so the same JSON reopens with them.
 
 ### Watch
 
@@ -554,10 +452,10 @@ The left side is five numbered steps. The step at hand is open with one line say
 finished step folds to a ✓ and what was chosen (**Change** opens it again); a later step waits
 greyed. The middle follows along: **Shots**, **What Bonsai saw** and **Prompt** tabs.
 
-1. **Video**: Choose or drop one, or open **the Frames page's**. Its frames are decoded once and
-   shared with the Frames page.
+1. **Video**: Choose or drop one. Its frames are decoded once and shared with Convert and
+   Improve.
 2. **Shots**: on the **Shots** tab, click a shot's picture to play it (over and over; click again
-   to stop) and tick the shots to watch (each shows its times and whether it is watched). They are the Frames page's cuts (the same `cuts.json`); **Find the
+   to stop) and tick the shots to watch (each shows its times and whether it is watched). They are the video's cuts (`cuts.json`, also Convert's); **Find the
    shots again** asks ffmpeg. Shots next to each other make one prompt.
 3. **Watch**: **Watch N shots** (or **Watch the rest**), with the time it takes; Bonsai starts by
    itself, and **Stop** keeps what is watched. The **What Bonsai saw** tab shows each shot's text
@@ -603,9 +501,7 @@ and end and every zoom, push in, pull back, pan or hold; and a **merge** of both
 Camera, Environment and Beats. Times are moved to the video's. About 2 minutes per part.
 
 - **More options** (folded): the **cut score** for finding the shots, the part length, frames per
-  part, clip speed, **Pause when hot** (off by default; waits at 87 °C until 75 °C), and **Compare
-  with the Motion text page** (a Compare tab: the text beside the Motion text page's text of the
-  same video, found by the video of its Frames JSON, or any `.txt` with **Open .txt...**).
+  part, clip speed and **Pause when hot** (off by default; waits at 87 °C until 75 °C).
 - **Bonsai's video input** (in step 3 when needed): llama-server decodes a clip with ffmpeg and
   ffprobe found on its PATH. **Download ffmpeg** (or `bh3 runtime ffmpeg`) puts gyan.dev's build
   (110 MB, checksum checked) in `%LOCALAPPDATA%\BonsaiH3Writer\runtime\ffmpeg\bin`, and the app puts
@@ -613,6 +509,28 @@ Camera, Environment and Beats. Times are moved to the video's. About 2 minutes p
   outside the app) cannot read a clip: the page says so with **Restart Bonsai**.
 - Every answer is saved per video as it comes (`watch\<key>.json`), so Stop or a crash loses at
   most the request on its way, and the video reopens with its texts and its prompt.
+
+### Improve
+
+After Watch: a ComfyUI render of a Watch prompt beside the video it copies, and the prompt fixed
+from what the render got wrong. Numbered steps on the left like Watch.
+
+1. **Render**: Choose or drop the render. Its ComfyUI metadata gives the prompt it was made from
+   (v1) and its motion video, found in ComfyUI's input folder; Watch's notes of that video are what
+   the render should copy. No prompt in the metadata: paste it.
+2. **Side by side**: the video and the render play together (click or Space, Left / Right a frame,
+   speed, Loop); the video from where the prompt's clip starts, the timeline with the pieces.
+3. **What's off**: **Let Bonsai watch the render** - it watches the render as Watch watched the
+   video (each piece's people from the clip, its camera from still frames), then compares the two
+   notes piece by piece and lists what differs in movement, pose, timing, framing and camera, with
+   the times. **What Bonsai saw** shows both notes beside the piece playing; **Differences** has a
+   tick and **Show** (both videos at that moment) for each. **What you saw**: your own words.
+   Watch must have watched the video for Bonsai's comparison; your words work without.
+4. **Fix**: **Plan the fix** sends the ticked differences and your words to Bonsai, which plans
+   first as on the Fix page - options with their changes, ideas, ask again - and the prompt is
+   written with the option picked; **Fix now** skips the plan. Any section may change.
+5. **Prompt**: each fix is a version (v1, v2 ...) with its check and **Copy**. Render it and drop
+   the new render in for the next round.
 
 ### History
 
@@ -1016,11 +934,9 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `history\` | one `<id>.json` per written prompt |
 | `chats\` | the saved Chat conversations |
 | `descriptions\` | Bonsai's picture descriptions, one `<sha256>-<role>-<asked>.json` per picture, role and instruction |
-| `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`), the Frames page's explanations (`frame-notes-<size>-<rate>.json`) and cuts (`cuts.json`) |
-| `frames_preview\` | the Frames page's copies at another frame rate (safe to delete) |
-| `frames_session.json` | the video and place the Frames page was on, reopened at the next start |
-| `motion_text\` | the Motion text page's texts, one `<key>.json` per input JSON |
+| `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`) and cuts (`cuts.json`) |
 | `watch\` | the Watch page's answers and texts, one `<key>.json` per video (its clips are in `video_frames\<key>\watch\`) |
+| `improve\` | the Improve page's notes, differences and prompt versions, one `<key>.json` per render |
 | `server.log` | Bonsai's console output when the app starts it |
 
 Set the environment variable `BH3_CONFIG_DIR` to use another folder, for example for a portable

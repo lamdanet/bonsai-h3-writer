@@ -2,16 +2,15 @@
 //! motion ([`bh3::watch`]) - what the subject does from its video input, the camera from still
 //! frames, the two merged - and the watched shots become an H3 prompt ([`prompt`]).
 //!
-//! - Left, five numbered steps ([`steps`]): ① Video (Choose, drop, or the Frames page's),
+//! - Left, five numbered steps ([`steps`]): ① Video (Choose or drop),
 //!   ② Shots (tick them in the middle; Find shots), ③ Watch (Watch / Stop with progress; a shot
 //!   watched in parts is joined right after), ④ Change (optional: the subject or the place from a
 //!   picture), ⑤ Prompt (with the video or without it). The step at hand is open, a finished one
 //!   folds to what was chosen, a later one waits greyed. More options (folded): the cut score,
-//!   how Bonsai watches, Compare.
+//!   how Bonsai watches.
 //! - Middle, Shots: the shots' pictures to tick. What Bonsai saw: a card per shot (or part) with
 //!   its text and the two answers it was made from, Watch again; one text of the whole video
-//!   when asked for. Prompt: the prompt ([`prompt::tab`]). Compare (from More options): the text
-//!   beside the Motion text page's of the same video.
+//!   when asked for. Prompt: the prompt ([`prompt::tab`]).
 //! - Every answer is saved per video as it comes (Stop or a crash loses at most the request on its
 //!   way); a merged or combined text is out of date when what it was made from changes.
 
@@ -62,7 +61,6 @@ enum Tab {
     Shots,
     Text,
     Prompt,
-    Compare,
 }
 
 /// A shot (or part) playing over and over: its first and last frame, and since when.
@@ -117,17 +115,12 @@ pub struct WatchState {
     stage: Stage,
     /// Finished steps opened again (Change), by number.
     opened: [bool; 4],
-    /// The Compare tab is shown (More options).
-    show_compare: bool,
     /// `BH3_WATCH_TAB`: the tab to show once the video is open.
     env_tab: Option<Tab>,
     /// The shot playing.
     play: Option<Play>,
     /// The frames shown while playing, oldest first (let go past [`KEEP_TEXTURES`]).
     shown: VecDeque<String>,
-    /// The Motion text page's text of the same video (where it came from, the text), once looked for.
-    compare: Option<(String, String)>,
-    compare_looked: bool,
     env_checked: bool,
     /// `BH3_WATCH_START=1`: start once the frames and Bonsai's status are in.
     env_start: bool,
@@ -163,12 +156,9 @@ impl Default for WatchState {
             tab: Tab::Shots,
             stage: Stage::Video,
             opened: [false; 4],
-            show_compare: false,
             env_tab: None,
             play: None,
             shown: VecDeque::new(),
-            compare: None,
-            compare_looked: false,
             env_checked: false,
             env_start: false,
             prompt_jobs: Default::default(),
@@ -288,7 +278,7 @@ impl WatchState {
         self.run.is_none() && self.combine.is_none() && !self.prompt_jobs.busy()
     }
 
-    /// Open `path`: its frames are decoded once (shared with the Frames page). This video's
+    /// Open `path`: its frames are decoded once (shared with Convert and Improve). This video's
     /// unsaved edits are saved first.
     fn open(&mut self, path: PathBuf, ffmpeg: Option<&Path>, ctx: &egui::Context) {
         if self.dirty_since.is_some() {
@@ -303,7 +293,6 @@ impl WatchState {
             env_checked: true,
             env_start: self.env_start,
             env_tab: self.env_tab,
-            show_compare: self.show_compare,
             ..Self::default()
         };
         let Some(ffmpeg) = ffmpeg.map(Path::to_path_buf) else {
@@ -489,14 +478,6 @@ impl WatchState {
             }
         }
     }
-
-    /// The complete text, else the pieces one after another.
-    fn best_text(&self) -> String {
-        match self.complete.trim() {
-            "" => watch::assemble(&self.name(), &self.saved, &self.pieces),
-            t => t.to_string(),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -508,7 +489,6 @@ struct Acts {
     /// A finished step opened again (`true`) or folded (`false`).
     open_step: Option<(usize, bool)>,
     choose: bool,
-    use_frames_video: Option<PathBuf>,
     find_cuts: bool,
     use_shot: Option<(usize, bool)>,
     repiece: bool,
@@ -529,8 +509,6 @@ struct Acts {
     save_pieces: bool,
     download_ffmpeg: bool,
     restart: bool,
-    find_compare: bool,
-    open_compare: bool,
     prompt: prompt::PromptActs,
 }
 
@@ -545,13 +523,11 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             app.watch.open(path, ffmpeg.as_deref(), ctx);
         }
         app.watch.env_tab = match std::env::var("BH3_WATCH_TAB").unwrap_or_default().trim() {
-            "compare" => Some(Tab::Compare),
             "prompt" => Some(Tab::Prompt),
             "text" => Some(Tab::Text),
             "shots" => Some(Tab::Shots),
             _ => None,
         };
-        app.watch.show_compare = app.watch.env_tab == Some(Tab::Compare);
     }
     let (dropped, pictures) =
         ctx.input(|i| (video_panel::dropped_video(&i.raw.dropped_files), util::dropped_images(&i.raw.dropped_files)));
@@ -598,12 +574,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     if app.watch.play.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(15));
     }
-    if app.watch.tab == Tab::Compare && !app.watch.compare_looked && app.watch.src.is_some() {
-        find_compare(&mut app.watch);
-    }
-
     let temp = app.status.gpu.as_ref().map(|g| g.temp_c);
-    let frames_video = app.frames.video().map(Path::to_path_buf).filter(|v| Some(v) != app.watch.src.as_ref());
     let tools = runtime::video_tools_dir(&app.config);
     let ffmpeg_task = app.models.tasks.iter().rev().find(|t| t.task == RuntimeTask::DownloadFfmpeg).cloned();
     let bonsai_up = matches!(app.status.state, ServerState::Ready);
@@ -615,7 +586,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::same(10)))
         .show(ctx, |ui| {
             ScrollArea::vertical().id_salt("watch-left-scroll").auto_shrink([false, false]).show(ui, |ui| {
-                let env = Env { frames_video, tools, ffmpeg_task, bonsai_up, temp, now };
+                let env = Env { tools, ffmpeg_task, bonsai_up, temp, now };
                 left_panel(ui, &mut app.watch, &env, &mut acts);
             });
         });
@@ -638,7 +609,6 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
 
 /// What the left panel shows besides the page's state.
 struct Env {
-    frames_video: Option<PathBuf>,
     tools: Option<PathBuf>,
     ffmpeg_task: Option<models_ws::TaskView>,
     bonsai_up: bool,
@@ -662,7 +632,7 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
         note: &note,
         opened: st.opened[1],
     };
-    if let Some(open) = steps::card(ui, card, |ui| video_body(ui, st, env, acts)) {
+    if let Some(open) = steps::card(ui, card, |ui| video_body(ui, st, acts)) {
         acts.open_step = Some((1, open));
     }
     // ② Shots
@@ -709,8 +679,8 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     }
 }
 
-/// Step 1: Choose, the Frames page's video, the video's facts.
-fn video_body(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
+/// Step 1: Choose, the video's facts.
+fn video_body(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
     let fixed = !st.may_open();
     ui.horizontal(|ui| {
         let label = if st.src.is_some() { "Another video..." } else { "Choose a video..." };
@@ -718,13 +688,6 @@ fn video_body(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
         let tip = if fixed { "Wait until Bonsai is done" } else { "Or drop a video on the window" };
         if choose.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
             acts.choose = true;
-        }
-        if let Some(v) = &env.frames_video {
-            let name = v.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let b = ui.add_enabled(!fixed, egui::Button::new(format!("{} The Frames page's", icons::FRAMES)));
-            if b.on_hover_text(format!("Open {name}, the video on the Frames page")).clicked() {
-                acts.use_frames_video = Some(v.clone());
-            }
         }
     });
     if st.decoding.is_some() {
@@ -756,7 +719,7 @@ fn shots_body(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
         }
         None => {
             let find = ui.add_enabled(!busy, egui::Button::new(format!("{} Find the shots again", icons::SEARCH)));
-            let tip = "ffmpeg looks for the cuts in the video (the shots are shared with the Frames page)";
+            let tip = "ffmpeg looks for the cuts in the video (the shots are kept for this video, also for Convert)";
             if find.on_hover_text(tip).clicked() {
                 acts.find_cuts = true;
             }
@@ -904,12 +867,6 @@ fn more_options(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
                     both written as one text. Bonsai takes only a few frames a second from a clip: at a slower \
                     clip speed it sees more of them (Watch again > Only the movement to use a new speed).";
         ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
-        ui.add_space(6.0);
-        ui.label(RichText::new("Compare").strong());
-        let b = ui.button(format!("{} Compare with the Motion text page", icons::MOTION_TEXT));
-        if b.on_hover_text("What Bonsai saw beside the Motion text page's text of the same video").clicked() {
-            acts.tab = Some(Tab::Compare);
-        }
     });
 }
 
@@ -1029,9 +986,6 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
         ui.selectable_value(&mut st.tab, Tab::Shots, format!("{} Shots", icons::FRAMES));
         ui.selectable_value(&mut st.tab, Tab::Text, format!("{} What Bonsai saw", icons::FILE_TEXT));
         ui.selectable_value(&mut st.tab, Tab::Prompt, format!("{} Prompt", icons::WRITE));
-        if st.show_compare {
-            ui.selectable_value(&mut st.tab, Tab::Compare, format!("{} Compare", icons::MOTION_TEXT));
-        }
     });
     ui.add_space(6.0);
     match st.tab {
@@ -1044,7 +998,6 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
                 .show(ui, |ui| prompt::tab(ui, st, now, &mut acts.prompt))
                 .inner
         }
-        Tab::Compare => compare_tab(ui, st, acts),
     }
 }
 
@@ -1370,61 +1323,10 @@ fn remember(shown: &mut VecDeque<String>, uri: &str) {
     shown.push_back(uri.to_string());
 }
 
-fn compare_tab(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
-    let ours = st.best_text();
-    ui.horizontal(|ui| {
-        if ui
-            .button(format!("{} Find again", icons::SEARCH))
-            .on_hover_text("The newest Motion text of this video")
-            .clicked()
-        {
-            acts.find_compare = true;
-        }
-        if ui.button(format!("{} Open .txt...", icons::FOLDER)).on_hover_text("Compare with any text file").clicked() {
-            acts.open_compare = true;
-        }
-    });
-    ui.add_space(4.0);
-    let h = ui.available_height();
-    ui.columns(2, |cols| {
-        cols[0].label(RichText::new("Watch (this page)").strong());
-        let tip = "Bonsai watched the video: people from the clip, camera from the frames";
-        cols[0].label(RichText::new(tip).small().color(Palette::TEXT_DIM));
-        ScrollArea::vertical().id_salt("watch-compare-ours").max_height(h - 40.0).show(&mut cols[0], |ui| {
-            ui.label(RichText::new(ours.trim()).small());
-        });
-        match &st.compare {
-            Some((from, text)) => {
-                cols[1].label(RichText::new("Motion text").strong());
-                cols[1].label(RichText::new(from).small().color(Palette::TEXT_DIM));
-                ScrollArea::vertical().id_salt("watch-compare-theirs").max_height(h - 40.0).show(&mut cols[1], |ui| {
-                    ui.label(RichText::new(text.trim()).small());
-                });
-            }
-            None => {
-                cols[1].label(RichText::new("Motion text").strong());
-                let text = "No Motion text of this video was found: write one on the Motion text page from the \
-                            Frames page's JSON, or Open .txt... to compare with any text.";
-                cols[1].label(RichText::new(text).small().color(Palette::TEXT_FAINT));
-            }
-        }
-    });
-}
-
-fn find_compare(st: &mut WatchState) {
-    st.compare_looked = true;
-    let Some(src) = &st.src else { return };
-    st.compare = motion_text::find_for_video(src).map(|(input, text)| {
-        let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        (format!("From the frame notes ({name})"), text)
-    });
-}
-
 fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut acts: Acts) {
     let now = app.time;
     prompt::apply(app, ctx, std::mem::take(&mut acts.prompt));
     if let Some(tab) = acts.tab {
-        app.watch.show_compare |= tab == Tab::Compare;
         app.watch.tab = tab;
     }
     if let Some(range) = acts.play {
@@ -1446,9 +1348,6 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut act
             app.watch.open(path, ffmpeg, ctx);
         }
     }
-    if let Some(path) = acts.use_frames_video {
-        app.watch.open(path, ffmpeg, ctx);
-    }
     if acts.find_cuts {
         start_find(app, ctx, ffmpeg);
     }
@@ -1468,23 +1367,6 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut act
         let from = st.saved.combined(0).map(|c| c.from.clone()).unwrap_or_default();
         st.saved.put_combined(0, from, st.complete.clone(), true);
         st.dirty_since = Some(now);
-    }
-    if acts.find_compare {
-        find_compare(st);
-        if st.compare.is_none() {
-            app.toast(ToastKind::Info, "No Motion text of this video was found");
-        }
-    }
-    if acts.open_compare {
-        if let Some(path) = util::pick_file("Choose a text to compare with", "Text", &["txt", "md"], None) {
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    app.watch.compare = Some((name, text));
-                }
-                Err(e) => app.toast(ToastKind::Error, format!("Could not read {}: {e}", path.display())),
-            }
-        }
     }
     if acts.stop {
         stop_run(app);

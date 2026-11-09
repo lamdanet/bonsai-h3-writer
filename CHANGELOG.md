@@ -551,6 +551,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   chain (`bh3 history show` lists it). Also for pasted prompts, in Write, `bh3 fix` and MCP
   `fix_prompt`.
 
+### Removed
+
+- **Frames and Motion text pages**: the Watch page does what they were for (Bonsai watches the video
+  itself: the movement from its video input, the camera from still frames), so they are gone, with
+  Watch's Compare tab and its "the Frames page's video" button. Convert and Improve show the shots.
+
 ## [0.1.0] - 2026-10-28
 
 First release: a desktop app, a command line tool and an MCP server that write MiniMax H3 video

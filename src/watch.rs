@@ -1,7 +1,7 @@
 //! Watch: Bonsai watches a video shot by shot and writes the motion text from it - its video
 //! input for what the people do, still frames for the camera - with no frame notes.
 //!
-//! - [`pieces`]: the shots of the Frames page's cuts, a long one split into pieces of about
+//! - [`pieces`]: the shots of the video's cuts, a long one split into pieces of about
 //!   [`PIECE_S`] (Bonsai's video input looks at only a few frames of a clip).
 //! - Three requests per piece ([`Step`]): [`body_messages`] sends the piece as a clip (made from
 //!   the decoded frames, [`crate::video::encode_clip`]) and asks what each person does - slowed
@@ -56,7 +56,7 @@ somewhere else, and never add anything they do not say.";
 /// A piece of a shot: asked in three requests.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Piece {
-    /// The shot (from 1, counted over all the video's shots, as the Frames page does).
+    /// The shot (from 1, counted over all the video's shots).
     pub shot: usize,
     /// The piece of the shot (from 1) and the pieces in the shot.
     pub index: usize,
@@ -88,7 +88,7 @@ impl Piece {
     }
 }
 
-/// The pieces of the used shots: `shots` as (first, last) frame (the Frames page's cuts), each
+/// The pieces of the used shots: `shots` as (first, last) frame (the video's cuts), each
 /// split into pieces of about `piece_s` seconds, of at least 2 frames.
 pub fn pieces(shots: &[(usize, usize)], used: impl Fn(usize) -> bool, fps: f32, piece_s: f32) -> Vec<Piece> {
     let mut out = Vec::new();
@@ -141,8 +141,7 @@ pub fn slow_label(slow: u32) -> String {
     }
 }
 
-/// Where the clip of `piece` played `slow` times slower is kept: the video's frame folder (shared
-/// with the Frames page).
+/// Where the clip of `piece` played `slow` times slower is kept: the video's frame folder.
 pub fn clip_path(video: &Path, piece: &Piece, slow: u32) -> PathBuf {
     let speed = if slow > 1 { format!("-x{slow}") } else { String::new() };
     crate::video::frames_dir(video).join("watch").join(format!("clip-{:05}-{:05}{speed}.mp4", piece.first, piece.last))

@@ -37,10 +37,6 @@ pub enum Workspace {
     Loras,
     /// A ComfyUI input copy of a video (24 fps, small, a part, with sound).
     Convert,
-    /// Every frame of a video explained by Bonsai, and the video at another frame rate.
-    Frames,
-    /// The Frames page's JSON as a smooth text of the video's motion.
-    MotionText,
     /// A video to its prompt: Bonsai watches it shot by shot (its video input and still frames),
     /// then the prompt, the person or place changed when asked. First in the sidebar and the start
     /// page.
@@ -54,7 +50,7 @@ pub enum Workspace {
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 17] {
+    pub fn all() -> [Workspace; 15] {
         [
             Workspace::Watch,
             Workspace::Improve,
@@ -69,8 +65,6 @@ impl Workspace {
             Workspace::Library,
             Workspace::Loras,
             Workspace::Convert,
-            Workspace::Frames,
-            Workspace::MotionText,
             Workspace::Server,
             Workspace::Settings,
         ]
@@ -87,8 +81,6 @@ impl Workspace {
             Workspace::Library => "Library",
             Workspace::Loras => "LoRAs",
             Workspace::Convert => "Convert",
-            Workspace::Frames => "Frames",
-            Workspace::MotionText => "Motion text",
             Workspace::Watch => "Watch",
             Workspace::Improve => "Improve",
             Workspace::History => "History",
@@ -109,8 +101,6 @@ impl Workspace {
             Workspace::Library => icons::LIBRARY,
             Workspace::Loras => icons::LORAS,
             Workspace::Convert => icons::FILM_STRIP,
-            Workspace::Frames => icons::FRAMES,
-            Workspace::MotionText => icons::MOTION_TEXT,
             Workspace::Watch => icons::WATCH,
             Workspace::Improve => icons::IMPROVE,
             Workspace::History => icons::HISTORY,
@@ -131,8 +121,6 @@ impl Workspace {
             Workspace::Library => "System prompts, templates, fixes and guides",
             Workspace::Loras => "Your LoRAs, their trigger phrases, and rules to paste into Bonsai's chat",
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
-            Workspace::Frames => "Every frame of a video explained by Bonsai, and the video at another frame rate",
-            Workspace::MotionText => "The Frames page's JSON as a smooth text of the video: look, movement and camera",
             Workspace::Watch => "A video to its prompt, step by step: Bonsai watches it, you change what you like",
             Workspace::Improve => "A render beside the video it copies: Bonsai finds what differs, the prompt is fixed",
             Workspace::History => "Every prompt written, with its check",
@@ -153,8 +141,6 @@ impl Workspace {
             "library" => Some(Workspace::Library),
             "loras" | "lora" => Some(Workspace::Loras),
             "convert" | "prep" => Some(Workspace::Convert),
-            "frames" | "frame" => Some(Workspace::Frames),
-            "motion text" | "motiontext" | "motion-text" => Some(Workspace::MotionText),
             "watch" => Some(Workspace::Watch),
             "improve" => Some(Workspace::Improve),
             "history" => Some(Workspace::History),
@@ -238,10 +224,6 @@ pub struct AppState {
     pub loras_ws: super::loras_ws::LorasState,
     /// The Convert workspace.
     pub convert: super::convert_ws::ConvertState,
-    /// The Frames workspace.
-    pub frames: super::frames_ws::FramesState,
-    /// The Motion text workspace.
-    pub motion_text: super::motion_text_ws::MotionTextState,
     pub watch: super::watch_ws::WatchState,
     pub improve: super::improve_ws::ImproveState,
     pub server_ws: server_ws::ServerWsState,
@@ -445,8 +427,6 @@ impl BonsaiApp {
             library_ws: library_ws::LibraryState::default(),
             loras_ws: Default::default(),
             convert: Default::default(),
-            frames: Default::default(),
-            motion_text: Default::default(),
             watch: Default::default(),
             improve: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
@@ -518,8 +498,6 @@ impl BonsaiApp {
                     chat::on_event(&mut self.state, &other);
                     library_ws::on_event(&mut self.state, &other);
                     super::loras_ws::on_event(&mut self.state, &other);
-                    super::frames_ws::on_event(&mut self.state, &other);
-                    super::motion_text_ws::on_event(&mut self.state, &other);
                     super::watch_ws::on_event(&mut self.state, &other);
                     super::improve_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
@@ -724,8 +702,6 @@ impl eframe::App for BonsaiApp {
             Workspace::Library => library_ws::show(&mut self.state, ctx),
             Workspace::Loras => super::loras_ws::show(&mut self.state, ctx),
             Workspace::Convert => super::convert_ws::show(&mut self.state, ctx),
-            Workspace::Frames => super::frames_ws::show(&mut self.state, ctx),
-            Workspace::MotionText => super::motion_text_ws::show(&mut self.state, ctx),
             Workspace::Watch => super::watch_ws::show(&mut self.state, ctx),
             Workspace::Improve => super::improve_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
