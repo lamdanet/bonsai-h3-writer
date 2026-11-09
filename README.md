@@ -280,8 +280,10 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   the prompt, or something is unclear, **Bonsai asks** - and says which way it planned meanwhile:
   write your answer and **Answer and plan on**, and it goes on with the plan, asking again only
   when something still conflicts. Without a question, say what to change and **Plan again**.
-  **Fix with this plan** writes in the ticked changes, every other word stays; **Fix as I wrote
-  it** skips the plan. Untick **Plan first** in Your fix to fix at once.
+  **Fix with this plan** writes the steps in **one at a time**: each step's ticked changes, every
+  other word kept, become a new version, and the next step is made from it (Bonsai makes one
+  change better than four at once, and each step can be compared or gone back to). A step that
+  fails, is cancelled or is cut off stops the rest. **Fix as I wrote it** skips the plan. Untick **Plan first** in Your fix to fix at once.
 - **Where the prompt comes from**: Write (**Fix this prompt**, or **Fix from check**, which sends
   the check's problems at once), History (**Open in Fix**: the entry and the fixes before it
   that History still has become the versions) or pasted on the empty page, also cut off.

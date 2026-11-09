@@ -17,6 +17,7 @@
 //! change what, the user agrees, edits or plans again, and only then is the prompt changed.
 //! "Fix now" skips the plan.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use bh3::config::{AppConfig, FixMethod};
@@ -118,6 +119,8 @@ struct FixJob {
     /// `AppState::time` when it was sent.
     started: f64,
     cancel_requested: bool,
+    /// The step of an agreed plan it writes in (step, steps, title), when the plan has more.
+    plan_step: Option<(usize, usize, String)>,
 }
 
 #[derive(Default)]
@@ -150,6 +153,8 @@ pub struct FixState {
     show: ShowState,
     /// A fix being planned before it is made.
     planning: Option<planning::Planning>,
+    /// The steps of the agreed plan still to write in, each on the version the one before made.
+    plan_steps: VecDeque<planning::PlanStep>,
     /// A ComfyUI render of the prompt beside the video it copies ([`render`]).
     render: render::RenderCheck,
     /// The centre shows the render instead of the version.
@@ -287,6 +292,7 @@ impl FixState {
         self.show = ShowState::of(source.as_ref());
         self.source = source;
         self.fix_text.clear();
+        self.plan_steps.clear();
     }
 
     /// The version with this prompt (the latest one first).
@@ -553,8 +559,45 @@ fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<
         },
         started,
         cancel_requested: false,
+        plan_step: None,
     });
     fs.show_job = true;
+}
+
+/// Write in step `at` of `total` of an agreed plan on version `from`. False when it was not sent.
+fn start_plan_step(app: &mut AppState, from: usize, step: planning::PlanStep, at: usize, total: usize) -> bool {
+    start_fix(app, from, step.fix, None, Some(step.edits));
+    match app.fix.job.as_mut() {
+        Some(job) if total > 1 => job.plan_step = Some((at, total, step.title)),
+        Some(_) => {}
+        None => return false,
+    }
+    true
+}
+
+/// Write in an agreed plan: its first step now, the others one by one as each version is made.
+fn start_plan(app: &mut AppState, from: usize, steps: Vec<planning::PlanStep>) -> bool {
+    let mut steps: VecDeque<planning::PlanStep> = steps.into();
+    let total = steps.len();
+    let Some(first) = steps.pop_front() else { return false };
+    if !start_plan_step(app, from, first, 1, total) {
+        return false;
+    }
+    app.fix.plan_steps = steps;
+    true
+}
+
+/// What follows a written step of a plan: the next step to write on the new version (`Ok`), or
+/// why the plan stops (`Err`, with the toast). `made`: the step became a version, not cut off.
+fn after_step(fs: &mut FixState, (at, total): (usize, usize), made: bool) -> Result<Option<usize>, String> {
+    if fs.plan_steps.is_empty() {
+        return Ok(None);
+    }
+    if made {
+        return Ok(Some(fs.versions.len() - 1));
+    }
+    fs.plan_steps.clear();
+    Err(format!("The plan stopped at step {at} of {total}: the steps after it are not written in (the ones before are versions)"))
 }
 
 /// Ask ffmpeg for the stills of the video to show: the request's shots (the Motion page's stills
@@ -629,6 +672,7 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
     };
     let fs = &mut app.fix;
     let mut toasts = Vec::new();
+    let mut next = None;
     match ev {
         Event::JobPhase { id, phase } if *id == current => {
             if let Some(job) = fs.job.as_mut().filter(|j| !j.cancel_requested) {
@@ -649,26 +693,53 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
         }
         Event::WriteDone { id, outcome } if *id == current => {
             if let Some(job) = fs.job.take() {
+                let before = fs.versions.len();
+                let step = job.plan_step.as_ref().map(|(at, total, _)| (*at, *total));
                 toasts = fs.finish(job, outcome);
+                if let Some((at, total)) = step {
+                    let made = fs.versions.len() > before && fs.versions.last().is_some_and(|v| !v.at_limit);
+                    match after_step(fs, (at, total), made) {
+                        Ok(Some(from)) => next = Some((from, at + 1, total)),
+                        Ok(None) if made && at == total => {
+                            toasts.push((ToastKind::Ok, format!("All {total} steps of the plan are written in")));
+                        }
+                        Ok(None) => {}
+                        Err(why) => toasts.push((ToastKind::Warn, why)),
+                    }
+                }
             }
             if outcome.result.timings.is_some() {
                 app.last_timings = outcome.result.timings.clone();
             }
         }
         Event::JobFailed { id, error } if *id == current => {
-            fs.job = None;
+            let step = fs.job.take().and_then(|j| j.plan_step).map(|(at, total, _)| (at, total));
             fs.show_job = false;
             toasts.push((ToastKind::Error, error.clone()));
+            if let Some(Err(why)) = step.map(|s| after_step(fs, s, false)) {
+                toasts.push((ToastKind::Warn, why));
+            }
         }
         Event::JobCancelled(id) if *id == current => {
-            fs.job = None;
+            let step = fs.job.take().and_then(|j| j.plan_step).map(|(at, total, _)| (at, total));
             fs.show_job = false;
             toasts.push((ToastKind::Info, "Fix cancelled".to_string()));
+            if let Some(Err(why)) = step.map(|s| after_step(fs, s, false)) {
+                toasts.push((ToastKind::Warn, why));
+            }
         }
         _ => {}
     }
     for (kind, text) in toasts {
         app.toast(kind, text);
+    }
+    // The plan's next step, on the version the last one made.
+    if let Some((from, at, total)) = next {
+        let sent = app.fix.plan_steps.pop_front().is_some_and(|step| start_plan_step(app, from, step, at, total));
+        if !sent {
+            app.fix.plan_steps.clear();
+            app.toast(ToastKind::Warn, format!("The plan stopped before step {at} of {total}"));
+        }
     }
 }
 
@@ -870,8 +941,12 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
                 if app.fix.fix_text.trim() == p.fix.trim() {
                     app.fix.fix_text.clear();
                 }
-                let (fix, edits) = if raw { (p.fix.clone(), None) } else { (p.agreed(), Some(p.edits())) };
-                start_fix(app, p.from, fix, None, edits);
+                if raw {
+                    start_fix(app, p.from, p.fix.clone(), None, None);
+                } else {
+                    // The plan is written in step by step, each step on the version the one before made.
+                    start_plan(app, p.from, p.step_fixes());
+                }
                 if app.fix.job.is_none() {
                     // Not sent (Bonsai is busy or off): the plan stays.
                     app.fix.planning = Some(p);
@@ -1160,9 +1235,10 @@ fn job_card(ui: &mut Ui, n: usize, job: &FixJob, selected: bool, now: f64, accen
                 });
             });
             let secs = widgets::fmt_secs((now - job.started).max(0.0) as u64);
-            let step = match job.step {
-                Some(n) => format!("Step {n} of 2 · "),
-                None => String::new(),
+            let step = match (&job.plan_step, job.step) {
+                (Some((at, total, _)), _) => format!("Plan step {at} of {total} · "),
+                (None, Some(n)) => format!("Step {n} of 2 · "),
+                (None, None) => String::new(),
             };
             let phase = job
                 .phase
@@ -1182,7 +1258,10 @@ fn job_card(ui: &mut Ui, n: usize, job: &FixJob, selected: bool, now: f64, accen
 /// prompt.
 fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, blocked: Option<&str>, acts: &mut Actions) {
     if let Some(job) = fs.job.as_ref().filter(|_| fs.show_job) {
-        let title = format!("v{} - fixing v{}", fs.versions.len() + 1, job.from + 1);
+        let mut title = format!("v{} - fixing v{}", fs.versions.len() + 1, job.from + 1);
+        if let Some((at, total, name)) = &job.plan_step {
+            title.push_str(&format!(" · plan step {at} of {total}: {}", shorten(name, 60)));
+        }
         widgets::area_header(ui, &title, |ui| {
             let secs = widgets::fmt_secs((now - job.started).max(0.0) as u64);
             ui.label(RichText::new(format!("{} {secs}", job.phase)).color(Palette::TEXT_DIM));
@@ -1982,6 +2061,29 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_goes_on_from_the_version_its_last_step_made() {
+        let mut fs = FixState::default();
+        fs.start(PROMPT, ctx(), None, None);
+        fixed(&mut fs, 0, "step 1");
+        let step = |t: &str| planning::PlanStep { fix: t.into(), edits: "- x".into(), title: t.into() };
+        fs.plan_steps = VecDeque::from([step("step 2"), step("step 3")]);
+        // Step 1 became v2: step 2 is made from it.
+        assert_eq!(after_step(&mut fs, (1, 3), true), Ok(Some(1)));
+        // The last step: nothing follows.
+        fs.plan_steps.clear();
+        assert_eq!(after_step(&mut fs, (3, 3), true), Ok(None));
+        // A step that failed (or was cut off) stops the rest.
+        fs.plan_steps = VecDeque::from([step("step 3")]);
+        let stopped = after_step(&mut fs, (2, 3), false).unwrap_err();
+        assert!(stopped.starts_with("The plan stopped at step 2 of 3"), "{stopped}");
+        assert!(fs.plan_steps.is_empty());
+        // Starting over drops what is left of a plan.
+        fs.plan_steps = VecDeque::from([step("step 3")]);
+        fs.start(PROMPT, ctx(), None, None);
+        assert!(fs.plan_steps.is_empty());
+    }
+
+    #[test]
     fn a_fix_carries_the_fixes_of_its_line() {
         let mut fs = FixState::default();
         let entry = HistoryEntry::new(Mode::R2v, &format!("Ref 1: a woman.{}before", bh3::history::FIX_MARKER), PROMPT);
@@ -2024,6 +2126,7 @@ mod tests {
             phase: String::new(),
             started: 0.0,
             cancel_requested: false,
+            plan_step: None,
         };
         let toasts = fs.finish(running, &outcome);
         assert!(toasts[0].1.starts_with("v5 written"), "{toasts:?}");

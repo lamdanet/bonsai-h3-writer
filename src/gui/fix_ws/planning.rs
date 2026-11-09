@@ -5,8 +5,10 @@
 //! against each other or the prompt, or something is unclear, Bonsai asks (and says which way it
 //! planned meanwhile): **Answer and plan on** sends the answer and Bonsai goes on with the plan,
 //! asking again only when something still conflicts; without a question, **Plan again** takes what
-//! to change. **Fix with this plan** writes the prompt with the ticked changes only (the second
-//! step of a two-step fix, whatever the fix setting) and every other word kept. Older plans of
+//! to change. **Fix with this plan** writes the steps in one by one: each step's ticked changes
+//! only (the second step of a two-step fix, whatever the fix setting), every other word kept, as a
+//! new version that the next step is made from (Bonsai makes one change better than four at once;
+//! a step that fails or is cancelled stops the rest, the steps before it stay). Older plans of
 //! options are still shown as options to pick. **Fix as I wrote it** skips the plan.
 //! Changing the LoRAs in the LoRAs card is not planned (it says exactly what to do).
 
@@ -148,6 +150,38 @@ impl Planning {
         fix_plan::edit_list(&self.ticked(), self.keep())
     }
 
+    /// The plan as fixes to write in one by one, each on the version the one before made: every
+    /// step with a ticked change, then every ticked idea. A plan of options (or a plan whose
+    /// changes are all unticked) is one fix, the agreed one.
+    pub(crate) fn step_fixes(&self) -> Vec<PlanStep> {
+        let of = |c: &Choice| -> Vec<FixChange> {
+            c.option.changes.iter().zip(&c.ticked).filter(|(_, on)| **on).map(|(ch, _)| ch.clone()).collect()
+        };
+        let mut parts: Vec<(&str, Vec<FixChange>)> = Vec::new();
+        if self.steps_mode() {
+            parts.extend(self.steps.iter().map(|s| (s.option.title.trim(), of(s))));
+        }
+        parts.extend(self.ideas.iter().filter(|(on, _)| *on).map(|(_, c)| (c.option.title.trim(), of(c))));
+        parts.retain(|(_, changes)| !changes.is_empty());
+        if !self.steps_mode() || parts.len() < 2 {
+            return vec![PlanStep { fix: self.agreed(), edits: self.edits(), title: String::new() }];
+        }
+        let n = parts.len();
+        parts
+            .into_iter()
+            .enumerate()
+            .map(|(i, (title, changes))| {
+                let title = if title.is_empty() { "The change".to_string() } else { title.to_string() };
+                let head = format!("Step {} of {n} of the fix \"{}\": {title}", i + 1, self.fix.trim());
+                PlanStep {
+                    fix: fix_plan::agreed_fix(&head, "", &changes, self.keep()),
+                    edits: fix_plan::edit_list(&changes, self.keep()),
+                    title,
+                }
+            })
+            .collect()
+    }
+
     /// The fix with the option picked.
     pub(crate) fn agreed(&self) -> String {
         if self.steps_mode() {
@@ -206,6 +240,17 @@ impl Planning {
         self.plan = Some(plan);
         self.change.clear();
     }
+}
+
+/// One step of an agreed plan, written in on its own.
+#[derive(Clone, Debug)]
+pub(crate) struct PlanStep {
+    /// The fix the version is made by (the step with its changes).
+    pub(crate) fix: String,
+    /// Its changes as the edit list the prompt is written with.
+    pub(crate) edits: String,
+    /// The step's title (empty for a plan written in at once).
+    pub(crate) title: String,
 }
 
 /// The same words, whatever the case, spaces and end mark.
@@ -765,9 +810,11 @@ fn steps_footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<
             .stroke(Stroke::NONE)
             .min_size(egui::vec2(0.0, 30.0));
         let tip = if asks {
-            "Makes the plan's changes as Bonsai planned them meanwhile, without answering; every other word stays"
+            "Makes the plan's changes as Bonsai planned them meanwhile, without answering: one step at a time, each \
+             step a new version made from the one before; every other word stays"
         } else {
-            "Makes the plan's ticked changes; every other word stays"
+            "Makes the plan's ticked changes one step at a time, each step a new version made from the one before; \
+             every other word stays"
         };
         let resp = ui
             .add_enabled(why.is_none() && ticked > 0, primary)
@@ -931,5 +978,38 @@ mod tests {
         // In my words.
         p.chosen = p.choices.len();
         assert!(p.own_chosen() && p.ticked().is_empty());
+    }
+
+    #[test]
+    fn a_plan_in_steps_is_written_in_one_step_at_a_time() {
+        let answer = "MEANING: She turns, then her hand goes to her hip.
+STEP: Turn her toward the camera
+CHANGE: [Shot 1] | she faces the camera | she turns from side-on to face the camera
+STEP: Her hand to her hip
+CHANGE: [Shot 1] | her hand to the bikini | her left hand to her left hip
+CHANGE: summary | touching the bikini | a hand on the hip
+STEP: Nothing ticked
+CHANGE: [Shot 1] | x | y
+KEEP: Her look.";
+        let mut p = Planning::new(0, "make it like the video".into(), None, Vec::new());
+        p.take_plan(fix_plan::parse(answer).unwrap(), answer);
+        p.steps[2].ticked = vec![false];
+        let steps = p.step_fixes();
+        // A step with nothing ticked is left out; each step has only its own changes.
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1].title, "Her hand to her hip");
+        assert!(steps[0].fix.starts_with("Step 1 of 2 of the fix \"make it like the video\": Turn her"));
+        assert!(steps[0].edits.contains("turns from side-on") && !steps[0].edits.contains("left hip"));
+        assert_eq!(steps[1].edits.lines().count(), 3, "{}", steps[1].edits);
+        assert!(steps[1].edits.ends_with("Keep as it is: Her look."));
+        // One step left: the plan is written in at once, as the agreed fix.
+        p.steps[1].ticked = vec![false, false];
+        let one = p.step_fixes();
+        assert_eq!(one.len(), 1);
+        assert!(one[0].title.is_empty() && one[0].fix.starts_with("make it like the video"));
+        // A plan of options is one fix too.
+        let mut o = Planning::new(0, "hands".into(), None, Vec::new());
+        o.take_plan(plan(&["At the hips", "Wide"]), "");
+        assert_eq!(o.step_fixes().len(), 1);
     }
 }
