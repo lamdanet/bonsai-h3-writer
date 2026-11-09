@@ -119,7 +119,8 @@ fn undescribed(st: &WatchState) -> Vec<(String, PathBuf, RefRole)> {
 /// The ticked shots with their texts, when every one is written.
 fn shots_of(st: &WatchState) -> Option<Vec<SavedShot>> {
     match st.next() {
-        Next::Pieces(pieces) => Some(pieces.iter().map(SavedShot::from_piece).collect()),
+        // With the watching steps' own beats, poses and camera (not only the joined text).
+        Next::Pieces(pieces) => Some(SavedShot::watched(&st.saved, &st.pieces, &pieces)),
         _ => None,
     }
 }
@@ -737,6 +738,7 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
     let st = &mut app.watch;
     let jobs = &mut st.prompt_jobs;
     let mut save = false;
+    let mut written: Option<String> = None;
     match ev {
         Event::DescribeDone { id, outcome } => {
             let Some(at) = jobs.describing.iter().position(|d| d.id == *id) else { return };
@@ -749,7 +751,7 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
         Event::WriteDone { id, outcome } if jobs.writing.is_some_and(|w| w.0 == *id) => {
             jobs.writing = None;
             jobs.lint = Some(outcome.lint.clone());
-            st.saved.prompt.prompt = outcome.prompt.clone();
+            written = Some(outcome.prompt.clone());
             save = true;
         }
         Event::JobFailed { id, error } => {
@@ -769,6 +771,18 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
             jobs.describing.retain(|d| d.id != *id);
         }
         _ => {}
+    }
+    if let Some(prompt) = written {
+        // Each [Shot N] as the watching steps wrote it: Bonsai's own rewrite of the notes swapped
+        // arms, sides and front and back, and dropped the end pose.
+        let paragraphs = shots_of(st).and_then(|shots| {
+            video_prompt::shot_paragraphs(&shots, &st.saved.prompt, video_prompt::place_label(&prompt))
+        });
+        st.saved.prompt.prompt = match paragraphs {
+            Some(p) => video_prompt::put_shots(&prompt, &p),
+            None => prompt,
+        };
+        relint(st);
     }
     if save {
         if let Err(e) = st.save() {

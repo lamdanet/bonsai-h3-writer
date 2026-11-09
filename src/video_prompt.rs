@@ -383,6 +383,237 @@ pub fn section(text: &str, name: &str) -> Option<String> {
         .filter(|b| !b.is_empty())
 }
 
+/// The `[Shot N]` paragraphs made from what Bonsai wrote watching each shot - its camera, the pose
+/// at the start, every beat and the pose at the end, in those words - for the prompt in place of
+/// the shots Bonsai writes from them: rewriting the notes once more, it swapped arms, sides and
+/// front and back, and dropped the end pose. `place` is the label number of the place in the
+/// prompt's subject_definitions. `None` when a shot has no beats (its text is used as Bonsai
+/// writes it).
+pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, place: Option<u32>) -> Option<Vec<String>> {
+    let (offset, _) = span(shots)?;
+    let drop_hair = setup.from_picture(Part::FaceHair);
+    let drop_clothes = setup.from_picture(Part::Clothes);
+    let drop_place = setup.place != PlaceFrom::Video;
+    let mut out = Vec::new();
+    for (i, shot) in shots.iter().enumerate() {
+        let own = |given: &str, name: &str| {
+            Some(given.to_string())
+                .filter(|g| !g.trim().is_empty())
+                .or_else(|| section(&shot.text, name))
+                .map(|t| one_line(&watch::shift_times(&t, -offset)))
+        };
+        let beats = own(&shot.beats, "beats")?;
+        let tidy = |t: &str| labels(&clean_note(t, drop_hair, drop_clothes, drop_place));
+        let mut sentences: Vec<String> = Vec::new();
+        if i > 0 {
+            sentences.push(format!("At {}, the camera cuts", lengths::shot_timestamp(shot.start_s - offset)));
+        }
+        if let Some(camera) = own(&shot.camera, "camera") {
+            sentences.push(tidy(&camera));
+        }
+        if let Some(n) = place {
+            sentences.push(format!("The shot takes place in <Subject {n}>"));
+        }
+        let poses = own(&shot.pose, "pose").map(|p| split_pose(&p));
+        if let Some((start, _)) = &poses {
+            sentences.push(tidy(start));
+        }
+        for (a, b, text) in beat_list(&beats) {
+            let text = tidy(&text);
+            if !text.is_empty() {
+                sentences.push(format!("From {a} to {b} s, {text}"));
+            }
+        }
+        if let Some((_, Some(end))) = &poses {
+            let end = tidy(end);
+            let rest = pose_time_re().replace(&end, "").trim_start_matches([',', ' ']).to_string();
+            let at = pose_time_re().find(&end).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+            sentences.push(format!("The shot ends {}: {rest}", at.to_lowercase()));
+        }
+        sentences.push("The shot's camera and movement follow <Video 1>".to_string());
+        let body: Vec<String> =
+            sentences.iter().map(|s| s.trim().trim_end_matches(['.', ';', ',', ' ']).to_string()).collect();
+        out.push(format!("[Shot {}] {}.", i + 1, body.join(". ")));
+    }
+    Some(out)
+}
+
+/// `Subject 2` -> `<Subject 2>`, `the subject` -> `<Subject 1>` (a note names the people so).
+fn labels(text: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"(^|[^<])\bSubject (\d+)\b").expect("subject label"));
+    let text = re.replace_all(text, "${1}<Subject ${2}>").to_string();
+    text.replace("the subject's", "<Subject 1>'s").replace("the subject", "<Subject 1>")
+}
+
+/// A note without what the target video does not have: the video person's hair and clothes
+/// when the picture gives them, and the video's ground and place when the place is another
+/// (a clause that names them goes; a camera clause keeps the camera and loses `on the grass`).
+fn clean_note(text: &str, hair: bool, clothes: bool, place: bool) -> String {
+    static LOOK: std::sync::OnceLock<(regex::Regex, regex::Regex)> = std::sync::OnceLock::new();
+    static PLACE: std::sync::OnceLock<(regex::Regex, regex::Regex, regex::Regex)> = std::sync::OnceLock::new();
+    let (hair_re, clothes_re) = LOOK.get_or_init(|| {
+        let lead = r"(?i)^(?:(?:and|then|while|as|with|her|his|their|the|its|a)\s+)*(?:[a-z-]+\s+)?";
+        (
+            regex::Regex::new(&format!(r"{lead}(?:hair|ponytails?|pigtails?|braids?|bangs|bun)\b")).expect("hair"),
+            regex::Regex::new(&format!(
+                r"{lead}(?:top|bikini|swimsuit|dress|skirt|shirt|trim|fabric|straps?|waistband|bra|outfit|clothing|clothes|shorts|sleeves?|neckline)\b"
+            ))
+            .expect("clothes"),
+        )
+    });
+    let (place_re, camera_re, on_re) = PLACE.get_or_init(|| {
+        let nouns = r"grass|grassy|lawn|shoreline|shore|lake|river|sea|ocean|path|pathway|bank|hills?|mountains?|trees?|sky|road|street|sidewalk|field|park|rocks?|bench|beach";
+        (
+            regex::Regex::new(&format!(r"(?i)\b(?:{nouns})\b")).expect("place"),
+            regex::Regex::new(r"(?i)\b(?:arcs?|orbits?|pans?|push(?:es)?|pulls?|zooms?|tilts?|trucks?|camera)\b")
+                .expect("camera"),
+            regex::Regex::new(&format!(r"(?i)\s+(?:on|across|along|over|onto)\s+(?:the\s+)?(?:[a-z-]+\s+)?(?:{nouns})\b"))
+                .expect("on the place"),
+        )
+    });
+    let keep = |clause: &str| {
+        let c = clause.trim();
+        !(hair && hair_re.is_match(c)
+            || clothes && clothes_re.is_match(c)
+            || place && place_re.is_match(c) && !camera_re.is_match(c) && !c.contains("Subject"))
+    };
+    // "with no zoom, push in, pull back, pan, ..." names moves the camera does not make.
+    static NONE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let none_re = NONE.get_or_init(|| {
+        regex::Regex::new(r"(?i),?\s*(?:with\s+)?no\s+(?:zoom|push|pull|pan|truck|tilt|rise|camera move)[^.]*")
+            .expect("no moves")
+    });
+    let text = none_re.replace_all(text, "");
+    let sentences: Vec<String> = text
+        .split(". ")
+        .map(|s| {
+            let kept: Vec<&str> = s.split(", ").filter(|c| keep(c)).collect();
+            let s = kept.join(", ");
+            if place {
+                on_re.replace_all(&s, "").to_string()
+            } else {
+                s
+            }
+        })
+        .filter(|s| !s.trim().trim_end_matches('.').is_empty())
+        .collect();
+    sentences.join(". ").trim().to_string()
+}
+
+/// `At 1.62 s` in a pose note.
+fn pose_time_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)\bat\s+\d+(?:\.\d+)?\s*s\b").expect("pose time"))
+}
+
+/// The beats of a note (`0.00-0.25 s: ...; 0.25-0.50 s: ...`) as (start, end, text).
+fn beat_list(beats: &str) -> Vec<(String, String, String)> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(\d+(?:\.\d+)?)\s*(?:-|to|–)\s*(\d+(?:\.\d+)?)\s*s\s*:").expect("beat times")
+    });
+    let found: Vec<regex::Captures<'_>> = re.captures_iter(beats).collect();
+    found
+        .iter()
+        .enumerate()
+        .map(|(k, c)| {
+            let from = c.get(0).map_or(0, |m| m.end());
+            let to = found.get(k + 1).and_then(|n| n.get(0)).map_or(beats.len(), |m| m.start());
+            let text = beats[from..to].trim().trim_end_matches([';', '.', ' ']).to_string();
+            (c[1].to_string(), c[2].to_string(), text)
+        })
+        .collect()
+}
+
+/// The number of the place's label in a prompt's subject_definitions (`<Subject 2> is the bright
+/// outdoor poolside scene ...`): a line other than the person's that names a place.
+pub fn place_label(prompt: &str) -> Option<u32> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"^<Subject (\d+)> is ([^,]*)").expect("subject line"));
+    let words = [
+        "scene",
+        "environment",
+        "setting",
+        "place",
+        "background",
+        "room",
+        "interior",
+        "street",
+        "beach",
+        "pool",
+        "park",
+        "garden",
+        "studio",
+        "landscape",
+        "location",
+    ];
+    prompt.lines().find_map(|line| {
+        let c = re.captures(line.trim())?;
+        let n: u32 = c[1].parse().ok()?;
+        let head = c[2].to_lowercase();
+        (n != 1 && words.iter().any(|w| head.contains(w))).then_some(n)
+    })
+}
+
+/// `prompt` with its `[Shot N]` paragraphs (up to the next shot, blank line or section) replaced
+/// by `paragraphs`; the ones it lacks go at the end of detailed_description.
+pub fn put_shots(prompt: &str, paragraphs: &[String]) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let shot_re = RE.get_or_init(|| regex::Regex::new(r"^\[Shot (\d+)\]").expect("shot line"));
+    let is_section = |l: &str| {
+        let head = l.split(':').next().unwrap_or("");
+        l.contains(':') && !head.is_empty() && head.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut used = vec![false; paragraphs.len()];
+    let mut skipping = false;
+    let mut in_description = false;
+    for line in prompt.lines() {
+        let t = line.trim();
+        if is_section(t) {
+            if in_description {
+                push_unused(&mut out, &mut used, paragraphs);
+                if out.last().is_some_and(|l| !l.trim().is_empty()) {
+                    out.push(String::new());
+                }
+            }
+            in_description = t.starts_with("detailed_description:");
+            skipping = false;
+            out.push(line.to_string());
+            continue;
+        }
+        if let Some(n) = shot_re.captures(t).and_then(|c| c[1].parse::<usize>().ok()) {
+            skipping = false;
+            if let Some(p) = n.checked_sub(1).and_then(|k| paragraphs.get(k)) {
+                used[n - 1] = true;
+                out.push(p.clone());
+                skipping = true;
+                continue;
+            }
+        }
+        if skipping && !t.is_empty() {
+            continue;
+        }
+        skipping = false;
+        out.push(line.to_string());
+    }
+    if in_description {
+        push_unused(&mut out, &mut used, paragraphs);
+    }
+    out.join("\n")
+}
+
+/// The paragraphs not put in yet, at the end of `out`.
+fn push_unused(out: &mut Vec<String>, used: &mut [bool], paragraphs: &[String]) {
+    for (k, p) in paragraphs.iter().enumerate() {
+        if !used[k] {
+            used[k] = true;
+            out.push(p.clone());
+        }
+    }
+}
+
 /// A Pose note as the pose at the start and the one at the end: split at its last `At <time> s`
 /// (one time only: all of it is the start). Several pieces' poses keep their middle ones in the
 /// start's part.
@@ -723,6 +954,62 @@ mod tests {
         let unused = Setup { face_hair: false, body: false, outfit: false, ..swap() };
         assert_eq!(request(&shots(), &unused).unwrap(), text);
         assert!(unused.needed().is_empty());
+    }
+
+    #[test]
+    fn the_shot_is_written_from_the_watching_notes_in_their_words() {
+        let shot = SavedShot {
+            shot: 4,
+            start_s: 6.37,
+            end_s: 8.04,
+            text: "Look: a woman.".into(),
+            beats: "6.37-6.62 s: Subject 1 stands on grass, shifts weight to right leg, ponytail sways; 6.62-7.37 s: \
+                    Subject 1 turns body toward camera, right arm extended to picture's left at shoulder height, top \
+                    stretches across chest."
+                .into(),
+            pose: "At 6.37 s her body is turned three-quarter to the picture's right. At 7.99 s her right arm is \
+                   extended out to the picture's left, her left hand near her left hip."
+                .into(),
+            camera: "A medium-full shot from head to feet. The camera arcs to the right around the subject, and the \
+                     grassy bank and path shift across the lower frame, with no zoom, push in, pull back or pan."
+                .into(),
+        };
+        // The place from the picture: the video's grass and path go.
+        let setup = Setup { place: PlaceFrom::SamePicture, ..swap() };
+        let paragraphs = shot_paragraphs(std::slice::from_ref(&shot), &setup, Some(2)).unwrap();
+        assert_eq!(
+            paragraphs,
+            ["[Shot 1] A medium-full shot from head to feet. The camera arcs to the right around <Subject 1>. The \
+              shot takes place in <Subject 2>. At 0.00 s her body is turned three-quarter to the picture's right. \
+              From 0.00 to 0.25 s, <Subject 1> stands, shifts weight to right leg. From 0.25 to 1.00 s, <Subject 1> \
+              turns body toward camera, right arm extended to picture's left at shoulder height. The shot ends at \
+              1.62 s: her right arm is extended out to the picture's left, her left hand near her left hip. The \
+              shot's camera and movement follow <Video 1>."]
+        );
+        // The video's place kept: its ground stays.
+        let kept = shot_paragraphs(&[shot], &swap(), None).unwrap();
+        assert!(kept[0].contains("stands on grass") && !kept[0].contains("takes place in"), "{kept:?}");
+        // A shot without beats: Bonsai's own is kept.
+        let plain =
+            SavedShot { shot: 1, start_s: 0.0, end_s: 2.0, text: "Motion: she waves.".into(), ..SavedShot::default() };
+        assert!(shot_paragraphs(&[plain], &swap(), None).is_none());
+    }
+
+    #[test]
+    fn the_shots_go_into_the_written_prompt() {
+        let prompt = "subject_definitions:\n<Subject 1> is the woman whose look comes from <Picture 1>, a woman.\n\
+                      <Subject 2> is the bright outdoor poolside scene in <Picture 1>, a pool.\n\n\
+                      detailed_description:\nThe target video is a live-action clip.\n[Shot 1] She raises both \
+                      arms.\nmore of shot 1\n[Shot 2] At 00:01.000, the camera cuts to her.\n\n\
+                      overall_soundscape: Water.";
+        assert_eq!(place_label(prompt), Some(2));
+        let out = put_shots(prompt, &["[Shot 1] One.".into(), "[Shot 2] Two.".into(), "[Shot 3] Three.".into()]);
+        assert_eq!(
+            out,
+            "subject_definitions:\n<Subject 1> is the woman whose look comes from <Picture 1>, a woman.\n<Subject 2> \
+             is the bright outdoor poolside scene in <Picture 1>, a pool.\n\ndetailed_description:\nThe target video \
+             is a live-action clip.\n[Shot 1] One.\n[Shot 2] Two.\n\n[Shot 3] Three.\n\noverall_soundscape: Water."
+        );
     }
 
     #[test]

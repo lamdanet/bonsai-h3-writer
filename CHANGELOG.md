@@ -10,6 +10,14 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **The shots of a Watch prompt are what Bonsai saw** - Bonsai writes the prompt as before, and
+  each `[Shot N]` in it is then made from what Bonsai wrote watching that shot: its camera, the pose
+  at the start, every beat with its times and the pose at the end, in those words (`Subject 1`
+  becomes `<Subject 1>`; the video person's hair and clothes, the video's ground when the place is
+  another, and "with no zoom, pan ..." lists are left out; "The shot takes place in" the place's
+  label). Rewriting the notes once more, Bonsai had swapped arms, sides and front and back and
+  dropped the end pose. Also fixed: the Prompt step never passed the watching steps' own beats,
+  poses and camera to the request, only the joined text.
 - **Watch sees the camera's angle and arcs, and Bonsai writes the shot in a fixed order** - the
   camera step called a camera arcing around the woman a "pan" and never said it was above her
   looking down, so renders came out level and still; it now tells an arc (the person stays in the
