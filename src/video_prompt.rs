@@ -396,6 +396,8 @@ pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Opt
     // person's when kept) in short: the video person's clothes are taken out of the notes, and a
     // prompt with no clothes left came out naked.
     let worn = setup.swaps().then(|| short_outfit(setup)).flatten();
+    // No outfit: bare, as in its reference (see `bare`).
+    let is_bare = worn.is_none() && setup.swaps() && bare(setup, written);
     // "at 0.00 s" inside a shot (the check warns: times only open shots); "From a to b s" stays.
     static AT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let at_re = AT.get_or_init(|| {
@@ -434,6 +436,9 @@ pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Opt
             (Some(n), _) => sentences.push(format!("<Subject 1> wears <Subject {n}>")),
             (None, Some(w)) => {
                 sentences.push(format!("<Subject 1> wears {} from {}", definite(w), outfit_source(setup)))
+            }
+            (None, None) if is_bare => {
+                sentences.push(format!("<Subject 1> is bare, with no clothing, as in {}", outfit_source(setup)))
             }
             _ => {}
         }
@@ -722,13 +727,18 @@ pub fn put_shots(prompt: &str, paragraphs: &[String]) -> String {
 /// clothes; the shots name none either (the video person's are taken out), and the render came
 /// out naked. Unchanged when subject_definitions already name clothes, give the outfit its own
 /// label, or there is no outfit description.
+///
+/// A subject with no outfit (its description names no garment: `None.`, fur, feathers) is said
+/// to be bare as in its reference (`..., bare with no clothing, as in <Picture 1>.`) - never when
+/// the subject's descriptions may describe someone under 18.
 pub fn keep_outfit(prompt: &str, setup: &Setup) -> String {
     if !setup.swaps() || outfit_label(prompt).is_some() {
         return prompt.to_string();
     }
-    let Some(outfit) = chosen_outfit(setup) else {
+    let outfit = chosen_outfit(setup);
+    if outfit.is_none() && !bare(setup, prompt) {
         return prompt.to_string();
-    };
+    }
     // subject_definitions: from its head to the next section.
     let lines: Vec<&str> = prompt.lines().collect();
     let Some(head) = lines.iter().position(|l| l.trim_start().starts_with("subject_definitions:")) else {
@@ -745,6 +755,17 @@ pub fn keep_outfit(prompt: &str, setup: &Setup) -> String {
     let Some(at) = (head..end).find(|&k| lines[k].trim_start().starts_with("<Subject 1>")) else {
         return prompt.to_string();
     };
+    let line = lines[at].trim_end().trim_end_matches('.');
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let Some(outfit) = outfit else {
+        // Bare, as in its reference (once).
+        let low = line.to_lowercase();
+        if low.contains("bare") || low.contains("no clothing") {
+            return prompt.to_string();
+        }
+        out[at] = format!("{line}, bare with no clothing, as in {}.", outfit_source(setup));
+        return out.join("\n");
+    };
     // The description's sentences as one clause: "a white bikini ... The top has ..." ->
     // "a white bikini ..., the top has ...".
     let worn: Vec<String> = outfit
@@ -754,8 +775,6 @@ pub fn keep_outfit(prompt: &str, setup: &Setup) -> String {
         .enumerate()
         .map(|(k, s)| if k == 0 { lower_article(s) } else { watch::lower_first(s) })
         .collect();
-    let line = lines[at].trim_end().trim_end_matches('.');
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     out[at] = format!("{line}, wearing the outfit from {}, {}.", outfit_source(setup), worn.join(", "));
     out.join("\n")
 }
@@ -816,13 +835,42 @@ fn outfit_source(setup: &Setup) -> &'static str {
 /// it, else the video person's. A picture's description of another picture (one chosen before)
 /// is none: another woman must not get the last one's clothes.
 fn chosen_outfit(setup: &Setup) -> Option<&str> {
+    outfit_text(setup).filter(|t| !no_outfit(t))
+}
+
+/// The chosen outfit's description as Bonsai wrote it (none for another picture's).
+fn outfit_text(setup: &Setup) -> Option<&str> {
     let picture = setup.from_picture(Part::Clothes);
     let source = if picture { Source::Picture } else { Source::Video };
     let text = setup.texts.get(&Setup::key(source, RefRole::Outfit))?;
     if picture && text.from.is_some() && text.from != setup.picture {
         return None;
     }
-    Some(text.text.trim()).filter(|t| !t.is_empty() && !no_outfit(t))
+    Some(text.text.trim()).filter(|t| !t.is_empty())
+}
+
+/// The subject is bare as in its reference: the chosen outfit's description names no garment, and
+/// nothing in the subject's descriptions or `written`'s `<Subject 1>` line may describe someone
+/// under 18.
+fn bare(setup: &Setup, written: &str) -> bool {
+    if !outfit_text(setup).is_some_and(no_outfit) {
+        return false;
+    }
+    let line = written.lines().find(|l| l.trim_start().starts_with("<Subject 1>")).unwrap_or("");
+    let described = setup.texts.values().map(|t| t.text.as_str());
+    !std::iter::once(line).chain(described).any(may_be_minor)
+}
+
+/// `text` may describe someone under 18 (an age, `teen`, `girl`, `child` ...).
+pub(crate) fn may_be_minor(text: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:teen\w*|mid-teens|adolescen\w*|pre-?teens?|tweens?|child\w*|kids?|girls?|boys?|minors?|underage|juvenile|schoolgirl|schoolboy|school\s+uniform|loli\w*|youthful-looking|baby-faced)\b|\b(?:1[0-7]|[1-9])\s*(?:-\s*)?(?:years?[\s-]*old|yo|y/o)\b",
+        )
+        .expect("minor")
+    });
+    re.is_match(text)
 }
 
 /// A description of no outfit: an animal or a creature (fur, feathers, scales), or a subject
@@ -1200,7 +1248,15 @@ mod tests {
         assert!(keep_outfit(naked, &other)
             .contains("a slim build, wearing the outfit from <Picture 1>, a red silk dress.\n"));
         assert_eq!(short_outfit(&other).as_deref(), Some("a red silk dress"));
-        // A subject with no outfit - an animal, a creature, nude on purpose - gets none put in.
+        // A subject with no outfit - an animal, a creature, nude on purpose - is bare, as in its
+        // reference, in its line and in every shot.
+        let shot = SavedShot {
+            shot: 1,
+            start_s: 0.0,
+            end_s: 1.0,
+            beats: "0.00-1.00 s: sits still".into(),
+            ..SavedShot::default()
+        };
         for none in [
             "None.",
             "No clothing; the body is covered in short orange fur with white paws.",
@@ -1211,9 +1267,29 @@ mod tests {
             let mut bare = setup.clone();
             bare.texts
                 .insert(Setup::key(Source::Picture, RefRole::Outfit), Text { text: none.into(), ..Text::default() });
-            assert_eq!(keep_outfit(naked, &bare), naked, "{none}");
             assert_eq!(short_outfit(&bare), None, "{none}");
+            let kept = keep_outfit(naked, &bare);
+            assert!(kept.contains("a slim build, bare with no clothing, as in <Picture 1>.\n"), "{none}: {kept}");
+            let shots = shot_paragraphs(std::slice::from_ref(&shot), &bare, naked).unwrap();
+            assert!(shots[0].contains(". <Subject 1> is bare, with no clothing, as in <Picture 1>. "), "{shots:?}");
+            // Said once.
+            assert_eq!(keep_outfit(&kept, &bare), kept);
+            // Never for someone who may be under 18: nothing is put in.
+            let mut young = bare.clone();
+            young.texts.insert(
+                Setup::key(Source::Picture, RefRole::Face),
+                Text { text: "a face in the mid-teens to mid-twenties".into(), ..Text::default() },
+            );
+            assert_eq!(keep_outfit(naked, &young), naked, "{none}");
+            let shots = shot_paragraphs(std::slice::from_ref(&shot), &young, naked).unwrap();
+            assert!(!shots[0].contains("bare"), "{shots:?}");
+            assert_eq!(
+                keep_outfit(&naked.replace("the woman", "the girl"), &bare),
+                naked.replace("the woman", "the girl")
+            );
         }
+        assert!(may_be_minor("a 16-year-old") && may_be_minor("16 years old") && may_be_minor("a teenage boy"));
+        assert!(!may_be_minor("a woman in her thirties") && !may_be_minor("a 25-year-old woman"));
         // Garments beyond swimwear count as an outfit.
         assert!(!no_outfit("Silver plate armor with a long red cape."));
         assert!(!no_outfit("A blue jumpsuit."));

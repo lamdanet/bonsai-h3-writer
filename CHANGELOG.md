@@ -557,10 +557,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   movement comes from <Video 1>` (with the clothes kept: `... and whose outfit and body movement
   come from <Video 1>`).
   The prompt check (Fix from a render) flags a person whom neither subject_definitions nor any
-  shot gives clothes - not an animal or a creature. A subject with no outfit gets none put in:
-  when the outfit's description names no garment (`None.`, fur, feathers, scales) or says the
-  subject is unclothed (`no clothing`, `nude`), nothing is added, and a person whose line says
-  so is not flagged. Edit the outfit under What Bonsai sees to `None.` to leave it out.
+  shot gives clothes - not an animal or a creature. A subject with no outfit - its description
+  names no garment (`None.`, fur, feathers, scales) or says it is unclothed - is said to be bare
+  as in its reference: `..., bare with no clothing, as in <Picture 1>.` in its line and
+  `<Subject 1> is bare, with no clothing, as in <Picture 1>` in every shot; never when anything
+  in the subject's descriptions may describe someone under 18 (an age, teen, girl, child ...),
+  where nothing is added. Edit the outfit under What Bonsai sees to `None.` for no outfit.
 - **The video person's clothes and room stay out of Watch's prompts** - the shots are made from
   Watch's notes of the person in the video, and their clothes got through wherever a sentence
   named them past its start ("stretching the pink top across her chest and pulling the skirt
