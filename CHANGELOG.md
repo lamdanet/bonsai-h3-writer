@@ -548,9 +548,14 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   subject_definitions with the picture's face, hair and body but not its bikini, and the shots
   name no clothes (the video person's are taken out), so the render came out naked. After Bonsai
   writes, the outfit description of your choice in step 4 - the picture's, or the video person's
-  when Clothes stays with the video - goes at the end of `<Subject 1>`'s line (`..., wearing a
-  white one-piece bikini with ...`) when subject_definitions name no clothes, and every shot says
-  `<Subject 1> wears a white one-piece bikini` (the outfit's own label when Bonsai gave it one).
+  when Clothes stays with the video - goes at the end of `<Subject 1>`'s line (`..., wearing the
+  outfit from <Picture 1>, a white one-piece bikini with ...`) when subject_definitions name no
+  clothes, and every shot says `<Subject 1> wears the white one-piece bikini from <Picture 1>`
+  (the outfit's own label when Bonsai gave it one). As the H3 reference guide asks ("state what
+  each asset provides"), Bonsai is told to begin the person's line with what each reference gives,
+  the outfit included: `whose face, hair, body and outfit come from <Picture 1> and whose body
+  movement comes from <Video 1>` (with the clothes kept: `... and whose outfit and body movement
+  come from <Video 1>`).
   The prompt check (Fix from a render) flags a person whom neither subject_definitions nor any
   shot gives clothes - not an animal or a creature. A subject with no outfit gets none put in:
   when the outfit's description names no garment (`None.`, fur, feathers, scales) or says the

@@ -432,7 +432,9 @@ pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Opt
         }
         match (outfit, &worn) {
             (Some(n), _) => sentences.push(format!("<Subject 1> wears <Subject {n}>")),
-            (None, Some(w)) => sentences.push(format!("<Subject 1> wears {w}")),
+            (None, Some(w)) => {
+                sentences.push(format!("<Subject 1> wears {} from {}", definite(w), outfit_source(setup)))
+            }
             _ => {}
         }
         let poses = own(&shot.pose, "pose").map(|p| split_pose(&p));
@@ -754,8 +756,60 @@ pub fn keep_outfit(prompt: &str, setup: &Setup) -> String {
         .collect();
     let line = lines[at].trim_end().trim_end_matches('.');
     let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    out[at] = format!("{line}, wearing {}.", worn.join(", "));
+    out[at] = format!("{line}, wearing the outfit from {}, {}.", outfit_source(setup), worn.join(", "));
     out.join("\n")
+}
+
+/// What each reference gives the person (the guide's "state what each asset provides"):
+/// `whose face, hair, body and outfit come from <Picture 1> and whose body movement comes from
+/// <Video 1>`, or with the outfit kept `... and whose outfit and body movement come from <Video 1>`.
+fn provenance(setup: &Setup, picture: usize) -> String {
+    let short = |p: Part| -> &'static [&'static str] {
+        match p {
+            Part::FaceHair => &["face", "hair"],
+            Part::Body => &["body"],
+            Part::Clothes => &["outfit"],
+        }
+    };
+    let join = |parts: &[&str]| match parts {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let verb = |parts: &[&str]| if parts.len() == 1 { "comes" } else { "come" };
+    let from_picture: Vec<&str> =
+        Part::ALL.into_iter().filter(|&p| setup.from_picture(p)).flat_map(|p| short(p).iter().copied()).collect();
+    let mut from_video: Vec<&str> =
+        Part::ALL.into_iter().filter(|&p| !setup.from_picture(p)).flat_map(|p| short(p).iter().copied()).collect();
+    from_video.push("body movement");
+    format!(
+        "whose {} {} from <Picture {picture}> and whose {} {} from <Video 1>",
+        join(&from_picture),
+        verb(&from_picture),
+        join(&from_video),
+        verb(&from_video)
+    )
+}
+
+/// `a white bikini` -> `the white bikini` (named again, as the guide's shots do: "the blonde woman
+/// in the light-pink shirt").
+fn definite(text: &str) -> String {
+    for article in ["a ", "an "] {
+        if let Some(rest) = text.strip_prefix(article) {
+            return format!("the {rest}");
+        }
+    }
+    text.to_string()
+}
+
+/// Where the chosen outfit comes from, as the prompt cites it: `<Picture 1>` (the picture is the
+/// first reference) or `<Video 1>` (kept).
+fn outfit_source(setup: &Setup) -> &'static str {
+    if setup.from_picture(Part::Clothes) {
+        "<Picture 1>"
+    } else {
+        "<Video 1>"
+    }
 }
 
 /// The description of the outfit chosen in the setup: the picture's when the clothes come from
@@ -929,11 +983,13 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         }
     }
     // A person from a picture moving as the one in the video: the guide's "whose appearance comes
-    // from <Picture 1> and whose walking motion comes from <Video 1>".
+    // from <Picture 1> and whose walking motion comes from <Video 1>", saying what each reference
+    // gives (its "state what each asset provides") - the outfit too, so it is not left out.
     match (other_subject, picture_ref) {
         (true, Some(n)) => video.push_str(&format!(
-            " Begin the person's line in subject_definitions with \"<Subject 1> is the ... whose look comes from \
-             <Picture {n}> and whose body movement comes from <Video 1>\"."
+            " Begin the person's line in subject_definitions with \"<Subject 1> is the ... {}\", and describe the \
+             outfit in that line too.",
+            provenance(setup, n)
         )),
         (true, None) => {}
         (false, _) => video
@@ -1113,8 +1169,8 @@ mod tests {
         let kept = keep_outfit(naked, &setup);
         assert!(
             kept.contains(
-                "<Subject 1> is the woman from <Picture 1>, an oval face, a slim build, wearing a white one-piece \
-                 bikini with a halter neck, the top has a deep V-cut.\n<Subject 2>"
+                "<Subject 1> is the woman from <Picture 1>, an oval face, a slim build, wearing the outfit from \
+                 <Picture 1>, a white one-piece bikini with a halter neck, the top has a deep V-cut.\n<Subject 2>"
             ),
             "{kept}"
         );
@@ -1122,7 +1178,8 @@ mod tests {
         assert!(kept.ends_with("summary:\nThe clothes of the person in <Video 1> do not appear."));
         // The video person's outfit when the clothes are kept.
         let keep_theirs = Setup { outfit: false, ..swap() };
-        assert!(keep_outfit(naked, &keep_theirs).contains(", wearing a pink two-piece bikini with black trim.\n"));
+        assert!(keep_outfit(naked, &keep_theirs)
+            .contains(", wearing the outfit from <Video 1>, a pink two-piece bikini with black trim.\n"));
         // Already dressed, an outfit label of its own, or no swap: unchanged.
         let dressed = naked.replace("a slim build.", "a slim build, wearing a red dress.");
         assert_eq!(keep_outfit(&dressed, &setup), dressed);
@@ -1140,7 +1197,8 @@ mod tests {
             Setup::key(Source::Picture, RefRole::Outfit),
             Text { text: "A red silk dress.".into(), from: Some("other woman.jpg".into()), ..Text::default() },
         );
-        assert!(keep_outfit(naked, &other).contains("a slim build, wearing a red silk dress.\n"));
+        assert!(keep_outfit(naked, &other)
+            .contains("a slim build, wearing the outfit from <Picture 1>, a red silk dress.\n"));
         assert_eq!(short_outfit(&other).as_deref(), Some("a red silk dress"));
         // A subject with no outfit - an animal, a creature, nude on purpose - gets none put in.
         for none in [
@@ -1268,10 +1326,10 @@ mod tests {
         assert!(kept[0].contains("stands on grass") && !kept[0].contains("takes place in"), "{kept:?}");
         // No outfit label: the shot names the outfit chosen - the picture's, or the video
         // person's when kept - so it is never without clothes.
-        assert!(kept[0].contains(". <Subject 1> wears a green dress. "), "{kept:?}");
+        assert!(kept[0].contains(". <Subject 1> wears the green dress from <Picture 1>. "), "{kept:?}");
         let theirs = shot_paragraphs(std::slice::from_ref(&shot), &Setup { outfit: false, ..swap() }, "").unwrap();
-        assert!(theirs[0].contains(". <Subject 1> wears a pink two-piece bikini. "), "{theirs:?}");
-        assert!(!paragraphs[0].contains("wears a green dress"), "the outfit's own label is used instead");
+        assert!(theirs[0].contains(". <Subject 1> wears the pink two-piece bikini from <Video 1>. "), "{theirs:?}");
+        assert!(!paragraphs[0].contains("wears the green dress"), "the outfit's own label is used instead");
         // A shot without beats: Bonsai's own is kept.
         let plain =
             SavedShot { shot: 1, start_s: 0.0, end_s: 2.0, text: "Motion: she waves.".into(), ..SavedShot::default() };
@@ -1454,11 +1512,26 @@ mod tests {
             ),
             "{text}"
         );
-        // The guide's person from a picture whose movement comes from the video; the movement is a
-        // transfer, not a weak reference.
-        assert!(text.contains(
-            "\"<Subject 1> is the ... whose look comes from <Picture 1> and whose body movement comes from <Video 1>\""
-        ));
+        // The guide's person from a picture whose movement comes from the video, each reference
+        // with what it gives (the outfit kept: the video's); the movement is a transfer, not a weak
+        // reference.
+        assert!(
+            text.contains(
+                "\"<Subject 1> is the ... whose face, hair and body come from <Picture 1> and whose outfit and body \
+                 movement come from <Video 1>\", and describe the outfit in that line too."
+            ),
+            "{text}"
+        );
+        let all = Setup { outfit: true, ..keep.clone() };
+        assert_eq!(
+            provenance(&all, 1),
+            "whose face, hair, body and outfit come from <Picture 1> and whose body movement comes from <Video 1>"
+        );
+        let face_only = Setup { body: false, outfit: false, ..keep.clone() };
+        assert_eq!(
+            provenance(&face_only, 2),
+            "whose face and hair come from <Picture 2> and whose body, outfit and body movement come from <Video 1>"
+        );
         assert!(text.contains("): attribute_transfer - the body movement, poses, timing"), "{text}");
         assert_eq!(crate::video::facts_from_request(&text).unwrap().role, VideoRole::Motion);
         assert!(!text.contains("<Subject 1> is the ... in <Video 1>"));
