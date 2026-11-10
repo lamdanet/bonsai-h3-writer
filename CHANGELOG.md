@@ -552,7 +552,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   white one-piece bikini with ...`) when subject_definitions name no clothes, and every shot says
   `<Subject 1> wears a white one-piece bikini` (the outfit's own label when Bonsai gave it one).
   The prompt check (Fix from a render) flags a person whom neither subject_definitions nor any
-  shot gives clothes - not an animal or a creature.
+  shot gives clothes - not an animal or a creature. A subject with no outfit gets none put in:
+  when the outfit's description names no garment (`None.`, fur, feathers, scales) or says the
+  subject is unclothed (`no clothing`, `nude`), nothing is added, and a person whose line says
+  so is not flagged. Edit the outfit under What Bonsai sees to `None.` to leave it out.
 - **The video person's clothes and room stay out of Watch's prompts** - the shots are made from
   Watch's notes of the person in the video, and their clothes got through wherever a sentence
   named them past its start ("stretching the pink top across her chest and pulling the skirt

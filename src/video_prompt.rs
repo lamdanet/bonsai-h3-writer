@@ -573,7 +573,7 @@ pub(crate) fn clothing_words(text: &str) -> Vec<std::ops::Range<usize>> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
         regex::Regex::new(
-            r"(?i)\b(?:tops?|bikini|swimsuit|swimwear|dress|skirt|shirt|t-shirt|blouse|shorts|pants|trousers|jeans|leggings|stockings|tights|socks|shoes|heels|boots|sneakers|sandals|jacket|coat|hoodie|sweater|cardigan|lingerie|bra|panties|thong|corset|bodysuit|robe|gown|kimono|uniform|outfit|clothing|clothes|garment|fabric|cloth|straps?|waistband|neckline|sleeves?|hem|collar|trim|belt|lace)\b",
+            r"(?i)\b(?:tops?|bikini|swimsuit|swimwear|dress|skirt|shirt|t-shirt|blouse|shorts|pants|trousers|jeans|leggings|stockings|tights|socks|shoes|heels|boots|sneakers|sandals|jacket|coat|hoodie|sweater|cardigan|lingerie|bra|panties|thong|corset|bodysuit|robe|gown|kimono|sari|saree|hanbok|uniform|suit|armou?r|cape|cloak|tunic|vest|apron|scarf|hat|costume|jumpsuit|romper|overalls|pajamas|leotard|outfit|clothing|clothes|garment|fabric|cloth|straps?|waistband|neckline|sleeves?|hem|collar|trim|belt|lace)\b",
         )
         .expect("clothes")
     });
@@ -768,7 +768,20 @@ fn chosen_outfit(setup: &Setup) -> Option<&str> {
     if picture && text.from.is_some() && text.from != setup.picture {
         return None;
     }
-    Some(text.text.trim()).filter(|t| !t.is_empty())
+    Some(text.text.trim()).filter(|t| !t.is_empty() && !no_outfit(t))
+}
+
+/// A description of no outfit: an animal or a creature (fur, feathers, scales), or a subject
+/// with no clothes on purpose (`None.`, `no clothing`, `nude`) - nothing is put in for it.
+pub(crate) fn no_outfit(text: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)^\W*(?:none|nothing|n/?a)\b|\b(?:no|without|not\s+wearing\s+any)\s+(?:visible\s+)?(?:clothing|clothes|outfit|garments?)\b|\b(?:nude|naked|unclothed|undressed)\b",
+        )
+        .expect("no outfit")
+    });
+    re.is_match(text) || !names_clothes(text)
 }
 
 /// The chosen outfit in a few words: its description up to the first `with`, comma or full stop
@@ -1129,6 +1142,23 @@ mod tests {
         );
         assert!(keep_outfit(naked, &other).contains("a slim build, wearing a red silk dress.\n"));
         assert_eq!(short_outfit(&other).as_deref(), Some("a red silk dress"));
+        // A subject with no outfit - an animal, a creature, nude on purpose - gets none put in.
+        for none in [
+            "None.",
+            "No clothing; the body is covered in short orange fur with white paws.",
+            "Short orange fur with white paws and a long striped tail.",
+            "The subject is nude.",
+            "Iridescent green scales and folded leathery wings.",
+        ] {
+            let mut bare = setup.clone();
+            bare.texts
+                .insert(Setup::key(Source::Picture, RefRole::Outfit), Text { text: none.into(), ..Text::default() });
+            assert_eq!(keep_outfit(naked, &bare), naked, "{none}");
+            assert_eq!(short_outfit(&bare), None, "{none}");
+        }
+        // Garments beyond swimwear count as an outfit.
+        assert!(!no_outfit("Silver plate armor with a long red cape."));
+        assert!(!no_outfit("A blue jumpsuit."));
     }
 
     #[test]

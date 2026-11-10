@@ -78,7 +78,10 @@ fn undressed(subjects: &str, shots: &[Shot]) -> Option<Problem> {
         r"(?i)\b(?:woman|women|man|men|person|people|girl|boy|lady|guy|female|male|teen|teenager|adult|child|kid)\b",
     );
     let first = subjects.lines().find(|l| l.trim_start().starts_with("<Subject 1>"))?;
-    if !person.is_match(first) || !clothing_words(subjects).is_empty() {
+    // Unclothed on purpose: said so in their line.
+    static BARE: OnceLock<Regex> = OnceLock::new();
+    let bare = regex(&BARE, r"(?i)\b(?:nude|naked|unclothed|undressed|topless|no\s+(?:clothing|clothes|outfit))\b");
+    if !person.is_match(first) || bare.is_match(first) || !clothing_words(subjects).is_empty() {
         return None;
     }
     if shots.iter().any(|s| !clothing_words(&s.text).is_empty()) {
@@ -720,6 +723,8 @@ overall_soundscape: Pool ambience, the windowsill creaks.\n";
         assert!(problems(&naked.replace("fair skin.", "fair skin, wearing a red dress."), Some(2.0)).is_empty());
         assert!(problems(&naked.replace("kneels still", "kneels still in her red dress"), Some(2.0)).is_empty());
         assert!(problems(&naked.replace("the woman", "the grey cat"), Some(2.0)).is_empty());
+        // Unclothed on purpose, said in the line: not flagged.
+        assert!(problems(&naked.replace("fair skin.", "fair skin, nude."), Some(2.0)).is_empty());
         // The test prompt above is dressed.
         assert!(!problems(PROMPT, Some(9.5)).iter().any(|p| p.what.contains("naked")));
     }
