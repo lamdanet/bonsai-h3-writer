@@ -534,6 +534,14 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   did. Also: a shot's start no longer runs several poses together ("... thighs., her body is
   turned ..."), and "with no zoom ... throughout the 2.46-second clip" no longer leaves
   ".46-second clip" behind. Make the prompt again in Watch for a prompt made before.
+- **A shot watched in pieces keeps every piece's movement** - when Bonsai told a piece's movement
+  as a Motion paragraph ("From 0.00 to 0.75 s, ...") instead of Beats lines, the piece was left
+  out: shot 1 of a 12 s clip stopped at 2.79 s of its 5.58, without the person pushing off the
+  ledge and going down on hands and knees. Such a paragraph now gives the beats. The camera of
+  every piece after the first opens with its times ("From 2.79 to 5.58 s, ..."), so "the shot
+  starts as ..." no longer reads as the shot's start; the hair's look ("her long blonde hair")
+  goes like the clothes when the picture gives the hair; a sentence after a beat's time starts
+  small ("From 5.78 to 6.18 s, she ...").
 - **Shots are found where the cuts are** (Convert, Watch, the reference video) - ffmpeg's scene
   score put cuts on light flashes inside a shot, let a flash a few frames before a cut take the
   cut's place (the shot began with frames of the one before) and missed cuts between alike shots and

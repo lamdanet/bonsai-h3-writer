@@ -526,19 +526,78 @@ pub fn shot_motion(saved: &Saved, pieces: &[Piece], shot: usize) -> ShotMotion {
     if got.is_empty() || joined_edited || got.iter().any(|s| s.edited) {
         return ShotMotion::default();
     }
+    let tidy = |b: String| b.trim().trim_end_matches('.').to_string();
     let join = |name: &str, text: fn(&SavedPiece) -> &str, sep: &str| {
         of.iter()
             .zip(&got)
             .filter_map(|(p, s)| crate::video_prompt::section(text(s), name).map(|b| shift_times(&b, p.start_s)))
-            .map(|b| b.trim().trim_end_matches('.').to_string())
+            .map(tidy)
             .collect::<Vec<_>>()
             .join(sep)
     };
+    // The beats of every piece: a piece that told its movement as a Motion paragraph ("From 0.00
+    // to 0.75 s, ...") instead of Beats lines gives those (shot 1 of a real video lost its second
+    // half, the person getting up and kneeling, so).
+    let beats = of
+        .iter()
+        .zip(&got)
+        .filter_map(|(p, s)| {
+            let section = |name: &str| crate::video_prompt::section(&s.body, name);
+            let beats = section("beats").or_else(|| section("motion").and_then(|m| motion_beats(&m)))?;
+            Some(tidy(shift_times(&beats, p.start_s)))
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    // The camera of each piece after the first opens with its times: each one told its piece from
+    // its start ("The shot starts as ... for the first second") and read as the shot's.
+    let camera = of
+        .iter()
+        .zip(&got)
+        .enumerate()
+        .filter_map(|(k, (p, s))| {
+            let text = tidy(shift_times(&crate::video_prompt::section(&s.camera, "camera")?, p.start_s));
+            Some(match k {
+                0 => text,
+                _ => format!("From {:.2} to {:.2} s, {}", p.start_s, p.end_s, lower_first(&text)),
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(". ");
     let end = |s: String| if s.is_empty() { s } else { format!("{s}.") };
-    ShotMotion {
-        beats: join("beats", |s| &s.body, "; "),
-        pose: end(join("pose", |s| &s.camera, ". ")),
-        camera: end(join("camera", |s| &s.camera, ". ")),
+    ShotMotion { beats, pose: end(join("pose", |s| &s.camera, ". ")), camera: end(camera) }
+}
+
+/// A Motion paragraph told in times (`From 0.00 to 0.75 s, she sits ... From 0.75 to 1.50 s,
+/// ...`) as Beats lines (`0.00-0.75 s: she sits ...; 0.75-1.50 s: ...`); `None` without times.
+fn motion_beats(motion: &str) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)\bfrom\s+(\d+\.\d+)\s*(?:s\s+)?(?:to|-|–)\s*(\d+\.\d+)\s*s\b,?\s*").expect("motion times")
+    });
+    let found: Vec<regex::Captures<'_>> = re.captures_iter(motion).collect();
+    let beats: Vec<String> = found
+        .iter()
+        .enumerate()
+        .map(|(k, c)| {
+            let from = c.get(0).map_or(0, |m| m.end());
+            let to = found.get(k + 1).and_then(|n| n.get(0)).map_or(motion.len(), |m| m.start());
+            let text = motion[from..to].trim().trim_end_matches(['.', ';', ' ']);
+            format!("{}-{} s: {}", &c[1], &c[2], lower_first(text))
+        })
+        .collect();
+    (!beats.is_empty()).then(|| beats.join("; "))
+}
+
+/// `text` with its first letter small (`The camera ...` -> `the camera ...`), but a name or a
+/// label (`<Subject 1>`, `Subject 1`) as it is.
+pub(crate) fn lower_first(text: &str) -> String {
+    let first = text.split_whitespace().next().unwrap_or("");
+    let small = ["The", "She", "He", "They", "Her", "His", "Their", "It", "Its", "A", "An", "Both", "Then", "This"];
+    if small.contains(&first) {
+        let mut c = text.chars();
+        c.next().map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())
+    } else {
+        text.to_string()
     }
 }
 
@@ -822,6 +881,28 @@ mod tests {
         assert_eq!(m.camera, "The camera pans left.");
         // Kept apart from the Look (a Pose line no longer runs into it).
         assert_eq!(crate::video_prompt::section(&saved.pieces[0].camera, "look").as_deref(), Some("a woman."));
+        // A second piece told as a Motion paragraph: its beats come from it, and its camera opens
+        // with its times.
+        let second = Piece { shot: 2, index: 2, of: 2, first: 130, last: 170, start_s: 4.67, end_s: 6.0 };
+        let entry = saved.entry(&second);
+        entry.body = "Look: a woman.\n\nMotion: From 0.00 to 0.75 s, She pushes off the ledge with both hands. From \
+                      0.75 to 1.33 s, she kneels on the floor."
+            .into();
+        entry.camera =
+            "Pose: At 1.30 s, she kneels.\n\nCamera: The shot starts steady, then the camera pushes in.".into();
+        let both = [pieces[0].clone(), second];
+        let m = shot_motion(&saved, &both, 2);
+        assert_eq!(
+            m.beats,
+            "3.00-3.50 s: she sweeps her right arm out to the side; 3.50-4.67 s: she turns to face the camera; \
+             4.67-5.42 s: she pushes off the ledge with both hands; 5.42-6.00 s: she kneels on the floor"
+        );
+        assert_eq!(
+            m.camera,
+            "The camera pans left. From 4.67 to 6.00 s, the shot starts steady, then the camera pushes in."
+        );
+        assert_eq!(motion_beats("She turns."), None);
+        saved.pieces.pop();
         // Edited by hand: the edited text is used as it is.
         saved.pieces[0].edited = true;
         assert_eq!(shot_motion(&saved, &pieces, 2), ShotMotion::default());

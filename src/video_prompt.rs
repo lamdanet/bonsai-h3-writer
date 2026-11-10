@@ -436,7 +436,7 @@ pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Opt
         for (a, b, text) in beat_list(&beats) {
             let text = tidy(&text);
             if !text.is_empty() {
-                sentences.push(format!("From {a} to {b} s, {text}"));
+                sentences.push(format!("From {a} to {b} s, {}", watch::lower_first(&text)));
             }
         }
         if let Some((_, Some(end))) = &poses {
@@ -484,8 +484,10 @@ fn clean_note(text: &str, hair: bool, clothes: bool, place: bool) -> String {
                 .expect("camera"),
             regex::Regex::new(&format!(r"(?i)\s+(?:on|across|along|over|onto)\s+(?:the\s+)?(?:[a-z-]+\s+)?(?:{nouns})\b"))
                 .expect("on the place"),
-            regex::Regex::new(&format!(r"(?i)\b(?:the|a|an|her|his|their)\s+(?:[a-z-]+\s+){{0,2}}?(?:{seats})\b"))
-                .expect("seat"),
+            regex::Regex::new(&format!(
+                r"(?i)\b(?:(?:the|a|an|her|his|their)\s+(?:[a-z-]+\s+){{0,2}}?)?(?:{seats})\b(?:\s+(?:or|and)\s+(?:(?:the|a|an)\s+)?(?:{seats})\b)?"
+            ))
+            .expect("seat"),
             regex::Regex::new(r"(?i)\bthe\s+(?:[a-z-]+\s+)?(?:room|bedroom|living room|kitchen|bathroom)\b")
                 .expect("room"),
         ]
@@ -517,16 +519,37 @@ fn clean_note(text: &str, hair: bool, clothes: bool, place: bool) -> String {
         let c = on_re.replace_all(&c, "").to_string();
         (camera_re.is_match(&c) || c.contains("Subject") || !place_re.is_match(&c)).then_some(c)
     };
+    // "her long blonde hair" -> "her hair": the video person's hair is not the picture's.
+    static HAIR_LOOK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let hair_look = HAIR_LOOK.get_or_init(|| {
+        let look = "long|short|shoulder-length|waist-length|chin-length|mid-length|straight|wavy|curly|loose|thick|fine|silky|shiny|glossy|sleek|messy|voluminous|blonde|blond|platinum|platinum-blonde|brown|dark|dark-brown|light-brown|black|jet-black|red|auburn|ginger|grey|gray|silver|white|pink|blue|green|purple|golden|honey|ash|strawberry|dyed";
+        regex::Regex::new(&format!(r"(?i)\b(her|his|their|the)\s+(?:(?:{look}),?\s+(?:and\s+)?){{1,4}}(hair|ponytail|braids?|bangs)\b"))
+            .expect("hair look")
+    });
+    let text = if hair { hair_look.replace_all(&text, "$1 $2").to_string() } else { text.to_string() };
     let sentences: Vec<String> = text
         .split(". ")
         .map(|s| {
-            let kept: Vec<String> = s
-                .split(", ")
-                .filter(|c| !(hair && hair_re.is_match(c.trim())))
-                .filter_map(unclothed)
-                .filter_map(|c| unplaced(&c))
-                .filter(|c| !c.trim().is_empty())
-                .collect();
+            let mut kept: Vec<String> = Vec::new();
+            // After clothes were taken out, "which stretches taut across her" is about them.
+            let mut cut = false;
+            for c in s.split(", ") {
+                if hair && hair_re.is_match(c.trim()) {
+                    continue;
+                }
+                let lead = c.split_whitespace().next().unwrap_or("").to_lowercase();
+                if cut && (lead == "which" || lead == "that") {
+                    continue;
+                }
+                let Some(part) = unclothed(c) else {
+                    cut = true;
+                    continue;
+                };
+                cut = part.len() < c.len();
+                if let Some(c) = unplaced(&part).filter(|c| !c.trim().is_empty()) {
+                    kept.push(c);
+                }
+            }
             kept.join(", ")
         })
         .filter(|s| !s.trim().trim_end_matches('.').is_empty())
@@ -1140,6 +1163,23 @@ mod tests {
             clean("Her right hand presses her knee, her left hand gripping the fabric of her skirt behind her"),
             "Her right hand presses her knee"
         );
+        // What follows the clothes taken out goes with them; the hair keeps no look of its own.
+        assert_eq!(
+            clean(
+                "Her chest is full and presses against the thin fabric of her top, which stretches taut across \
+                 her, her hips settled"
+            ),
+            "Her chest is full, her hips settled"
+        );
+        assert_eq!(
+            clean("Her left hand holds a section of her long blonde hair, pulling it away from her face"),
+            "Her left hand holds a section of her hair, pulling it away from her face"
+        );
+        // Only the hair's look goes, not what the hand does with it.
+        let hands =
+            "She brushes her left hand through the hair on the left side, then lowers her left hand from her hair";
+        assert_eq!(clean(hands), hands);
+        assert_eq!(clean("She sits on a low ledge or windowsill"), "She sits on the surface");
         // "top" of a place in the picture is no clothing.
         let framing = "The top edge is above her head, the top of her head near the top of the frame";
         assert_eq!(clean(framing), framing);
