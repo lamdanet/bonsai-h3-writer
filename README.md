@@ -481,6 +481,13 @@ notes missed, and the frames got the camera's pull-back right where the video al
 each does what it is good at. The watched shots then become the prompt, with another subject or
 place when you like.
 
+The people step also gets four sharp **still frames** of the piece, and every movement it writes
+must agree with them. It may say that someone **holds still** instead of filling the time with
+made-up moves. A body faces where its chest and face point. The app **measures how the picture
+moves** across the piece (each frame lined up with the next by the slide and zoom that fit best)
+and tells both steps when it slides or zooms clearly. A person who stays in place while the room
+slides past is travelling, with the camera following them.
+
 The left side is five numbered steps. The step at hand is open with one line saying what to do; a
 finished step folds to a ✓ and what was chosen (**Change** opens it again); a later step waits
 greyed. The middle follows along: **Shots**, **What Bonsai saw** and **Prompt** tabs.

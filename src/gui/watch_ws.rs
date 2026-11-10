@@ -1511,10 +1511,16 @@ fn drive(app: &mut AppState, ffmpeg: Option<&Path>) {
         let k = *k;
         let Some(result) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         run.clip = None;
-        match result.and_then(|path| ImageAttachment::video_from_file(&path).map_err(|e| format!("{e:#}"))) {
-            Ok(clip) => {
+        let stills = |piece: &watch::Piece| match st.frames.as_ref() {
+            Some(f) => watch::stills(f, piece),
+            None => Ok(Vec::new()),
+        };
+        let clip = result.and_then(|path| ImageAttachment::video_from_file(&path).map_err(|e| format!("{e:#}")));
+        match clip.and_then(|clip| stills(&st.pieces[k]).map(|s| (clip, s))) {
+            Ok((clip, stills)) => {
                 let slow = st.slow;
-                let messages = watch::body_messages(&name, shots, &st.pieces[k], clip, slow);
+                let moved = st.frames.as_ref().and_then(|f| watch::picture_move(f, &st.pieces[k]));
+                let messages = watch::body_messages(&name, shots, &st.pieces[k], clip, stills, fps, moved, slow);
                 send(app, k, Step::Body, messages, (0, slow), String::new());
             }
             Err(e) => {
@@ -1583,7 +1589,8 @@ fn drive(app: &mut AppState, ffmpeg: Option<&Path>) {
             match images {
                 Ok(images) => {
                     let n = images.len();
-                    let messages = watch::camera_messages(&name, shots, &piece, images, fps);
+                    let moved = watch::picture_move(f, &piece);
+                    let messages = watch::camera_messages(&name, shots, &piece, images, fps, moved);
                     send(app, k, Step::Camera, messages, (n, 0), String::new());
                 }
                 Err(e) => {

@@ -45,6 +45,18 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   label). Rewriting the notes once more, Bonsai had swapped arms, sides and front and back and
   dropped the end pose. Also fixed: the Prompt step never passed the watching steps' own beats,
   poses and camera to the request, only the joined text.
+- **Watch writes what the video does, not made-up moves** - on a kneeling shot that barely moves,
+  Watch wrote a knee lift, a foot off the floor and a forward tilt, and had her facing the
+  picture's right with her chest toward its left; on a crawl the camera panned along with, it
+  wrote hip pumping in place and a fixed camera. Renders followed the misread prompt. The people
+  step now gets four sharp still frames of the piece with the clip, every movement agreeing with
+  them; it may say someone holds still, and is told that a body faces where its chest and face
+  point. The app measures how the picture slides and zooms across each piece (the frames lined
+  up with each other) and tells the camera step, and tells the people step when the room slides
+  past someone who stays in place: they are travelling, the camera following. Tested on that
+  video: the kneel became "holds still, kneeling upright", facing the picture's left; the crawl
+  became pushes toward the picture's left with the right arm and knee, and the camera a pan to
+  the left following her (in one of two runs; the other called it a push-in).
 - **Watch sees the camera's angle and arcs, and Bonsai writes the shot in a fixed order** - the
   camera step called a camera arcing around the woman a "pan" and never said it was above her
   looking down, so renders came out level and still; it now tells an arc (the person stays in the

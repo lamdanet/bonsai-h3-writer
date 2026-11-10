@@ -187,9 +187,196 @@ fn where_line(name: &str, shots: usize, piece: &Piece) -> String {
     )
 }
 
-/// The clip of `piece` (played `slow` times slower) with the question of what the people do (the
-/// camera is asked separately). The answer's times are the clip's: [`body_text`] scales them back.
-pub fn body_messages(name: &str, shots: usize, piece: &Piece, clip: ImageAttachment, slow: u32) -> Vec<ChatMessage> {
+/// How a body's facing is told: where its chest and face point. Watch wrote `side profile facing
+/// the picture's right side` of a person kneeling with the chest toward the picture's left.
+const FACING: &str = "A body faces where its chest and face point: kneeling side-on with the chest toward the \
+picture's left and the back toward its right is facing the picture's left.";
+
+/// A camera that follows someone: Watch read a crawl the camera panned along with as hips moving in
+/// place, and the camera as fixed.
+const FOLLOWING: &str = "A person who stays in the same place in the picture while the room slides past behind \
+them is travelling - walking, crawling - and the camera is following them, toward the side the room slides away \
+from.";
+
+/// How the picture moves over a piece, measured from its frames: each frame (every
+/// [`MOVE_STEP`]th) lined up with the next by the slide and zoom that fit best. Bonsai called the
+/// camera fixed for a crawl it panned along with - the person stayed in place in the 16 frames
+/// while the room slid by about a third of the picture's width; told the measure, it can tell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PictureMove {
+    /// How far the picture's content slides across, as a share of its width (+ toward the
+    /// picture's right).
+    pub slide_x: f32,
+    /// Up and down, as a share of its height (+ down).
+    pub slide_y: f32,
+    /// How much it grows (1.10: a tenth bigger at the end).
+    pub zoom: f32,
+}
+
+/// Frames apart that are lined up (a sixth of a second at 24 fps).
+pub const MOVE_STEP: usize = 4;
+/// The long side of the small grey frames measured.
+const MOVE_SIDE: usize = 72;
+/// A slide of this share of the picture, or a zoom of this much, is told.
+const MOVE_TOLD: f32 = 0.12;
+const ZOOM_TOLD: f32 = 0.07;
+
+impl PictureMove {
+    /// Measured from small grey frames (`w` x `h`, row by row), in order.
+    pub fn measure(frames: &[Vec<f32>], w: usize, h: usize) -> Self {
+        let (mut x, mut y, mut zoom) = (0i32, 0i32, 1.0f32);
+        for pair in frames.windows(2) {
+            let (scale, dx, dy) = line_up(&pair[0], &pair[1], w, h);
+            x += dx;
+            y += dy;
+            zoom *= scale;
+        }
+        PictureMove { slide_x: x as f32 / w.max(1) as f32, slide_y: y as f32 / h.max(1) as f32, zoom }
+    }
+
+    /// What the camera step is told: the measure and how to read it (`None` when the picture
+    /// hardly moves).
+    pub fn told(&self) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        let pct = |v: f32| (v.abs() * 100.0).round() as i32;
+        if self.slide_x.abs() >= MOVE_TOLD {
+            let (to, camera) = if self.slide_x > 0.0 { ("right", "left") } else { ("left", "right") };
+            parts.push(format!(
+                "the picture's content slides toward the picture's {to} by about {}% of its width (if the \
+                 background slides while the person stays in place, the camera pans or trucks toward the picture's \
+                 {camera}, following them)",
+                pct(self.slide_x)
+            ));
+        }
+        if self.slide_y.abs() >= MOVE_TOLD {
+            let (to, camera) = if self.slide_y > 0.0 { ("down", "up") } else { ("up", "down") };
+            parts.push(format!(
+                "it slides {to} by about {}% of its height (the camera tilts or rises {camera} when the background \
+                 slides)",
+                pct(self.slide_y)
+            ));
+        }
+        if (self.zoom - 1.0).abs() >= ZOOM_TOLD {
+            let (how, camera) = if self.zoom > 1.0 {
+                ("grows", "pushes in or zooms in")
+            } else {
+                ("shrinks", "pulls back or zooms out")
+            };
+            parts.push(format!(
+                "it {how} by about {}% (the camera {camera} when the background does too)",
+                pct(self.zoom - 1.0)
+            ));
+        }
+        (!parts.is_empty()).then(|| {
+            format!(
+                "Measured from the frames, lining each one up with the next: over the piece {}. Check it against \
+                 the background of the first and the last frame.",
+                parts.join("; ")
+            )
+        })
+    }
+
+    /// What the people step is told: a sideways slide, as a person who may be travelling with
+    /// the camera following (`None` without one). Told only of the camera's measure, the people
+    /// step still wrote a crawl the camera panned along with as `holds still with minimal
+    /// movement`.
+    pub fn told_people(&self) -> Option<String> {
+        if self.slide_x.abs() < MOVE_TOLD {
+            return None;
+        }
+        let (to, goes) = if self.slide_x > 0.0 { ("right", "left") } else { ("left", "right") };
+        Some(format!(
+            "Measured from the frames: over the piece the picture's content slides toward the picture's {to} by about \
+             {}% of its width. Where a person stays in the same place in the picture meanwhile, the room is sliding \
+             past behind them and the camera is following them: they travel toward the picture's {goes} - walking, \
+             crawling, shuffling - so describe each step of the hands, knees or feet that carries them.",
+            (self.slide_x.abs() * 100.0).round() as i32
+        ))
+    }
+}
+
+/// The slide (whole pixels) and zoom that best take `a` to `b`, the edges left out.
+fn line_up(a: &[f32], b: &[f32], w: usize, h: usize) -> (f32, i32, i32) {
+    const SCALES: [f32; 5] = [0.94, 0.97, 1.0, 1.03, 1.06];
+    let margin = (w.min(h) / 8).max(1);
+    let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+    let error = |scale: f32, dx: i32, dy: i32| {
+        let mut err = 0.0;
+        let mut n = 0usize;
+        for y in margin..h.saturating_sub(margin) {
+            let sy = ((y as f32 - cy) / scale + cy - dy as f32).round().clamp(0.0, h as f32 - 1.0) as usize;
+            for x in margin..w.saturating_sub(margin) {
+                let sx = ((x as f32 - cx) / scale + cx - dx as f32).round().clamp(0.0, w as f32 - 1.0) as usize;
+                err += (a[sy * w + sx] - b[y * w + x]).abs();
+                n += 1;
+            }
+        }
+        err / n.max(1) as f32
+    };
+    // No move first: another must fit better (a still picture measures none).
+    let mut best = (error(1.0, 0, 0), 1.0, 0, 0);
+    for scale in SCALES {
+        for dx in -5i32..=5 {
+            for dy in -4i32..=4 {
+                let err = error(scale, dx, dy);
+                if err < best.0 - 1e-3 {
+                    best = (err, scale, dx, dy);
+                }
+            }
+        }
+    }
+    (best.1, best.2, best.3)
+}
+
+/// How the picture moves over `piece`, measured from its decoded frames (`None` when they cannot
+/// be read).
+pub fn picture_move(frames: &crate::video::PlayFrames, piece: &Piece) -> Option<PictureMove> {
+    let mut size = None;
+    let mut grey: Vec<Vec<f32>> = Vec::new();
+    for i in (piece.first..=piece.last).step_by(MOVE_STEP) {
+        let img = image::open(frames.frame(i)).ok()?.to_luma8();
+        let (w, h) = *size.get_or_insert_with(|| {
+            let (iw, ih) = (img.width().max(1) as usize, img.height().max(1) as usize);
+            match iw >= ih {
+                true => (MOVE_SIDE, (MOVE_SIDE * ih / iw).max(8)),
+                false => ((MOVE_SIDE * iw / ih).max(8), MOVE_SIDE),
+            }
+        });
+        let small = image::imageops::resize(&img, w as u32, h as u32, image::imageops::FilterType::Triangle);
+        grey.push(small.into_raw().into_iter().map(f32::from).collect());
+    }
+    let (w, h) = size?;
+    (grey.len() >= 2).then(|| PictureMove::measure(&grey, w, h))
+}
+
+/// The still frames sent with a piece's clip: the first, the last and two between.
+pub const STILLS: usize = 4;
+
+/// The still frames of `piece` sent with its clip ([`STILLS`] of them, read from the decoded
+/// frames).
+pub fn stills(frames: &crate::video::PlayFrames, piece: &Piece) -> Result<Vec<(usize, ImageAttachment)>, String> {
+    pick_frames(piece.first, piece.last, STILLS)
+        .into_iter()
+        .map(|i| ImageAttachment::from_file(&frames.frame(i)).map(|img| (i, img)).map_err(|e| format!("{e:#}")))
+        .collect()
+}
+
+/// The clip of `piece` (played `slow` times slower) and still frames of it (frame index and
+/// picture; `fps` the video's rate) with the question of what the people do (the camera is asked
+/// separately). The stills are sharper than the clip and every movement must agree with them:
+/// from the clip alone Watch made up a knee lift, a foot off the floor and a forward tilt for a
+/// person kneeling still. The answer's times are the clip's: [`body_text`] scales them back.
+#[allow(clippy::too_many_arguments)]
+pub fn body_messages(
+    name: &str,
+    shots: usize,
+    piece: &Piece,
+    clip: ImageAttachment,
+    stills: Vec<(usize, ImageAttachment)>,
+    fps: f32,
+    moved: Option<PictureMove>,
+    slow: u32,
+) -> Vec<ChatMessage> {
     let slow = slow.max(1);
     let len = piece.length_s() * slow as f32;
     let speed = match slow {
@@ -201,27 +388,45 @@ pub fn body_messages(name: &str, shots: usize, piece: &Piece, clip: ImageAttachm
         1 => "",
         _ => " Describe how fast each movement is as it would be at normal speed.",
     };
+    let n = stills.len();
+    let stills_text = match n {
+        0 => String::new(),
+        n => format!(
+            " The {n} pictures after the clip are still frames of it, each with its time in the clip; they are \
+             sharper than the clip and show where each person's body, head, arms, hands, legs and feet are at \
+             those moments. Every movement you write must agree with them: a body part in the same place in two \
+             stills stayed there between them unless the clip clearly shows it move and come back."
+        ),
+    };
+    let travel = moved.and_then(|m| m.told_people()).map(|t| format!(" {t}")).unwrap_or_default();
+    let images: Vec<ImageAttachment> = std::iter::once(clip)
+        .chain(stills.into_iter().map(|(f, img)| {
+            img.with_caption(format!("Still at {:.2} s:", frame_time(f - piece.first, fps) * slow as f32))
+        }))
+        .collect();
     let text = format!(
         "{}\n\nThis clip is that piece{speed}; its times run from 0.00 s to {len:.2} s. The camera is \
-         described separately from still frames, so here watch the people.{speeds} Describe the clip in exactly \
-         this form:\n\n\
+         described separately from still frames, so here watch the people.{speeds}{stills_text} Describe the clip \
+         in exactly this form:\n\n\
          Look: each person's whole look (Subject 1, Subject 2) - hair, face, body, clothing and how it sits.\n\
          Motion: one continuous paragraph of everything each person does from 0.00 to {len:.2} s, in order with \
          times: each body part (head, arms, hands, hips, legs, feet), which way, how far, how fast, and what the \
-         movement does to the clothing, the body and the hair. Notice weight shifts, steps, leg crossings, turns, \
-         bends and sways even when they are small. Say which arm, hand, leg or foot by the person's own right \
-         and left, but every direction as the picture shows it: toward the camera, away from it, or toward the \
-         picture's left or right side - for a turn, which way the body faces before and after it (\"from facing \
-         the picture's right side to facing the camera\"), never only \"turns left\".\n\
-         Beats:\n0.00-<time> s: what each person does\n(one line for each stretch where the movement changes, the \
-         last one ending at {len:.2} s)\n\n\
+         movement does to the clothing, the body and the hair. Notice the weight shifts, steps, leg crossings, \
+         turns, bends and sways the clip shows. When a person holds a pose, say that they hold still (\"holds \
+         still, kneeling upright\"): never make up a movement to fill the time. {FOLLOWING}{travel} Say which arm, hand, \
+         leg or foot by the person's own right and left, but every direction as the picture shows it: toward the \
+         camera, away from it, or toward the picture's left or right side - for a turn, which way the body faces \
+         before and after it (\"from facing the picture's right side to facing the camera\"), never only \"turns \
+         left\". {FACING}\n\
+         Beats:\n0.00-<time> s: what each person does\n(one line for each stretch where the movement changes - a \
+         stretch of holding still is one line - the last one ending at {len:.2} s)\n\n\
          Give times in seconds with two decimals, never past {len:.2} s. Name body parts plainly. Plain text, no \
          markdown, nothing before the first line of the form.",
         where_line(name, shots, piece)
     );
     vec![
         ChatMessage::new(Role::System, SYSTEM_PROMPT),
-        ChatMessage::new(Role::User, text).with_images(vec![clip]).images_first(),
+        ChatMessage::new(Role::User, text).with_images(images).images_first(),
     ]
 }
 
@@ -233,9 +438,11 @@ pub fn camera_messages(
     piece: &Piece,
     frames: Vec<(usize, ImageAttachment)>,
     fps: f32,
+    moved: Option<PictureMove>,
 ) -> Vec<ChatMessage> {
     let len = piece.length_s();
     let n = frames.len();
+    let measured = moved.and_then(|m| m.told()).map(|t| format!(" {t}")).unwrap_or_default();
     let last = frames.last().map(|&(f, _)| frame_time(f - piece.first, fps)).unwrap_or(len);
     let images: Vec<ImageAttachment> = frames
         .into_iter()
@@ -250,14 +457,16 @@ pub fn camera_messages(
          background swings behind them - the lines of the ground and the place turning, a new side of the place \
          coming into view - means the camera arcs (orbits) around them, to the left or to the right; a pan turns \
          the camera from one spot, so the person slides across the picture; a truck moves it sideways, the near \
-         things passing faster than the far ones. Look at where the horizon sits and how much ground shows to \
+         things passing faster than the far ones. {FOLLOWING} Then the camera pans or trucks with them: it is \
+         not fixed, even though they stay in place in the picture - compare the background of the first and the \
+         last frame.{measured} Look at where the horizon sits and how much ground shows to \
          tell the camera's height and angle: a high horizon and much ground means above, looking down; a low \
          horizon and much sky means below, looking up. Describe the piece in exactly this form:\n\n\
          Look: each person's whole look (Subject 1, Subject 2) - hair, face, body, clothing and how it sits.\n\
          Pose: for each person, in the first frame (0.00 s) and in the last frame ({last:.2} s), which way the \
          body and the face are turned (to the camera, three-quarter or side-on toward the picture's left or right \
-         side, or the back to the camera), then where the head, arms, hands, legs and feet are, only as those two \
-         pictures show them.\n\
+         side, or the back to the camera; {FACING}), then where the head, arms, hands, legs and feet are, only \
+         as those two pictures show them.\n\
          Camera: one paragraph of the camera: the framing at the start and at the end (the shot size, which part \
          of each person is in the picture - look at the bottom edge: \"from head to feet\" when the feet are in \
          it, \"from the knees up\" only when the legs are cut at the knees - how much of the picture's height \
@@ -784,25 +993,40 @@ mod tests {
     fn requests_carry_the_clip_frames_and_answers() {
         let piece = Piece { shot: 2, index: 1, of: 2, first: 91, last: 138, start_s: 3.04, end_s: 4.64 };
         let video = ImageAttachment { mime: "video/mp4".into(), ..img() };
-        let body = body_messages("v.mp4", 5, &piece, video.clone(), 1);
+        let body = body_messages("v.mp4", 5, &piece, video.clone(), Vec::new(), 30.0, None, 1);
         let json = body[1].to_json();
         assert_eq!(json["content"][0]["type"], "input_video");
         let ask = json["content"][1]["text"].as_str().unwrap();
         assert!(ask.starts_with("Video: v.mp4. Shot 2 of 5, 3.04 to 4.64 s of the video (piece 1 of 2 of the shot)."));
         assert!(ask.contains("This clip is that piece; its times run from 0.00 s to 1.60 s"));
         assert!(ask.contains("leg crossings") && !ask.contains("normal speed"));
-        let slow = body_messages("v.mp4", 5, &piece, video, 2);
+        assert!(ask.contains("never make up a movement to fill the time") && !ask.contains("still frames of it"));
+        let stills = pick_frames(91, 138, STILLS).into_iter().map(|f| (f, img())).collect();
+        let panned = PictureMove { slide_x: 0.29, slide_y: 0.0, zoom: 1.0 };
+        let slow = body_messages("v.mp4", 5, &piece, video, stills, 30.0, Some(panned), 2);
         let ask = slow[1].content.as_str();
         assert!(ask.contains(
             "piece played at half speed, so every movement can be seen; its times run from 0.00 s to 3.20 s"
         ));
         assert!(ask.contains("as it would be at normal speed") && ask.contains("never past 3.20 s"));
+        // The stills after the clip, at the clip's (slowed) times; the question last.
+        assert!(ask.contains("The 4 pictures after the clip are still frames of it"));
+        assert!(ask.contains("is travelling - walking, crawling - and the camera is following them"));
+        assert!(ask.contains("A body faces where its chest and face point"));
+        assert!(ask.contains("they travel toward the picture's left - walking, crawling, shuffling"));
+        assert!(!body[1].content.contains("Measured from the frames"));
+        let json = slow[1].to_json();
+        assert_eq!(json["content"][0]["type"], "input_video");
+        assert_eq!(json["content"][1]["text"], "Still at 0.00 s:");
+        assert_eq!(json["content"][3]["text"], "Still at 1.07 s:");
+        assert_eq!(json["content"][7]["text"], "Still at 3.13 s:");
+        assert!(json["content"][9]["text"].as_str().unwrap().starts_with("Video: v.mp4."));
         let clip = clip_path(Path::new("v.mp4"), &piece, 2);
         assert!(clip.ends_with("watch/clip-00091-00138-x2.mp4"));
         assert!(clip_path(Path::new("v.mp4"), &piece, 1).ends_with("watch/clip-00091-00138.mp4"));
 
         let frames = pick_frames(91, 138, 3).into_iter().map(|f| (f, img())).collect();
-        let camera = camera_messages("v.mp4", 5, &piece, frames, 30.0);
+        let camera = camera_messages("v.mp4", 5, &piece, frames, 30.0, None);
         let json = camera[1].to_json();
         assert_eq!(json["content"][0]["text"], "Frame 1 at 0.00 s:");
         assert_eq!(json["content"][2]["text"], "Frame 2 at 0.80 s:");
@@ -810,6 +1034,7 @@ mod tests {
         let ask = json["content"][6]["text"].as_str().unwrap();
         assert!(ask.contains("These 3 pictures") && ask.contains("Pose: for each person"));
         assert!(ask.contains("in the last frame (1.57 s)"));
+        assert!(ask.contains("it is not fixed, even though they stay in place in the picture"));
 
         let merge = merge_messages("v.mp4", 5, &piece, "Motion: she crosses her legs", "Camera: pulls back");
         assert!(merge[1].content.contains("she crosses her legs") && merge[1].content.contains("Camera: pulls back"));
@@ -817,6 +1042,45 @@ mod tests {
         assert!(merge[1].content.contains("as the second text has it (the still frames are sharper"));
         assert_eq!((params(Step::Body).temperature, params(Step::Camera).temperature), (0.1, 0.3));
         assert!(merge[1].images.is_empty());
+    }
+
+    #[test]
+    fn the_pictures_slide_and_zoom_are_measured_and_told() {
+        // A textured picture whose content slides toward the right, a pixel per measured step.
+        let (w, h) = (48usize, 72usize);
+        let texture = |x: i32, y: i32| (((x * 37 + y * 11) % 23) as f32 * 9.0) + ((x / 4 + y / 5) % 2) as f32 * 60.0;
+        let frame = |shift: i32| -> Vec<f32> {
+            (0..h as i32).flat_map(|y| (0..w as i32).map(move |x| texture(x - shift, y))).collect()
+        };
+        let sliding: Vec<Vec<f32>> = (0..15).map(frame).collect();
+        let m = PictureMove::measure(&sliding, w, h);
+        assert!((m.slide_x - 14.0 / 48.0).abs() < 0.03 && m.slide_y.abs() < 0.03, "{m:?}");
+        assert!((m.zoom - 1.0).abs() < 1e-3);
+        let told = m.told().unwrap();
+        assert!(told.contains("slides toward the picture's right by about 29% of its width"), "{told}");
+        assert!(told.contains("the camera pans or trucks toward the picture's left, following them"));
+        // A still picture measures no move and tells nothing.
+        let still: Vec<Vec<f32>> = (0..10).map(|_| frame(0)).collect();
+        let m = PictureMove::measure(&still, w, h);
+        assert_eq!((m.slide_x, m.slide_y, m.zoom), (0.0, 0.0, 1.0));
+        assert_eq!(m.told(), None);
+        // From decoded frames on disk, and into the camera's request.
+        let dir = std::env::temp_dir().join(format!("bh3-picture-move-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..57usize {
+            let shifted = frame((i / MOVE_STEP) as i32 * 2);
+            let img = image::GrayImage::from_fn(w as u32 * 4, h as u32 * 4, |x, y| {
+                image::Luma([shifted[(y as usize / 4) * w + x as usize / 4] as u8])
+            });
+            img.save(dir.join(format!("f{:05}.jpg", i + 1))).unwrap();
+        }
+        let frames = crate::video::PlayFrames { dir: dir.clone(), count: 57, fps: 24.0, length_s: 57.0 / 24.0 };
+        let piece = Piece { shot: 2, index: 1, of: 1, first: 0, last: 56, start_s: 0.0, end_s: 57.0 / 24.0 };
+        let m = picture_move(&frames, &piece).unwrap();
+        assert!(m.slide_x > 0.3, "{m:?}");
+        let ask = camera_messages("v.mp4", 5, &piece, vec![(0, img())], 24.0, Some(m));
+        assert!(ask[1].content.contains("Measured from the frames, lining each one up with the next: over the piece"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -945,6 +1209,8 @@ mod tests {
             t.elapsed().as_millis()
         );
         assert!((info.length_s - piece.length_s() * slow as f32).abs() < 0.1, "{info:?}");
+        let moved = picture_move(&frames, &piece);
+        println!("picture move: {moved:?} -> {:?}", moved.and_then(|m| m.told()));
         if std::env::var("BH3_WATCH_ASK").as_deref() != Ok("1") {
             return;
         }
@@ -958,10 +1224,13 @@ mod tests {
         };
         let name = video.file_name().unwrap().to_string_lossy().into_owned();
         let clip = ImageAttachment::video_from_file(&clip).unwrap();
-        let body = body_text(&ask(&body_messages(&name, 1, &piece, clip, slow), Step::Body), slow);
+        let stills = stills(&frames, &piece).unwrap();
+        let asked = body_messages(&name, 1, &piece, clip, stills, fps, moved, slow);
+        let body = body_text(&ask(&asked, Step::Body), slow);
         let picked = pick_frames(first, last, env("BH3_WATCH_FRAMES").unwrap_or(FRAMES));
         let images = picked.iter().map(|&f| (f, ImageAttachment::from_file(&frames.frame(f)).unwrap())).collect();
-        let camera = motion_text::clean_answer(&ask(&camera_messages(&name, 1, &piece, images, fps), Step::Camera));
+        let asked = camera_messages(&name, 1, &piece, images, fps, moved);
+        let camera = motion_text::clean_answer(&ask(&asked, Step::Camera));
         let merged = ask(&merge_messages(&name, 1, &piece, &body, &camera), Step::Merge);
         let text = piece_text(&merged, &piece);
         if let Ok(out) = std::env::var("BH3_WATCH_OUT") {
