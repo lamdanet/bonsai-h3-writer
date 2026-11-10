@@ -459,58 +459,102 @@ fn labels(text: &str) -> String {
 }
 
 /// A note without what the target video does not have: the video person's hair and clothes
-/// when the picture gives them, and the video's ground and place when the place is another
-/// (a clause that names them goes; a camera clause keeps the camera and loses `on the grass`).
+/// when the picture gives them, and the video's ground and place when the place is another.
+/// A clause that opens with the hair goes. Clothes go wherever a clause names them, from that
+/// part of the clause on (`so her belly drops and the top stretches` keeps `so her belly drops`):
+/// the notes said `stretching the pink top across her chest and pulling the skirt taut` of a
+/// person in a white bikini, and the render put her in the top and skirt. Furniture the person
+/// is on becomes `the surface` (`sits on the windowsill` at a pool), the room `the scene`, and a
+/// clause that names the ground or the room goes unless it is the camera's.
 fn clean_note(text: &str, hair: bool, clothes: bool, place: bool) -> String {
-    static LOOK: std::sync::OnceLock<(regex::Regex, regex::Regex)> = std::sync::OnceLock::new();
-    static PLACE: std::sync::OnceLock<(regex::Regex, regex::Regex, regex::Regex)> = std::sync::OnceLock::new();
-    let (hair_re, clothes_re) = LOOK.get_or_init(|| {
-        let lead = r"(?i)^(?:(?:and|then|while|as|with|her|his|their|the|its|a)\s+)*(?:[a-z-]+\s+)?";
-        (
-            regex::Regex::new(&format!(r"{lead}(?:hair|ponytails?|pigtails?|braids?|bangs|bun)\b")).expect("hair"),
-            regex::Regex::new(&format!(
-                r"{lead}(?:top|bikini|swimsuit|dress|skirt|shirt|trim|fabric|straps?|waistband|bra|outfit|clothing|clothes|shorts|sleeves?|neckline)\b"
-            ))
-            .expect("clothes"),
+    static HAIR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static PLACE: std::sync::OnceLock<[regex::Regex; 5]> = std::sync::OnceLock::new();
+    let hair_re = HAIR.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)^(?:(?:and|then|while|as|with|her|his|their|the|its|a)\s+)*(?:[a-z-]+\s+)?(?:hair|ponytails?|pigtails?|braids?|bangs|bun)\b",
         )
+        .expect("hair")
     });
-    let (place_re, camera_re, on_re) = PLACE.get_or_init(|| {
-        let nouns = r"grass|grassy|lawn|shoreline|shore|lake|river|sea|ocean|path|pathway|bank|hills?|mountains?|trees?|sky|road|street|sidewalk|field|park|rocks?|bench|beach";
-        (
+    let [place_re, camera_re, on_re, seat_re, room_re] = PLACE.get_or_init(|| {
+        let nouns = "grass|grassy|lawn|shoreline|shore|lake|river|sea|ocean|path|pathway|bank|hills?|mountains?|trees?|sky|road|street|sidewalk|field|park|rocks?|beach|walls?|windows?|curtains?|doors?|doorway|mirror|lamp|shelf|shelves|wardrobe|carpet|rug|tiles?|room|bedroom|kitchen|bathroom|balcony|railing";
+        let seats = "windowsill|window sill|sill|ledge|bed|sofa|couch|armchair|chair|stool|bench|table|desk|counter|mattress|cushion|pillows?|blanket|sheets?";
+        [
             regex::Regex::new(&format!(r"(?i)\b(?:{nouns})\b")).expect("place"),
             regex::Regex::new(r"(?i)\b(?:arcs?|orbits?|pans?|push(?:es)?|pulls?|zooms?|tilts?|trucks?|camera)\b")
                 .expect("camera"),
             regex::Regex::new(&format!(r"(?i)\s+(?:on|across|along|over|onto)\s+(?:the\s+)?(?:[a-z-]+\s+)?(?:{nouns})\b"))
                 .expect("on the place"),
-        )
+            regex::Regex::new(&format!(r"(?i)\b(?:the|a|an|her|his|their)\s+(?:[a-z-]+\s+){{0,2}}?(?:{seats})\b"))
+                .expect("seat"),
+            regex::Regex::new(r"(?i)\bthe\s+(?:[a-z-]+\s+)?(?:room|bedroom|living room|kitchen|bathroom)\b")
+                .expect("room"),
+        ]
     });
-    let keep = |clause: &str| {
-        let c = clause.trim();
-        !(hair && hair_re.is_match(c)
-            || clothes && clothes_re.is_match(c)
-            || place && place_re.is_match(c) && !camera_re.is_match(c) && !c.contains("Subject"))
-    };
-    // "with no zoom, push in, pull back, pan, ..." names moves the camera does not make.
+    // "with no zoom, push in, pull back, pan, ..." names moves the camera does not make (to the
+    // end of the sentence, past the point of "2.46-second").
     static NONE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let none_re = NONE.get_or_init(|| {
-        regex::Regex::new(r"(?i),?\s*(?:with\s+)?no\s+(?:zoom|push|pull|pan|truck|tilt|rise|camera move)[^.]*")
-            .expect("no moves")
+        regex::Regex::new(
+            r"(?i),?\s*(?:with\s+)?no\s+(?:zoom|push|pull|pan|truck|tilt|rise|camera move)(?:[^.]|\.[0-9])*",
+        )
+        .expect("no moves")
     });
     let text = none_re.replace_all(text, "");
+    // A clause with its clothes taken out (`None`: nothing of it is left).
+    let unclothed = |clause: &str| -> Option<String> {
+        if !clothes || !names_clothes(clause) {
+            return Some(clause.to_string());
+        }
+        let parts: Vec<&str> = clause.split(" and ").take_while(|p| !names_clothes(p)).collect();
+        (!parts.is_empty()).then(|| parts.join(" and "))
+    };
+    let unplaced = |clause: &str| -> Option<String> {
+        if !place {
+            return Some(clause.to_string());
+        }
+        let c = room_re.replace_all(clause, "the scene");
+        let c = seat_re.replace_all(&c, "the surface");
+        let c = on_re.replace_all(&c, "").to_string();
+        (camera_re.is_match(&c) || c.contains("Subject") || !place_re.is_match(&c)).then_some(c)
+    };
     let sentences: Vec<String> = text
         .split(". ")
         .map(|s| {
-            let kept: Vec<&str> = s.split(", ").filter(|c| keep(c)).collect();
-            let s = kept.join(", ");
-            if place {
-                on_re.replace_all(&s, "").to_string()
-            } else {
-                s
-            }
+            let kept: Vec<String> = s
+                .split(", ")
+                .filter(|c| !(hair && hair_re.is_match(c.trim())))
+                .filter_map(unclothed)
+                .filter_map(|c| unplaced(&c))
+                .filter(|c| !c.trim().is_empty())
+                .collect();
+            kept.join(", ")
         })
         .filter(|s| !s.trim().trim_end_matches('.').is_empty())
         .collect();
     sentences.join(". ").trim().to_string()
+}
+
+/// `text` names a piece of clothing (`top` only as one: not `the top of her head`, `top edge`).
+fn names_clothes(text: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:tops?|bikini|swimsuit|swimwear|dress|skirt|shirt|t-shirt|blouse|shorts|pants|trousers|jeans|leggings|stockings|tights|socks|shoes|heels|boots|sneakers|sandals|jacket|coat|hoodie|sweater|cardigan|lingerie|bra|panties|thong|corset|bodysuit|robe|gown|kimono|uniform|outfit|clothing|clothes|garment|fabric|cloth|straps?|waistband|neckline|sleeves?|hem|collar|trim|belt|lace)\b",
+        )
+        .expect("clothes")
+    });
+    re.find_iter(text).any(|m| {
+        let word = m.as_str().to_lowercase();
+        if word != "top" && word != "tops" {
+            return true;
+        }
+        let next = text[m.end()..].split_whitespace().next().unwrap_or("").to_lowercase();
+        let before = text[..m.start()].split_whitespace().last().unwrap_or("").to_lowercase();
+        let place = ["of", "edge", "left", "right", "half", "corner", "part", "border", "row", "frame", "third"];
+        !(place.iter().any(|w| next.trim_matches(|c: char| !c.is_alphanumeric()) == *w)
+            || next.starts_with('-')
+            || before == "on")
+    })
 }
 
 /// `At 1.62 s` in a pose note.
@@ -643,16 +687,22 @@ fn push_unused(out: &mut Vec<String>, used: &mut [bool], paragraphs: &[String]) 
     }
 }
 
-/// A Pose note as the pose at the start and the one at the end: split at its last `At <time> s`
-/// (one time only: all of it is the start). Several pieces' poses keep their middle ones in the
-/// start's part.
+/// A Pose note as the pose at the start and the one at the end: its first `At <time> s` part and
+/// its last (one time only: all of it is the start). The poses between them (several pieces'
+/// notes) are left out: the beats tell the middle, and the start ran them together (`... cut off
+/// at the lower thighs., her body is turned ...`).
 fn split_pose(pose: &str) -> (String, Option<String>) {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r"(?i)\bat\s+\d+(?:\.\d+)?\s*s\b").expect("pose time"));
     let starts: Vec<usize> = re.find_iter(pose).map(|m| m.start()).collect();
     let tidy = |s: &str| s.trim().trim_end_matches(['.', ';', ' ']).to_string();
     match starts.as_slice() {
-        [_, .., last] if *last > 0 => (tidy(&pose[..*last]), Some(tidy(&pose[*last..]))),
+        [first, next, ..] => {
+            let last = starts[starts.len() - 1];
+            // The start: the first timed part, or the text before the first time when there is.
+            let end = if *first == 0 { *next } else { *first };
+            (tidy(&pose[..end]), Some(tidy(&pose[last..])))
+        }
         _ => (tidy(pose), None),
     }
 }
@@ -1060,9 +1110,58 @@ mod tests {
             )
         );
         assert_eq!(split_pose("She stands side-on."), ("She stands side-on".to_string(), None));
-        // Two pieces: the middle poses stay with the start.
+        // Two pieces: the middle poses are left out (the beats tell them).
         let (start, end) = split_pose("At 0.00 s, side-on. At 1.00 s, turning. At 1.00 s, turning. At 2.00 s, front.");
-        assert!(start.ends_with("At 1.00 s, turning") && end.as_deref() == Some("At 2.00 s, front"));
+        assert_eq!((start.as_str(), end.as_deref()), ("At 0.00 s, side-on", Some("At 2.00 s, front")));
+    }
+
+    #[test]
+    fn the_video_persons_clothes_and_place_stay_out_of_the_shots() {
+        let swap = Setup { place: PlaceFrom::SamePicture, ..swap() };
+        let clean = |t: &str| clean_note(t, true, true, swap.place != PlaceFrom::Video);
+        // Clothes named anywhere in a clause go, from that part on (render 6: the white-bikini
+        // woman got the video's pink top and skirt).
+        assert_eq!(
+            clean(
+                "Subject 1 shifts her weight slowly, her hips moving toward the picture's left side, stretching \
+                 the pink top across her chest and pulling the skirt taut over her hips"
+            ),
+            "Subject 1 shifts her weight slowly, her hips moving toward the picture's left side"
+        );
+        assert_eq!(
+            clean("She lowers her hips, bending her knees, so her belly drops and the top stretches across her middle"),
+            "She lowers her hips, bending her knees, so her belly drops"
+        );
+        assert_eq!(
+            clean("She pushes up, lifting her chest, which pulls the top taut over her chest and belly"),
+            "She pushes up, lifting her chest"
+        );
+        assert_eq!(
+            clean("Her right hand presses her knee, her left hand gripping the fabric of her skirt behind her"),
+            "Her right hand presses her knee"
+        );
+        // "top" of a place in the picture is no clothing.
+        let framing = "The top edge is above her head, the top of her head near the top of the frame";
+        assert_eq!(clean(framing), framing);
+        // The video's furniture and room: the surface, the scene.
+        assert_eq!(
+            clean("Subject 1 sits still on the windowsill, both hands flat on the sill, her right hand staying"),
+            "<Subject 1> sits still on the surface, both hands flat on the surface, her right hand staying"
+                .replace("<Subject 1>", "Subject 1")
+        );
+        assert_eq!(
+            clean("The camera arcs right, bringing more of the room's left side into view"),
+            "The camera arcs right, bringing more of the scene's left side into view"
+        );
+        assert_eq!(clean("She kneels on the bed, a lamp glowing behind her"), "She kneels on the surface");
+        // A decimal does not end "with no zoom ..." early.
+        assert_eq!(
+            clean("The framing is stable with no zoom, push in or pan throughout the entire 2.46-second clip."),
+            "The framing is stable."
+        );
+        // The video's own clothes and place stay when nothing comes from the picture.
+        let own = "She sits on the windowsill, stretching the pink top across her chest";
+        assert_eq!(clean_note(own, false, false, false), own);
     }
 
     #[test]

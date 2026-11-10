@@ -523,6 +523,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Fixed
 
+- **The video person's clothes and room stay out of Watch's prompts** - the shots are made from
+  Watch's notes of the person in the video, and their clothes got through wherever a sentence
+  named them past its start ("stretching the pink top across her chest and pulling the skirt
+  taut", "gripping the fabric of her skirt"): a woman in a white bikini by a pool was rendered in
+  the video's pink top and skirt, on its windowsill. When the picture gives the clothes, every
+  part of a sentence that names clothing now goes (the rest of it stays: "so her belly drops");
+  when the place is another, the video's furniture becomes "the surface" ("sits on the surface")
+  and its room "the scene", and walls, windows, curtains and the like go like grass and paths
+  did. Also: a shot's start no longer runs several poses together ("... thighs., her body is
+  turned ..."), and "with no zoom ... throughout the 2.46-second clip" no longer leaves
+  ".46-second clip" behind. Make the prompt again in Watch for a prompt made before.
 - **Shots are found where the cuts are** (Convert, Watch, the reference video) - ffmpeg's scene
   score put cuts on light flashes inside a shot, let a flash a few frames before a cut take the
   cut's place (the shot began with frames of the one before) and missed cuts between alike shots and
