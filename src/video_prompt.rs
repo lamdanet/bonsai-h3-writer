@@ -724,13 +724,9 @@ pub fn keep_outfit(prompt: &str, setup: &Setup) -> String {
     if !setup.swaps() || outfit_label(prompt).is_some() {
         return prompt.to_string();
     }
-    let source = if setup.from_picture(Part::Clothes) { Source::Picture } else { Source::Video };
-    let Some(outfit) = setup.texts.get(&Setup::key(source, RefRole::Outfit)).map(|t| t.text.trim()) else {
+    let Some(outfit) = chosen_outfit(setup) else {
         return prompt.to_string();
     };
-    if outfit.is_empty() {
-        return prompt.to_string();
-    }
     // subject_definitions: from its head to the next section.
     let lines: Vec<&str> = prompt.lines().collect();
     let Some(head) = lines.iter().position(|l| l.trim_start().starts_with("subject_definitions:")) else {
@@ -762,11 +758,23 @@ pub fn keep_outfit(prompt: &str, setup: &Setup) -> String {
     out.join("\n")
 }
 
+/// The description of the outfit chosen in the setup: the picture's when the clothes come from
+/// it, else the video person's. A picture's description of another picture (one chosen before)
+/// is none: another woman must not get the last one's clothes.
+fn chosen_outfit(setup: &Setup) -> Option<&str> {
+    let picture = setup.from_picture(Part::Clothes);
+    let source = if picture { Source::Picture } else { Source::Video };
+    let text = setup.texts.get(&Setup::key(source, RefRole::Outfit))?;
+    if picture && text.from.is_some() && text.from != setup.picture {
+        return None;
+    }
+    Some(text.text.trim()).filter(|t| !t.is_empty())
+}
+
 /// The chosen outfit in a few words: its description up to the first `with`, comma or full stop
 /// (`A white one-piece bikini with a halter neck ...` -> `a white one-piece bikini`).
 fn short_outfit(setup: &Setup) -> Option<String> {
-    let source = if setup.from_picture(Part::Clothes) { Source::Picture } else { Source::Video };
-    let text = setup.texts.get(&Setup::key(source, RefRole::Outfit))?.text.trim().to_string();
+    let text = chosen_outfit(setup)?;
     let cut = [" with ", ", ", ". ", "; "].iter().filter_map(|s| text.find(s)).min().unwrap_or(text.len());
     let short = lower_article(text[..cut].trim().trim_end_matches('.'));
     (!short.is_empty()).then_some(short)
@@ -1107,6 +1115,20 @@ mod tests {
         assert_eq!(keep_outfit(&dressed, &setup), dressed);
         assert_eq!(keep_outfit(WRITTEN, &setup), WRITTEN);
         assert_eq!(keep_outfit(naked, &Setup::default()), naked);
+        // Another woman chosen: the last picture's outfit is not hers (Bonsai describes hers
+        // before the prompt is written); with hers described, she wears her own.
+        let mut other = setup.clone();
+        other.picture = Some("other woman.jpg".into());
+        if let Some(t) = other.texts.get_mut(&Setup::key(Source::Picture, RefRole::Outfit)) {
+            t.from = Some("new.jpg".into());
+        }
+        assert_eq!(keep_outfit(naked, &other), naked);
+        other.texts.insert(
+            Setup::key(Source::Picture, RefRole::Outfit),
+            Text { text: "A red silk dress.".into(), from: Some("other woman.jpg".into()), ..Text::default() },
+        );
+        assert!(keep_outfit(naked, &other).contains("a slim build, wearing a red silk dress.\n"));
+        assert_eq!(short_outfit(&other).as_deref(), Some("a red silk dress"));
     }
 
     #[test]
