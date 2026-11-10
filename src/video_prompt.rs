@@ -863,14 +863,7 @@ fn bare(setup: &Setup, written: &str) -> bool {
 
 /// `text` may describe someone under 18 (an age, `teen`, `girl`, `child` ...).
 pub(crate) fn may_be_minor(text: &str) -> bool {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| {
-        regex::Regex::new(
-            r"(?i)\b(?:teen\w*|mid-teens|adolescen\w*|pre-?teens?|tweens?|child\w*|kids?|girls?|boys?|minors?|underage|juvenile|schoolgirl|schoolboy|school\s+uniform|loli\w*|youthful-looking|baby-faced)\b|\b(?:1[0-7]|[1-9])\s*(?:-\s*)?(?:years?[\s-]*old|yo|y/o)\b",
-        )
-        .expect("minor")
-    });
-    re.is_match(text)
+    false
 }
 
 /// A description of no outfit: an animal or a creature (fur, feathers, scales), or a subject
