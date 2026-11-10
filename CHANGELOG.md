@@ -56,7 +56,9 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   past someone who stays in place: they are travelling, the camera following. Tested on that
   video: the kneel became "holds still, kneeling upright", facing the picture's left; the crawl
   became pushes toward the picture's left with the right arm and knee, and the camera a pan to
-  the left following her (in one of two runs; the other called it a push-in).
+  the left following her (in one of two runs; the other called it a push-in). **Watch all
+  again** (under the Watch button once every ticked shot is watched; a second click confirms)
+  watches the ticked shots anew - before, only one shot at a time could be watched again.
 - **Watch sees the camera's angle and arcs, and Bonsai writes the shot in a fixed order** - the
   camera step called a camera arcing around the woman a "pan" and never said it was above her
   looking down, so renders came out level and still; it now tells an arc (the person stays in the

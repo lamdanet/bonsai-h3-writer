@@ -498,7 +498,9 @@ greyed. The middle follows along: **Shots**, **What Bonsai saw** and **Prompt** 
    to stop) and tick the shots to watch (each shows its times and whether it is watched). They are the video's cuts (`cuts.json`, also Convert's); **Find the
    shots again** asks ffmpeg. Shots next to each other make one prompt.
 3. **Watch**: **Watch N shots** (or **Watch the rest**), with the time it takes; Bonsai starts by
-   itself, and **Stop** keeps what is watched. The **What Bonsai saw** tab shows each shot's text
+   itself, and **Stop** keeps what is watched. Once every ticked shot is watched, **Watch all
+   again** (a second click confirms) watches them anew, replacing what Bonsai saw (your edits
+   too), e.g. after Watch was improved. The **What Bonsai saw** tab shows each shot's text
    as it comes (editable) beside the shot, which plays when you click it, so you can check what
    Bonsai wrote: the look, every movement with its time, the camera and the place. Once watched,
    the page opens this tab. Each card has **Watch again** (everything, only the movement, only the camera or

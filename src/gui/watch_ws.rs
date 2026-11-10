@@ -126,6 +126,8 @@ pub struct WatchState {
     env_start: bool,
     /// The prompt's describe and write jobs.
     prompt_jobs: prompt::PromptJobs,
+    /// Watch all again was clicked: it waits for the second click.
+    confirm_again: bool,
 }
 
 impl Default for WatchState {
@@ -162,6 +164,7 @@ impl Default for WatchState {
             env_checked: false,
             env_start: false,
             prompt_jobs: Default::default(),
+            confirm_again: false,
         }
     }
 }
@@ -395,6 +398,15 @@ impl WatchState {
     }
 
     /// Steps still to ask for `k` (the pieces' answers as saved).
+    /// What Bonsai saw of the ticked shots is let go (hand edits too), so a run watches them all
+    /// again; the other shots' answers stay.
+    fn forget_watched(&mut self) {
+        let pieces = &self.pieces;
+        let ticked =
+            |s: &watch::SavedPiece| pieces.iter().any(|p| p.shot == s.shot && p.first == s.first && p.last == s.last);
+        self.saved.pieces.retain(|s| !ticked(s));
+    }
+
     fn steps_left(&self, k: usize) -> usize {
         let Some(p) = self.pieces.get(k) else { return 0 };
         match self.saved.get(p) {
@@ -493,6 +505,8 @@ struct Acts {
     use_shot: Option<(usize, bool)>,
     repiece: bool,
     start: bool,
+    /// Watch every ticked shot again (confirmed).
+    again: bool,
     stop: bool,
     /// Redo piece `k`: these steps first.
     redo: Option<(usize, Vec<Step>)>,
@@ -798,6 +812,35 @@ fn watch_body(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
         };
         if !text.is_empty() {
             ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+        }
+        // All watched: every ticked shot again (Watch has learned since, or the shots changed).
+        if left == 0 && n > 0 && !join {
+            let shots = if n == 1 { "shot".to_string() } else { format!("{n} shots") };
+            if st.confirm_again {
+                let time = widgets::fmt_secs((st.pieces.len() as f64 * 3.0 * 40.0) as u64);
+                let text = format!(
+                    "Bonsai watches the {shots} anew, about {time}; what it saw of them before is replaced, your edits \
+                     too."
+                );
+                ui.label(RichText::new(text).small().color(Palette::WARN));
+                ui.horizontal(|ui| {
+                    if ui.button(format!("{} Watch them again", icons::RESTART)).clicked() {
+                        acts.again = true;
+                        st.confirm_again = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        st.confirm_again = false;
+                    }
+                });
+            } else {
+                let label = format!("{} Watch {} again", icons::RESTART, if n == 1 { "it" } else { "all" });
+                let tip = format!(
+                    "Bonsai watches the {shots} anew (the movement, the camera and the text), replacing what it saw"
+                );
+                if ui.add_enabled(st.finding.is_none(), egui::Button::new(label)).on_hover_text(tip).clicked() {
+                    st.confirm_again = true;
+                }
+            }
         }
     }
     for e in [&st.run_error, &st.combine_error].into_iter().flatten() {
@@ -1375,6 +1418,14 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut act
         start_run(app, None, Vec::new());
         app.watch.tab = Tab::Text;
     }
+    if acts.again && app.watch.run.is_none() && app.watch.combine.is_none() {
+        app.watch.forget_watched();
+        if let Err(e) = app.watch.save() {
+            app.toast(ToastKind::Error, format!("Could not save: {e}"));
+        }
+        start_run(app, None, Vec::new());
+        app.watch.tab = Tab::Text;
+    }
     if let Some((k, steps)) = acts.redo {
         start_run(app, Some(k), steps);
     }
@@ -1832,5 +1883,41 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
         }
         Event::JobCancelled(id) if *id == ask_id => st.run = None,
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_all_again_lets_go_of_the_ticked_shots_only() {
+        let piece = |shot: usize, first: usize, last: usize| Piece {
+            shot,
+            index: 1,
+            of: 1,
+            first,
+            last,
+            start_s: first as f32 / 24.0,
+            end_s: (last + 1) as f32 / 24.0,
+        };
+        let saved = |shot: usize, first: usize, last: usize| watch::SavedPiece {
+            shot,
+            first,
+            last,
+            body: "Motion: holds still".into(),
+            camera: "Camera: holds".into(),
+            text: "Look: a".into(),
+            edited: true,
+            ..watch::SavedPiece::default()
+        };
+        let mut st = WatchState { pieces: vec![piece(2, 134, 192), piece(4, 246, 290)], ..WatchState::default() };
+        st.saved.pieces = vec![saved(1, 0, 133), saved(2, 134, 192), saved(4, 246, 290)];
+        assert_eq!(st.steps_left(0) + st.steps_left(1), 0);
+        st.forget_watched();
+        // The ticked shots are watched anew (all three steps each); shot 1, not ticked, stays.
+        assert_eq!((st.steps_left(0), st.steps_left(1)), (3, 3));
+        assert_eq!(st.saved.pieces.len(), 1);
+        assert_eq!(st.saved.pieces[0].shot, 1);
     }
 }
