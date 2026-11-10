@@ -778,10 +778,13 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
         // arms, sides and front and back, and dropped the end pose.
         let paragraphs =
             shots_of(st).and_then(|shots| video_prompt::shot_paragraphs(&shots, &st.saved.prompt, &prompt));
-        st.saved.prompt.prompt = match paragraphs {
+        let shots = match paragraphs {
             Some(p) => video_prompt::put_shots(&prompt, &p),
             None => prompt.clone(),
         };
+        // The outfit in <Subject 1>'s line when Bonsai left it out (the shots name no clothes:
+        // the render came out naked).
+        st.saved.prompt.prompt = video_prompt::keep_outfit(&shots, &st.saved.prompt);
         relint(st);
         // History keeps the prompt as it is here (a fix opened from History starts from it).
         let changed = st.saved.prompt.prompt != prompt;

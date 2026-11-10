@@ -56,6 +56,9 @@ fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 pub fn problems(prompt: &str, length_s: Option<f32>) -> Vec<Problem> {
     let (subjects, shots) = read(prompt, length_s);
     let mut out = Vec::new();
+    if let Some(p) = undressed(&subjects, &shots) {
+        out.push(p);
+    }
     for shot in &shots {
         let sentences = sentences(&shot.text);
         gaps(shot, &sentences, &mut out);
@@ -63,6 +66,36 @@ pub fn problems(prompt: &str, length_s: Option<f32>) -> Vec<Problem> {
         look(shot, &sentences, &subjects, prompt, &mut out);
     }
     out
+}
+
+/// A person in `<Subject 1>` whom neither subject_definitions nor any shot gives clothes: the
+/// render may leave them naked (a Watch prompt whose subject_definitions Bonsai wrote without the
+/// picture's bikini came out so). Not for an animal or a creature, which wear none.
+fn undressed(subjects: &str, shots: &[Shot]) -> Option<Problem> {
+    static PERSON: OnceLock<Regex> = OnceLock::new();
+    let person = regex(
+        &PERSON,
+        r"(?i)\b(?:woman|women|man|men|person|people|girl|boy|lady|guy|female|male|teen|teenager|adult|child|kid)\b",
+    );
+    let first = subjects.lines().find(|l| l.trim_start().starts_with("<Subject 1>"))?;
+    if !person.is_match(first) || !clothing_words(subjects).is_empty() {
+        return None;
+    }
+    if shots.iter().any(|s| !clothing_words(&s.text).is_empty()) {
+        return None;
+    }
+    let when = match (shots.first().and_then(|s| s.start), shots.last().and_then(|s| s.end)) {
+        (Some(a), Some(b)) => span_text(a, b),
+        _ => "whole clip".to_string(),
+    };
+    Some(Problem {
+        when,
+        part: "look",
+        what: "Neither subject_definitions nor any shot says what <Subject 1> wears: the render may leave them naked \
+               - give <Subject 1>'s line their outfit (`wearing ...`)"
+            .to_string(),
+        words: quote(first),
+    })
 }
 
 /// A `name:` line that opens a section.
@@ -672,6 +705,23 @@ overall_soundscape: Pool ambience, the windowsill creaks.\n";
         // soundscape are not the shots' look.
         assert!(!found.iter().any(|p| p.what.starts_with("Shot 2") && p.part == "look"));
         assert!(!found.iter().any(|p| p.what.starts_with("Shot 3") && p.part == "look"));
+    }
+
+    #[test]
+    fn a_person_with_no_clothes_anywhere_is_found() {
+        let naked =
+            "subject_definitions:\n<Subject 1> is the woman from <Picture 1>, an oval face, smooth fair skin.\n\
+                     \ndetailed_description:\n[Shot 1] From 0.00 to 2.00 s, <Subject 1> kneels still.";
+        let found = problems(naked, Some(2.0));
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!((found[0].when.as_str(), found[0].part), ("0.00-2.00 s", "look"));
+        assert!(found[0].what.contains("the render may leave them naked"));
+        // Dressed in subject_definitions or in a shot, or not a person: nothing.
+        assert!(problems(&naked.replace("fair skin.", "fair skin, wearing a red dress."), Some(2.0)).is_empty());
+        assert!(problems(&naked.replace("kneels still", "kneels still in her red dress"), Some(2.0)).is_empty());
+        assert!(problems(&naked.replace("the woman", "the grey cat"), Some(2.0)).is_empty());
+        // The test prompt above is dressed.
+        assert!(!problems(PROMPT, Some(9.5)).iter().any(|p| p.what.contains("naked")));
     }
 
     #[test]

@@ -517,7 +517,10 @@ greyed. The middle follows along: **Shots**, **What Bonsai saw** and **Prompt** 
    pose stay out), the video's parts kept (from a still of the shot, so the old look of a part
    replaced stays out) and the place; **What Bonsai sees** shows each, editable, with **Ask again**.
    Choosing a picture or a part does not start Bonsai: it looks with **Let Bonsai look now** (to
-   check or edit what it sees first) or as the first part of Make the prompt.
+   check or edit what it sees first) or as the first part of Make the prompt. The **Clothes**
+   chosen always reach the prompt: when Bonsai leaves them out of subject_definitions, the app
+   adds their description to `<Subject 1>`'s line, and every shot names them in short
+   (`<Subject 1> wears a white one-piece bikini`).
 5. **Prompt**: **with the video as reference** (`<Video 1>`; ComfyUI follows its movement
    closely) or **without the video**, then **Make the prompt**. Each ticked shot goes in as its
    camera and its short timed beats (not the long movement text), and the prompt follows the

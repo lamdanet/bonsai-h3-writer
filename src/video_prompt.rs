@@ -392,6 +392,10 @@ pub fn section(text: &str, name: &str) -> Option<String> {
 pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Option<Vec<String>> {
     let (offset, _) = span(shots)?;
     let (place, outfit) = (place_label(written), outfit_label(written));
+    // Without an outfit label, each shot names the outfit chosen (the picture's, or the video
+    // person's when kept) in short: the video person's clothes are taken out of the notes, and a
+    // prompt with no clothes left came out naked.
+    let worn = setup.swaps().then(|| short_outfit(setup)).flatten();
     // "at 0.00 s" inside a shot (the check warns: times only open shots); "From a to b s" stays.
     static AT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let at_re = AT.get_or_init(|| {
@@ -426,8 +430,10 @@ pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Opt
         if let Some(n) = place {
             sentences.push(format!("The shot takes place in <Subject {n}>"));
         }
-        if let Some(n) = outfit {
-            sentences.push(format!("<Subject 1> wears <Subject {n}>"));
+        match (outfit, &worn) {
+            (Some(n), _) => sentences.push(format!("<Subject 1> wears <Subject {n}>")),
+            (None, Some(w)) => sentences.push(format!("<Subject 1> wears {w}")),
+            _ => {}
         }
         let poses = own(&shot.pose, "pose").map(|p| split_pose(&p));
         if let Some((start, _)) = &poses {
@@ -706,6 +712,74 @@ pub fn put_shots(prompt: &str, paragraphs: &[String]) -> String {
         push_unused(&mut out, &mut used, paragraphs);
     }
     out.join("\n")
+}
+
+/// `prompt` with the outfit in `<Subject 1>`'s line when Bonsai left it out: the description of
+/// the outfit the setup takes (the picture's, or the video person's when kept) goes at the line's
+/// end as `wearing ...`. Bonsai wrote the face, hair and body of a subject from the picture and no
+/// clothes; the shots name none either (the video person's are taken out), and the render came
+/// out naked. Unchanged when subject_definitions already name clothes, give the outfit its own
+/// label, or there is no outfit description.
+pub fn keep_outfit(prompt: &str, setup: &Setup) -> String {
+    if !setup.swaps() || outfit_label(prompt).is_some() {
+        return prompt.to_string();
+    }
+    let source = if setup.from_picture(Part::Clothes) { Source::Picture } else { Source::Video };
+    let Some(outfit) = setup.texts.get(&Setup::key(source, RefRole::Outfit)).map(|t| t.text.trim()) else {
+        return prompt.to_string();
+    };
+    if outfit.is_empty() {
+        return prompt.to_string();
+    }
+    // subject_definitions: from its head to the next section.
+    let lines: Vec<&str> = prompt.lines().collect();
+    let Some(head) = lines.iter().position(|l| l.trim_start().starts_with("subject_definitions:")) else {
+        return prompt.to_string();
+    };
+    let is_section = |l: &str| {
+        let h = l.split(':').next().unwrap_or("");
+        l.contains(':') && !h.is_empty() && h.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+    };
+    let end = lines[head + 1..].iter().position(|l| is_section(l.trim())).map_or(lines.len(), |k| head + 1 + k);
+    if lines[head..end].iter().any(|l| names_clothes(l)) {
+        return prompt.to_string();
+    }
+    let Some(at) = (head..end).find(|&k| lines[k].trim_start().starts_with("<Subject 1>")) else {
+        return prompt.to_string();
+    };
+    // The description's sentences as one clause: "a white bikini ... The top has ..." ->
+    // "a white bikini ..., the top has ...".
+    let worn: Vec<String> = outfit
+        .split(". ")
+        .map(|s| s.trim().trim_end_matches('.'))
+        .filter(|s| !s.is_empty())
+        .enumerate()
+        .map(|(k, s)| if k == 0 { lower_article(s) } else { watch::lower_first(s) })
+        .collect();
+    let line = lines[at].trim_end().trim_end_matches('.');
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    out[at] = format!("{line}, wearing {}.", worn.join(", "));
+    out.join("\n")
+}
+
+/// The chosen outfit in a few words: its description up to the first `with`, comma or full stop
+/// (`A white one-piece bikini with a halter neck ...` -> `a white one-piece bikini`).
+fn short_outfit(setup: &Setup) -> Option<String> {
+    let source = if setup.from_picture(Part::Clothes) { Source::Picture } else { Source::Video };
+    let text = setup.texts.get(&Setup::key(source, RefRole::Outfit))?.text.trim().to_string();
+    let cut = [" with ", ", ", ". ", "; "].iter().filter_map(|s| text.find(s)).min().unwrap_or(text.len());
+    let short = lower_article(text[..cut].trim().trim_end_matches('.'));
+    (!short.is_empty()).then_some(short)
+}
+
+/// `A white bikini` -> `a white bikini` (a leading article only; names stay).
+fn lower_article(text: &str) -> String {
+    for article in ["A ", "An ", "The "] {
+        if let Some(rest) = text.strip_prefix(article) {
+            return format!("{}{rest}", article.to_lowercase());
+        }
+    }
+    text.to_string()
 }
 
 /// The paragraphs not put in yet, at the end of `out`.
@@ -1003,6 +1077,39 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_without_the_outfit_gets_it_in_the_subjects_line() {
+        let mut setup = swap();
+        setup.texts.insert(
+            Setup::key(Source::Picture, RefRole::Outfit),
+            Text {
+                text: "A white one-piece bikini with a halter neck. The top has a deep V-cut.".into(),
+                ..Text::default()
+            },
+        );
+        let naked = "subject_definitions:\n<Subject 1> is the woman from <Picture 1>, an oval face, a slim build.\n\
+                     <Subject 2> is the poolside scene in <Picture 1>.\n\nsummary:\nThe clothes of the person in \
+                     <Video 1> do not appear.";
+        let kept = keep_outfit(naked, &setup);
+        assert!(
+            kept.contains(
+                "<Subject 1> is the woman from <Picture 1>, an oval face, a slim build, wearing a white one-piece \
+                 bikini with a halter neck, the top has a deep V-cut.\n<Subject 2>"
+            ),
+            "{kept}"
+        );
+        // The other lines stay as they were.
+        assert!(kept.ends_with("summary:\nThe clothes of the person in <Video 1> do not appear."));
+        // The video person's outfit when the clothes are kept.
+        let keep_theirs = Setup { outfit: false, ..swap() };
+        assert!(keep_outfit(naked, &keep_theirs).contains(", wearing a pink two-piece bikini with black trim.\n"));
+        // Already dressed, an outfit label of its own, or no swap: unchanged.
+        let dressed = naked.replace("a slim build.", "a slim build, wearing a red dress.");
+        assert_eq!(keep_outfit(&dressed, &setup), dressed);
+        assert_eq!(keep_outfit(WRITTEN, &setup), WRITTEN);
+        assert_eq!(keep_outfit(naked, &Setup::default()), naked);
+    }
+
+    #[test]
     fn a_watch_text_splits_into_its_sections() {
         let s = sections(SHOT2);
         assert_eq!(
@@ -1105,8 +1212,14 @@ mod tests {
         let shot_text = paragraphs[0].replace("From 0.00 to 0.25 s", "").replace("From 0.25 to 1.00 s", "");
         assert!(!shot_text.contains(" s,") && !shot_text.contains(" s "), "{shot_text}");
         // The video's place kept: its ground stays.
-        let kept = shot_paragraphs(&[shot], &swap(), "").unwrap();
+        let kept = shot_paragraphs(std::slice::from_ref(&shot), &swap(), "").unwrap();
         assert!(kept[0].contains("stands on grass") && !kept[0].contains("takes place in"), "{kept:?}");
+        // No outfit label: the shot names the outfit chosen - the picture's, or the video
+        // person's when kept - so it is never without clothes.
+        assert!(kept[0].contains(". <Subject 1> wears a green dress. "), "{kept:?}");
+        let theirs = shot_paragraphs(std::slice::from_ref(&shot), &Setup { outfit: false, ..swap() }, "").unwrap();
+        assert!(theirs[0].contains(". <Subject 1> wears a pink two-piece bikini. "), "{theirs:?}");
+        assert!(!paragraphs[0].contains("wears a green dress"), "the outfit's own label is used instead");
         // A shot without beats: Bonsai's own is kept.
         let plain =
             SavedShot { shot: 1, start_s: 0.0, end_s: 2.0, text: "Motion: she waves.".into(), ..SavedShot::default() };

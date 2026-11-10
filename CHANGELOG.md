@@ -544,6 +544,15 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Fixed
 
+- **A Watch prompt always dresses the subject in the outfit you chose** - Bonsai wrote
+  subject_definitions with the picture's face, hair and body but not its bikini, and the shots
+  name no clothes (the video person's are taken out), so the render came out naked. After Bonsai
+  writes, the outfit description of your choice in step 4 - the picture's, or the video person's
+  when Clothes stays with the video - goes at the end of `<Subject 1>`'s line (`..., wearing a
+  white one-piece bikini with ...`) when subject_definitions name no clothes, and every shot says
+  `<Subject 1> wears a white one-piece bikini` (the outfit's own label when Bonsai gave it one).
+  The prompt check (Fix from a render) flags a person whom neither subject_definitions nor any
+  shot gives clothes - not an animal or a creature.
 - **The video person's clothes and room stay out of Watch's prompts** - the shots are made from
   Watch's notes of the person in the video, and their clothes got through wherever a sentence
   named them past its start ("stretching the pink top across her chest and pulling the skirt
