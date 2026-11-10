@@ -558,7 +558,12 @@ fn clean_note(text: &str, hair: bool, clothes: bool, place: bool) -> String {
 }
 
 /// `text` names a piece of clothing (`top` only as one: not `the top of her head`, `top edge`).
-fn names_clothes(text: &str) -> bool {
+pub(crate) fn names_clothes(text: &str) -> bool {
+    !clothing_words(text).is_empty()
+}
+
+/// Where `text` names clothing (byte ranges of the words; `top` only as one).
+pub(crate) fn clothing_words(text: &str) -> Vec<std::ops::Range<usize>> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
         regex::Regex::new(
@@ -566,18 +571,21 @@ fn names_clothes(text: &str) -> bool {
         )
         .expect("clothes")
     });
-    re.find_iter(text).any(|m| {
-        let word = m.as_str().to_lowercase();
-        if word != "top" && word != "tops" {
-            return true;
-        }
-        let next = text[m.end()..].split_whitespace().next().unwrap_or("").to_lowercase();
-        let before = text[..m.start()].split_whitespace().last().unwrap_or("").to_lowercase();
-        let place = ["of", "edge", "left", "right", "half", "corner", "part", "border", "row", "frame", "third"];
-        !(place.iter().any(|w| next.trim_matches(|c: char| !c.is_alphanumeric()) == *w)
-            || next.starts_with('-')
-            || before == "on")
-    })
+    re.find_iter(text)
+        .filter(|m| {
+            let word = m.as_str().to_lowercase();
+            if word != "top" && word != "tops" {
+                return true;
+            }
+            let next = text[m.end()..].split_whitespace().next().unwrap_or("").to_lowercase();
+            let before = text[..m.start()].split_whitespace().last().unwrap_or("").to_lowercase();
+            let place = ["of", "edge", "left", "right", "half", "corner", "part", "border", "row", "frame", "third"];
+            !(place.iter().any(|w| next.trim_matches(|c: char| !c.is_alphanumeric()) == *w)
+                || next.starts_with('-')
+                || before == "on")
+        })
+        .map(|m| m.range())
+        .collect()
 }
 
 /// `At 1.62 s` in a pose note.

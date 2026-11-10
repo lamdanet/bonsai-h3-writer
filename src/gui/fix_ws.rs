@@ -901,7 +901,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
             app.fix.fix_text = fix;
             app.fix.focus_fix = true;
             app.fix.render_view = false;
-            app.toast(ToastKind::Info, "The ticked differences are in Your fix: add to them, then Plan this fix");
+            app.toast(ToastKind::Info, "The ticked ones are in Your fix: add to them, then Plan this fix");
         }
     }
     if acts.send.is_some() {
@@ -1034,9 +1034,9 @@ fn welcome(ui: &mut Ui, fs: &mut FixState, from_page: Option<Workspace>, acts: &
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 let title = RichText::new("From a ComfyUI render").font(theme::semibold(14.0)).color(Palette::TEXT);
                 ui.label(title);
-                let text = "A render of a prompt: its prompt becomes v1, and Bonsai watches the render beside the \
-                            video it copies and lists what differs - the differences become a fix. Or drop the \
-                            render here.";
+                let text = "A render of a prompt: its prompt becomes v1 and is checked for what renders go wrong \
+                            on, and Bonsai watches the render beside the video it copies and lists what differs - \
+                            they become a fix. Or drop the render here.";
                 ui.label(RichText::new(text).color(Palette::TEXT_DIM));
                 ui.add_space(6.0);
                 let button =

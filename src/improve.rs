@@ -7,7 +7,12 @@
 //!   render starts where the reference's first watched shot starts).
 //! - [`notes`]: what a piece's two answers say of the pose, camera and movement (not the look,
 //!   which a swap changes on purpose).
-//! - [`compare_messages`] / [`parse_diffs`]: Bonsai lists what differs as `DIFF:` lines.
+//! - [`compare_messages`] / [`parse_diffs`]: Bonsai lists what differs as `DIFF:` lines, the
+//!   look of the reference that shows in the render as `LOOK:` lines and what the prompt says
+//!   two ways as `PROMPT:` lines, each with the prompt's words that let it happen.
+//! - [`Diff::from_problem`]: what the app finds wrong in the prompt itself
+//!   ([`crate::prompt_check`]: a stretch of a shot no beat tells, a pose against its beat, the
+//!   video person's clothes in the shots), listed with them.
 //! - [`fix_text`]: the ticked differences and the user's words as one fix for the plan.
 //! - [`watch_for_prompt`]: the Watch notes of a render made without its motion video.
 //! - [`Saved`]: per render (`improve\<key>.json` in the config folder): its prompt, its notes and
@@ -26,18 +31,43 @@ use crate::watch::{self, Piece, SavedPiece, Step};
 pub const SAVED_DIR: &str = "improve";
 
 const COMPARE_SYSTEM: &str = "You compare a video model's render with the reference video it was made to copy, \
-from two descriptions written by watching each of them. You list only differences a viewer would see in the \
-movement, the poses, the timing, the framing and the camera, each with its time, plainly and exactly.";
+from two descriptions written by watching each of them, and the prompt the render was made from. You list only \
+what a viewer would see differ in the movement, the poses, the timing, the framing and the camera, the \
+reference's look where it shows in the render, and what the prompt says two ways - each with its time and the \
+prompt's words that let it happen, plainly and exactly.";
 
-/// One thing the render does differently from the reference.
+/// What a difference is about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// The render moves, poses, frames or films otherwise than the reference.
+    #[default]
+    Render,
+    /// The render shows the reference person's clothes or hair, or the reference's place, not
+    /// what subject_definitions give.
+    Look,
+    /// The prompt itself: a stretch no beat tells, two things said of one moment, the video's
+    /// look in the shots (found by the app, or by Bonsai comparing).
+    Prompt,
+}
+
+/// One thing to fix: what the render does differently from the reference, or what is wrong in
+/// the prompt it was made from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diff {
     /// `0.25-0.75 s`, or `whole clip`.
     pub when: String,
-    /// movement, pose, timing, framing or camera.
+    /// movement, pose, timing, framing or camera; look; gap or contradiction.
     pub part: String,
+    /// What the reference does (a look: what subject_definitions give; none for the prompt).
     pub reference: String,
+    /// What the render does (the prompt: what is wrong in it).
     pub render: String,
+    /// The prompt's words that let it happen, quoted (or `says nothing`).
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub kind: Kind,
     /// Fixed with the next fix.
     #[serde(default = "yes")]
     pub ticked: bool,
@@ -48,15 +78,49 @@ fn yes() -> bool {
 }
 
 impl Diff {
-    /// `0.25-0.75 s (movement): <Video 1>: ...; the render: ...`.
+    /// A problem the app found in the prompt.
+    pub fn from_problem(p: &crate::prompt_check::Problem) -> Self {
+        Diff {
+            when: p.when.clone(),
+            part: p.part.to_string(),
+            reference: String::new(),
+            render: p.what.clone(),
+            prompt: p.words.clone(),
+            kind: Kind::Prompt,
+            ticked: true,
+        }
+    }
+
+    /// The prompt's words, unless it names none.
+    pub fn words(&self) -> Option<&str> {
+        let w = self.prompt.trim();
+        let low = w.to_ascii_lowercase();
+        let none = ["", "none", "nothing", "n/a", "-"].contains(&low.trim_matches(['"', '.']))
+            || low.contains("says nothing")
+            || low.contains("does not say");
+        (!none).then_some(w)
+    }
+
+    /// One line of the fix: `0.25-0.75 s (movement): in <Video 1> ...; in the render ...; the
+    /// prompt's words: "..."`.
     pub fn line(&self) -> String {
-        format!(
-            "{} ({}): in <Video 1> {}; in the render {}",
-            self.when.trim(),
-            self.part.trim(),
-            self.reference.trim().trim_end_matches('.'),
-            self.render.trim().trim_end_matches('.')
-        )
+        let tidy = |s: &str| s.trim().trim_end_matches('.').to_string();
+        let (when, part) = (self.when.trim(), self.part.trim());
+        let head = match self.kind {
+            Kind::Render => {
+                format!("{when} ({part}): in <Video 1> {}; in the render {}", tidy(&self.reference), tidy(&self.render))
+            }
+            Kind::Look => match tidy(&self.reference) {
+                r if r.is_empty() => format!("{when} (look): the render shows {}", tidy(&self.render)),
+                r => format!("{when} (look): the render shows {}; subject_definitions give {r}", tidy(&self.render)),
+            },
+            Kind::Prompt => format!("{when} ({part}): {}", tidy(&self.render)),
+        };
+        match (self.words(), self.kind) {
+            (Some(w), _) => format!("{head}; the prompt's words: {w}"),
+            (None, Kind::Render) if !self.prompt.trim().is_empty() => format!("{head}; the prompt says nothing of it"),
+            _ => head,
+        }
     }
 }
 
@@ -79,6 +143,10 @@ pub struct Saved {
     /// What the render already copies well.
     #[serde(default)]
     pub same: String,
+    /// What the app found wrong in the prompt (found again whenever the prompt is read; the
+    /// ticks are kept).
+    #[serde(default)]
+    pub checks: Vec<Diff>,
 }
 
 /// The key of a render's saved file (its frame folder's name: path, size and time).
@@ -102,6 +170,25 @@ impl Saved {
         }
         std::fs::write(&path, serde_json::to_string_pretty(self)?)
             .with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// The app's problems of the prompt, keeping the ticks of the ones found before.
+    pub fn set_checks(&mut self, found: Vec<Diff>) {
+        let old = std::mem::take(&mut self.checks);
+        self.checks = found
+            .into_iter()
+            .map(|mut d| {
+                if let Some(o) = old.iter().find(|o| o.when == d.when && o.render == d.render) {
+                    d.ticked = o.ticked;
+                }
+                d
+            })
+            .collect();
+    }
+
+    /// Everything to fix: the prompt's problems, then what Bonsai saw.
+    pub fn all(&self) -> Vec<Diff> {
+        self.checks.iter().chain(&self.diffs).cloned().collect()
     }
 
     pub fn get(&self, piece: &Piece) -> Option<&SavedPiece> {
@@ -226,6 +313,22 @@ pub fn notes(piece: &SavedPiece, start: f32) -> String {
     out.join("\n")
 }
 
+/// What a piece's answers say of the look (the people's step, else the camera's).
+pub fn look(piece: &SavedPiece) -> String {
+    section(&piece.body, "look").or_else(|| section(&piece.camera, "look")).unwrap_or_default()
+}
+
+/// A piece of the comparison: its times, both notes and both looks.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Compared {
+    /// `0.00 to 1.00 s`.
+    pub label: String,
+    pub reference: String,
+    pub render: String,
+    pub reference_look: String,
+    pub render_look: String,
+}
+
 /// The Watch notes a render's prompt was made from, when the render did not get the motion video
 /// (Watch's prompt without the video) or its motion video is a copy Watch never watched: the
 /// watched video whose prompt is the render's (the same words; else the most words in common,
@@ -275,87 +378,159 @@ pub fn best_watch_match(prompt: &str, candidates: &[watch::Saved]) -> Option<usi
 
 /// Sampling of the comparison: thinking off, little warmth (an exact list).
 pub fn compare_params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Off, temperature: 0.2, max_tokens: 1500, ..GenParams::default() }
+    GenParams { thinking: ThinkingMode::Off, temperature: 0.2, max_tokens: 2500, ..GenParams::default() }
 }
 
-/// The request that compares the render's notes with the reference's, piece by piece
-/// (`pairs`: a label with its times, the reference's notes, the render's), with the prompt the
-/// render was made from.
-pub fn compare_messages(prompt: &str, pairs: &[(String, String, String)]) -> Vec<ChatMessage> {
+/// The request that compares the render's notes with the reference's, piece by piece, with the
+/// prompt the render was made from.
+pub fn compare_messages(prompt: &str, pieces: &[Compared]) -> Vec<ChatMessage> {
     let mut text = String::from(
         "A video model made the render from the prompt below to copy the reference video <Video 1>: the same \
-         movement, poses, timing, framing and camera. The person, the clothes and the place come from a picture and \
-         are meant to differ from the reference: never list them.\n\nThe prompt:\n",
+         movement, poses, timing, framing and camera. The subject's own look and the place come from the prompt's \
+         subject_definitions (a picture), not from the reference.\n\nThe prompt:\n",
     );
     text.push_str(prompt.trim());
-    for (label, reference, render) in pairs {
+    for p in pieces {
         text.push_str(&format!(
-            "\n\n=== {label} ===\n--- The reference (what the render should copy) ---\n{}\n--- The render ---\n{}",
-            reference.trim(),
-            render.trim()
+            "\n\n=== {} ===\n--- The reference (what the render should copy) ---\n{}\n--- The render ---\n{}",
+            p.label,
+            p.reference.trim(),
+            p.render.trim()
         ));
+        if !p.reference_look.trim().is_empty() || !p.render_look.trim().is_empty() {
+            text.push_str(&format!(
+                "\n--- The reference person's look (must not show in the render) ---\n{}\n--- The render's look \
+                 ---\n{}",
+                p.reference_look.trim(),
+                p.render_look.trim()
+            ));
+        }
     }
     text.push_str(
-        "\n\nCompare the render with the reference, moment by moment. Write each difference a viewer would see in \
-         the movement, the poses, the timing, the framing or the camera as one line:\n\
+        "\n\nCompare the render with the reference, moment by moment, and read the prompt for why. Write each \
+         difference a viewer would see in the movement, the poses, the timing, the framing or the camera as one \
+         line:\n\
          DIFF: 0.25-0.75 s | movement | reference: what the reference does there | render: what the render does \
-         there\n\
+         there | prompt: the prompt's words that say it otherwise, quoted, or says nothing\n\
          (the times of the moment, or \"whole clip\"; the second field is movement, pose, timing, framing or \
          camera). Name the body part, the arm or leg by the person's own right or left and every direction by the \
-         picture's sides and the camera. Then one line:\n\
+         picture's sides and the camera.\n\
+         Where the render's subject wears the reference person's clothes or has their hair, or the render shows \
+         the reference's place or furniture, instead of what subject_definitions give, one line:\n\
+         LOOK: 0.25-0.75 s | render: what the render shows | should: what subject_definitions give | prompt: the \
+         prompt's words that bring it in, quoted, or says nothing\n\
+         Where the prompt says two things of one moment that cannot both be true (a pose against its beat, a \
+         framing against itself, one side against the other), one line:\n\
+         PROMPT: 0.25-0.75 s | contradiction | what it says both ways | prompt: both places' words, quoted\n\
+         Then one line:\n\
          SAME: what the render already copies well.\n\
          When the descriptions say the same, write no DIFF line for it. Plain text, no markdown, nothing else.",
     );
     vec![ChatMessage::new(Role::System, COMPARE_SYSTEM), ChatMessage::new(Role::User, text)]
 }
 
-/// The `DIFF:` lines of a comparison and its `SAME:` line (lenient: list marks, bold, case,
-/// `Reference:` / `Render:` labels or none).
+/// A field's label (`reference:`, `should:`, `render:`, `prompt:`, `words:`) as the slot it
+/// fills, and the rest.
+fn labelled(field: &str) -> (Option<&'static str>, String) {
+    let low = field.to_ascii_lowercase();
+    let labels = [
+        ("reference", "reference"),
+        ("should", "reference"),
+        ("render", "render"),
+        ("prompt", "prompt"),
+        ("words", "prompt"),
+    ];
+    for (label, slot) in labels {
+        if let Some(rest) = low.strip_prefix(label) {
+            if rest.trim_start().starts_with(':') {
+                let at = field.len() - rest.len();
+                return (Some(slot), field[at..].trim_start().trim_start_matches(':').trim().to_string());
+            }
+        }
+    }
+    (None, field.trim().to_string())
+}
+
+/// The `DIFF:`, `LOOK:` and `PROMPT:` lines of a comparison and its `SAME:` line (lenient: list
+/// marks, bold, case, field labels or none).
 pub fn parse_diffs(answer: &str) -> (Vec<Diff>, String) {
     let mut diffs = Vec::new();
     let mut same = String::new();
     for line in answer.lines() {
         let line = line.trim().trim_start_matches(['-', '*', '•', ' ']).replace("**", "");
         let Some((head, rest)) = line.split_once(':') else { continue };
-        match head.trim().to_ascii_uppercase().as_str() {
-            "DIFF" => {
-                let fields: Vec<&str> = rest.split('|').map(str::trim).collect();
-                if fields.len() < 4 {
-                    continue;
-                }
-                let strip = |s: &str, label: &str| {
-                    let low = s.to_ascii_lowercase();
-                    match low.strip_prefix(label) {
-                        Some(_) => s[label.len()..].trim_start_matches([':', ' ']).trim().to_string(),
-                        None => s.trim().to_string(),
-                    }
-                };
-                diffs.push(Diff {
-                    when: fields[0].to_string(),
-                    part: fields[1].to_ascii_lowercase(),
-                    reference: strip(fields[2], "reference"),
-                    render: strip(&fields[3..].join(" | "), "render"),
-                    ticked: true,
-                });
+        let fields: Vec<&str> = rest.split('|').map(str::trim).collect();
+        // The kind, the fields before the free ones, and the order of the free ones.
+        let (kind, fixed, order): (Kind, usize, &[&str]) = match head.trim().to_ascii_uppercase().as_str() {
+            "DIFF" if fields.len() >= 4 => (Kind::Render, 2, &["reference", "render", "prompt"]),
+            "LOOK" if fields.len() >= 2 => (Kind::Look, 1, &["render", "reference", "prompt"]),
+            "PROMPT" if fields.len() >= 3 => (Kind::Prompt, 2, &["render", "prompt"]),
+            "SAME" => {
+                same = rest.trim().to_string();
+                continue;
             }
-            "SAME" => same = rest.trim().to_string(),
-            _ => {}
+            _ => continue,
+        };
+        let mut d = Diff {
+            when: fields[0].to_string(),
+            part: if fixed == 2 { fields[1].to_ascii_lowercase() } else { "look".into() },
+            reference: String::new(),
+            render: String::new(),
+            prompt: String::new(),
+            kind,
+            ticked: true,
+        };
+        for (k, f) in fields[fixed..].iter().enumerate() {
+            let (label, text) = labelled(f);
+            let slot = label.unwrap_or(order[k.min(order.len() - 1)]);
+            let into = match slot {
+                "reference" => &mut d.reference,
+                "render" => &mut d.render,
+                _ => &mut d.prompt,
+            };
+            if !into.is_empty() {
+                into.push_str(" | ");
+            }
+            into.push_str(&text);
+        }
+        if !d.render.is_empty() {
+            diffs.push(d);
         }
     }
     (diffs, same)
 }
 
-/// The fix the plan starts from: the ticked differences (what `<Video 1>` does, what the render
-/// did) and the user's own words.
+/// The fix the plan starts from: the ticked problems of the prompt, differences (what `<Video 1>`
+/// does, what the render did) and looks, each with the prompt's words, and the user's own words.
 pub fn fix_text(diffs: &[Diff], own: &str) -> String {
-    let ticked: Vec<&Diff> = diffs.iter().filter(|d| d.ticked).collect();
-    let own = own.trim();
-    let mut out = String::new();
-    if !ticked.is_empty() {
-        out.push_str(
+    const HEADS: [(Kind, &str); 3] = [
+        (
+            Kind::Prompt,
+            "The prompt itself is wrong here. Make each shot tell every moment once and one way, as <Video 1> does \
+             it, with only <Subject 1>'s own look and place, replacing these words:",
+        ),
+        (
+            Kind::Render,
             "The render made from this prompt does not copy <Video 1> here. Make the prompt say clearly and fully \
              what <Video 1> does at these moments, replacing the words that let the render go wrong:",
-        );
+        ),
+        (
+            Kind::Look,
+            "The render shows the look of the person or the place in <Video 1>, not what subject_definitions give. \
+             Take the words that bring it in out of the shots, so <Subject 1> keeps their own look and place:",
+        ),
+    ];
+    let own = own.trim();
+    let mut out = String::new();
+    for (kind, head) in HEADS {
+        let ticked: Vec<&Diff> = diffs.iter().filter(|d| d.ticked && d.kind == kind).collect();
+        if ticked.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(head);
         for d in ticked {
             out.push_str(&format!("\n- {}", d.line()));
         }
@@ -435,9 +610,64 @@ mod tests {
         assert!(!fix.contains("arcs right"));
         assert!(fix.ends_with("\nAlso, as I saw it in the render: she should cross her feet at the end"));
         assert_eq!(fix_text(&[], " only mine "), "only mine");
-        assert!(compare_messages("PROMPT", &[("Shot 1".into(), "a".into(), "b".into())])[1]
-            .content
+        let piece =
+            Compared { label: "Shot 1".into(), reference: "a".into(), render: "b".into(), ..Compared::default() };
+        let asked = &compare_messages("PROMPT", std::slice::from_ref(&piece))[1].content;
+        assert!(asked
             .contains("=== Shot 1 ===\n--- The reference (what the render should copy) ---\na\n--- The render ---\nb"));
+        assert!(!asked.contains("look (must not show"));
+        let looked = Compared { reference_look: "a pink top".into(), render_look: "a white bikini".into(), ..piece };
+        assert!(compare_messages("PROMPT", &[looked])[1]
+            .content
+            .contains("--- The reference person's look (must not show in the render) ---\na pink top\n"));
+    }
+
+    #[test]
+    fn looks_and_the_prompts_own_faults_are_read_with_its_words() {
+        let answer =
+            "DIFF: 2.79-5.58 s | movement | reference: pushes off and kneels | render: keeps sitting | prompt: \
+                      says nothing\n\
+                      LOOK: 0.00-2.79 s | render: a pink top and skirt | should: a white one-piece bikini | prompt: \
+                      \"stretching the pink top across her chest\"\n\
+                      PROMPT: 10.25-10.40 s | contradiction | the start faces the picture's left, the first beat its \
+                      right | prompt: \"facing the picture's left side\" / \"facing the picture's right side\"\n\
+                      LOOK: broken\nSAME: the crawl.";
+        let (diffs, same) = parse_diffs(answer);
+        assert_eq!(same, "the crawl.");
+        assert_eq!(diffs.len(), 3, "{diffs:#?}");
+        assert_eq!((diffs[0].kind, diffs[0].words()), (Kind::Render, None));
+        assert!(diffs[0].line().ends_with("in the render keeps sitting; the prompt says nothing of it"));
+        assert_eq!((diffs[1].kind, diffs[1].part.as_str()), (Kind::Look, "look"));
+        assert_eq!(diffs[1].reference, "a white one-piece bikini");
+        assert_eq!(
+            diffs[1].line(),
+            "0.00-2.79 s (look): the render shows a pink top and skirt; subject_definitions give a white one-piece \
+             bikini; the prompt's words: \"stretching the pink top across her chest\""
+        );
+        assert_eq!((diffs[2].kind, diffs[2].part.as_str()), (Kind::Prompt, "contradiction"));
+        assert!(diffs[2].words().is_some_and(|w| w.ends_with("\"facing the picture's right side\"")));
+        // The prompt's own problems come first in the fix, then the render's, then the looks.
+        let fix = fix_text(&diffs, "");
+        let at = |s: &str| fix.find(s).unwrap_or(usize::MAX);
+        assert!(at("The prompt itself is wrong") < at("does not copy <Video 1>"));
+        assert!(at("does not copy <Video 1>") < at("The render shows the look"));
+        assert!(fix.contains("\n- 10.25-10.40 s (contradiction): the start faces"));
+        // Ticks of the app's problems last while it finds them again.
+        let mut saved = Saved::default();
+        let found = |what: &str| {
+            Diff::from_problem(&crate::prompt_check::Problem {
+                when: "2.79-5.58 s".into(),
+                part: "gap",
+                what: what.into(),
+                words: String::new(),
+            })
+        };
+        saved.set_checks(vec![found("a"), found("b")]);
+        saved.checks[0].ticked = false;
+        saved.diffs = diffs;
+        saved.set_checks(vec![found("a"), found("c")]);
+        assert_eq!(saved.checks.iter().map(|d| d.ticked).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(saved.all().len(), 5);
     }
 
     #[test]

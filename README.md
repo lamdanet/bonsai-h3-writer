@@ -330,11 +330,22 @@ the video Watch made the prompt from, found by the prompt; or **Choose the video
 - **Show the render**: the centre shows **Side by side** (the video and the render play
   together: click or Space, Left / Right a frame, speed, Loop; the video from where the prompt's
   clip starts), **What Bonsai saw** (each piece's notes of the video and of the render beside the
-  piece playing) and **Differences** (a tick and **Show** for each).
+  piece playing) and **To fix** (a tick and **Show** for each, the prompt's words that let it
+  happen under it), in three groups: *In its prompt*, *In the render: movement, poses and camera*
+  and *In the render: the video's look*.
+- **Its prompt's problems** are found as soon as the render's prompt is read, without Bonsai:
+  a stretch of a shot no beat tells (`Shot 1's beats stop at 2.79 s, but the shot runs to
+  5.58 s`), a start or end pose that faces the other way or has a hand elsewhere than the beat at
+  that moment (`facing the picture's left` / `facing the picture's right`), and clothes, a hair
+  colour or furniture in the shots that subject_definitions do not have - the video person's and
+  the video's place (`the pink top and the skirt` on a subject in a white bikini, `the
+  windowsill` at a pool). The last shot runs to the end of Watch's shots (else of the render).
 - **Let Bonsai watch the render**: it watches each piece as Watch watched the video (the people
-  from the clip, the camera from still frames), then compares the notes and lists what differs in
-  movement, pose, timing, framing and camera, with the times.
-- **Use as the fix**: the ticked differences go into **Your fix**; add your own words and send it
+  from the clip, the camera from still frames), then compares the notes and looks and lists what
+  differs in movement, pose, timing, framing and camera, where the render shows the video
+  person's clothes or hair or the video's place, and what the prompt says two ways - each with
+  its times and the prompt's words that let it happen (or that the prompt says nothing of it).
+- **Use as the fix**: the ticked ones go into **Your fix**; add your own words and send it
   like any fix (planned first, a new version). Render the new version and open that render for the
   next round.
 

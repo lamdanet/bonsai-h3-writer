@@ -25,11 +25,18 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   From a render card, or drop it): its prompt becomes v1, and the video it copies is its motion
   video when Watch watched it, else the video Watch made the prompt from, found by the prompt (a
   prompt made without the video), or one chosen. Show the render: Side by side (both play
-  together), What Bonsai saw (each piece's notes of both) and Differences. Let Bonsai watch the
-  render: each piece's people from the clip and camera from frames, as Watch watches, then the
-  notes compared piece by piece - the differences in movement, pose, timing, framing and camera,
-  with their times, to tick. Use as the fix puts them into Your fix, planned and versioned like
-  any fix. Kept per render (`improve\<key>.json`).
+  together), What Bonsai saw (each piece's notes of both) and To fix. Its prompt is checked as
+  soon as it is read, without Bonsai: a stretch of a shot no beat tells (shot 1's beats stopping
+  at 2.79 s of 5.58 s), a start or end pose that faces the other way or puts a hand elsewhere
+  than the beat at that moment, and clothes, a hair colour or furniture in the shots that
+  subject_definitions do not have (the video person's pink top and skirt, the video's
+  windowsill). Let Bonsai watch the render: each piece's people from the clip and camera from
+  frames, as Watch watches, then the notes and looks compared piece by piece - the differences
+  in movement, pose, timing, framing and camera, the video person's clothes, hair or place
+  showing in the render, and what the prompt says two ways, each with its times and the prompt's
+  words that let it happen. To fix lists them in three groups (in its prompt, the render's
+  movement, the video's look in the render) to tick; Use as the fix puts them into Your fix,
+  planned and versioned like any fix. Kept per render (`improve\<key>.json`).
 - **The shots of a Watch prompt are what Bonsai saw** - Bonsai writes the prompt as before, and
   each `[Shot N]` in it is then made from what Bonsai wrote watching that shot: its camera, the pose
   at the start, every beat with its times and the pose at the end, in those words (`Subject 1`

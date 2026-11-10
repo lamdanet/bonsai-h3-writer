@@ -1,6 +1,6 @@
 //! The Fix page's render check ([`bh3::improve`]): a ComfyUI render of a prompt beside the video
-//! it copies, what Bonsai sees differ, and those differences as a fix - planned and versioned as
-//! every fix on the page.
+//! it copies, what is wrong in its prompt and what Bonsai sees differ, and those as a fix -
+//! planned and versioned as every fix on the page.
 //!
 //! - **Open a render** (the welcome card, the From a render card, or drop it on the page): its
 //!   ComfyUI metadata gives the prompt it was made from (v1 when the page is empty) and its motion
@@ -10,17 +10,22 @@
 //! - **The centre** (Show the render): **Side by side** (both play together: click or Space, a
 //!   frame back / on, speed, Loop; the video from where the prompt's clip starts), **What Bonsai
 //!   saw** (each piece's notes of the video and of the render beside the piece playing) and
-//!   **Differences** (each with a tick and Show).
+//!   **To fix** (each with a tick and Show), in three groups: what is wrong in its prompt, what
+//!   the render moves or frames otherwise, and the video's look in the render.
+//! - **Its prompt's problems** are found as soon as the prompt is read, without Bonsai
+//!   ([`bh3::prompt_check`]): a stretch of a shot no beat tells, a pose against its beat, the video
+//!   person's clothes, hair or furniture in the shots.
 //! - **Let Bonsai watch the render**: each piece's people from the clip and camera from still
-//!   frames (Watch's own requests), then one request compares the notes piece by piece.
-//! - **Use as the fix**: the ticked differences go into Your fix; Fix plans and writes it.
+//!   frames (Watch's own requests), then one request compares the notes and looks piece by piece
+//!   and reads the prompt for the words that let each thing happen.
+//! - **Use as the fix**: the ticked ones go into Your fix; Fix plans and writes it.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bh3::gen::{ChatMessage, ImageAttachment, Mode};
-use bh3::improve::{self, Pair};
+use bh3::improve::{self, Kind, Pair};
 use bh3::lint::LintContext;
 use bh3::runtime;
 use bh3::server::ServerState;
@@ -154,9 +159,22 @@ impl RenderCheck {
         &self.saved.prompt
     }
 
-    /// The ticked differences as a fix.
+    /// The ticked problems and differences as a fix.
     pub(super) fn fix(&self) -> String {
-        improve::fix_text(&self.saved.diffs, "")
+        improve::fix_text(&self.saved.all(), "")
+    }
+
+    /// What the app finds wrong in the render's prompt, the clip as long as Watch's shots (else
+    /// the render).
+    fn check_prompt(&mut self) {
+        let length = self
+            .ref_notes
+            .as_ref()
+            .and_then(|n| bh3::video_prompt::span(&n.shots))
+            .map(|(_, l)| l)
+            .or_else(|| self.render_frames().map(|f| f.length_s));
+        let found = bh3::prompt_check::problems(&self.saved.prompt, length);
+        self.saved.set_checks(found.iter().map(improve::Diff::from_problem).collect());
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -198,6 +216,7 @@ impl RenderCheck {
         self.saved.reference = Some(path.clone());
         self.reference = Some(decode(&path, ffmpeg, ctx));
         self.pairs.clear();
+        self.check_prompt();
     }
 
     /// The reference from the render's prompt when it has none (or one Watch did not watch).
@@ -317,6 +336,7 @@ pub(super) fn frame(app: &mut AppState, ctx: &egui::Context) {
                 }
             }
         }
+        rc.check_prompt();
         let _ = rc.save();
         offer_pictures(&mut app.fix);
     }
@@ -327,6 +347,8 @@ pub(super) fn frame(app: &mut AppState, ctx: &egui::Context) {
     }
     if arrived {
         rc.pair_up();
+        rc.check_prompt();
+        let _ = rc.save();
     }
     // An empty page starts from the render's prompt.
     if rc.start_page && !rc.saved.prompt.trim().is_empty() {
@@ -405,7 +427,7 @@ pub(super) struct Acts {
     watch_again: bool,
     stop: bool,
     compare: bool,
-    /// Put the ticked differences into Your fix.
+    /// Put the ticked ones into Your fix.
     pub(super) use_as_fix: bool,
     /// Start the page from the render's prompt (v1).
     pub(super) start_from_prompt: bool,
@@ -434,8 +456,8 @@ pub(super) fn card(ui: &mut Ui, rc: &mut RenderCheck, current: &str, viewing: bo
         }
     });
     if !rc.is_open() {
-        let text = "Bonsai watches the render as Watch watched the video and lists what differs; the differences \
-                    become a fix.";
+        let text = "Its prompt is checked for what renders go wrong on, and Bonsai watches the render as Watch \
+                    watched the video and lists what differs; they become a fix.";
         ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
         return;
     }
@@ -518,22 +540,28 @@ pub(super) fn card(ui: &mut Ui, rc: &mut RenderCheck, current: &str, viewing: bo
     for e in [&rc.run_error, &rc.compare_error].into_iter().flatten() {
         ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
     }
-    if !rc.saved.diffs.is_empty() {
-        let ticked = rc.saved.diffs.iter().filter(|d| d.ticked).count();
+    let all = rc.saved.all();
+    if !all.is_empty() {
+        let ticked = all.iter().filter(|d| d.ticked).count();
+        let found = match rc.saved.diffs.len() {
+            0 => format!("{} problem(s) in its prompt", all.len()),
+            _ => format!("{} thing(s) to fix", all.len()),
+        };
         ui.horizontal_wrapped(|ui| {
-            if ui.link(format!("{} difference(s), {ticked} ticked", rc.saved.diffs.len())).clicked() {
+            let link = ui.link(format!("{found}, {ticked} ticked"));
+            if link.on_hover_text("Show them (To fix)").clicked() {
                 acts.view = Some(true);
                 acts.tab = Some(Tab::Diffs);
             }
             let b = ui.add_enabled(ticked > 0, egui::Button::new(format!("{} Use as the fix", icons::FIX)));
-            if b.on_hover_text("The ticked differences go into Your fix").clicked() {
+            if b.on_hover_text("The ticked ones go into Your fix").clicked() {
                 acts.use_as_fix = true;
             }
         });
     }
 }
 
-/// The render in the centre: Side by side, What Bonsai saw, Differences.
+/// The render in the centre: Side by side, What Bonsai saw, To fix.
 pub(super) fn centre(ui: &mut Ui, rc: &mut RenderCheck, now: f64, acts: &mut Acts) {
     widgets::area_header(ui, &format!("Render · {}", rc.name()), |ui| {
         if ui.small_button(icons::CLOSE).on_hover_text("Back to the prompt").clicked() {
@@ -542,9 +570,7 @@ pub(super) fn centre(ui: &mut Ui, rc: &mut RenderCheck, now: f64, acts: &mut Act
     });
     egui::Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            for (tab, label) in
-                [(Tab::Side, "Side by side"), (Tab::Notes, "What Bonsai saw"), (Tab::Diffs, "Differences")]
-            {
+            for (tab, label) in [(Tab::Side, "Side by side"), (Tab::Notes, "What Bonsai saw"), (Tab::Diffs, "To fix")] {
                 if ui.selectable_label(rc.tab == tab, label).clicked() {
                     acts.tab = Some(tab);
                 }
@@ -695,42 +721,74 @@ fn notes_tab(ui: &mut Ui, rc: &mut RenderCheck, now: f64, acts: &mut Acts) {
     });
 }
 
-/// The differences to tick, and what already matches.
+/// What to fix, in groups - its prompt's problems, what the render does otherwise, the video's
+/// look in it - each to tick, with the prompt's words; and what already matches.
 fn diffs_tab(ui: &mut Ui, rc: &mut RenderCheck, acts: &mut Acts) {
-    if rc.saved.diffs.is_empty() {
-        let text = match rc.compare.is_some() {
-            true => "Bonsai is comparing the render with the video...",
-            false => "No differences yet: Let Bonsai watch the render (From a render, right).",
-        };
-        ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+    if rc.compare.is_some() {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(13.0));
+            ui.label(RichText::new("Bonsai is comparing the render with the video...").color(Palette::TEXT_DIM));
+        });
+    }
+    let all = rc.saved.all();
+    if all.is_empty() {
+        if rc.compare.is_none() {
+            let text = "Nothing wrong found in its prompt. Let Bonsai watch the render (From a render, right) to see \
+                        what it does otherwise than the video.";
+            ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+        }
         return;
     }
-    let ticked = rc.saved.diffs.iter().filter(|d| d.ticked).count();
+    let ticked = all.iter().filter(|d| d.ticked).count();
     let b = ui.add_enabled(ticked > 0, egui::Button::new(format!("{} Use the ticked ones as the fix", icons::FIX)));
     if b.on_hover_text("They go into Your fix (right); Fix plans and writes it").clicked() {
         acts.use_as_fix = true;
     }
+    if rc.saved.diffs.is_empty() && rc.compare.is_none() {
+        let text = "Found in its prompt by the app. Let Bonsai watch the render to see what the render itself does \
+                    otherwise than the video.";
+        ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+    }
     ui.add_space(6.0);
+    const GROUPS: [(Kind, &str, &str); 3] = [
+        (
+            Kind::Prompt,
+            "In its prompt",
+            "What the prompt leaves untold or says two ways, and the video's look in its shots: the render goes \
+             wrong there",
+        ),
+        (Kind::Render, "In the render: movement, poses and camera", "What the render does otherwise than the video"),
+        (Kind::Look, "In the render: the video's look", "The video person's clothes or hair, or the video's place"),
+    ];
     ScrollArea::vertical().id_salt("fix-render-diffs").auto_shrink([false, false]).show(ui, |ui| {
         let mut seek = None;
-        for d in rc.saved.diffs.iter_mut() {
-            widgets::card_frame().inner_margin(Margin::same(8)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut d.ticked, RichText::new(format!("{} · {}", d.when, d.part)).strong()).changed()
-                    {
-                        acts.edited = true;
-                    }
-                    if let Some(t) = start_of(&d.when) {
-                        if ui.small_button("Show").on_hover_text("Both videos at that moment").clicked() {
-                            seek = Some(t);
+        for (kind, title, tip) in GROUPS {
+            let count = all.iter().filter(|d| d.kind == kind).count();
+            if count == 0 {
+                continue;
+            }
+            ui.label(RichText::new(format!("{title} ({count})")).strong()).on_hover_text(tip);
+            ui.add_space(4.0);
+            let saved = &mut rc.saved;
+            for d in saved.checks.iter_mut().chain(saved.diffs.iter_mut()).filter(|d| d.kind == kind) {
+                widgets::card_frame().inner_margin(Margin::same(8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let head = RichText::new(format!("{} · {}", d.when, d.part)).strong();
+                        if ui.checkbox(&mut d.ticked, head).changed() {
+                            acts.edited = true;
                         }
-                    }
+                        if let Some(t) = start_of(&d.when) {
+                            if ui.small_button("Show").on_hover_text("Both videos at that moment").clicked() {
+                                seek = Some(t);
+                            }
+                        }
+                    });
+                    issue_lines(ui, d);
                 });
-                ui.label(RichText::new(format!("The video: {}", d.reference)).small());
-                ui.label(RichText::new(format!("The render: {}", d.render)).small().color(Palette::WARN));
-            });
-            ui.add_space(6.0);
+                ui.add_space(6.0);
+            }
+            ui.add_space(4.0);
         }
         if let Some(t) = seek {
             acts.seek = Some(t);
@@ -741,6 +799,34 @@ fn diffs_tab(ui: &mut Ui, rc: &mut RenderCheck, acts: &mut Acts) {
             ui.label(RichText::new(text).small().color(Palette::OK));
         }
     });
+}
+
+/// A thing to fix: what the video and the render do (or what is wrong in the prompt), and the
+/// prompt's words that let it happen.
+fn issue_lines(ui: &mut Ui, d: &improve::Diff) {
+    let line = |ui: &mut Ui, text: String, color: egui::Color32| {
+        ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
+    };
+    match d.kind {
+        Kind::Render => {
+            line(ui, format!("The video: {}", d.reference), Palette::TEXT);
+            line(ui, format!("The render: {}", d.render), Palette::WARN);
+        }
+        Kind::Look => {
+            line(ui, format!("The render: {}", d.render), Palette::WARN);
+            if !d.reference.trim().is_empty() {
+                line(ui, format!("subject_definitions give: {}", d.reference), Palette::TEXT);
+            }
+        }
+        Kind::Prompt => line(ui, d.render.clone(), Palette::WARN),
+    }
+    match d.words() {
+        Some(w) => line(ui, format!("The prompt's words: {w}"), Palette::TEXT_DIM),
+        None if d.kind == Kind::Render && !d.prompt.trim().is_empty() => {
+            line(ui, "The prompt says nothing of it".into(), Palette::TEXT_DIM);
+        }
+        None => {}
+    }
 }
 
 /// `0.25-0.75 s` -> 0.25.
@@ -995,14 +1081,19 @@ fn start_compare(app: &mut AppState) {
         return;
     }
     let Some(notes) = rc.ref_notes.as_ref() else { return };
-    let pairs: Vec<(String, String, String)> = rc
+    let pairs: Vec<improve::Compared> = rc
         .pairs
         .iter()
         .filter_map(|pair| {
             let p = &pair.render;
-            let reference = notes.pieces.get(pair.reference).map(|r| improve::notes(r, p.start_s))?;
-            let render = rc.saved.get(p).map(|r| improve::notes(r, p.start_s))?;
-            Some((format!("{:.2} to {:.2} s", p.start_s, p.end_s), reference, render))
+            let (reference, render) = (notes.pieces.get(pair.reference)?, rc.saved.get(p)?);
+            Some(improve::Compared {
+                label: format!("{:.2} to {:.2} s", p.start_s, p.end_s),
+                reference: improve::notes(reference, p.start_s),
+                render: improve::notes(render, p.start_s),
+                reference_look: improve::look(reference),
+                render_look: improve::look(render),
+            })
         })
         .collect();
     if pairs.is_empty() {
