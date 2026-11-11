@@ -1457,9 +1457,21 @@ fn plan_view(ui: &mut Ui, plan: &str, open: bool) {
     .id_salt(("fix-plan", open))
     .default_open(open)
     .show(ui, |ui| {
-        for line in plan.lines().filter(|l| !l.trim().is_empty()) {
-            ui.add(egui::Label::new(RichText::new(line.trim()).small().color(Palette::TEXT)).wrap());
-        }
+        capped(ui, ("fix-plan-scroll", open), 0.25, |ui| {
+            for line in plan.lines().filter(|l| !l.trim().is_empty()) {
+                ui.add(egui::Label::new(RichText::new(line.trim()).small().color(Palette::TEXT)).wrap());
+            }
+        });
+    });
+}
+
+/// Text above the prompt that can run long (a fix, a plan step, Bonsai's list of changes): at
+/// most `share` of the window high and scrolled past that, so the prompt under it keeps its room.
+fn capped(ui: &mut Ui, id_salt: impl std::hash::Hash, share: f32, add: impl FnOnce(&mut Ui)) {
+    let max_h = (ui.ctx().screen_rect().height() * share).clamp(60.0, 260.0);
+    ScrollArea::vertical().id_salt(id_salt).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
     });
 }
 
@@ -1477,7 +1489,9 @@ fn fix_quote(ui: &mut Ui, fix: &str, from: Option<usize>) {
                 None => format!("{} Fix", icons::FIX),
             };
             ui.label(RichText::new(head).font(theme::semibold(12.0)).color(accent));
-            ui.add(egui::Label::new(RichText::new(fix.trim()).color(Palette::TEXT)).wrap());
+            capped(ui, ("fix-quote-scroll", from), 0.2, |ui| {
+                ui.add(egui::Label::new(RichText::new(fix.trim()).color(Palette::TEXT)).wrap());
+            });
         });
     let r = shown.response.rect;
     ui.painter().rect_filled(
