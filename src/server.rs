@@ -858,7 +858,7 @@ impl ServerManager {
         let build = crate::runtime::build_kind(exe).unwrap_or_default();
         let is_cpu_build = build == "cpu";
         let kv4 = env_value(opts, "BONSAI_KV4").is_some_and(|v| v.trim() == "1");
-        let settings = DirectLaunch {
+        let mut settings = DirectLaunch {
             model,
             mmproj: self.install.mmproj.as_deref(),
             port: port_from_url(self.client.base_url()).unwrap_or(DEFAULT_PORT),
@@ -884,8 +884,14 @@ impl ServerManager {
             // essential flags only.
             sampling: if self.install.runtime { crate::runtime::launcher_sampling(model) } else { Vec::new() },
             webui_config: self.install.webui_config.as_deref().filter(|_| self.install.runtime),
+            tuned: Vec::new(),
             extra_args: opts.extra_args.clone(),
         };
+        // A model that does not fit the GPU always starts with its tested settings.
+        let profile = crate::runtime::tuned_launch(model).filter(|_| !is_cpu_build);
+        if let Some(p) = &profile {
+            apply_profile(&mut settings, p);
+        }
         let args = direct_args(&settings);
         let mut cmd = Command::new(exe);
         cmd.args(&args).current_dir(root);
@@ -903,11 +909,17 @@ impl ServerManager {
         let shown_args: Vec<String> = args.iter().map(|a| quote_for_log(a)).collect();
         let shown = format!("\"{}\" {}", exe.display(), shown_args.join(" "));
         let ignored = ignored_direct_env(&opts.env);
-        let notes = if ignored.is_empty() {
+        let mut notes = if ignored.is_empty() {
             Vec::new()
         } else {
             vec![format!("ignored without the launcher script: {}", ignored.join(", "))]
         };
+        if let Some(p) = &profile {
+            notes.push(format!(
+                "tuned launch: {} - {} GPU layers, {} threads, context {}, {} image tokens, vision on the CPU",
+                p.name, p.gpu_layers, p.threads, p.ctx, p.image_tokens
+            ));
+        }
         Ok(Launch { cmd, shown, direct: true, notes })
     }
 
@@ -1686,6 +1698,9 @@ struct DirectLaunch<'a> {
     sampling: Vec<&'static str>,
     /// `--webui-config-file`.
     webui_config: Option<&'a Path>,
+    /// A model's tuned flags ([`crate::runtime::tuned_launch`]): threads, slots, batches, image
+    /// tokens; before the user's extra arguments.
+    tuned: Vec<String>,
     /// The user's extra arguments, last.
     extra_args: Vec<String>,
 }
@@ -1739,8 +1754,28 @@ fn direct_args(d: &DirectLaunch<'_>) -> Vec<OsString> {
         args.push("--webui-config-file".into());
         args.push(webui.as_os_str().to_owned());
     }
+    args.extend(d.tuned.iter().map(OsString::from));
     args.extend(d.extra_args.iter().map(OsString::from));
     args
+}
+
+/// `settings` with a tuned profile: its GPU layers, context, projector on the CPU and image
+/// tokens replace the general settings, and its other flags go into `tuned`.
+fn apply_profile(settings: &mut DirectLaunch<'_>, profile: &crate::runtime::LaunchProfile) {
+    settings.ngl = profile.gpu_layers.to_string();
+    settings.ctx = profile.ctx.to_string();
+    settings.mmproj_cpu = profile.mmproj_cpu;
+    settings.kv4 = false;
+    settings.kv_bias = None;
+    if settings.mmproj.is_some() {
+        settings.image_max_tokens = Some(profile.image_tokens.to_string());
+        settings.tuned.extend(["--image-min-tokens".to_string(), profile.image_tokens.to_string()]);
+    }
+    for (flag, value) in
+        [("-t", profile.threads), ("-np", profile.parallel), ("-ub", profile.ubatch), ("-b", profile.batch)]
+    {
+        settings.tuned.extend([flag.to_string(), value.to_string()]);
+    }
 }
 
 /// First `*kv-bias*.gguf` in `dir` (by name), the launcher's KV4 mean-centering bias.
@@ -2341,6 +2376,47 @@ mod tests {
     }
 
     #[test]
+    fn a_model_too_big_for_the_gpu_starts_with_its_tuned_settings() {
+        let model = PathBuf::from(r"D:\m\Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf");
+        let mmproj = PathBuf::from(r"D:\m\mmproj-model-bf16.gguf");
+        let profile = crate::runtime::tuned_launch(&model).expect("Qwen3.8 27B Q4 has a profile");
+        let mut d = DirectLaunch {
+            model: &model,
+            mmproj: Some(&mmproj),
+            port: 8080,
+            ctx: "8192".into(),
+            ngl: "99".into(),
+            mmproj_cpu: false,
+            kv4: true,
+            kv_bias: None,
+            image_max_tokens: None,
+            sampling: Vec::new(),
+            webui_config: None,
+            tuned: Vec::new(),
+            extra_args: vec!["--verbose".into()],
+        };
+        apply_profile(&mut d, &profile);
+        let args: Vec<String> = direct_args(&d).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let joined = args.join(" ");
+        for want in ["-ngl 27", "-c 16384", "--no-mmproj-offload", "--image-max-tokens 1024", "--image-min-tokens 1024",
+                     "-t 8", "-np 1", "-ub 1024", "-b 2048"] {
+            assert!(joined.contains(want), "{want} in {joined}");
+        }
+        assert!(!joined.contains("--cache-type-k"), "no KV4 with the tuned launch: {joined}");
+        assert_eq!(args.last().map(String::as_str), Some("--verbose"), "the user's arguments stay last");
+        // Q3 fits more layers; Bonsai and other models fit the GPU and keep the general settings.
+        let q3 = crate::runtime::tuned_launch(Path::new("Huihui-Qwen3.8-27B-abliterated-Q3_K.gguf"));
+        assert_eq!(q3.map(|p| p.gpu_layers), Some(32));
+        for other in [
+            "Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf",
+            "Huihui-Qwen3.8-27B-abliterated-Ternary-Bonsai-PTQ1_0.gguf",
+            "gemma-4-E4B-it-heretic-Q4_K_M.gguf",
+        ] {
+            assert!(crate::runtime::tuned_launch(Path::new(other)).is_none(), "{other}");
+        }
+    }
+
+    #[test]
     fn direct_start_flags() {
         let model = PathBuf::from(r"D:\Bonsai-demo\models\bonsai2-gguf\27B\M-PTQ1_0.gguf");
         let mmproj = PathBuf::from(r"D:\Bonsai-demo\models\bonsai2-gguf\27B\M-mmproj-Q8_0.gguf");
@@ -2356,6 +2432,7 @@ mod tests {
             image_max_tokens: None,
             sampling: Vec::new(),
             webui_config: None,
+            tuned: Vec::new(),
             extra_args: Vec::new(),
         };
         let args: Vec<String> = direct_args(&d).iter().map(|a| a.to_string_lossy().into_owned()).collect();

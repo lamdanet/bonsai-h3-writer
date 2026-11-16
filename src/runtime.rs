@@ -131,8 +131,12 @@ const MMPROJ_27B: CatalogFile = CatalogFile {
     sha256: "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903",
 };
 
-/// The Bonsai 2 models (sizes and sha256 from the Hugging Face file lists, 2026-10-28).
-pub const CATALOG: [CatalogModel; 5] = [
+const REPO_QWEN38_27B: &str = "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF";
+
+/// The Bonsai 2 models (sizes and sha256 from the Hugging Face file lists, 2026-10-28) and
+/// Qwen3.8 27B abliterated Q4_K_M (2026-11-16), which writes better prompts but runs split
+/// between GPU and RAM ([`tuned_launch`]).
+pub const CATALOG: [CatalogModel; 6] = [
     CatalogModel {
         id: "27b-ptq1",
         title: "Bonsai 2 27B PTQ1_0 (recommended)",
@@ -210,7 +214,84 @@ pub const CATALOG: [CatalogModel; 5] = [
         default: false,
         note: "Tiny: for tests and very small machines",
     },
+    CatalogModel {
+        id: "qwen3.8-27b-q4",
+        title: "Qwen3.8 27B abliterated Q4_K_M (best prompts, slow)",
+        repo: REPO_QWEN38_27B,
+        model: CatalogFile {
+            name: "Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf",
+            bytes: 16_551_316_384,
+            sha256: "0c7cfe3060493485bb9a6a51195897b0c1d347a49929206adb9a52170183ea03",
+        },
+        mmproj: Some(CatalogFile {
+            name: "mmproj-model-bf16.gguf",
+            bytes: 931_145_888,
+            sha256: "c9a09064683620bea3d3bfed5d4462e1a97a7d2fff7e5045d6862a0a85eeb5b5",
+        }),
+        default: false,
+        note: "Blind-reviewed better H3 prompts than Bonsai 27B, but on an 8 GB GPU about 9 GB sits in RAM: \
+               ~1.5-1.9 tokens/s, 8-11 min per prompt. Started with tuned settings automatically",
+    },
 ];
+
+/// llama-server settings tested best for a model that does not fit the GPU (the app applies them
+/// whenever that model is in use, over the general settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchProfile {
+    /// What the profile is for, for the server log.
+    pub name: &'static str,
+    /// `-ngl`: the layers on the GPU (the rest run from RAM).
+    pub gpu_layers: u32,
+    /// `-t`: CPU threads for the layers in RAM.
+    pub threads: u32,
+    /// `-c`.
+    pub ctx: u32,
+    /// `-np`: one slot, so the whole context and KV memory serve one request.
+    pub parallel: u32,
+    /// `-ub` / `-b`: a picture is encoded in one micro-batch, so `ubatch` must hold all its tokens.
+    pub ubatch: u32,
+    pub batch: u32,
+    /// `--image-min-tokens` / `--image-max-tokens`: Qwen-VL reads fine detail only from 1,024
+    /// image tokens up (at the server's default it saw an orange bikini top as white).
+    pub image_tokens: u32,
+    /// `--no-mmproj-offload`: the vision projector runs on the CPU, leaving the GPU to the layers.
+    pub mmproj_cpu: bool,
+}
+
+/// Qwen3.8 27B on the RTX 4060 Laptop 8 GB / 16 GB RAM, measured 2026-11-16: Q4_K_M with 27 GPU
+/// layers fills 7.7 GB (28+ layers spill into shared memory and slow to a crawl); Q3_K takes 32
+/// with the 2048 micro-batch. 8 threads beat 4 (2.17 vs 2.06 tokens/s).
+const QWEN38_27B_Q4: LaunchProfile = LaunchProfile {
+    name: "Qwen3.8 27B Q4 (tuned for 8 GB VRAM)",
+    gpu_layers: 27,
+    threads: 8,
+    ctx: 16384,
+    parallel: 1,
+    ubatch: 1024,
+    batch: 2048,
+    image_tokens: 1024,
+    mmproj_cpu: true,
+};
+const QWEN38_27B_Q3: LaunchProfile = LaunchProfile {
+    name: "Qwen3.8 27B Q3 (tuned for 8 GB VRAM)",
+    gpu_layers: 32,
+    ..QWEN38_27B_Q4
+};
+
+/// The tuned launch for `model` (by file name), `None` for models that fit the GPU (Bonsai).
+pub fn tuned_launch(model: &Path) -> Option<LaunchProfile> {
+    let name = file_name(model).to_ascii_lowercase();
+    if !name.contains("qwen3.8-27b") || name.contains("bonsai") || name.contains("ternary") {
+        return None;
+    }
+    if name.contains("q4_") || name.contains("iq4") {
+        Some(QWEN38_27B_Q4)
+    } else if name.contains("q3_") || name.contains("iq3") {
+        Some(QWEN38_27B_Q3)
+    } else {
+        None
+    }
+}
 
 /// The recommended model (27B PTQ1_0).
 pub fn default_model() -> &'static CatalogModel {

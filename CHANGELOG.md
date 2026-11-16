@@ -544,6 +544,15 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Fixed
 
+- **Qwen3.8 27B Q4 as a second writer** - the Models catalog lists Qwen3.8 27B abliterated
+  Q4_K_M (huihui-ai, 16.6 GB with its vision projector). In blind reviews it wrote better H3
+  prompts than Bonsai 27B, but on an 8 GB GPU about 9 GB of it runs from RAM: about 1.5-1.9
+  tokens/s, 8-11 minutes per prompt. Whenever it is the model in use, the server starts with the
+  settings tested best on the RTX 4060 laptop, over the general settings: 27 GPU layers, 8
+  threads, 16k context, one slot, batches 1024/2048, 1,024 image tokens per picture (Qwen-VL
+  misreads colours below that) and the vision projector on the CPU (`runtime::tuned_launch`; the
+  server log says "tuned launch"). Switch between Bonsai and Qwen on the Models page or with
+  `bh3 models use <file> --mmproj <file>` / `bh3 models use none`.
 - **A picture that only gives the look no longer gives the pose** - a Write prompt opened a
   walking, crouching or sitting scene in the photo's pose ("in a three-quarter back pose, one hand
   raised near her chin") in 6 of 8 tested scenarios. Bonsai's description of a person now ends

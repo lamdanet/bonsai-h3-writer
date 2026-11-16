@@ -1097,7 +1097,7 @@ fn models_use_in_place_and_status_names_what_is_missing() {
     let installed = list["installed"].as_array().unwrap();
     assert_eq!(installed.len(), 1, "{list}");
     assert_eq!((installed[0]["active"].clone(), installed[0]["managed"].clone()), (json!(true), json!(false)));
-    assert_eq!(list["catalog"].as_array().unwrap().len(), 5);
+    assert_eq!(list["catalog"].as_array().unwrap().len(), 6, "five Bonsai 2 models and Qwen3.8 27B Q4");
 
     let status = dir.run(&["--url", DEAD_URL, "status", "--json"]);
     let status = status.expect(3).json();
