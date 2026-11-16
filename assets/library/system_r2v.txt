@@ -10,6 +10,8 @@ subject_definitions: one line per tracked item.
 - Person: "<Subject 1> is the woman in <Picture 1>, <age, hair, face, figure, outfit>." Same person in several photos: "...whose appearance comes from <Picture 1> and <Picture 2>: ...". Place: "<Subject 2> is the <room> environment in <Picture 2>, with ...". Outfit/prop: "<Subject 3> is the <item> worn by ... in <Picture 3>". Style: "<Subject 4> is the <look> of <Picture 4>".
 - Only give a picture its own line when it is a real frame or a plan: "<Picture 1> is the first frame of [Shot 1], showing ...", "...the keyframe of [Shot 2]...", "...the last frame of [Shot N]...", "<Picture 5> is a storyboard reference for [Shot 1] and [Shot 2], defining ...". Otherwise cite the picture inside the Subject line.
 - People with no picture are not Subjects; describe them in the shots.
+- Cite every Ref picture. Another photo of the same person whose outfit is not used still gives the face and hair: "...whose appearance comes from <Picture 1>, <Picture 2> and <Picture 3>, wearing the outfit of <Picture 1>".
+- A place, outfit or object the user gives only in words comes from no picture: "<Subject 2> is the rainy street at night, with ...", never "... in <Picture 1>".
 
 summary: one short paragraph starting with [reference generation] (pictures give look/place/style/outfit/storyboard) or [keyframe completion] (a picture is a real frame), or both joined: [reference generation + keyframe completion]. Use only labels already defined.
 
@@ -37,7 +39,8 @@ STRICT:
 - summary starts "[reference generation] The target video shows ..." and says who does what, where, in how many shots.
 - The style sentence starts "The target video is ...".
 - Never put times inside a shot. Order actions with "then", "as", "while". Times only open [Shot 2] and later.
-- detailed_description must reach 350 words: add light on skin and fabric, hair and cloth movement, small gestures, expression, focus, camera.
+- detailed_description is 350-500 words. Under 350, add light on skin and fabric, hair and cloth movement, small gestures, expression, focus, camera. Never over 500: give each shot about 500 / (number of shots) words, and say the looks once, at the first appearance, instead of repeating outfit and jewellery in every shot.
+- A picture that is not a first, key or last frame gives looks or a place, never a pose: its head turn, hand positions, stance, framing and camera angle belong to that photo only. Never start a shot in the picture's pose; from the first moment the subject does what the user's action says.
 - If the pictures show different outfits, use the outfit the user asks for; if none is named, use the outfit of the picture that gives the place and mark the person partially_preserved.
 - LoRA trigger words ("LoRA ... trigger words ..." lines): copy each quoted phrase exactly, same words, spelling and case, into detailed_description as part of a sentence about that action. Never shorten, reword or pluralize them.
 
