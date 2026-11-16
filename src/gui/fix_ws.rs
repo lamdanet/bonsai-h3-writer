@@ -1,6 +1,6 @@
 //! Fix workspace: a prompt and its fixes as versions.
 //!
-//! v1 is the prompt as it came in: from Write (its Fix card, Fix from check), from History (the
+//! v1 is the prompt as it came in: from Write (its Fix... button), from History (the
 //! entry and the fixes before it that are still saved) or pasted. Every fix makes a new version
 //! from the selected one, so a version can be fixed further, compared with the others or taken
 //! back to Write. The fixes of a version's line go along with a new fix (see
@@ -38,11 +38,12 @@ use eframe::egui::{
 };
 
 use super::app::{AppState, ToastKind, Workspace};
+use super::prompt_common::{self, SentRequest};
 use super::theme::{self, Palette};
 use super::util;
 use super::video_panel;
 use super::widgets::{self, icons};
-use super::write::{self, SentRequest};
+use super::write;
 
 pub(crate) mod planning;
 mod render;
@@ -193,7 +194,7 @@ struct ShowVideo {
     /// About what the stills cost together.
     tokens: u32,
     on: bool,
-    /// The ffmpeg job that makes the stills (it reuses the Motion page's).
+    /// The ffmpeg job that makes the stills (it reuses stills made before).
     scan: Option<JobId>,
     error: Option<String>,
 }
@@ -354,7 +355,7 @@ impl FixState {
     fn job_for(&self, index: usize, fix: String, params: GenParams) -> WriteJob {
         let v = &self.versions[index];
         let sent = self.sent_of(index);
-        write::followup_job(sent.as_ref(), &v.prompt, v.ctx.clone(), v.history_id.clone(), fix, params)
+        prompt_common::followup_job(sent.as_ref(), &v.prompt, v.ctx.clone(), v.history_id.clone(), fix, params)
     }
 
     /// A finished fix: its answer becomes the newest version (selected). Returns the toasts.
@@ -368,7 +369,9 @@ impl FixState {
         if outcome.prompt.trim().is_empty() {
             let mut text = "Bonsai answered without a prompt".to_string();
             if result.finish_reason == "length" {
-                text.push_str(&format!(" (it used all {max_tokens} tokens: raise Max tokens in Write > Generation)"));
+                text.push_str(&format!(
+                    " (it used all {max_tokens} tokens: raise Max tokens in Settings > Prompt writing > Fixes)"
+                ));
             }
             return vec![(ToastKind::Warn, text)];
         }
@@ -397,10 +400,10 @@ impl FixState {
 // Ways in
 // ---------------------------------------------------------------------------------------------
 
-/// Write's Fix card and Fix from check: the prompt on screen becomes v1 (or, when it is one of
+/// Write's Fix... button: the prompt on the page becomes v1 (or, when it is one of
 /// the versions here, that version is selected), and `fix` is sent at once.
 pub fn open_from_write(app: &mut AppState, fix: Option<String>) {
-    let Some((h, _)) = write::handoff(app) else {
+    let Some(h) = write::handoff(app) else {
         return;
     };
     app.workspace = Workspace::Fix;
@@ -500,7 +503,7 @@ fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<
     if fix.is_empty() || app.fix.job.is_some() || from >= app.fix.versions.len() {
         return;
     }
-    if let Some(why) = write::bonsai_blocked(app) {
+    if let Some(why) = prompt_common::bonsai_blocked(app) {
         app.toast(ToastKind::Warn, why);
         return;
     }
@@ -600,8 +603,8 @@ fn after_step(fs: &mut FixState, (at, total): (usize, usize), made: bool) -> Res
     Err(format!("The plan stopped at step {at} of {total}: the steps after it are not written in (the ones before are versions)"))
 }
 
-/// Ask ffmpeg for the stills of the video to show: the request's shots (the Motion page's stills
-/// are reused), or the cuts it finds in a video added here.
+/// Ask ffmpeg for the stills of the video to show: the request's shots (stills made before are
+/// reused), or the cuts it finds in a video added here.
 fn scan_shown_video(app: &mut AppState) {
     if widgets::demo_mode() {
         return;
@@ -791,14 +794,14 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         render::read_keys(ctx, &app.fix.render, &mut acts.render);
     }
     if app.fix.versions.is_empty() {
-        let from_page = write::handoff(app).map(|(_, page)| page);
+        let from_write = write::handoff(app).is_some();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(24)))
-            .show(ctx, |ui| welcome(ui, &mut app.fix, from_page, &mut acts));
+            .show(ctx, |ui| welcome(ui, &mut app.fix, from_write, &mut acts));
         apply(app, ctx, acts);
         return;
     }
-    let blocked = write::bonsai_blocked(app);
+    let blocked = prompt_common::bonsai_blocked(app);
     let now = app.time;
     egui::SidePanel::left("fix-timeline")
         .resizable(true)
@@ -970,12 +973,11 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
         let v = &app.fix.versions[i];
         let (prompt, ctx, history_id) = (v.prompt.clone(), v.ctx.clone(), v.history_id.clone());
         let sent = app.fix.sent_of(i);
-        match write::show_fixed(app, &prompt, ctx, sent, history_id) {
-            Some(page) => {
-                app.workspace = page;
-                app.toast(ToastKind::Info, format!("v{} is in {}", i + 1, page.label()));
-            }
-            None => app.toast(ToastKind::Warn, "That page is writing a prompt: wait until it has finished"),
+        if write::show_fixed(app, &prompt, ctx, sent, history_id) {
+            app.workspace = Workspace::Write;
+            app.toast(ToastKind::Info, format!("v{} is in Write", i + 1));
+        } else {
+            app.toast(ToastKind::Warn, "Write is writing a prompt: wait until it has finished");
         }
     }
     if acts.start_over && app.fix.job.is_none() {
@@ -990,8 +992,8 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
 }
 
 /// The empty workspace: where a prompt to fix comes from.
-fn welcome(ui: &mut Ui, fs: &mut FixState, from_page: Option<Workspace>, acts: &mut Actions) {
-    let page = from_page.unwrap_or(Workspace::Motion).label();
+fn welcome(ui: &mut Ui, fs: &mut FixState, from_write: bool, acts: &mut Actions) {
+    let page = Workspace::Write.label();
     ui.vertical_centered(|ui| {
         ui.set_max_width(620.0);
         ui.add_space((ui.available_height() * 0.12).min(90.0));
@@ -1021,7 +1023,7 @@ fn welcome(ui: &mut Ui, fs: &mut FixState, from_page: Option<Workspace>, acts: &
                 let button = egui::Button::new(format!("{} Take the prompt from {page}", icons::WRITE))
                     .min_size(egui::vec2(0.0, 28.0));
                 let resp = ui
-                    .add_enabled(from_page.is_some(), button)
+                    .add_enabled(from_write, button)
                     .on_disabled_hover_text(format!("{page} has no prompt (or is still writing it)"));
                 if resp.clicked() {
                     acts.take_from_write = true;
@@ -1579,7 +1581,7 @@ fn tools(
         });
         let title = match fs.show.ticked().0 {
             0 => "Show Bonsai".to_string(),
-            n => format!("Show Bonsai  ·  {}", write::plural(n, "picture", "pictures")),
+            n => format!("Show Bonsai  ·  {}", prompt_common::plural(n, "picture", "pictures")),
         };
         // What a fix sends besides the pictures: the instructions and the prompt (twice for one
         // step: the conversation has the system prompt and the request too), and the answer.
@@ -1695,7 +1697,7 @@ fn show_card(
             ui.vertical(|ui| {
                 let shots = match v.stills.len() {
                     0 => String::new(),
-                    n => format!("  ·  {}", write::plural(n, "shot", "shots")),
+                    n => format!("  ·  {}", prompt_common::plural(n, "shot", "shots")),
                 };
                 ui.add(
                     egui::Label::new(RichText::new(format!("<Video 1>, a still per shot{shots}")).strong()).truncate(),
@@ -1760,8 +1762,8 @@ fn show_card(
         let secs = tokens as usize * IMAGE_SECONDS / IMAGE_TOKENS;
         let mut text = format!(
             "{} with each fix: about {} tokens and {} more.",
-            write::plural(count, "picture", "pictures"),
-            write::thousands(u64::from(tokens)),
+            prompt_common::plural(count, "picture", "pictures"),
+            prompt_common::thousands(u64::from(tokens)),
             widgets::fmt_secs(secs as u64)
         );
         let n_ctx = bonsai.map_or(0, |(_, n)| n);
@@ -1769,7 +1771,7 @@ fn show_card(
         if !fits {
             text.push_str(&format!(
                 " With this Max tokens a fix may not fit Bonsai's context ({} tokens): tick fewer or lower Max tokens.",
-                write::thousands(u64::from(n_ctx))
+                prompt_common::thousands(u64::from(n_ctx))
             ));
         }
         ui.label(RichText::new(text).small().color(if fits { Palette::TEXT_FAINT } else { Palette::WARN }));
@@ -1842,7 +1844,7 @@ fn lora_card(
         .filter(|l| !l.clean_triggers().is_empty() && !used.iter().any(|u| u.is_named(&l.name)))
         .collect();
     if offered.is_empty() {
-        let text = if saved.loras.is_empty() { "Save LoRAs in Write's LoRAs panel to add them here." } else { "" };
+        let text = if saved.loras.is_empty() { "Save LoRAs on the LoRAs page to add them here." } else { "" };
         if !text.is_empty() {
             ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
         }
@@ -1949,18 +1951,18 @@ fn check_card(ui: &mut Ui, index: usize, v: &Version, running: bool, acts: &mut 
                 "Ready for ComfyUI"
             };
             ui.label(RichText::new(verdict).font(theme::semibold(13.5)).color(color));
-            ui.label(RichText::new(write::context_line(&v.ctx)).small().color(Palette::TEXT_DIM))
+            ui.label(RichText::new(prompt_common::context_line(&v.ctx)).small().color(Palette::TEXT_DIM))
                 .on_hover_text("What the prompt is checked against");
         });
     });
     ui.add_space(4.0);
     if report.issues.is_empty() {
-        write::icon_line(ui, icons::CHECK, Palette::OK, "No problems found.");
+        prompt_common::icon_line(ui, icons::CHECK, Palette::OK, "No problems found.");
     }
     let mut issues: Vec<&LintIssue> = report.issues.iter().collect();
     issues.sort_by_key(|i| (i.severity, i.line.unwrap_or(usize::MAX)));
     for (i, issue) in issues.into_iter().enumerate() {
-        write::issue_row(ui, i, issue);
+        prompt_common::issue_row(ui, i, issue);
     }
     if let Some(fix) = writer::fix_from_report(report) {
         ui.add_space(4.0);
@@ -2012,7 +2014,7 @@ fn fix_chips(ui: &mut Ui, fixes: &[String], fs: &mut FixState) {
 
 /// Colour of a version's score (red with errors, green from 90, else yellow).
 fn score_tint(report: &LintReport) -> Color32 {
-    write::score_color(report)
+    prompt_common::score_color(report)
 }
 
 /// `text` on one line, cut at about `max` characters.
@@ -2218,8 +2220,7 @@ mod tests {
             ..RequestSpec::default()
         };
         let mut fs = FixState::default();
-        let mut source = SentRequest::default();
-        source.spec = Some(spec);
+        let source = SentRequest { spec: Some(spec), ..SentRequest::default() };
         fs.start(PROMPT, ctx(), Some(source), None);
 
         // Offered: the pictures with a file, and the video; nothing is ticked.

@@ -246,12 +246,6 @@ impl CameraState {
     }
 }
 
-/// The real length of the clip of a page's prompt (H3 renders a little more than the duration).
-fn page_length(app: &AppState, page: super::app::Workspace) -> Option<f32> {
-    let spec = super::write::page_state(app, page).spec();
-    (spec.duration_s > 0).then(|| bh3::lengths::real_seconds(spec.duration_s as f32))
-}
-
 /// The clip's length without a page: the last shot plus about one shot's length.
 fn clip_length(shots: &[variants::Shot]) -> f32 {
     let last = shots.last().map_or(0.0, |s| s.start_s);
@@ -269,22 +263,20 @@ fn shot_at(shots: &[variants::Shot], time: f32, length: f32) -> Option<(usize, f
 
 #[derive(Default)]
 struct Actions {
-    from_motion: bool,
+    from_write: bool,
     from_review: bool,
     toggle_play: bool,
     seek: Option<f32>,
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
-    // It follows the Motion page's prompt (else Write's) until another one is taken or pasted.
-    let following = app.camera.source.is_empty()
-        || app.camera.source.starts_with("the Motion")
-        || app.camera.source.starts_with("the Write");
-    let (latest, page) = super::write::latest_prompt(app);
+    // It follows the Write page's prompt until another one is taken or pasted.
+    let following = app.camera.source.is_empty() || app.camera.source.starts_with("the Write");
+    let latest = super::write::latest_prompt(app);
     if following && !latest.trim().is_empty() && latest != app.camera.prompt {
         app.camera.prompt = latest.to_string();
-        app.camera.source = format!("the {} page", page.label());
-        app.camera.length_s = page_length(app, page);
+        app.camera.source = "the Write page".to_string();
+        app.camera.length_s = super::write::prompt_length(app);
     }
     let (shots, _) = app.camera.shots();
     let length = app
@@ -312,11 +304,10 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(10)))
         .show(ctx, |ui| scene(ui, &mut app.camera, length, &mut acts));
-    if acts.from_motion {
-        let (latest, page) = super::write::latest_prompt(app);
-        app.camera.prompt = latest.to_string();
-        app.camera.source = format!("the {} page", page.label());
-        app.camera.length_s = page_length(app, page);
+    if acts.from_write {
+        app.camera.prompt = super::write::latest_prompt(app).to_string();
+        app.camera.source = "the Write page".to_string();
+        app.camera.length_s = super::write::prompt_length(app);
     }
     if acts.from_review {
         app.camera.prompt = app.review.prompt_text().to_string();
@@ -350,8 +341,8 @@ fn left_panel(ui: &mut Ui, cs: &mut CameraState, length: f32, acts: &mut Actions
                 ui.label(RichText::new(format!("From {}.", cs.source)).small().color(Palette::TEXT_DIM));
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Take Motion's prompt").clicked() {
-                    acts.from_motion = true;
+                if ui.small_button("Take Write's prompt").clicked() {
+                    acts.from_write = true;
                 }
                 if ui.small_button("Take Review's prompt").clicked() {
                     acts.from_review = true;
@@ -437,7 +428,7 @@ fn scene(ui: &mut Ui, cs: &mut CameraState, length: f32, acts: &mut Actions) {
     if shots.is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label(
-                RichText::new("Write a motion prompt on the Motion page, or paste one on the left, to see its cameras")
+                RichText::new("Write a prompt on the Write page, or paste one on the left, to see its cameras")
                     .color(Palette::TEXT_DIM),
             );
         });

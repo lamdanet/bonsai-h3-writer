@@ -40,7 +40,9 @@ server.
 | `src/cli/mod.rs` | `bh3` CLI (clap): commands, `--json` reports, exit codes; `src/bin/bh3.rs` only calls it |
 | `src/cli/models.rs` | `bh3 models ...` / `bh3 runtime ...` |
 | `src/gui/nodes_ws.rs` | Nodes workspace: the canvas, Properties, Run (describe, then write into the Prompt node) |
-| `src/gui/video_panel.rs` | the Reference video card (the Motion page, a Video node's Properties) and its jobs (`VideoWork` per `VideoSlot`) |
+| `src/gui/video_panel.rs` | the Reference video card (a Video node's Properties) and its jobs (`VideoWork` per `VideoSlot`) |
+| `src/gui/write.rs`, `src/gui/write/model.rs` | Write workspace: pictures, what happens, length; one button describes, writes, checks and fixes once (`model`: the state, the automatic settings, `write.json`) |
+| `src/gui/prompt_common.rs` | what Write, Fix and Nodes share: `SentRequest`, `Handoff`, `followup_job`, `bonsai_blocked` / `needs_start`, issue rows and score colours |
 | `src/cli/loras.rs` | `bh3 loras ...` |
 | `src/cli/mcp.rs` | `bh3 mcp`: MCP server (JSON-RPC over stdin/stdout) whose tools run the CLI's code paths (docs/MCP.md) |
 | `src/main.rs`, `src/gui/*` | desktop app (bin `bonsai-h3-writer`) |
@@ -99,7 +101,8 @@ server.
   other jobs (a cache hit answers at once in `submit`, without a server); `Event::DescribeDone`
   carries the `Described`, routed by job id to the cards with that picture and role. Auto describe
   (`AppConfig::auto_describe`, default on; never with `BH3_DEMO=1`) runs when a picture is picked
-  for a card whose text is empty or Bonsai's; the Write button waits while a used ref is described.
+  for a Nodes card whose text is empty or Bonsai's. The Write page describes its pictures itself
+  when its button is pressed (every picture without a description for its role).
   Describe jobs are not "unsaved work" for the close dialog.
 - CLI `bh3 describe <image> --role R [--no-cache]`, `bh3 write --spec-file F --describe`; MCP
   `describe_image`.
@@ -150,9 +153,9 @@ server.
   the person is someone else, Recreate defines one from it (`video-*` codes).
 - GUI: `Command::ScanVideo` runs `scan` on its own service thread (`Event::VideoScanned` /
   `VideoScanFailed`); `video_panel` has the card and the jobs (`VideoWork`: scan, stills, describe
-  jobs, error) for a `VideoSlot` (Write, or a Video node) reached through `write::video_parts` /
-  `nodes_ws::video_parts`. A new video sets the clip length; auto describe describes the shots
-  after the scan; the Write button and a Nodes Run wait for them. `NodeKind::Video` goes into the
+  jobs, error) for a `VideoSlot` (a Video node) reached through `nodes_ws::video_parts`. A new
+  video sets the clip length; auto describe describes the shots after the scan; a Nodes Run
+  waits for them. `NodeKind::Video` goes into the
   Shot's fourth input (`Pin::Video`), so older canvases keep their wires.
 - CLI `bh3 video`, `write --video`, `--video-role` / `--video-cuts`; MCP `scan_video`,
   `write_prompt` `video`.
@@ -197,7 +200,7 @@ server.
   role), then submits a `JobKind::Write` itself and streams it into the `NodeKind::Prompt` output
   node (score, History id; restored on failure or cancel). Running / failed nodes get a green /
   red frame (`SnarlViewer::node_frame`). `Aspect::apply` keeps typed text (Bonsai's is offered).
-  Open in Write loads the History entry (or an unsaved one) with `WriteState::load_entry`. The
+  Open in Write loads the History entry (or an unsaved one) with `write::open_entry`. The
   plain mouse wheel zooms: `App::raw_input_hook` adds Ctrl to wheel events over the canvas.
 - New `RefRole`s `Face`, `Hair`, `Body`, `Pose` (r2v only) with their own describe instructions.
 
@@ -208,22 +211,23 @@ server.
   `last_sent`; it is now checked as the kind `lint::detect_mode` finds.
 - `lint` `prompt-cut-off`: the last section does not end a sentence (`.` `!` `?` `…`, maybe in
   quotes or `</d>`; `N/A` is fine; skipped when notes follow). `writer::fix_from_report` (CLI
-  `--from-lint`, GUI Fix from check) asks for the whole prompt again when it finds that,
+  `--from-lint`, GUI Fix from check and Write's automatic fix) asks for the whole prompt again when it finds that,
   `missing-section`, `empty-section` or `f2v-line1-missing`, so the answer is not only the end.
 
 ## Fix workspace
 - `gui/fix_ws.rs`: `FixState` holds the versions (`Version`: prompt, the fix that made it, the
   parent version, its `LintContext` and report, History id, time, `at_limit`), the source request
-  (`write::SentRequest` with the fixes before v1; `None` for a pasted prompt) and one running
-  `FixJob`. A fix on version k: `write::followup_job(sent_of(k), ...)` where `sent_of` is the
+  (`prompt_common::SentRequest` with the fixes before v1; `None` for a pasted prompt) and one running
+  `FixJob`. A fix on version k: `prompt_common::followup_job(sent_of(k), ...)` where `sent_of` is the
   source with the fixes of k's line (`line_of` follows `parent`), so branches keep only their own
   line. `WriteDone` adds the new version (`writer::lint_context_for` for its facts).
-- Ways in: `open_from_write` (`WriteState::handoff`; a prompt that is already a version selects
-  it; Fix from check sends at once), `open_entries` (History's chain via `parent_id`), paste.
-  Way out: Use in Write = `WriteState::show_fixed` (Undo-able). Write no longer sends fixes itself.
+- Ways in: `open_from_write` (`write::handoff`; a prompt that is already a version selects
+  it), `open_entries` (History's chain via `parent_id`), paste.
+  Way out: Use in Write = `write::show_fixed` (refused while Write is writing). Write sends one
+  automatic fix of the check's errors itself; every other fix is made here.
 - Show Bonsai: `FixState::show` (`ShowState::of(source)`: the request's pictures with a file and
   its video; added ones). The video's stills come from a `ScanVideo` of Fix's own
-  (`scan_shown_video`, the request's starts so the Motion page's stills are reused; an added video
+  (`scan_shown_video`, the request's starts so stills made before are reused; an added video
   lets ffmpeg find the cuts), `video::stills_within` keeps the clip's shots. `start_fix` puts
   `ShowState::shown` into `WriteJob::shown` (`writer::Shown`: label + image; pictures the request
   sends already are skipped). `writer::with_shown` lists them after `SHOWN_LEAD` on the fix's own
@@ -295,7 +299,10 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   UI, `bh3` or a script using the same server - and then waits instead of stopping mid-answer.
 
 ## Saved state and closing (GUI)
-- The Write workspace autosaves its draft in the config folder and restores it on the next start.
+- The Write workspace autosaves its page (`write.json`: pictures with roles and descriptions,
+  action, length, the last prompt with its check, request and History id) in the config folder,
+  atomically through a `.tmp` file, and restores it on the next start (a broken file is kept as
+  `write.json.bad`). The old `draft.json` / `motion_draft.json` are no longer read.
 - Close confirmation: a close request (window X, File > Quit, Alt+F4) while a job is running or
   `LibraryState::has_unsaved()` is answered with `ViewportCommand::CancelClose` and a dialog that asks
   before the work is lost; only a confirmed close reaches `on_exit` (which sends `Shutdown`).
@@ -306,7 +313,7 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   0.9 - regular in every text font, filled as `theme::icon_fill`), building blocks from
   `gui/widgets.rs` (`area_header`, `panel` (a collapsible card), `card_frame`, `prop_row`,
   `enum_buttons` (segmented control), `primary_button`, `score_ring`, `icon_button`, `status_dot`,
-  `badge`, `section_label`, `copy_button`, `code_view`, `thin_separator`, `fmt_mb`, `fmt_secs`,
+  `badge`, `section_label`, `copy_button`, `code_view`, `thin_separator`, `fmt_secs`,
   `icons`).
 - Window = sidebar (`gui/topbar.rs`: the app menu behind the logo, one icon + name per workspace,
   Settings at the bottom) | top bar (workspace icon, name and `Workspace::subtitle`; Bonsai
@@ -325,40 +332,32 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   frames and exits (`BH3_SETUP=1` shows the setup dialog, `BH3_SETUP=0` hides it).
   `BH3_REVIEW=render.mp4` opens a render in the Review workspace at start (with
   `BH3_SCREENSHOT_FRAMES=260`, so its frames are decoded first). `BH3_WINDOW=1536x800` sets the
-  window size (a 1920x1080 laptop at 125 %), `BH3_MOTION_TAB=without|clips` opens Motion on that
-  output tab, `BH3_MOTION_SCROLL=<points>` scrolls Motion's inputs, `BH3_LORA_EDIT=<name>` opens
-  that LoRA's editor.
+  window size (a 1920x1080 laptop at 125 %).
 
 ### Workspaces
-- **Motion** - its own page with its own state: `AppState::motion` is a second `WriteState`
-  (`WriteState::motion_page`, draft `motion_draft.json`); `write::on_motion` swaps it into
-  `app.write` so both pages run the same code on their own state (events, drafts and the activity
-  line go to both; job ids keep them apart). `write::motion_page` lays it out: the steps and one
-  button on top (`run_pipeline`: start Bonsai when asked, describe her picture and the shots
-  without text once, then `submit`), two clipped columns split by a handle (inputs; outputs as tabs
-  - with the video, without it, one clip per shot - made once per prompt in `FormsCache`), the
-  ComfyUI values and the folded check below. It sends `write::motion_only` (pictures, video,
-  LoRAs, length, style, notes). The video is Motion's own: Write has no video card and
-  `WriteState::form_to_send` leaves it out; `write::open_entry` and `write::show_fixed` put work
-  written with a video on Motion. The LoRAs card (`gui::lora_panel`, shared `AppState::loras`)
-  lists ComfyUI's LoRA files (`bh3::lora_scan`) and reads triggers from descriptions
-  (`bh3::lora_words`).
-- **Write** - left: Mode (r2v / f2v), Templates (click fills the text request), Quick tips +
-  "Describe pictures automatically". Centre top: **Request** area with tabs *Builder* (References
-  list: role, description (auto-described from the picture, with state row: describing + Cancel /
-  written by Bonsai + Re-describe / error / offer / Describe with Bonsai), optional
-  image with thumbnail + "send to Bonsai" toggle (off by default) and token warning, reorder/remove, up to 9 (r2v) or
-  first/last (f2v); Shot: duration with real length, cuts, action; Look: style, camera, place, outfit,
-  people without photo; Dialogue rows; Notes) and *Text* (the built request, editable; "Rebuild from
-  form" when edited). Main button **Write prompt** (Ctrl+Enter) / Cancel (Esc) + phase text.
-  Centre bottom: **Prompt** area: reasoning (collapsible, when thinking on), the prompt (monospace,
-  editable, re-linted on edit), Copy / Save .txt, word count, lint badge. Saved prompts keep the
-  facts they were checked against (`HistoryEntry::lint_context`, read with
-  `writer::entry_lint_context`), so a later fix is linted with the same mode, length and pictures.
-  Right N-panel: Bonsai (status, start/stop, auto-start), Generation (thinking buttons + hint,
-  temperature, max tokens, advanced: top-p/top-k/min-p/seed), Check (lint score + issues),
-  Fix (`Library::fixes_for(mode)` as buttons + custom fix -> follow-up job), Checklist, Last run (tokens new/cached,
-  generated, tok/s, time).
+- **Write** - job first, settings automatic (`gui/write.rs`; the state and the pure logic in
+  `gui/write/model.rs`). Inputs only: **pictures** (drop / click; thumbnail, a role chip and
+  remove; the role is guessed by `model::guess_roles` - one picture `PersonAndPlace`, else
+  `Person`, `Place`, then `SamePerson` - until picked by hand, which is kept; Bonsai's
+  description folded under it), **what happens** (one text) and the **length** (6 / 10 / 15 s,
+  `config.default_duration` when it is one of them). `model::request_spec` makes the
+  `RequestSpec`: r2v, `StylePreset::Natural`, `CameraPreset::Auto`, no pin, cuts from
+  `model::auto_cuts` (0 for "one take" / "continuous" / "single shot", else steps - 1, steps split
+  at `;`, " then " and sentence ends, clamped to `lengths::suggested_max_cuts`). One button,
+  **Write prompt** (Ctrl+Enter; Cancel / Esc): a `Run` goes Describe (`JobKind::Describe`, cached,
+  for each picture without a description for its role; once) -> Write
+  (`WriteJob::from_spec` with `GenParams::prompt_writer()`, never `config.writer_params`;
+  sections on; saved to History) -> Fix (when the check has errors, one follow-up made by
+  `writer::fix_from_report` through `prompt_common::followup_job`, `model::auto_fix`), streamed
+  into the result with one status line (phase + elapsed). Bonsai is started first when it is off
+  and does not start by itself (`prompt_common::needs_start`; auto-start and its VRAM check are
+  the service's). Result: the prompt (read-only, selectable, `monospace_prompts`), score badge,
+  words, Copy, Save .txt, Fix... (`fix_ws::open_from_write` takes `write::handoff`), History id,
+  and the check (`prompt_common::issue_row`, a click selects the line). History's and Nodes' Open
+  in Write: `write::open_entry` (`model::page_of_entry`: pictures with a file, their roles - kept
+  when not the guess - and descriptions, action, length snapped to 6 / 10 / 15, the prompt and
+  its `SentRequest`). Review and Camera take `write::latest_prompt`. A motion prompt from a video
+  is the Watch workspace's; a reference video, LoRAs and the rest of the form are Nodes'.
 - **Chat** - left: conversations (new, rename, delete; saved in `chats\*.json`). Centre: messages
   (role, collapsible reasoning, copy), input (Enter send, Shift+Enter newline), attach images,
   Stop. Right: system prompt (None / H3 r2v / H3 f2v / custom), generation settings, context usage

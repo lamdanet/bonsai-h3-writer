@@ -16,7 +16,6 @@ pub mod icons {
     use egui_phosphor::regular as ph;
 
     pub const WRITE: &str = ph::PENCIL_SIMPLE_LINE;
-    pub const MOTION: &str = ph::PERSON_SIMPLE_RUN;
     pub const REVIEW: &str = ph::MONITOR_PLAY;
     pub const CAMERA: &str = ph::VIDEO_CAMERA;
     pub const SKIP_BACK: &str = ph::SKIP_BACK;
@@ -319,15 +318,6 @@ pub fn code_view(ui: &mut Ui, id_salt: &str, text: &mut String, rows: usize, edi
 pub fn thin_separator(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, Palette::OUTLINE);
-}
-
-/// Format a byte/MB amount as "6.2 GB" / "830 MB".
-pub fn fmt_mb(mb: u32) -> String {
-    if mb >= 1024 {
-        format!("{:.1} GB", mb as f32 / 1024.0)
-    } else {
-        format!("{mb} MB")
-    }
 }
 
 /// Format seconds as "4m 05s" / "52s".

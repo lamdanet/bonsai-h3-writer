@@ -525,7 +525,7 @@ impl Group {
     fn title(self) -> &'static str {
         match self {
             Group::SystemPrompts => "System prompts",
-            Group::Write => "Write workspace",
+            Group::Write => "Templates, fixes, checklist",
             Group::Guides => "Guides",
         }
     }
@@ -998,14 +998,14 @@ fn about_panel(app: &AppState, ui: &mut Ui, item: LibraryItem, file: &Path, acti
 
 fn used_by(item: LibraryItem) -> &'static str {
     match item {
-        LibraryItem::SystemR2v => "Every r2v request in Write; Chat (H3 r2v)",
+        LibraryItem::SystemR2v => "Every r2v request (Write, Nodes, Watch, Fix, bh3, MCP); Chat (H3 r2v)",
         LibraryItem::SystemR2vVideo => {
             "Only r2v requests with a reference video (Video 1), after the r2v system prompt"
         }
-        LibraryItem::SystemF2v => "Every f2v request in Write; Chat (H3 f2v)",
-        LibraryItem::Templates => "Write > Templates",
-        LibraryItem::Fixes => "Write > Fix (follow-up buttons)",
-        LibraryItem::Checklist => "Write > Checklist",
+        LibraryItem::SystemF2v => "Every f2v request (Fix, bh3, MCP); Chat (H3 f2v)",
+        LibraryItem::Templates => "bh3 templates / bh3 template, MCP (not shown in Write)",
+        LibraryItem::Fixes => "Fix (the fix buttons), bh3 fixes",
+        LibraryItem::Checklist => "Kept for reference (not shown in Write)",
         LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => "Reading only - not sent to Bonsai",
     }
 }
@@ -1177,7 +1177,7 @@ fn outline_preview(ui: &mut Ui, headings: &[(usize, String)], stats: TextStats) 
 fn tips_panel(ui: &mut Ui, item: LibraryItem) {
     let specific: &[&str] = match item {
         LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => &[
-            "Change one thing at a time, then test it with a request in Write: the Check panel shows \
+            "Change one thing at a time, then test it with a prompt in Write: its check shows \
              whether the prompt format still holds.",
             "The first request after a change is slower: llama-server reads the new system prompt once, \
              later requests reuse its cache.",

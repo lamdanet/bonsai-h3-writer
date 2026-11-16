@@ -78,167 +78,52 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
 
 ### Write
 
-Turn a request into a prompt, laid out like Motion.
+Pictures and a few words in, a checked prompt out: everything else is set for you.
 
-- **Top**: the steps (Pictures, What happens, Prompt), the mode (**r2v** reference to video /
-  **f2v** first frame to video), **Templates** (one click puts a template into your own wording),
-  **Writing** (thinking, temperature, max tokens, advanced; Describe pictures automatically; the
-  last run's numbers) and one button: **Start Bonsai and write**, **Describe and write** (pictures
-  without text are described first) or **Write the prompt** (Ctrl+Enter; Esc stops).
-- **Plan first** (the main button, **Plan the clip**): Bonsai says what it understood from your short
-  action - the place to catch a misread one - works it out into three options that fit her picture
-  (how the move starts, builds and ends), suggests three cameras - each drawn as what it frames, a
-  moving one looping its move - and the clip's length and cuts with why, the best of each marked
-  *Recommended* (your own length and cuts marked *yours*), and may ask a question. Pick an option (or edit its text), write what to
-  change ("slower", "I meant dancing, not shaking", "closer camera") and **Plan again** as often as
-  you like; **Write with this plan** puts the action, camera, length and cuts into the form and writes
-  the prompt.
-  **Write now** skips the plan; **Back to my words** restores your own action.
-- **Left**: **Form** or **Own wording**.
-  - *Form*: **What happens** first (duration with the real H3 length, cuts, action), then the
-    references (role such as person, place, outfit, prop, style or first frame; a description; an
-    optional picture shown as a large thumbnail with its role's icon - click the slot, or drop
-    pictures from Explorer onto the References card - and a "send to Bonsai" switch with a token
-    warning; reorder and remove; up to 9 in r2v, first and last frame in f2v), the look (style,
-    camera, place, outfit, people without a photo), dialogue lines, LoRAs (the same card as
-    Motion's, see LoRAs below) and notes.
-  - **Pictures are described for you**: pick a picture (click the slot; pick several at once to
-    add a reference for each) and Bonsai looks at it once for the card's role - "Describing...
-    12 s" with Cancel - and writes one paragraph into the empty description, marked *written by
-    Bonsai - edit freely*, with a Re-describe button. Changing the role describes it again while
-    the text is still Bonsai's. Text you typed is never overwritten: such a card has a **Describe
-    with Bonsai** button, and a description that arrives after you typed is offered ("Use it")
-    instead. Descriptions are saved by picture and role (`descriptions\` in the config folder),
-    so the same picture is never described twice.
-  - **Describe settings per picture** (Write and Motion): the sliders button in front of
-    Re-describe / Describe with Bonsai sets the card's **Thinking** (Off, Low, Medium, High),
-    **Temperature** and **Max tokens** (auto: 340, plus the thinking room) for Bonsai's
-    description, with Reset and **Describe again with these**. Off and
-    0.2 are the default and the tested setting (~18 s); thinking gives Bonsai 3,000-8,000 more
-    tokens to reason first, takes 1-3 minutes a picture and runs the GPU hot. The button shows
-    the settings when they are not the default ("Thinking low · 0.50"); they are saved with the
-    picture, and each setting keeps its own saved description. Without a vision projector (mmproj) the card
-    says so and you describe the picture in words. The Write button waits until the pictures are
-    described. "Send to Bonsai" (off by default) still sends the picture itself with every prompt,
-    at ~1,100 tokens and ~18 s each time.
-  - No reference video: that is the **Motion** page's (below). Write neither shows nor sends it.
-  - *Own wording*: the request text, editable, with "Rebuild from form" after you edit it. **Write
-    sends what you see**: the form, or your own wording. A text that still has template blanks
-    (`<person 1, look, clothes>`, `<...>`) is not sent - Bonsai would make up a scene.
-- **One take** (no cuts) from the form is written part by part: her subject line (ending "Preserve
-  her exact identity, face, hairstyle, body proportions, <her clothes>."), the take from start to
-  end with every chosen LoRA phrase, and a summary that says "in one continuous take of N seconds".
-  With cuts, dialogue or your own wording it is one request.
-- **Right**: the prompt (monospace, editable, re-checked while you edit; Bonsai's reasoning above it
-  when thinking is on), Copy, Save .txt, word count and score; below, the **Check** (issues, **Fix
-  from check**, **Fix...**, Stop Bonsai) and the **Checklist** (before you render).
-- **A pasted prompt** in the Prompt area, also one that is cut off mid-sentence, is checked as
-  the kind it is (a cut-off end is reported as `prompt-cut-off`).
-- The draft is saved: the request you are working on is still there after a restart.
-
-### Motion
-
-Her picture and another person's video in, the prompt in three forms out. The page the app
-opens on (first in the sidebar; afterwards the page used last).
-
-- **Top: the steps and one button.** Her picture · Video · Shot texts 6/6 · Prompt, each ticked,
-  running or to do, and one button that does what is missing: **Start Bonsai and write** (when
-  Bonsai is off and does not start by itself), **Describe and write** (her picture or shots have no
-  text yet: Bonsai describes them, then writes), **Write the prompts** / **Write again**. Ctrl+Enter
-  is the same button, Esc stops it. A line under it says what runs or what is missing, and warns
-  when other programs (ComfyUI) hold the graphics memory.
-- **Left: the inputs** - her picture (a short card; the description scrolls), shoe quick picks when
-  her feet are not in the picture, the reference video card, LoRAs, notes. **Right: the outputs** as
-  tabs - **With the video**, **Without the video**, **Cut prompts** (a Copy row for every cut, each cut opens to show its text) - each with Copy, its
-  score and words; **Save** keeps the set (all forms + README) in `prompt_sets`, or in a folder you
-  pick, or one prompt as .txt. Under the tabs, **In ComfyUI** (click a value to copy it) and the
-  folded **Check** (Fix from check, Fix..., Stop Bonsai). Drag the line between the columns.
-- **Plan first**, like Write: the main button (**Plan the clip**) has Bonsai go through the shots -
-  what it understood of the whole clip, what will not fit (the video's props or ground, shoes her
-  picture does not show), and for each shot the video's still, its camera (drawn as what it frames)
-  and what she does in her own place and clothes, both editable. Say what to change and **Plan
-  again**; **Write with this plan** puts the shots' words into the video's shot texts and writes.
-  **Write now** skips it, **Back to my words** puts the shot texts back.
-- **Its own page**: Motion has its own form, prompt and draft (`motion_draft.json`); nothing typed
-  on Write shows up here, and Write never shows Motion's prompt. The reference video is only here:
-  Write neither shows nor sends it, and a prompt written with a video opens here from History,
-  Nodes and Fix.
-
-- **Her place is required**: the video's place is never used, so Write waits until her picture
-  gives one (Person + place, or a place picture); a picture still set to Person shows **Use Person
-  + place**. A prompt without a place let H3 copy the video's lake and grass.
-- **In ComfyUI:** the line under the steps names the duration, the motion video and the pictures
-  the prompt is written for. Render with exactly these: a longer duration or a video with more
-  shots leaves shots without words, and H3 copies the video there.
-- **Reference video** (`<Video 1>`): choose or drop a video and **ffmpeg** finds its shots (cut
-  times where nothing before looks like anything after; light flashes are no cuts), each shown with one
-  still of three frames beside its text; the clip length follows the video (an 11.75 s video gives
-  11 s, real 11.54 s). Bonsai describes every shot - its framing (shot size, facing, camera height
-  and a pull-back or push-in, picked from fixed choices on big frames) and the movement - like the
-  pictures, once, cached, *written by Bonsai - edit freely* - and the request lists the shots with
-  their cut times, so the prompt has one `[Shot N]` per shot at the video's cut. The pictures give
-  the person; the video gives the shots, cuts, camera, movement and body physics, and the person in
-  it never appears (the check warns when the prompt does not say so, or takes her look from the
-  video). Add or remove a cut, change its time, **Find shots** again, **Describe shots**; the
-  sliders button next to it sets the thinking, temperature and max tokens of the shot descriptions (as for a
-  picture; describe again redoes only Bonsai's own shot texts, never yours). ffmpeg
-  comes from Settings / `ffmpeg_path`, `BH3_FFMPEG` or the PATH (`winget install ffmpeg`;
-  ComfyUI's venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to
-  choose it.
-- **The three forms**: the same shots **without the video** (picture-only r2v, same duration) and
-  as **cut prompts** - one per cut of the video, a single take of 3-8 s (5 s by default): the move once at
-  natural speed, then a still hold, to render one by one and join; each clip says which part of
-  the video it is (`shot 2 of the video, 00:03.042-00:04.625`). `bh3 forms` does the same on the
-  command line. Tested: with the video the motion and the cut timing match
-  best; without it one 11 s clip makes the moves in order but its cuts land 0.3-0.9 s late; one
-  clip per cut keeps every move whole.
-- **Section by section**, always: Bonsai writes the subjects, then each shot alone with its notes,
-  cut and LoRA phrase; the app writes the summary, the retention lines, the style sentence and the
-  cut times. Her figure and outfit stay in `<Subject 1>`, and every shot names where she is, her
-  clothes and her hair once ("She is on the grey asphalt path from <Picture 1>, dressed in her ...,
-  with her long straight black hair falling past her shoulders.") - without them a shot that looked
-  like the video took its place and the other woman's pigtails. A LoRA phrase Bonsai put after her
-  expression moves back to the movement.
-- The video's other roles are in a **Video** node (Nodes) and `bh3 write --video-role`: **Same
-  person** (the person in the video is the subject, described once; the clip remakes the video
-  shot for shot) and **Camera only** (the cut times and camera moves; the action is yours). There,
-  Settings > Prompt writing > Video prompts decides whether a motion request is written section by
-  section.
-
-### LoRAs (Write and Motion)
-
-The LoRAs card lists the LoRA files ComfyUI has - found in its `models\loras` folders (Comfy
-Desktop's model paths, `extra_model_paths.yaml`, the folders above her picture or ffmpeg, and
-`lora_dirs` in the settings) - with a tick each: nobody types a name. Each row says what it has:
-
-- **trigger phrases** (saved ones are matched to their file: "Slop bounce" is `H3_slop_bounce`) -
-  and when ticked, **which phrase goes into which shot**: of a LoRA's phrases only those that fit
-  go in, one per shot, the one that fits the shot's movement ("jiggle side to side" for a sway,
-  "bounce up and down" for a step or a jump; a phrase is not used when no shot fits it);
-- trigger words its **file** names (training tags such as `BBWBOUNCE`, Civitai sidecars:
-  `.civitai.info`, `.metadata.json`, `.json`);
-- **needs no trigger words** (a speed or quality LoRA: nothing goes into the prompt);
-- **no trigger words yet** - Edit and paste its description.
-
-**Edit**: the phrases one per line, a hint, "needs no trigger words", and its **description** -
-paste the whole Civitai page or README: **Find triggers** reads "Trigger words: ..." lines, the
-lines under a "Trigger Words" heading, quoted phrases and template sentences ("The woman <insert
-action here>, causing her breasts to jiggle side to side/bounce up and down" gives both phrases) at
-once; **Ask Bonsai** reads it with Bonsai, with High thinking (1-3 minutes, the GPU runs hot; only
-phrases whose words are in the text are kept). Tick
-the found phrases, Add, Save. A trigger that can not go into a prompt word for word (a pasted
-template or a/b choices) is flagged with **Split into phrases**. `bh3 loras found` and `bh3 loras
-triggers` do the same on the command line.
+- **Pictures** (left): drop them from Explorer or click **Add pictures** (up to 9). Each shows a
+  thumbnail, a small **role** chip and Remove. The role is guessed from the order - one picture
+  gives the person and the place; with more, the first gives the person, the second the place and
+  the others are more photos of the same person - until you pick one (Person + place, Person, Same
+  person, Place, Outfit, Face, Prop, Style). A role you pick is kept when pictures come and go;
+  **Guess for me** hands it back. Bonsai's description of a picture appears under it, folded, once
+  made.
+- **What happens**: one text. The cuts come from it: "one take", "continuous" or "single shot"
+  means none; otherwise one cut between steps (split at `;`, "then" and sentence ends), at most
+  what the length suits. The line under the text says what it found.
+- **Length**: 6, 10 or 15 s (Settings > Default duration when it is one of them); the line under
+  it gives the length H3 really renders.
+- **Write prompt** (Ctrl+Enter; **Cancel** or Esc stops it) does everything: it starts Bonsai
+  when it is off and does not start by itself (Settings > Auto-start, with its VRAM check), has
+  Bonsai describe each picture that has no description for its role yet (once; descriptions are
+  cached by picture and role in `descriptions\`), writes the prompt (streamed in, saved to
+  History), checks it and, when the check finds errors, sends **one** follow-up fix of them by
+  itself and shows the fixed prompt. One status line says what runs and for how long.
+- **Set for you**: the tested writing settings (thinking off, temperature 0.4; Settings > Prompt
+  writing is for Nodes, Watch, `bh3` and MCP), r2v, the natural look, the camera left to Bonsai,
+  no first-frame pin and no LoRAs.
+- **Result** (right; under the inputs in a narrow window): the prompt (read-only and selectable,
+  monospace when Settings says so), its score and word count, **Copy**, **Save .txt**, **Fix...**
+  (the Fix workspace takes it with the request it came from; **Use in Write** there brings a
+  version back) and its History id. Below, the **Check**: its issues (click one to select its
+  line) and a note when the prompt was fixed by itself.
+- **Kept**: the pictures with their roles and descriptions, the text, the length and the last
+  prompt come back after a restart (`write.json` in the config folder; a broken file is kept as
+  `write.json.bad`). **Open in Write** in History and Nodes loads an entry's pictures, action,
+  length and prompt (an entry written with a reference video opens too, without its video).
+- A motion prompt from a video is the **Watch** page's job; a reference video with its shots,
+  LoRAs, dialogue and the rest of the request form are in **Nodes** (Video, LoRA and Shot nodes)
+  and `bh3 write`.
 
 ### Review
 
 A render beside its reference video, shot by shot. The first visit opens the review of last time;
-without one, Motion's prompt and video wait for a render, and **Open the newest render** opens the
+without one, Write's prompt and the video of the newest History entry written with one wait for a
+render, and **Open the newest render** opens the
 newest video in ComfyUI's `output` folder.
 
 - **Open a render** (or drop it): ComfyUI saved the prompt it was made from and the files it read
   in the video, so the prompt fills in and the motion video is found in ComfyUI's `input` folder
-  next to `output`. Either can be picked or pasted too (or *Take the Motion page's prompt*).
+  next to `output`. Either can be picked or pasted too (or *Take the Write page's prompt*).
 - **Player**: ffmpeg decodes both videos into small frames once; the reference follows the
   render's time. The timeline shows the prompt's shots and your notes - click or drag to seek;
   Space plays and pauses, Left / Right step one frame.
@@ -255,7 +140,7 @@ newest video in ComfyUI's `output` folder.
 ### Camera
 
 Each shot's camera of a prompt in 3D, to see before rendering whether the words ask for the
-video's cameras. It follows the Motion page's prompt (else Write's) and its real clip length;
+video's cameras. It follows the Write page's prompt and its real clip length;
 *Take Review's prompt* or a pasted one stops that. Cameras at the same place share one label
 ("1·3·5").
 
@@ -284,9 +169,9 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   other word kept, become a new version, and the next step is made from it (Bonsai makes one
   change better than four at once, and each step can be compared or gone back to). A step that
   fails, is cancelled or is cut off stops the rest. **Fix as I wrote it** skips the plan. Untick **Plan first** in Your fix to fix at once.
-- **Where the prompt comes from**: Write (**Fix this prompt**, or **Fix from check**, which sends
-  the check's problems at once), History (**Open in Fix**: the entry and the fixes before it
-  that History still has become the versions) or pasted on the empty page, also cut off.
+- **Where the prompt comes from**: Write (**Fix...** under its prompt), History (**Open in Fix**:
+  the entry and the fixes before it that History still has become the versions) or pasted on the
+  empty page, also cut off.
 - **Timeline** on the left: v1, v2, v3 ... with their score rings, the fix that made each one,
   how many words it added and removed, the time and "from v1" when a version was fixed from an
   older one; the running fix at the end
@@ -295,7 +180,7 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   `<Subject N>` / `<Picture N>` / `[Shot N]` tags coloured, or - with **Changes** - what the fix
   changed: removed words struck through in red, added ones in green, against the version it was
   made from or any other you pick; **Copy** and **Use in Write** (shows
-  it in Write with the request and fixes behind it; Undo there brings yours back).
+  it in Write with the request and fixes behind it; not while Write is writing).
 - **LoRAs of vN** (right): the LoRAs whose trigger words the version is checked for, each with
   **Remove**, and your saved LoRAs to **Add**. Either sends a fix: Bonsai puts the triggers into
   the shots, tied to their movement, or rewrites only the sentences with the removed LoRA's
@@ -304,7 +189,7 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   the request the prompt came from and its reference video; **+ Picture...** and **+ Video...**
   add others (for a pasted prompt too; ffmpeg finds an added video's cuts). What you tick goes with
   every fix: her picture as it is, the video as one still per shot of the clip (its start, middle
-  and end - the Motion page's stills are reused), each labelled for Bonsai (`<Picture 1> (Person +
+  and end - stills made before are reused), each labelled for Bonsai (`<Picture 1> (Person +
   place)`, `<Video 1> shot 2 (00:03.036 to 00:04.605) ... the person in it is someone else`). They
   go on the fix's own message, so the earlier turns stay the same; a two-step fix shows them to
   the step that finds what to change. **Match the video** and **Match her picture** put a ready
@@ -361,7 +246,7 @@ into the people, the place, objects and the style, and press **Run**.
   their aspect. Each has a name and notes in the node. Wire them into the **Shot** (length, cuts,
   action, camera and look in the node; dialogue and the rest in Properties), which also takes a
   First frame (pinned as Ref 1), **LoRA** nodes and a **Video** node (a reference video: its
-  shots, cuts, camera and movement - the same card as in Write, in Properties). The Shot's
+  shots, cuts, camera and movement - its card in Properties). The Shot's
   Request goes into a **Prompt** node: the output, like ComfyUI's Save Image.
 - Nothing happens while you wire. **Run** (Ctrl+Enter) checks the graph and lists what is
   missing, has Bonsai describe the wired aspects and the video's shots that have no text yet
@@ -370,13 +255,33 @@ into the people, the place, objects and the style, and press **Run**.
   picture is one look at the whole person, not one per aspect (Properties shows it as **Whole
   person**; an aspect you type yourself still wins). The running node has a green outline, a failed one a red outline; **Cancel**
   stops the run. The prompt is saved to History; **Open in Write** checks and fixes it there.
-- The graph becomes the same form the Builder makes, so Bonsai gets the request it is tuned for
+- The graph becomes a request form like Write's, so Bonsai gets the request it is tuned for
   and the prompt follows the guide like one from Write: one `Ref N: ... (role).` line per
   picture in the order they are used (shown on the node; people from top to bottom), its role
   from the wires (face -> person, face + place -> person and place, only an outfit -> outfit
   ...), then the shot line. What the role line does not say becomes a note ("Put the outfit of
   Ref 2 on the woman: only the clothes, not the person wearing them"). History keeps the form,
-  so Open in Write opens it in the Builder. In ComfyUI, load the pictures in the same Ref order.
+  so Open in Write opens its pictures, action and length. In ComfyUI, load the pictures in the
+  same Ref order.
+- **Video** node (`<Video 1>`): choose or drop a video and **ffmpeg** finds its shots (cut
+  times where nothing before looks like anything after; light flashes are no cuts), each shown with one
+  still of three frames beside its text; the clip length follows the video (an 11.75 s video gives
+  11 s, real 11.54 s). Bonsai describes every shot - its framing (shot size, facing, camera height
+  and a pull-back or push-in, picked from fixed choices on big frames) and the movement - like the
+  pictures, once, cached, *written by Bonsai - edit freely* - and the request lists the shots with
+  their cut times, so the prompt has one `[Shot N]` per shot at the video's cut. The pictures give
+  the person; the video gives the shots, cuts, camera, movement and body physics, and the person in
+  it never appears (the check warns when the prompt does not say so, or takes her look from the
+  video). Add or remove a cut, change its time, **Find shots** again, **Describe shots**; the
+  sliders button next to it sets the thinking, temperature and max tokens of the shot descriptions (as for a
+  picture; describe again redoes only Bonsai's own shot texts, never yours). ffmpeg
+  comes from Settings / `ffmpeg_path`, `BH3_FFMPEG` or the PATH (`winget install ffmpeg`;
+  ComfyUI's venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to
+  choose it.
+- **LoRA** nodes pick from the LoRA files ComfyUI has (its `models` LoRA folders, Comfy Desktop's
+  model paths, `extra_model_paths.yaml` and `lora_dirs` in the settings) and your saved LoRAs (the
+  **LoRAs** page): of a LoRA's trigger phrases only those that fit go in, one per shot, the one that
+  fits the shot's movement, word for word; the check flags one that is missing or changed.
 - Right panel: the selected node's Properties (the aspect descriptions, editable, with
   Re-describe; all Shot settings) and the request the graph makes.
 - Right-click the canvas to add a node, double-click it to search for one, drop a wire on empty
@@ -431,7 +336,7 @@ stored separately, so the built-in texts are never lost.
 A page of its own for your LoRAs and their trigger words, connected to nothing else.
 
 - **Your LoRAs** (left): the saved LoRAs with their trigger phrases and descriptions - the same
-  `loras.json` list the LoRAs cards of Motion and Write pick from. Tick the ones to put into the
+  `loras.json` list the Nodes LoRA node picks from. Tick the ones to put into the
   rules; click one to edit it, or **New LoRA**.
 - **Edit** (middle): name, trigger phrases (one per line, word for word), what each phrase is for,
   and the description (its Civitai page). **Read the phrases** finds the trigger phrases in the
@@ -724,27 +629,24 @@ bh3 write --mode r2v --request "..."                                            
 
 1. If ComfyUI is running, close it: Bonsai needs the GPU. The app warns you when it is still
    holding VRAM.
-2. Open the **Write** workspace and choose **r2v** or **f2v** in the left toolbar.
-3. Describe the clip in the **Builder**: a role and a picture (Bonsai describes it) or a short
-   description for each reference, the duration, the action, the look. Or click a template on the left and fill in the
-   `< >` parts in the **Text** tab.
-4. Click **Write prompt** or press **Ctrl+Enter**. If Bonsai is off, the app starts it and waits
-   for the model to load; the status bar shows the progress. With thinking off, the prompt is
-   written in about 10-25 s.
-5. Look at the check badge and the **Check** panel. If something is wrong, click a **Fix** (for
-   example "Make the detailed_description longer") or type your own. Fixes are sent as follow-ups
-   and cost only a few hundred tokens, because Bonsai keeps the system prompt cached.
-6. **Copy** (Ctrl+C) and paste the prompt into H3 in ComfyUI. The **Checklist** panel lists the
-   ComfyUI settings to check before you render (duration, size, reference order).
-7. Done? Bonsai stops by itself after 10 idle minutes. To free the GPU right away, use the power
+2. Open the **Write** workspace, drop your pictures on it (a person, a place ...), say what
+   happens and pick the length (6, 10 or 15 s).
+3. Click **Write prompt** or press **Ctrl+Enter**. If Bonsai is off, the app starts it and waits
+   for the model to load; Bonsai describes the pictures once, then writes and checks the prompt
+   (about 10-25 s with thinking off). When the check finds errors, one fix of them is sent by
+   itself.
+4. Look at the score and the **Check**. For more changes, **Fix...** opens the prompt in the Fix
+   workspace: fixes are sent as follow-ups and cost only a few hundred tokens, because Bonsai keeps
+   the system prompt cached.
+5. **Copy** and paste the prompt into H3 in ComfyUI; load the pictures in the same order.
+6. Done? Bonsai stops by itself after 10 idle minutes. To free the GPU right away, use the power
    switch at the top right or **Free GPU for ComfyUI** in the Bonsai workspace.
 
 Tips:
 
-- **Pick a picture: Bonsai describes it once** (~18 s) and the prompt is written from that text -
-  edit the description if something is wrong. Sending the picture itself with every prompt costs
-  about 1,100 tokens and 18 s each time on an 8 GB laptop, and a good description works just as
-  well. The picture order in the request must match the order of the reference images in ComfyUI.
+- **Bonsai describes each picture once** (~18 s) and the prompt is written from that text. Sending
+  the picture itself with every prompt costs about 1,100 tokens and 18 s each time on an 8 GB
+  laptop, and a good description works just as well. The picture order in the request must match the order of the reference images in ComfyUI.
 - **Real lengths** used in the prompts:
 
   | Requested | 3 s | 4 s | 5 s | 6 s | 8 s | 10 s | 15 s |
@@ -830,7 +732,7 @@ hands the GPU back and forth:
 
 - If a prompt, a fix or a chat answer is still being written, or the **Library** has unsaved
   edits, closing the window asks first instead of throwing that work away.
-- The **Write** draft is kept and comes back on the next start.
+- The **Write** page (pictures, text, length, prompt) is kept and comes back on the next start.
 - A Bonsai that the app started is stopped (**Stop on exit**, on by default); a Bonsai you started
   yourself keeps running.
 
@@ -930,7 +832,7 @@ connects. The tools, their arguments and the setup for other clients are in
 
 | Keys | Action |
 |---|---|
-| Ctrl+1 ... Ctrl+8 | Write, Nodes, Fix, History, Chat, Library, Bonsai, Settings |
+| Ctrl+1 ... Ctrl+9 | Watch, Write, Review, Camera, Nodes, Fix, History, Chat, Library |
 | Ctrl+PageDown / Ctrl+PageUp | next / previous workspace |
 | Ctrl+Plus (or Ctrl+=) / Ctrl+Minus | zoom the interface in / out in 10 % steps, saved as the UI scale |
 | Ctrl+0 | zoom back to 100 % |
@@ -955,6 +857,7 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `config.json` | all settings: Bonsai folder, launch options, generation defaults, UI |
 | `library\` | your edited versions of the built-in texts (Reset to built-in removes them) |
 | `history\` | one `<id>.json` per written prompt |
+| `write.json` | the Write page: pictures with their roles and descriptions, the text, the length and the last prompt |
 | `chats\` | the saved Chat conversations |
 | `descriptions\` | Bonsai's picture descriptions, one `<sha256>-<role>-<asked>.json` per picture, role and instruction |
 | `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`) and cuts (`cuts.json`) |

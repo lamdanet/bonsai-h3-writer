@@ -25,7 +25,6 @@ pub mod lora_scan;
 pub mod lora_words;
 pub mod motion_text;
 pub mod nodes;
-pub mod plan;
 pub mod prompt_check;
 pub mod request;
 pub mod runtime;

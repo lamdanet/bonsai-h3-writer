@@ -1423,7 +1423,7 @@ fn system_panel(
                     fmt_int(words)
                 ),
             );
-            hint(ui, "To write prompts, use the Write workspace: it adds the request builder, checks and fixes.");
+            hint(ui, "To write prompts, use the Write workspace: pictures and what happens, then one button writes and checks.");
             if ui.link("Open the Write workspace").clicked() {
                 actions.open_write = true;
             }

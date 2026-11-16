@@ -1,7 +1,7 @@
 //! Settings workspace, laid out like Blender's Preferences: categories on the left, the selected
 //! category's panels of property rows in the middle. Every change applies and is saved at once
 //! (a dragged slider or colour when the mouse button is released). Drawing a page never changes a
-//! value: widgets clamp only what the user edits, so values set in Write, Chat or config.json stay.
+//! value: widgets clamp only what the user edits, so values set in Chat or config.json stay.
 
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -40,7 +40,7 @@ pub struct ParamRanges {
     pub top_k: RangeInclusive<i32>,
 }
 
-/// Ranges of `config.writer_params`, as in the Write workspace's Generation panel.
+/// Ranges of `config.writer_params` (Settings > Prompt writing > Generation).
 pub const WRITER_RANGES: ParamRanges = ParamRanges { temperature: 0.0..=1.5, max_tokens: 64..=16_384, top_k: 0..=200 };
 /// Ranges of `config.chat_params`, as in the Chat workspace's Generation panel ("Use as default").
 pub const CHAT_RANGES: ParamRanges = ParamRanges { temperature: 0.0..=2.0, max_tokens: 16..=32_768, top_k: 0..=500 };
@@ -941,8 +941,8 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         });
         widgets::prop_row(ui, "Pictures", |ui| {
             ui.checkbox(&mut c.auto_describe, "Describe pictures automatically").on_hover_text(
-                "When you pick a picture for a reference with an empty description, Bonsai looks at it once and \
-                 writes the description",
+                "Nodes: when you pick a video for a Video node, Bonsai describes its shots that have no text \
+                 (the Write page always describes its pictures when you press Write prompt)",
             );
         });
         hint(
@@ -954,8 +954,8 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
             ui.checkbox(&mut c.video_sections, "Write motion prompts section by section").on_hover_text(
                 "A motion request with a reference video: Bonsai writes the subjects, then each shot alone (its \
                  notes, cut and LoRA phrase); the app writes the summary, the retention lines, the style sentence \
-                 and the cut times. Off: the whole prompt in one request. The Motion page always writes \
-                 section by section; this is for Nodes, a typed request, bh3 and MCP",
+                 and the cut times. Off: the whole prompt in one request. The Write page always writes \
+                 section by section; this is for Nodes, bh3 and MCP",
             );
         });
         hint(
@@ -971,7 +971,7 @@ fn chat_page(ui: &mut Ui, app: &mut AppState) {
     widgets::panel(ui, "settings-chat-gen", "Generation", true, |ui| {
         params_header(ui, &mut c.chat_params, &GenParams::chat(), "Reset to chat defaults");
         gen_params_ui(ui, &mut c.chat_params, &CHAT_RANGES);
-        hint(ui, "Used by the Chat workspace. Prompts written in Write use Prompt writing.");
+        hint(ui, "Used by the Chat workspace. Prompt writing has the settings of Nodes, Watch, bh3 and MCP.");
     });
 }
 

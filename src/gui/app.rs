@@ -23,9 +23,8 @@ const TOASTS_ID: &str = "bh3-toasts";
 /// The workspaces (icons in the sidebar).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Workspace {
+    /// Pictures, what happens and a length: one button writes the prompt.
     Write,
-    /// Her picture + a video: a motion prompt.
-    Motion,
     Review,
     Camera,
     Nodes,
@@ -47,10 +46,9 @@ pub enum Workspace {
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 14] {
+    pub fn all() -> [Workspace; 13] {
         [
             Workspace::Watch,
-            Workspace::Motion,
             Workspace::Write,
             Workspace::Review,
             Workspace::Camera,
@@ -68,7 +66,6 @@ impl Workspace {
     pub fn label(&self) -> &'static str {
         match self {
             Workspace::Write => "Write",
-            Workspace::Motion => "Motion",
             Workspace::Review => "Review",
             Workspace::Camera => "Camera",
             Workspace::Nodes => "Nodes",
@@ -87,7 +84,6 @@ impl Workspace {
         use super::widgets::icons;
         match self {
             Workspace::Write => icons::WRITE,
-            Workspace::Motion => icons::MOTION,
             Workspace::Review => icons::REVIEW,
             Workspace::Camera => icons::CAMERA,
             Workspace::Nodes => icons::NODES,
@@ -105,8 +101,7 @@ impl Workspace {
     /// What the workspace is for (shown next to its name in the top bar).
     pub fn subtitle(&self) -> &'static str {
         match self {
-            Workspace::Write => "Write an H3 prompt from pictures and a shot",
-            Workspace::Motion => "Her picture + another person's video: a motion prompt",
+            Workspace::Write => "Pictures and what happens: one button writes and checks the H3 prompt",
             Workspace::Review => "A render beside its reference video: what each shot got wrong",
             Workspace::Camera => "Each shot's camera in 3D: where it stands, how high, how it moves",
             Workspace::Nodes => "Build a prompt as a graph of pictures, people and a shot",
@@ -124,8 +119,8 @@ impl Workspace {
     /// From a name like `write`, `chat`, `bonsai` / `server`.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "write" => Some(Workspace::Write),
-            "motion" => Some(Workspace::Motion),
+            // The Motion page is gone: a saved `motion` opens Write.
+            "write" | "motion" => Some(Workspace::Write),
             "review" => Some(Workspace::Review),
             "camera" | "cameras" | "3d" => Some(Workspace::Camera),
             "nodes" | "node" => Some(Workspace::Nodes),
@@ -195,12 +190,9 @@ pub struct AppState {
     pub show_setup: bool,
     pub setup: setup::SetupState,
     pub settings: settings::SettingsState,
+    /// The Write page: pictures, what happens, length and its prompt.
     pub write: write::WriteState,
-    /// The Motion page's own form, prompt and draft (see `write::on_motion`).
-    pub motion: write::WriteState,
-    /// The page with a prompt shown last (Write or Motion): Fix takes its prompt.
-    pub prompt_page: Workspace,
-    /// The LoRAs ComfyUI has and the saved ones (Write's and Motion's LoRAs cards).
+    /// The LoRAs ComfyUI has and the saved ones (the Nodes LoRA picker, the LoRAs page).
     pub loras: lora_panel::LoraLibrary,
     /// The Nodes canvas.
     pub nodes: nodes_ws::NodesState,
@@ -407,8 +399,6 @@ impl BonsaiApp {
             setup: setup::SetupState::default(),
             settings: settings::SettingsState::default(),
             write: write::WriteState::default(),
-            motion: write::WriteState::motion_page(),
-            prompt_page: Workspace::Motion,
             loras: lora_panel::LoraLibrary::default(),
             nodes: nodes_ws::NodesState::default(),
             fix: fix_ws::FixState::default(),
@@ -433,10 +423,10 @@ impl BonsaiApp {
         if let Some(warning) = config_warning {
             state.toast(ToastKind::Warn, warning);
         }
-        // The Write draft of the last session (or the demo) before any workspace is shown.
+        // The Write page of the last session (or the demo) before any workspace is shown.
         write::init(&mut state);
 
-        // The page shown last (Motion the first time).
+        // The page shown last (Watch the first time).
         if let Some(ws) = Workspace::from_name(&state.config.last_workspace) {
             state.workspace = ws;
         }
@@ -482,7 +472,6 @@ impl BonsaiApp {
                 Event::ShutdownComplete => {}
                 other => {
                     write::on_event(&mut self.state, &other);
-                    lora_panel::on_event(&mut self.state, &other);
                     nodes_ws::on_event(&mut self.state, &other);
                     fix_ws::on_event(&mut self.state, &other);
                     review_ws::on_event(&mut self.state, &other);
@@ -630,7 +619,8 @@ fn close_dialog(ctx: &egui::Context, losses: &[&str], keys: bool) -> Option<bool
         if !widgets::demo_mode() {
             ui.add_space(4.0);
             ui.label(
-                RichText::new("The form and the prompt in Write are kept for the next start.").color(Palette::TEXT_DIM),
+                RichText::new("The pictures, the text and the prompt in Write are kept for the next start.")
+                    .color(Palette::TEXT_DIM),
             );
         }
         ui.add_space(14.0);
@@ -683,7 +673,6 @@ impl eframe::App for BonsaiApp {
         statusbar::show(&mut self.state, ctx);
         match self.state.workspace {
             Workspace::Write => write::show(&mut self.state, ctx),
-            Workspace::Motion => write::show_motion(&mut self.state, ctx),
             Workspace::Review => review_ws::show(&mut self.state, ctx),
             Workspace::Camera => camera_ws::show(&mut self.state, ctx),
             Workspace::Nodes => nodes_ws::show(&mut self.state, ctx),

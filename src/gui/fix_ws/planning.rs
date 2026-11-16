@@ -281,7 +281,7 @@ pub(super) fn start(app: &mut AppState, from: usize, fix: String) {
     if fs.planning.as_ref().is_some_and(|p| p.job.is_some()) {
         return;
     }
-    if let Some(why) = write::bonsai_blocked(app) {
+    if let Some(why) = prompt_common::bonsai_blocked(app) {
         app.toast(ToastKind::Warn, why);
         return;
     }
@@ -293,7 +293,7 @@ pub(super) fn start(app: &mut AppState, from: usize, fix: String) {
 
 /// The next round: the user's own words, or the option picked with what to change.
 pub(super) fn again(app: &mut AppState) {
-    if let Some(why) = write::bonsai_blocked(app) {
+    if let Some(why) = prompt_common::bonsai_blocked(app) {
         app.toast(ToastKind::Warn, why);
         return;
     }
@@ -381,7 +381,7 @@ pub(crate) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str
                 fix_quote(ui, &p.fix, Some(p.from));
                 if let Some(error) = &p.error {
                     ui.add_space(6.0);
-                    write::icon_line(ui, icons::WARN, Palette::ERR, error);
+                    prompt_common::icon_line(ui, icons::WARN, Palette::ERR, error);
                 }
                 if p.job.is_some() {
                     ui.add_space(10.0);

@@ -140,7 +140,7 @@ impl LibraryItem {
                  frame). Keep it unchanged between requests so llama-server can reuse its prompt cache."
             }
             LibraryItem::Templates => {
-                "Request templates listed in the Write workspace (a click fills the request). \
+                "Request templates for bh3 (`bh3 templates`, `bh3 template`) and MCP. \
                  \"==== r2v ... ====\" / \"==== f2v ... ====\" headings pick the mode, \"--- title ---\" \
                  starts a template; other sections are ignored."
             }

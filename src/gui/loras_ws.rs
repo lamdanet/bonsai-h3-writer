@@ -2,8 +2,8 @@
 //! here, and the rules to paste into Bonsai's chat together with any prompt so it puts the trigger
 //! phrases in without changing anything else.
 //!
-//! - Left: the saved LoRAs (`loras.json` - the same list the LoRAs cards of Motion and Write pick
-//!   from), ticked to go into the rules, and New.
+//! - Left: the saved LoRAs (`loras.json` - the same list the Nodes LoRA node picks from), ticked
+//!   to go into the rules, and New.
 //! - Centre: the LoRA being edited: name, trigger phrases (one per line), what each phrase is for,
 //!   its description (its Civitai page). The phrases are read from the description at once
 //!   ([`lora_words::from_description`]) or by Bonsai, through a question to paste into Chat
@@ -327,7 +327,7 @@ fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], n
     };
     ui.label(RichText::new(title).size(16.0).strong());
     ui.label(
-        RichText::new("Saved in loras.json: the LoRAs cards of Motion and Write use the same list.")
+        RichText::new("Saved in loras.json: the Nodes LoRA node, bh3 --lora and MCP use the same list.")
             .small()
             .color(Palette::TEXT_DIM),
     );

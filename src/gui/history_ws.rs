@@ -782,12 +782,12 @@ fn header_cell(ui: &mut Ui, st: &HistoryState, by: SortBy, label: &str, tip: &st
     clicked.then_some(Action::Sort(by))
 }
 
-/// Written on the Motion page (from a request with a reference video).
+/// Written from a request with a reference video (a motion prompt).
 fn is_motion(entry: &HistoryEntry) -> bool {
     entry.spec.as_ref().and_then(|s| s.used_video()).is_some_and(|v| v.path.is_some())
 }
 
-/// The kind shown in the list: "motion" for the Motion page's prompts, else the mode.
+/// The kind shown in the list: "motion" for prompts from a reference video, else the mode.
 fn kind(entry: &HistoryEntry) -> &'static str {
     if is_motion(entry) {
         "motion"
@@ -796,7 +796,7 @@ fn kind(entry: &HistoryEntry) -> &'static str {
     }
 }
 
-/// The title shown: a Motion prompt by its picture and video ("076 kosato + motionref 26Jz6 · 6
+/// The title shown: a motion prompt by its picture and video ("076 kosato + motionref 26Jz6 · 6
 /// shots"), others by their own title (her description starts them all alike).
 fn shown_title(entry: &HistoryEntry) -> String {
     let stem = |p: &std::path::Path| p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -813,7 +813,7 @@ fn row_menu(ui: &mut Ui, entry: &HistoryEntry, actions: &mut Vec<Action>) {
     ui.set_min_width(180.0);
     let id = entry.id.clone();
     let items = [
-        (if is_motion(entry) { "Open in Motion" } else { "Open in Write" }, "Enter", Action::Open(id.clone())),
+        ("Open in Write", "Enter", Action::Open(id.clone())),
         ("Open in Fix", "", Action::OpenFix(id.clone())),
         ("Copy prompt", "Ctrl+C", Action::CopyPrompt(id.clone())),
         ("Copy request", "", Action::CopyRequest(id.clone())),
@@ -843,7 +843,7 @@ fn preview_area(app: &mut AppState, ui: &mut Ui) {
     let st = &app.history;
     let entry = st.selected_entry();
     let has = entry.is_some();
-    let page = if entry.is_some_and(is_motion) { "Motion" } else { "Write" };
+    let page = "Write";
     let starred = entry.is_some_and(|e| e.starred);
     let id = entry.map(|e| e.id.clone()).unwrap_or_default();
     widgets::area_header(ui, "Preview", |ui| {
@@ -1010,7 +1010,7 @@ fn meta_line(ui: &mut Ui, entry: &HistoryEntry, parent_title: Option<&str>, acti
         if entry.spec.is_some() {
             dot(ui);
             ui.label(dim("builder form saved".to_string()))
-                .on_hover_text("Open in Write restores the request builder form");
+                .on_hover_text("Open in Write restores its pictures, what happens and the length");
         }
         if let Some(parent) = &entry.parent_id {
             dot(ui);

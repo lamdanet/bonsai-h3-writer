@@ -46,11 +46,11 @@ use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId, Snarl};
 
 use super::app::{AppState, ToastKind, Workspace};
 use super::lora_panel;
+use super::prompt_common;
 use super::theme::{self, Palette};
 use super::util;
 use super::video_panel::{self, VideoEvent, VideoSlot, VideoWork};
 use super::widgets::{self, icons};
-use super::write;
 
 /// The canvas in the config folder.
 const NODES_FILE: &str = "nodes.json";
@@ -78,6 +78,7 @@ const ADD_KINDS: [(&str, &str); 9] = [
 
 mod canvas;
 mod comfy;
+mod shot_form;
 
 use canvas::{Extras, Group, NodeMeta, NodeMode, View};
 use comfy::{Comfy, Flow};
@@ -786,7 +787,7 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
                 ui.separator();
             }
             NodeKind::Prompt(p) if !p.prompt.trim().is_empty() => {
-                if ui.button(format!("Open in {}", open_page(p))).clicked() {
+                if ui.button("Open in Write").clicked() {
                     self.acts.push(Act::OpenInWrite(node));
                     ui.close_menu();
                 }
@@ -989,16 +990,6 @@ fn shot_widgets(ui: &mut Ui, node: NodeId, s: &mut ShotNode, video: Option<&bh3:
     });
 }
 
-/// The page a Prompt node's prompt opens on: Motion when it was written with a video.
-fn open_page(p: &PromptNode) -> &'static str {
-    let video = p.spec.as_ref().and_then(|s| s.used_video()).is_some_and(|v| v.path.is_some());
-    if video {
-        "Motion"
-    } else {
-        "Write"
-    }
-}
-
 /// The LoRA node's widgets: a LoRA from ComfyUI's list (the LoRAs card's), and what it has.
 fn lora_widgets(ui: &mut Ui, node: NodeId, l: &mut Lora, choices: &[Lora], scale: f32) {
     ui.vertical(|ui| {
@@ -1073,7 +1064,7 @@ fn prompt_widgets(ui: &mut Ui, node: NodeId, p: &PromptNode, writing: Option<&st
                 ui.ctx().copy_text(p.prompt.clone());
             }
             let open = ui
-                .add_enabled(ready, egui::Button::new(format!("{} Open in {}", icons::WRITE, open_page(p))))
+                .add_enabled(ready, egui::Button::new(format!("{} Open in Write", icons::WRITE)))
                 .on_hover_text("Check and fix it in Write");
             if open.clicked() {
                 act = Some(Act::OpenInWrite(node));
@@ -1089,7 +1080,7 @@ fn thumbnail(ui: &mut Ui, path: Option<&Path>, side: f32) -> egui::Response {
     let radius = CornerRadius::same((side / 14.0).round().clamp(3.0, 10.0) as u8);
     ui.painter().rect_filled(rect, radius, Palette::INPUT);
     match path {
-        Some(path) if path.is_file() => write::paint_cover(ui, &util::file_uri(path), rect, radius),
+        Some(path) if path.is_file() => prompt_common::paint_cover(ui, &util::file_uri(path), rect, radius),
         Some(_) => {
             ui.painter().text(
                 rect.center(),
@@ -1192,7 +1183,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         });
 
     egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::GAP)).show(ctx, |ui| {
-        let start_first = write::needs_start(app);
+        let start_first = prompt_common::needs_start(app);
         run_bar(ui, &mut app.nodes, app.time, start_first, &mut acts);
         let ns = &mut app.nodes;
         start_fit(ns, ui.ctx());
@@ -1548,10 +1539,10 @@ fn properties(
             );
             // The wired video for the panel (cuts as in Video 1, the length that fits), not kept.
             s.spec.video = video.clone();
-            write::shot_panel(ui, &mut s.spec, true);
+            shot_form::shot_panel(ui, &mut s.spec, true);
             s.spec.video = None;
-            write::look_panel(ui, &mut s.spec);
-            write::dialogue_panel(ui, &mut s.spec);
+            shot_form::look_panel(ui, &mut s.spec);
+            shot_form::dialogue_panel(ui, &mut s.spec);
         }
         NodeKind::Prompt(p) => {
             if p.prompt.trim().is_empty() {
@@ -1561,7 +1552,7 @@ fn properties(
                 widgets::code_view(ui, "nodes-prompt-text", &mut text, 14, false);
                 ui.horizontal(|ui| {
                     widgets::copy_button(ui, &p.prompt, "Copy prompt");
-                    if ui.button(format!("{} Open in {}", icons::WRITE, open_page(p))).clicked() {
+                    if ui.button(format!("{} Open in Write", icons::WRITE)).clicked() {
                         acts.push(Act::OpenInWrite(node));
                     }
                 });
@@ -1937,7 +1928,7 @@ fn open_in_write(app: &mut AppState, node: NodeId) {
         entry.spec = p.spec.clone();
         entry
     });
-    write::open_entry(app, &entry);
+    super::write::open_entry(app, &entry);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1960,12 +1951,12 @@ fn start_run(app: &mut AppState) {
             Some(RunError { title: "The graph cannot run yet".to_string(), problems: compiled.problems.clone() });
         return;
     }
-    if let Some(why) = write::bonsai_blocked(app) {
+    if let Some(why) = prompt_common::bonsai_blocked(app) {
         app.toast(ToastKind::Warn, why);
         return;
     }
     // The click starts Bonsai when it is off and does not start by itself (Write's button does too).
-    if write::needs_start(app) {
+    if prompt_common::needs_start(app) {
         app.send(Command::StartServer);
     }
     let Some(output) = compiled.output.map(NodeId) else { return };
@@ -2055,7 +2046,7 @@ fn advance(app: &mut AppState) {
         ns.run_error = Some(RunError { title: "The graph cannot run yet".to_string(), problems: compiled.problems });
         return;
     }
-    // The form, as Write sends it: History keeps it, and Open in Write opens it in the Builder.
+    // The form: History keeps it, and Open in Write opens its pictures, action and length.
     let mut job = match WriteJob::from_spec(&compiled.spec, app.config.writer_params.clone()) {
         Ok(job) => job,
         Err(e) => {
@@ -2066,7 +2057,7 @@ fn advance(app: &mut AppState) {
         }
     };
     job.save_history = app.config.save_history;
-    // Nodes sends the form: a motion video or one take is written part by part, as on Motion and Write.
+    // Nodes sends the form: a motion video or one take is written part by part, as on Write.
     job.sections = true;
     let id = app.submit(JobKind::Write(job));
     let ns = &mut app.nodes;

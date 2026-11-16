@@ -84,7 +84,7 @@ pub struct ReviewState {
     render: Option<Media>,
     reference: Option<Media>,
     prompt: String,
-    /// Where the prompt came from ("the render's metadata", "Motion").
+    /// Where the prompt came from ("the render's metadata", "the Write page").
     prompt_source: String,
     /// The render's frame on screen.
     frame: usize,
@@ -206,17 +206,12 @@ fn open_render(app: &mut AppState, path: PathBuf) {
     }
 }
 
-/// The first visit: the review of last time comes back; without one, Motion's prompt and its
-/// video wait for a render (and the newest render in ComfyUI's output folder is offered).
+/// The first visit: the review of last time comes back; without one, Write's prompt and the
+/// video of the newest History entry made with one wait for a render (and the newest render in
+/// ComfyUI's output folder is offered).
 fn first_visit(app: &mut AppState) {
-    let hints: Vec<PathBuf> = app
-        .motion
-        .spec()
-        .refs
-        .iter()
-        .filter_map(|r| r.image_path.clone())
-        .chain(app.motion.spec().video.as_ref().and_then(|v| v.path.clone()))
-        .collect();
+    let video = newest_history_video();
+    let hints: Vec<PathBuf> = super::write::picture_paths(app).into_iter().chain(video.clone()).collect();
     let newest = newest_render(&hints);
     if let Some(render) = last_review() {
         open_render(app, render);
@@ -224,15 +219,23 @@ fn first_visit(app: &mut AppState) {
         return;
     }
     app.review.newest = newest;
-    let (latest, page) = super::write::latest_prompt(app);
+    let latest = super::write::latest_prompt(app);
     if !latest.trim().is_empty() {
         app.review.prompt = latest.to_string();
-        app.review.prompt_source = format!("the {} page", page.label());
+        app.review.prompt_source = "the Write page".to_string();
     }
-    let video = app.motion.spec().video.as_ref().and_then(|v| v.path.clone()).filter(|p| p.is_file());
     if let Some(video) = video {
         open_reference(app, video);
     }
+}
+
+/// The reference video of the newest History entry written with one, when the file is still
+/// there (read once, on the first visit).
+fn newest_history_video() -> Option<PathBuf> {
+    bh3::history::list().into_iter().find_map(|entry| {
+        let spec = entry.spec?;
+        spec.used_video().and_then(|v| v.path.clone()).filter(|p| p.is_file())
+    })
 }
 
 /// The render of the review saved last, when it is still there.
@@ -442,7 +445,7 @@ struct Actions {
     open_render: Option<PathBuf>,
     open_reference: Option<PathBuf>,
     remove_reference: bool,
-    prompt_from_motion: bool,
+    prompt_from_write: bool,
     check: bool,
     cancel_check: bool,
     to_fix: bool,
@@ -534,13 +537,13 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
         app.review.reference = None;
         app.review.mark_dirty(app.time);
     }
-    if acts.prompt_from_motion {
-        let (latest, page) = super::write::latest_prompt(app);
+    if acts.prompt_from_write {
+        let latest = super::write::latest_prompt(app);
         if latest.trim().is_empty() {
-            app.toast(ToastKind::Warn, "Motion and Write have no prompt yet");
+            app.toast(ToastKind::Warn, "Write has no prompt yet");
         } else {
             app.review.prompt = latest.to_string();
-            app.review.prompt_source = format!("the {} page", page.label());
+            app.review.prompt_source = "the Write page".to_string();
             app.review.checks.clear();
             app.review.mark_dirty(app.time);
         }
@@ -670,8 +673,8 @@ fn left_panel(ui: &mut Ui, rs: &mut ReviewState, now: f64, acts: &mut Actions) {
             if !rs.prompt_source.is_empty() {
                 ui.label(RichText::new(format!("From {}.", rs.prompt_source)).small().color(Palette::TEXT_DIM));
             }
-            if ui.small_button("Take the Motion page's prompt").clicked() {
-                acts.prompt_from_motion = true;
+            if ui.small_button("Take the Write page's prompt").clicked() {
+                acts.prompt_from_write = true;
             }
             let edit = ui.add(
                 TextEdit::multiline(&mut rs.prompt)

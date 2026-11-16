@@ -1,9 +1,8 @@
 //! The reference video card (`<Video 1>`, r2v): the file, what it gives ([`VideoRole`]), and its
 //! shots - found by ffmpeg (the service's `ScanVideo`), described by Bonsai from one still each,
-//! and editable. The Motion page and the Nodes workspace's Video node show it: the panel edits the
-//! video and returns [`VideoEvent`]s, and the jobs behind a card ([`VideoWork`]) are run by the
-//! functions below for a [`VideoSlot`] (whose video, work and clip length they reach through
-//! `write::video_parts` / `nodes_ws::video_parts`).
+//! and editable. The Nodes workspace's Video node shows it: the panel edits the video and returns
+//! [`VideoEvent`]s, and the jobs behind a card ([`VideoWork`]) are run by the functions below for
+//! a [`VideoSlot`] (whose video, work and clip length they reach through `nodes_ws::video_parts`).
 
 use std::path::{Path, PathBuf};
 
@@ -105,10 +104,9 @@ impl VideoView<'_> {
     }
 }
 
-/// Whose reference video: Write's form, or a Video node of the Nodes canvas.
+/// Whose reference video: a Video node of the Nodes canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoSlot {
-    Write,
     Node(NodeId),
 }
 
@@ -122,7 +120,6 @@ pub struct Parts<'a> {
 
 fn parts(app: &mut AppState, slot: VideoSlot) -> Option<Parts<'_>> {
     match slot {
-        VideoSlot::Write => Some(super::write::video_parts(app)),
         VideoSlot::Node(node) => super::nodes_ws::video_parts(app, node),
     }
 }
@@ -191,12 +188,6 @@ impl VideoWork {
         self.describes.iter().filter(|d| !d.cancel_requested)
     }
 
-    /// A scan or a describe runs that the prompt waits for (not one that only makes stills of
-    /// known shots: every start of the app made Write wait for that).
-    pub fn busy(&self) -> bool {
-        self.scan.as_ref().is_some_and(|s| !s.stills_only) || self.live().next().is_some()
-    }
-
     /// A scan or describe of a Nodes run is not done yet.
     pub fn run_busy(&self) -> bool {
         self.scan.as_ref().is_some_and(|s| s.for_run) || self.live().any(|d| d.for_run)
@@ -209,17 +200,6 @@ impl VideoWork {
 
     fn still(&self, ms: u64) -> Option<PathBuf> {
         self.stills.iter().find(|(s, _)| *s == ms).map(|(_, p)| p.clone())
-    }
-
-    /// The still of the shot that starts nearest `start_s` (within 0.1 s): a prompt's `At` times are
-    /// the shots' starts rounded to the millisecond.
-    pub fn still_near(&self, start_s: f32) -> Option<&Path> {
-        let ms = start_ms(start_s);
-        self.stills
-            .iter()
-            .filter(|(s, _)| s.abs_diff(ms) <= 100)
-            .min_by_key(|(s, _)| s.abs_diff(ms))
-            .map(|(_, p)| p.as_path())
     }
 }
 

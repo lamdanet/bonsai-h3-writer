@@ -509,6 +509,25 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Changed
 
+- **A new Write page, job first; the old Write and Motion pages are gone.** Its only inputs are
+  the **pictures** (drop or click; each with a thumbnail, a role chip and Remove; the role is
+  guessed - one picture gives the person and the place, with more the first the person, the
+  second the place, the others the same person - until you pick one, which is then kept; Bonsai's
+  description folds out under it), **what happens** (one text) and the **length** (6, 10 or 15 s).
+  Everything else is set for you: the tested writing settings (thinking off, temperature 0.4), r2v,
+  the natural look, the camera left to Bonsai, no first-frame pin, and the cuts read from the text
+  (none for "one take", "continuous" or "single shot", else one between steps). One button,
+  **Write prompt**, starts Bonsai when needed, describes the pictures that have no description,
+  writes the prompt (streamed, saved to History), checks it and, when the check finds errors, sends
+  one fix of them by itself and shows the fixed prompt; one status line shows the step and the
+  time. The result has the score and issues, Copy, Save .txt, **Fix...** (to the Fix page, whose
+  **Use in Write** brings a version back) and the History id. The page is kept in `write.json`
+  (`draft.json` and `motion_draft.json` are no longer read). No plan step, templates, own wording,
+  checklist, LoRAs, place, outfit, extra people or dialogue on it: the Watch page makes a motion
+  prompt from a video, and Nodes (and `bh3 write`) has the reference video, LoRAs and the rest of
+  the form. History's and Nodes' **Open in Write** load an entry's pictures, action, length and
+  prompt; Review and Camera take Write's prompt (Review's first visit opens the video of the
+  newest History entry written with one).
 - **Write and Motion are separate pages** with their own form, prompt and draft
   (`motion_draft.json`; the old shared draft is split once). Write's action, length, LoRAs and
   prompt no longer spill into Motion. History opens a prompt on its page ("Open in Motion"; Motion
