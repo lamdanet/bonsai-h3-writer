@@ -33,24 +33,6 @@ const ROW_H: f32 = 22.0;
 /// Below this width the request and the prompt are stacked instead of side by side.
 const SIDE_BY_SIDE_MIN: f32 = 720.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum ModeFilter {
-    #[default]
-    All,
-    R2v,
-    F2v,
-}
-
-impl ModeFilter {
-    fn accepts(self, mode: Mode) -> bool {
-        match self {
-            ModeFilter::All => true,
-            ModeFilter::R2v => mode == Mode::R2v,
-            ModeFilter::F2v => mode == Mode::F2v,
-        }
-    }
-}
-
 /// Table column the list is sorted by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum SortBy {
@@ -74,7 +56,6 @@ impl SortBy {
 #[derive(Debug, Clone, PartialEq)]
 struct ViewKey {
     query: String,
-    mode: ModeFilter,
     starred_only: bool,
     sort: SortBy,
     ascending: bool,
@@ -94,7 +75,6 @@ pub struct HistoryState {
     /// Select this id after the next read (the prompt just written).
     select_after_reload: Option<String>,
     query: String,
-    mode: ModeFilter,
     starred_only: bool,
     sort: SortBy,
     /// `false` = the column's natural order (newest / best first; A-Z for text).
@@ -132,12 +112,11 @@ impl HistoryState {
     }
 
     fn filter_active(&self) -> bool {
-        !self.query.trim().is_empty() || self.mode != ModeFilter::All || self.starred_only
+        !self.query.trim().is_empty() || self.starred_only
     }
 
     fn clear_filter(&mut self) {
         self.query.clear();
-        self.mode = ModeFilter::All;
         self.starred_only = false;
     }
 }
@@ -235,7 +214,6 @@ fn folder_size(dir: &Path) -> u64 {
 fn rebuild_view(st: &mut HistoryState) {
     let key = ViewKey {
         query: st.query.clone(),
-        mode: st.mode,
         starred_only: st.starred_only,
         sort: st.sort,
         ascending: st.ascending,
@@ -248,7 +226,7 @@ fn rebuild_view(st: &mut HistoryState) {
     let mut view: Vec<usize> = (0..entries.len())
         .filter(|&i| {
             let e = &entries[i];
-            key.mode.accepts(e.mode) && (!key.starred_only || e.starred) && e.matches(&key.query)
+            (!key.starred_only || e.starred) && e.matches(&key.query)
         })
         .collect();
     // `entries` is newest first, so the index is the date order; it also breaks ties.
@@ -518,13 +496,6 @@ fn filter_panel(app: &mut AppState, ui: &mut Ui) {
                 st.focus_search = false;
             }
             ui.add_space(4.0);
-            widgets::prop_row(ui, "Mode", |ui| {
-                widgets::enum_buttons(
-                    ui,
-                    &mut st.mode,
-                    &[(ModeFilter::All, "All"), (ModeFilter::R2v, "r2v"), (ModeFilter::F2v, "f2v")],
-                );
-            });
             widgets::prop_row(ui, "", |ui| {
                 ui.checkbox(&mut st.starred_only, format!("{} Starred only", icons::STAR))
                     .on_hover_text("Show only starred prompts (S stars the selection)");
@@ -618,7 +589,7 @@ fn list_area(app: &mut AppState, ui: &mut Ui) {
         empty_list(
             ui,
             "No prompts match the filter",
-            "Change the search or the mode filter.",
+            "Change the search or the Starred only filter.",
             "Clear filter",
             Action::ClearFilter,
             &mut actions,
@@ -914,7 +885,6 @@ fn preview_body(
     actions: &mut Vec<Action>,
 ) {
     ui.horizontal(|ui| {
-        widgets::badge(ui, entry.mode.as_str(), mode_color(entry.mode)).on_hover_text(entry.mode.label());
         if entry.starred {
             ui.label(RichText::new(icons::STAR).color(STAR));
         }
@@ -1115,7 +1085,6 @@ fn confirm_dialog(app: &mut AppState, ctx: &egui::Context) {
 fn mode_color(mode: Mode) -> Color32 {
     match mode {
         Mode::R2v => Palette::INFO,
-        Mode::F2v => Color32::from_rgb(120, 190, 160),
     }
 }
 
@@ -1169,7 +1138,7 @@ mod tests {
         HistoryState {
             entries: vec![
                 entry("3", Mode::R2v, "beta", Some(70), false),
-                entry("2", Mode::F2v, "Alpha", Some(95), true),
+                entry("2", Mode::R2v, "Alpha", Some(95), true),
                 entry("1", Mode::R2v, "gamma", None, false),
             ],
             generation: 1,
@@ -1186,10 +1155,6 @@ mod tests {
         let mut st = state();
         rebuild_view(&mut st);
         assert_eq!(ids(&st), ["3", "2", "1"]);
-        st.mode = ModeFilter::R2v;
-        rebuild_view(&mut st);
-        assert_eq!(ids(&st), ["3", "1"]);
-        st.mode = ModeFilter::All;
         st.starred_only = true;
         rebuild_view(&mut st);
         assert_eq!(ids(&st), ["2"]);

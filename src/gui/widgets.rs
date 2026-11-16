@@ -248,7 +248,7 @@ pub fn prompt_layout(text: &str, font: FontId, accent: Color32) -> LayoutJob {
     static TOKENS: OnceLock<Regex> = OnceLock::new();
     let re = TOKENS.get_or_init(|| {
         Regex::new(
-            r"(?m)^(subject_definitions|summary|retention_analysis|detailed_description|integrated_multimodal_description|overall_soundscape|non_diegetic_music):|<(?:Subject|Picture) \d+>|\[Shot \d+\]",
+            r"(?m)^(subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music):|<(?:Subject|Picture) \d+>|\[Shot \d+\]",
         )
         .expect("prompt token pattern")
     });

@@ -26,12 +26,10 @@ pub enum LibraryItem {
     /// The r2v rules for a reference video, added to [`LibraryItem::SystemR2v`] only when a
     /// request has one ([`Library::system_prompt_for`]).
     SystemR2vVideo,
-    SystemF2v,
     Templates,
     Fixes,
     Checklist,
     GuideR2v,
-    GuideF2v,
     /// How to build a motion prompt from a reference video (reading only).
     GuideVideo,
 }
@@ -42,12 +40,10 @@ impl LibraryItem {
         &[
             LibraryItem::SystemR2v,
             LibraryItem::SystemR2vVideo,
-            LibraryItem::SystemF2v,
             LibraryItem::Templates,
             LibraryItem::Fixes,
             LibraryItem::Checklist,
             LibraryItem::GuideR2v,
-            LibraryItem::GuideF2v,
             LibraryItem::GuideVideo,
         ]
     }
@@ -56,12 +52,10 @@ impl LibraryItem {
         match self {
             LibraryItem::SystemR2v => "System prompt - r2v",
             LibraryItem::SystemR2vVideo => "System prompt - r2v video rules",
-            LibraryItem::SystemF2v => "System prompt - f2v",
             LibraryItem::Templates => "Request templates",
             LibraryItem::Fixes => "Follow-up fixes",
             LibraryItem::Checklist => "Checklist",
             LibraryItem::GuideR2v => "Guide - r2v (images)",
-            LibraryItem::GuideF2v => "Guide - f2v (first frame)",
             LibraryItem::GuideVideo => "Guide - motion from a video",
         }
     }
@@ -70,12 +64,10 @@ impl LibraryItem {
         match self {
             LibraryItem::SystemR2v => "system_r2v.txt",
             LibraryItem::SystemR2vVideo => "system_r2v_video.txt",
-            LibraryItem::SystemF2v => "system_f2v.txt",
             LibraryItem::Templates => "templates.txt",
             LibraryItem::Fixes => "fixes.txt",
             LibraryItem::Checklist => "checklist.txt",
             LibraryItem::GuideR2v => "guide_r2v.md",
-            LibraryItem::GuideF2v => "guide_f2v.md",
             LibraryItem::GuideVideo => "guide_video.md",
         }
     }
@@ -84,33 +76,29 @@ impl LibraryItem {
         match self {
             LibraryItem::SystemR2v => include_str!("../assets/library/system_r2v.txt"),
             LibraryItem::SystemR2vVideo => include_str!("../assets/library/system_r2v_video.txt"),
-            LibraryItem::SystemF2v => include_str!("../assets/library/system_f2v.txt"),
             LibraryItem::Templates => include_str!("../assets/library/templates.txt"),
             LibraryItem::Fixes => include_str!("../assets/library/fixes.txt"),
             LibraryItem::Checklist => include_str!("../assets/library/checklist.txt"),
             LibraryItem::GuideR2v => include_str!("../assets/library/guide_r2v.md"),
-            LibraryItem::GuideF2v => include_str!("../assets/library/guide_f2v.md"),
             LibraryItem::GuideVideo => include_str!("../assets/library/guide_video.md"),
         }
     }
     /// True for the system prompts and the video rules (sent to Bonsai).
     pub fn is_system_prompt(&self) -> bool {
-        matches!(self, LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v)
+        matches!(self, LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo)
     }
 }
 
 impl LibraryItem {
-    /// Short kebab-case id for the CLI, e.g. `system-r2v`, `templates`, `guide-f2v`.
+    /// Short kebab-case id for the CLI, e.g. `system-r2v`, `templates`, `guide-r2v`.
     pub fn id(&self) -> &'static str {
         match self {
             LibraryItem::SystemR2v => "system-r2v",
             LibraryItem::SystemR2vVideo => "system-r2v-video",
-            LibraryItem::SystemF2v => "system-f2v",
             LibraryItem::Templates => "templates",
             LibraryItem::Fixes => "fixes",
             LibraryItem::Checklist => "checklist",
             LibraryItem::GuideR2v => "guide-r2v",
-            LibraryItem::GuideF2v => "guide-f2v",
             LibraryItem::GuideVideo => "guide-video",
         }
     }
@@ -135,26 +123,22 @@ impl LibraryItem {
                 "Added to the end of the r2v system prompt only when the request has a reference video (Video 1): \
                  the rules for <Video 1>, its shots and the three roles. Requests without a video never send it."
             }
-            LibraryItem::SystemF2v => {
-                "Sent to Bonsai as the system prompt for f2v (first frame, optionally first + last \
-                 frame). Keep it unchanged between requests so llama-server can reuse its prompt cache."
-            }
             LibraryItem::Templates => {
                 "Request templates for bh3 (`bh3 templates`, `bh3 template`) and MCP. \
-                 \"==== r2v ... ====\" / \"==== f2v ... ====\" headings pick the mode, \"--- title ---\" \
-                 starts a template; other sections are ignored."
+                 \"==== r2v ... ====\" headings start a section of templates, \"--- title ---\" starts a \
+                 template; other sections (and old f2v ones) are ignored."
             }
             LibraryItem::Fixes => {
-                "One-line follow-up fixes offered after an answer, one per line. \"==== r2v ... ====\" / \
-                 \"==== f2v ... ====\" headings mark fixes for one mode, other headings fixes for both. \
+                "One-line follow-up fixes offered after an answer, one per line. \"==== ... ====\" \
+                 headings start sections; fixes under an old \"==== f2v ... ====\" heading are left out. \
                  The header paragraph and the closing note are not fixes."
             }
             LibraryItem::Checklist => {
                 "Checks before pasting the prompt into ComfyUI. Lines starting with \"[ ]\" are items, \
-                 indented lines continue the item above, other lines start a section."
+                 indented lines continue the item above, other lines start a section (an old f2v section is \
+                 left out)."
             }
             LibraryItem::GuideR2v => "Readable short guide for r2v prompts (not sent to Bonsai).",
-            LibraryItem::GuideF2v => "Readable short guide for f2v prompts (not sent to Bonsai).",
             LibraryItem::GuideVideo => {
                 "How to build a motion prompt from a reference video, step by step: the roles, what to check in \
                  Bonsai's shot texts, LoRAs, the checks and ComfyUI (not sent to Bonsai)."
@@ -164,7 +148,7 @@ impl LibraryItem {
 }
 
 /// A request template parsed from the templates text (`--- title ---` blocks under
-/// `==== r2v ... ====` / `==== f2v ... ====` headings).
+/// `==== r2v ... ====` headings).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Template {
     /// kebab-case id from the title, e.g. `person-place-photo`.
@@ -285,19 +269,19 @@ impl Library {
     pub fn system_prompt(&self, mode: Mode) -> &str {
         match mode {
             Mode::R2v => self.text(LibraryItem::SystemR2v),
-            Mode::F2v => self.text(LibraryItem::SystemF2v),
         }
     }
 
     /// The system prompt of a request: [`Self::system_prompt`], with the video rules
-    /// ([`LibraryItem::SystemR2vVideo`]) after it when an r2v request has a reference video. The
+    /// ([`LibraryItem::SystemR2vVideo`]) after it when the request has a reference video. The
     /// rules go last, so the common part stays the same text and llama-server keeps it cached.
     pub fn system_prompt_for(&self, mode: Mode, video: bool) -> String {
         let base = self.system_prompt(mode);
         let rules = self.text(LibraryItem::SystemR2vVideo).trim();
-        match (mode, video) {
-            (Mode::R2v, true) if !rules.is_empty() => format!("{}\n\n{rules}", base.trim_end()),
-            _ => base.to_string(),
+        if video && !rules.is_empty() {
+            format!("{}\n\n{rules}", base.trim_end())
+        } else {
+            base.to_string()
         }
     }
 
@@ -305,23 +289,21 @@ impl Library {
     pub fn guide(&self, mode: Mode) -> &str {
         match mode {
             Mode::R2v => self.text(LibraryItem::GuideR2v),
-            Mode::F2v => self.text(LibraryItem::GuideF2v),
         }
     }
 
-    /// Parsed request templates (both modes).
+    /// Parsed request templates.
     pub fn templates(&self) -> Vec<Template> {
         parse_templates(self.text(LibraryItem::Templates))
     }
 
-    /// One-line follow-up fixes of both modes (the lines of the fixes text that are fixes, not
-    /// headings/notes).
+    /// One-line follow-up fixes (the lines of the fixes text that are fixes, not headings/notes).
     pub fn fixes(&self) -> Vec<String> {
         parse_fixes(self.text(LibraryItem::Fixes))
     }
 
-    /// Follow-up fixes that suit `mode`: those under a heading of that mode or of both modes
-    /// (fixes written for the other mode are left out); see [`parse_fixes_by_mode`].
+    /// Follow-up fixes that suit `mode`: those under a heading of that mode or of no mode; see
+    /// [`parse_fixes_by_mode`].
     pub fn fixes_for(&self, mode: Mode) -> Vec<String> {
         parse_fixes_by_mode(self.text(LibraryItem::Fixes))
             .into_iter()
@@ -403,8 +385,9 @@ struct PendingTemplate<'a> {
 
 /// Parse request templates from a templates text.
 ///
-/// `==== <heading> ====` lines start a section whose mode comes from the heading (`r2v`, `f2v`;
-/// sections without a mode, such as `length words`, are skipped). `--- <title> ---` lines start a
+/// `==== <heading> ====` lines start a section whose mode comes from the heading (`r2v`; sections
+/// without a mode, such as `length words`, and sections of the removed first-frame mode, `f2v`,
+/// which old user-edited files may still have, are skipped). `--- <title> ---` lines start a
 /// template; its text runs until the next template or heading. Lines before the first template
 /// (the intro) are ignored; templates before the first heading count as r2v. Empty templates are
 /// skipped and duplicate ids get `-2`, `-3` suffixes.
@@ -420,7 +403,10 @@ pub fn parse_templates(text: &str) -> Vec<Template> {
             finish_template(current.take(), &mut out);
             let heading = trimmed.trim_matches('=').trim();
             if !heading.is_empty() {
-                section = heading_mode(heading);
+                section = match heading_mode(heading) {
+                    HeadingMode::Mode(mode) => Some(mode),
+                    HeadingMode::Removed | HeadingMode::None => None,
+                };
             }
             continue;
         }
@@ -458,41 +444,62 @@ fn finish_template(pending: Option<PendingTemplate<'_>>, out: &mut Vec<Template>
     out.push(Template { id, title: pending.title, mode: pending.mode, text });
 }
 
-/// Words in a section heading that name a mode.
-const MODE_KEYS: [(&str, Mode); 7] = [
-    ("r2v", Mode::R2v),
-    ("reference", Mode::R2v),
-    ("f2v", Mode::F2v),
-    ("i2v", Mode::F2v),
-    ("fl2v", Mode::F2v),
-    ("first frame", Mode::F2v),
-    ("first-frame", Mode::F2v),
+/// Words in a section heading that name a mode: `Some(mode)`, or `None` for the removed
+/// first-frame mode (f2v), whose sections old user-edited library files may still have.
+const MODE_KEYS: [(&str, Option<Mode>); 7] = [
+    ("r2v", Some(Mode::R2v)),
+    ("reference", Some(Mode::R2v)),
+    ("f2v", None),
+    ("i2v", None),
+    ("fl2v", None),
+    ("first frame", None),
+    ("first-frame", None),
 ];
 
-/// Mode named by a section heading (`r2v (use system prompt 2a)` -> r2v), `None` for other sections.
-fn heading_mode(heading: &str) -> Option<Mode> {
+/// What a section heading names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadingMode {
+    /// A mode (`r2v (use system prompt 2a)`).
+    Mode(Mode),
+    /// The removed first-frame mode (`f2v (use system prompt 2b)`): the section is left out.
+    Removed,
+    /// No mode (`length words`, `both modes`).
+    None,
+}
+
+/// The mode a section heading names first (`r2v (use system prompt 2a)` -> r2v).
+fn heading_mode(heading: &str) -> HeadingMode {
     let lower = heading.to_lowercase();
     MODE_KEYS
         .iter()
         .filter_map(|&(key, mode)| lower.find(key).map(|pos| (pos, mode)))
         .min_by_key(|&(pos, _)| pos)
-        .map(|(_, mode)| mode)
+        .map_or(HeadingMode::None, |(_, mode)| mode.map_or(HeadingMode::Removed, HeadingMode::Mode))
 }
 
-/// Mode of a fixes section heading: the one mode it names, `None` (both modes) when it names
-/// both (`both modes`, `r2v and f2v`) or neither.
-fn fix_heading_mode(heading: &str) -> Option<Mode> {
+/// What a fixes section heading holds: `Some(Some(mode))` fixes for the one mode it names,
+/// `Some(None)` fixes for any prompt (it names no mode, or r2v and f2v both), `None` fixes of the
+/// removed first-frame mode only (left out).
+fn fix_heading_mode(heading: &str) -> Option<Option<Mode>> {
     let lower = heading.to_lowercase();
-    let named = |mode: Mode| MODE_KEYS.iter().any(|&(key, m)| m == mode && lower.contains(key));
-    match (named(Mode::R2v), named(Mode::F2v)) {
-        (true, false) => Some(Mode::R2v),
-        (false, true) => Some(Mode::F2v),
-        _ => None,
+    let named = |removed: bool| MODE_KEYS.iter().any(|&(key, m)| m.is_none() == removed && lower.contains(key));
+    match (named(false), named(true)) {
+        (true, false) => Some(Some(Mode::R2v)),
+        (false, true) => None,
+        _ => Some(None),
     }
 }
 
+/// A checklist section of the removed first-frame mode (`f2v prompt (workflow: ...)`), which old
+/// user-edited checklists may still have: it names f2v, i2v or fl2v and not r2v.
+fn names_removed_mode(section: &str) -> bool {
+    let lower = section.to_lowercase();
+    ["f2v", "i2v", "fl2v"].iter().any(|key| lower.contains(key)) && !lower.contains("r2v")
+}
+
 /// kebab-case id from a title; parenthetical remarks are left out when something else remains
-/// (`first + last frame (turn the Last frame image ON in ComfyUI)` -> `first-last-frame`).
+/// (`Ref 1 is the exact first frame (turn the First-frame pin group ON in ComfyUI)` ->
+/// `ref-1-is-the-exact-first-frame`).
 fn template_id(title: &str) -> String {
     let mut depth = 0usize;
     let mut outside = String::new();
@@ -533,15 +540,16 @@ fn kebab(text: &str) -> String {
     out
 }
 
-/// Parse the follow-up fixes of both modes (see [`parse_fixes_by_mode`]).
+/// Parse the follow-up fixes (see [`parse_fixes_by_mode`]).
 pub fn parse_fixes(text: &str) -> Vec<String> {
     parse_fixes_by_mode(text).into_iter().map(|(_, fix)| fix).collect()
 }
 
-/// Parse the follow-up fixes with their mode (`None` = both modes): every non-empty line, except
+/// Parse the follow-up fixes with their mode (`None` = any prompt): every non-empty line, except
 /// - `==== <heading> ====` lines, which start a section in the style of the templates text: a
-///   heading that names one mode (`r2v`, `f2v`) holds fixes for that mode, any other heading
-///   (`both modes`) fixes for both; fixes before the first heading are for both modes,
+///   heading that names r2v holds fixes for r2v, a heading that names only the removed
+///   first-frame mode (`f2v`, in old user-edited files) holds fixes that are left out, any other
+///   heading (`both modes`) fixes for any prompt; fixes before the first heading are for any,
 /// - the intro paragraph when it opens with a title in capitals (`FOLLOW-UP FIXES - ...`);
 ///   when the whole text is one paragraph, only the title line is dropped,
 /// - a closing one-line note paragraph (`If an answer goes badly wrong, ...`, `Note: ...`),
@@ -552,7 +560,7 @@ pub fn parse_fixes_by_mode(text: &str) -> Vec<(Option<Mode>, String)> {
     let text = normalize_text(text);
     let mut paragraphs: Vec<Vec<(Option<Mode>, &str)>> = Vec::new();
     let mut current: Vec<(Option<Mode>, &str)> = Vec::new();
-    let mut section: Option<Mode> = None;
+    let mut section: Option<Option<Mode>> = Some(None);
     for line in text.lines() {
         let trimmed = line.trim();
         let heading = trimmed.starts_with("===");
@@ -568,7 +576,9 @@ pub fn parse_fixes_by_mode(text: &str) -> Vec<(Option<Mode>, String)> {
         if trimmed.starts_with('#') || trimmed.starts_with("//") {
             continue;
         }
-        current.push((section, trimmed));
+        if let Some(mode) = section {
+            current.push((mode, trimmed));
+        }
     }
     if !current.is_empty() {
         paragraphs.push(current);
@@ -604,7 +614,8 @@ pub fn parse_fixes_by_mode(text: &str) -> Vec<(Option<Mode>, String)> {
 ///
 /// Lines starting with `[ ]` (also `[x]`, `[]`, `- [ ]`) are items; indented lines right after an
 /// item continue it (joined with a space); any other non-empty line names the section of the
-/// following items (a trailing `:` is dropped).
+/// following items (a trailing `:` is dropped). The items of a section of the removed first-frame
+/// mode (`f2v prompt ...`, in old user-edited checklists) are left out.
 pub fn parse_checklist(text: &str) -> Vec<(String, String)> {
     let text = normalize_text(text);
     let mut out: Vec<(String, String)> = Vec::new();
@@ -634,7 +645,7 @@ pub fn parse_checklist(text: &str) -> Vec<(String, String)> {
         section = trimmed.trim_end_matches(':').trim_end().to_string();
         in_item = false;
     }
-    out.retain(|(_, item)| !item.is_empty());
+    out.retain(|(section, item)| !item.is_empty() && !names_removed_mode(section));
     out
 }
 
@@ -710,29 +721,15 @@ mod tests {
             duration_s: Some(6.0),
             ref_count: Some(2),
             first_frame_pinned: Some(false),
-            has_last_frame: None,
             ..LintContext::default()
         };
         let r2v = lint::lint(&example(Mode::R2v), &r2v_ctx);
         assert!(r2v.issues.is_empty(), "{:#?}", r2v.issues);
         assert!((350..=500).contains(&r2v.description_words), "{}", r2v.description_words);
-        let f2v_ctx = LintContext {
-            mode: Mode::F2v,
-            duration_s: Some(6.0),
-            ref_count: Some(1),
-            first_frame_pinned: None,
-            has_last_frame: Some(false),
-            ..LintContext::default()
-        };
-        let f2v = lint::lint(&example(Mode::F2v), &f2v_ctx);
-        assert!(f2v.issues.is_empty(), "{:#?}", f2v.issues);
-        assert!((150..=300).contains(&f2v.description_words), "{}", f2v.description_words);
-        // Both length tables name every length the builder offers, with its real length.
+        // The length tables name every length the builder offers, with its real length.
         for d in crate::lengths::DURATIONS {
             let entry = format!("{d}s={}", crate::lengths::format_real(d as f32));
-            for mode in [Mode::R2v, Mode::F2v] {
-                assert!(lib.system_prompt(mode).contains(&entry), "{entry} missing for {mode}");
-            }
+            assert!(lib.system_prompt(Mode::R2v).contains(&entry), "{entry} missing from the system prompt");
             assert!(lib.text(LibraryItem::Checklist).contains(&entry), "{entry} missing from the checklist");
         }
     }
@@ -747,9 +744,8 @@ mod tests {
             assert!(!lib.text(item).trim().is_empty());
         }
         assert!(lib.system_prompt(Mode::R2v).starts_with("You write MiniMax H3 reference-to-video prompts"));
-        assert!(lib.system_prompt(Mode::F2v).starts_with("You write MiniMax H3 first-frame video prompts"));
         assert!(lib.guide(Mode::R2v).starts_with("# H3 r2v prompt guide"));
-        assert!(lib.guide(Mode::F2v).starts_with("# How to write the f2v prompt"));
+        assert!(LibraryItem::all().iter().all(|item| !item.file_name().contains("f2v")), "f2v was removed");
         assert_eq!(Library::default(), lib);
     }
 
@@ -761,17 +757,16 @@ mod tests {
             assert!(!item.description().is_empty());
         }
         assert_eq!(LibraryItem::from_id("SYSTEM_R2V"), Some(LibraryItem::SystemR2v));
-        assert_eq!(LibraryItem::from_id("guide f2v"), Some(LibraryItem::GuideF2v));
+        assert_eq!(LibraryItem::from_id("guide r2v"), Some(LibraryItem::GuideR2v));
+        assert_eq!(LibraryItem::from_id("guide f2v"), None, "f2v was removed");
         assert_eq!(LibraryItem::from_id("nope"), None);
     }
 
     #[test]
     fn builtin_templates_parse() {
         let templates = Library::builtin().templates();
-        let r2v: Vec<_> = templates.iter().filter(|t| t.mode == Mode::R2v).collect();
-        let f2v: Vec<_> = templates.iter().filter(|t| t.mode == Mode::F2v).collect();
-        assert_eq!(r2v.len(), 10, "{r2v:#?}");
-        assert_eq!(f2v.len(), 2, "{f2v:#?}");
+        assert_eq!(templates.len(), 10, "{templates:#?}");
+        assert!(templates.iter().all(|t| t.mode == Mode::R2v));
 
         let first = &templates[0];
         assert_eq!(first.id, "1-photo-of-a-person");
@@ -782,14 +777,9 @@ mod tests {
              <6> s, <one take / N cuts>: <what she does, one continuous action>. Style: <film look / natural / ...>."
         );
         let ids: Vec<&str> = templates.iter().map(|t| t.id.as_str()).collect();
-        for expected in [
-            "person-place-photo",
-            "style-mood-from-a-photo",
-            "ref-1-is-the-exact-first-frame",
-            "with-dialogue",
-            "first-frame-only",
-            "first-last-frame",
-        ] {
+        for expected in
+            ["person-place-photo", "style-mood-from-a-photo", "ref-1-is-the-exact-first-frame", "with-dialogue"]
+        {
             assert!(ids.contains(&expected), "{expected} missing from {ids:?}");
         }
         let mut unique = ids.clone();
@@ -813,22 +803,15 @@ mod tests {
             dialogue,
             Some("... <she> says \"<exact words>\". <he> answers \"<exact words>\". (Bonsai adds the (S1)/(S2) IDs and <d> tags.)")
         );
-        let last = templates.last().map(|t| (t.id.as_str(), t.mode, t.text.as_str()));
-        assert_eq!(
-            last,
-            Some((
-                "first-last-frame",
-                Mode::F2v,
-                "Picture 1: <the first frame>. Picture 2: <the last frame>.\n<6> s, one shot: <how she gets from the first to the last frame>."
-            ))
-        );
+        assert_eq!(templates.last().map(|t| t.id.as_str()), Some("with-dialogue"));
     }
 
     #[test]
     fn templates_parse_crlf_and_user_variants() {
         let text = "\u{feff}intro line\r\n--- loose block ---\r\nbefore any heading\r\n\
-                    ======== F2V templates ========\r\n--- Same Title ---\r\nA\r\n\r\n--- Same Title ---\r\nB\r\n\
+                    ======== r2v templates ========\r\n--- Same Title ---\r\nA\r\n\r\n--- Same Title ---\r\nB\r\n\
                     --- empty ---\r\n\r\n=== notes ===\r\n--- skipped ---\r\nnot a template\r\n\
+                    ==== F2V (first frame), from an old file ====\r\n--- first frame only ---\r\nPicture 1: x.\r\n\
                     ==== Reference mode ====\r\n--- (only remarks) ---\r\nC\r\n";
         let templates = parse_templates(text);
         let summary: Vec<(&str, Mode, &str)> =
@@ -837,8 +820,8 @@ mod tests {
             summary,
             vec![
                 ("loose-block", Mode::R2v, "before any heading"),
-                ("same-title", Mode::F2v, "A"),
-                ("same-title-2", Mode::F2v, "B"),
+                ("same-title", Mode::R2v, "A"),
+                ("same-title-2", Mode::R2v, "B"),
                 ("only-remarks", Mode::R2v, "C"),
             ]
         );
@@ -848,7 +831,7 @@ mod tests {
     fn builtin_fixes_parse() {
         let lib = Library::builtin();
         let fixes = lib.fixes();
-        assert_eq!(fixes.len(), 14, "{fixes:#?}");
+        assert_eq!(fixes.len(), 11, "{fixes:#?}");
         assert_eq!(fixes[0], "This is a single take: use only [Shot 1] and no times inside it.");
         assert!(fixes.contains(&"Remove the music (non_diegetic_music: N/A).".to_string()));
         for fix in &fixes {
@@ -858,51 +841,41 @@ mod tests {
             assert!(!fix.contains("===") && !fix.contains("Rewrite it as"), "{fix}");
         }
 
-        // Each mode gets the shared fixes and its own, in file order; every fix fits its mode's rules.
-        let (r2v, f2v) = (lib.fixes_for(Mode::R2v), lib.fixes_for(Mode::F2v));
-        assert_eq!((r2v.len(), f2v.len()), (11, 8));
-        assert_eq!(r2v[..5], f2v[..5], "the shared fixes come first");
-        assert!(r2v.iter().chain(&f2v).all(|f| fixes.contains(f)));
+        // Every fix, in file order; none is written for the removed first-frame format.
+        let r2v = lib.fixes_for(Mode::R2v);
+        assert_eq!(r2v, fixes);
         assert_eq!(
             r2v[5],
             "Make the detailed_description longer (about 350 words): add light, fabric, hair movement, small gestures and the camera."
         );
-        for fix in &f2v {
-            for r2v_only in
-                ["detailed_description", "<Subject", "partially_preserved", "keyframe completion", "Ref <N>"]
-            {
-                assert!(!fix.contains(r2v_only), "f2v fix with r2v wording: {fix}");
-            }
-        }
         for fix in &r2v {
             assert!(!fix.contains("integrated_multimodal_description") && !fix.contains("Picture 2"), "{fix}");
         }
-        assert!(f2v.iter().any(|f| f.starts_with("Make integrated_multimodal_description longer (about 250 words)")));
     }
 
     #[test]
-    fn fixes_sections_pick_the_mode() {
+    fn fixes_sections_pick_the_mode_and_skip_old_f2v_ones() {
+        // An old user-edited file with an f2v section: its fixes are left out, not offered for r2v.
         let text = "MY FIXES - mine\n\nShared before any heading.\n=== r2v only ===\nR one.\n- R two.\n\n\
-                    ==== F2V (first frame) ====\nF one.\n==== r2v and f2v ====\nBoth again.\n==== notes ====\nNo mode.";
+                    ==== F2V (first frame) ====\nF one.\n==== i2va ====\nF two.\n==== r2v and f2v ====\nBoth again.\n\
+                    ==== notes ====\nNo mode.";
         assert_eq!(
             parse_fixes_by_mode(text),
             vec![
                 (None, "Shared before any heading.".to_string()),
                 (Some(Mode::R2v), "R one.".to_string()),
                 (Some(Mode::R2v), "R two.".to_string()),
-                (Some(Mode::F2v), "F one.".to_string()),
                 (None, "Both again.".to_string()),
                 (None, "No mode.".to_string()),
             ]
         );
         let mut lib = Library::builtin();
         lib.texts.insert(LibraryItem::Fixes, text.to_string());
-        assert_eq!(lib.fixes().len(), 6);
-        assert_eq!(lib.fixes_for(Mode::F2v), vec!["Shared before any heading.", "F one.", "Both again.", "No mode."]);
-        assert_eq!(lib.fixes_for(Mode::R2v).len(), 5);
-        // Without headings every fix is for both modes.
+        assert_eq!(lib.fixes().len(), 5);
+        assert_eq!(lib.fixes_for(Mode::R2v), lib.fixes());
+        // Without headings every fix is offered.
         lib.texts.insert(LibraryItem::Fixes, "Make it rain.\nAdd a red umbrella.\n".to_string());
-        assert_eq!(lib.fixes_for(Mode::F2v), lib.fixes());
+        assert_eq!(lib.fixes_for(Mode::R2v), vec!["Make it rain.", "Add a red umbrella."]);
     }
 
     #[test]
@@ -919,8 +892,8 @@ mod tests {
         assert_eq!(parse_fixes("Make it longer.\n\nUse a film look."), vec!["Make it longer.", "Use a film look."]);
         // Fixes that start with an abbreviation are not titles.
         assert_eq!(
-            parse_fixes("I2VA line: keep it exact.\nOK, now make it longer."),
-            vec!["I2VA line: keep it exact.", "OK, now make it longer."]
+            parse_fixes("R2V line: keep it exact.\nOK, now make it longer."),
+            vec!["R2V line: keep it exact.", "OK, now make it longer."]
         );
         assert!(parse_fixes("").is_empty());
     }
@@ -928,7 +901,7 @@ mod tests {
     #[test]
     fn builtin_checklist_parse() {
         let items = Library::builtin().checklist_items();
-        assert_eq!(items.len(), 16, "{items:#?}");
+        assert_eq!(items.len(), 12, "{items:#?}");
         let r2v_section = r"r2v prompt (workflow: 1 - Jiggle (use these)\minimaxh3_r2v jiggle (original layout).json)";
         assert_eq!(items[0].0, r2v_section);
         assert_eq!(
@@ -937,17 +910,7 @@ mod tests {
         );
         let mut sections: Vec<&str> = items.iter().map(|(s, _)| s.as_str()).collect();
         sections.dedup();
-        assert_eq!(sections.len(), 3, "{sections:?}");
-        assert_eq!(sections[2], "ComfyUI settings");
-        assert_eq!(items.iter().filter(|(s, _)| s.starts_with("f2v prompt")).count(), 4);
-        let line1 = items.iter().find(|(_, i)| i.starts_with("line 1 =")).map(|(_, i)| i.as_str());
-        assert_eq!(
-            line1,
-            Some(
-                "line 1 = \"For the target video, at 0.00 seconds ...\" (first frame only) or \"How the reference pictures \
-                 align ...\" with the real length (first + last frame - turn the Last frame image ON)"
-            )
-        );
+        assert_eq!(sections, vec![r2v_section, "ComfyUI settings"]);
         assert!(items.iter().all(|(s, i)| !s.starts_with("CHECKLIST") && !i.starts_with("[ ]")));
     }
 
@@ -961,6 +924,16 @@ mod tests {
                 ("Before".to_string(), "two".to_string()),
                 ("not a continuation".to_string(), "filled later".to_string()),
                 ("not a continuation".to_string(), "three".to_string()),
+            ]
+        );
+        // An old user-edited checklist with an f2v section: its items are left out.
+        let old = "r2v prompt\n[ ] six sections\n\nf2v prompt (minimaxh3_f2v.json)\n[ ] line 1 = \"For the target video ...\"\n\
+                   [ ] no <Subject>\n\nComfyUI settings\n[ ] Duration box\n";
+        assert_eq!(
+            parse_checklist(old),
+            vec![
+                ("r2v prompt".to_string(), "six sections".to_string()),
+                ("ComfyUI settings".to_string(), "Duration box".to_string()),
             ]
         );
     }
@@ -978,8 +951,10 @@ mod tests {
         // Blank override files are ignored.
         std::fs::write(override_path_in(&dir, LibraryItem::Checklist), "  \r\n").unwrap();
         // An override equal to the built-in text (CRLF copy) is not an edit.
-        let crlf_guide = normalize_text(LibraryItem::GuideF2v.default_text()).replace('\n', "\r\n");
-        std::fs::write(override_path_in(&dir, LibraryItem::GuideF2v), crlf_guide).unwrap();
+        let crlf_guide = normalize_text(LibraryItem::GuideR2v.default_text()).replace('\n', "\r\n");
+        std::fs::write(override_path_in(&dir, LibraryItem::GuideR2v), crlf_guide).unwrap();
+        // An old override of the removed f2v system prompt is ignored.
+        std::fs::write(dir.join("system_f2v.txt"), "Old f2v system prompt.").unwrap();
 
         let mut lib = Library::load_from(&dir);
         assert!(lib.is_overridden(LibraryItem::Fixes));
@@ -987,7 +962,8 @@ mod tests {
         assert_eq!(lib.fixes(), vec!["Fix one.", "Fix two."]);
         assert!(!lib.is_overridden(LibraryItem::Checklist));
         assert_eq!(lib.text(LibraryItem::Checklist), normalize_text(LibraryItem::Checklist.default_text()));
-        assert!(!lib.is_overridden(LibraryItem::GuideF2v));
+        assert!(!lib.is_overridden(LibraryItem::GuideR2v));
+        assert!(LibraryItem::all().iter().all(|&item| !lib.text(item).contains("Old f2v system prompt")));
         assert!(!lib.is_overridden(LibraryItem::SystemR2v));
 
         // set_text writes the override (normalised) and a reload sees it.
@@ -1008,14 +984,14 @@ mod tests {
         lib.set_text_in(&dir, LibraryItem::Fixes, "   ".to_string()).unwrap();
         assert!(!lib.is_overridden(LibraryItem::Fixes));
         assert!(!override_path_in(&dir, LibraryItem::Fixes).exists());
-        assert_eq!(lib.fixes().len(), 14);
+        assert_eq!(lib.fixes().len(), 11);
 
         // reset deletes the file; resetting again (no file) is fine.
         lib.set_text_in(&dir, LibraryItem::Templates, "--- mine ---\nRef 1: me.".to_string()).unwrap();
         assert_eq!(lib.templates().len(), 1);
         lib.reset_in(&dir, LibraryItem::Templates).unwrap();
         assert!(!override_path_in(&dir, LibraryItem::Templates).exists());
-        assert_eq!(lib.templates().len(), 12);
+        assert_eq!(lib.templates().len(), 10);
         lib.reset_in(&dir, LibraryItem::Templates).unwrap();
         assert_eq!(Library::load_from(&dir).text(LibraryItem::Templates), lib.text(LibraryItem::Templates));
 

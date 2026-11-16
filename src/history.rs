@@ -437,11 +437,11 @@ mod tests {
 
     #[test]
     fn new_entry_has_time_id_created_and_title() {
-        let e = HistoryEntry::new(Mode::F2v, "\n  Ref 1: a woman in a white blouse.  \nmore", "subject_definitions:");
+        let e = HistoryEntry::new(Mode::R2v, "\n  Ref 1: a woman in a white blouse.  \nmore", "subject_definitions:");
         let (time, _) = id_key(&e.id);
         assert!(is_time_part(time), "{}", e.id);
         assert!(chrono::DateTime::parse_from_rfc3339(&e.created).is_ok(), "{}", e.created);
-        assert_eq!(e.mode, Mode::F2v);
+        assert_eq!(e.mode, Mode::R2v);
         assert_eq!(e.title, "Ref 1: a woman in a white blouse.");
         assert_eq!(e.request, "\n  Ref 1: a woman in a white blouse.  \nmore");
         assert_eq!(e.output, "subject_definitions:");

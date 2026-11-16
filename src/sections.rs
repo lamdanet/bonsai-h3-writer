@@ -1423,7 +1423,6 @@ Per shot, put its LoRA phrase word for word into that [Shot N], once, tied to th
             parent_id: None,
         };
         assert!(WriteJob { followup: Some(fix), ..job.clone() }.by_sections().is_none(), "a fix never");
-        assert!(WriteJob { mode: Mode::F2v, ..job.clone() }.by_sections().is_none());
         let plain = WriteJob::from_text(Mode::R2v, "Ref 1: a woman (person). 6 s, one take.", GenParams::default());
         assert!(WriteJob { sections: true, ..plain }.by_sections().is_none(), "no video: one request");
     }

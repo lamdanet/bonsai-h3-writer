@@ -144,7 +144,7 @@ pub fn instruction(role: RefRole) -> &'static str {
              direction, contrast), the lens and depth of field, grain or texture, and the overall style (for \
              example 35mm film, glossy commercial, 2D anime). Do not describe the people or objects."
         }
-        RefRole::FirstFrame | RefRole::LastFrame | RefRole::Keyframe => {
+        RefRole::FirstFrame | RefRole::Keyframe => {
             "Describe exactly what this frame shows: who is in it (apparent age range, hair, clothing), their pose \
              and position in the frame, the framing (close-up, medium or wide shot), the camera angle and height, \
              and the setting with its light."
@@ -1016,7 +1016,7 @@ mod tests {
         assert!(instruction(RefRole::Outfit).contains("only the outfit"));
         assert!(instruction(RefRole::Style).contains("not the content"));
         assert!(instruction(RefRole::FirstFrame).contains("camera angle"));
-        assert_eq!(instruction(RefRole::LastFrame), instruction(RefRole::FirstFrame));
+        assert_eq!(instruction(RefRole::Keyframe), instruction(RefRole::FirstFrame));
         assert!(instruction(RefRole::Person).contains("apparent age as one number"));
     }
 

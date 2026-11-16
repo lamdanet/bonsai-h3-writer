@@ -28,8 +28,6 @@ use crate::video::{RefVideo, VideoFacts, VideoRole};
 
 /// Most reference images an r2v prompt can use (`<Picture 1>`..`<Picture 9>`).
 pub const MAX_R2V_REFS: usize = 9;
-/// f2v uses a first frame and optionally a last frame.
-pub const MAX_F2V_REFS: usize = 2;
 
 /// Approximate prompt tokens one picture costs on Bonsai's vision input at most: pictures are
 /// sent with their longest side at 1024 px or less ([`ImageAttachment::from_file`] scales big ones
@@ -76,11 +74,10 @@ pub fn blanks_message(blanks: &[String]) -> String {
 /// Start of the request line that lists the pictures sent along (see [`RequestSpec::attached_line`]).
 pub const ATTACHED_PREFIX: &str = "Attached pictures, in this order:";
 
-/// Most pictures a mode can use ([`MAX_R2V_REFS`] / [`MAX_F2V_REFS`]).
+/// Most pictures a mode can use ([`MAX_R2V_REFS`]).
 pub fn max_refs(mode: Mode) -> usize {
     match mode {
         Mode::R2v => MAX_R2V_REFS,
-        Mode::F2v => MAX_F2V_REFS,
     }
 }
 
@@ -111,11 +108,11 @@ pub enum RefRole {
     Prop,
     /// Only the look: colours, light, grain, style.
     Style,
-    /// The exact first frame (r2v: First-frame pin ON; f2v: Picture 1).
+    /// The exact first frame (First-frame pin ON).
     FirstFrame,
-    /// The exact last frame (f2v: Picture 2).
-    LastFrame,
-    /// A keyframe of a later shot (r2v).
+    /// A keyframe of a later shot. Old saved files' `last_frame` (the role of the removed
+    /// first-frame mode) loads as this.
+    #[serde(alias = "last_frame")]
     Keyframe,
     /// A storyboard / shot plan (r2v).
     Storyboard,
@@ -144,7 +141,6 @@ impl RefRole {
             RefRole::Prop,
             RefRole::Style,
             RefRole::FirstFrame,
-            RefRole::LastFrame,
             RefRole::Keyframe,
             RefRole::Storyboard,
         ]
@@ -168,7 +164,6 @@ impl RefRole {
             RefRole::Prop => "Object / prop",
             RefRole::Style => "Style / look only",
             RefRole::FirstFrame => "Exact first frame",
-            RefRole::LastFrame => "Exact last frame",
             RefRole::Keyframe => "Keyframe of a shot",
             RefRole::Storyboard => "Storyboard",
             RefRole::VideoMotion => "Video shot: movement and camera",
@@ -191,7 +186,6 @@ impl RefRole {
             RefRole::Prop => "prop",
             RefRole::Style => "style",
             RefRole::FirstFrame => "first-frame",
-            RefRole::LastFrame => "last-frame",
             RefRole::Keyframe => "keyframe",
             RefRole::Storyboard => "storyboard",
             RefRole::VideoMotion => "video-motion",
@@ -199,14 +193,10 @@ impl RefRole {
             RefRole::VideoCamera => "video-camera",
         }
     }
-    /// Roles that make sense in a mode (f2v: FirstFrame, LastFrame only; video shot roles never).
+    /// Roles a picture can have in a mode (all but the video shot roles).
     pub fn allowed_in(&self, mode: Mode) -> bool {
-        if RefRole::video_roles().contains(self) {
-            return false;
-        }
         match mode {
-            Mode::F2v => matches!(self, RefRole::FirstFrame | RefRole::LastFrame),
-            Mode::R2v => !matches!(self, RefRole::LastFrame),
+            Mode::R2v => !RefRole::video_roles().contains(self),
         }
     }
 }
@@ -220,7 +210,7 @@ impl std::fmt::Display for RefRole {
 impl std::str::FromStr for RefRole {
     type Err = anyhow::Error;
     /// [`RefRole::id`] (also with `_` or spaces) and a few plain words: `background`, `object`,
-    /// `look`, `first`, `last`.
+    /// `look`, `first`, `last` (a keyframe: the last-frame role went with the first-frame mode).
     fn from_str(s: &str) -> anyhow::Result<Self> {
         let key = s.trim().to_ascii_lowercase().replace(['_', ' '], "-");
         if let Some(role) = RefRole::all().iter().chain(RefRole::video_roles()).find(|r| r.id() == key) {
@@ -235,7 +225,7 @@ impl std::str::FromStr for RefRole {
             "object" => Ok(RefRole::Prop),
             "look" | "style-only" => Ok(RefRole::Style),
             "first" | "first-frame-pin" | "frame" => Ok(RefRole::FirstFrame),
-            "last" => Ok(RefRole::LastFrame),
+            "last" | "last-frame" => Ok(RefRole::Keyframe),
             _ => {
                 let ids: Vec<&str> = RefRole::all().iter().map(RefRole::id).collect();
                 anyhow::bail!("unknown role '{}' (use {})", s.trim(), ids.join(", "))
@@ -476,7 +466,7 @@ impl RequestSpec {
     /// LoRA "<name>" trigger words, write each one word for word in the description: "<trigger>".
     /// <notes>
     /// ```
-    /// f2v uses `Picture 1:` / `Picture 2:` wording. With cuts: "6 s (real length 6.58 s), 2 cuts: ...".
+    /// With cuts: "6 s (real length 6.58 s), 2 cuts: ...".
     /// First frame pinned (r2v): "Ref 1 is the first frame: ...". A reference video (r2v) adds
     /// its role line and its shots with their cut times (`video_lines`), and the cuts follow it:
     /// "11 s (real length 11.54 s), 5 cuts as in Video 1: ...".
@@ -521,27 +511,17 @@ impl RequestSpec {
         (!names.is_empty()).then(|| format!("{ATTACHED_PREFIX} {}.", names.join(", ")))
     }
 
-    /// Problems worth showing before sending (too many refs for the mode, f2v without a first frame,
-    /// empty action, more cuts than the length allows, FirstFrame role not on Ref 1, ...).
+    /// Problems worth showing before sending (too many refs, empty action, more cuts than the length allows, FirstFrame role not on Ref 1, ...).
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         let max = max_refs(self.mode);
         if self.refs.len() > max {
-            out.push(match self.mode {
-                Mode::R2v => format!(
-                    "r2v uses at most {MAX_R2V_REFS} reference pictures (Ref 1 to Ref 9): the {} after Ref 9 are left out",
-                    self.refs.len() - max
-                ),
-                Mode::F2v => format!(
-                    "f2v uses only a first frame and an optional last frame: the {} picture(s) after Picture 2 are left out",
-                    self.refs.len() - max
-                ),
-            });
+            out.push(format!(
+                "r2v uses at most {MAX_R2V_REFS} reference pictures (Ref 1 to Ref 9): the {} after Ref 9 are left out",
+                self.refs.len() - max
+            ));
         }
-        match self.mode {
-            Mode::F2v => self.f2v_role_warnings(&mut out),
-            Mode::R2v => self.r2v_role_warnings(&mut out),
-        }
+        self.role_warnings(&mut out);
         for (i, r) in self.used_refs().iter().enumerate() {
             let name = self.ref_name(i);
             if r.description.trim().is_empty() && !r.send_image {
@@ -598,8 +578,7 @@ impl RequestSpec {
             mode: self.mode,
             duration_s: (self.duration_s > 0).then_some(self.duration_s as f32),
             ref_count: Some(self.used_refs().len()),
-            first_frame_pinned: (self.mode == Mode::R2v).then_some(self.first_frame_pinned),
-            has_last_frame: (self.mode == Mode::F2v).then(|| self.has_last_frame()),
+            first_frame_pinned: Some(self.first_frame_pinned),
             lora_triggers: lora::triggers_of(&self.loras_in_use()),
             video: self.used_video().map(|v| VideoFacts {
                 role: v.role,
@@ -634,11 +613,6 @@ impl RequestSpec {
         (read, missing)
     }
 
-    /// f2v with a LastFrame ref (FL2VA).
-    pub fn has_last_frame(&self) -> bool {
-        self.mode == Mode::F2v && self.refs.iter().any(|r| r.role == RefRole::LastFrame)
-    }
-
     /// Short title for history lists (first words of the action, else of Ref 1).
     pub fn title(&self) -> String {
         const TITLE_WORDS: usize = 6;
@@ -665,14 +639,14 @@ impl RequestSpec {
         self.used_refs().iter().filter(|r| r.send_image && r.image_path.is_some()).count()
     }
 
-    /// The refs the mode can use (the first 9 in r2v, the first 2 in f2v).
+    /// The refs the mode can use (the first 9).
     fn used_refs(&self) -> &[RefImage] {
         &self.refs[..self.refs.len().min(max_refs(self.mode))]
     }
 
-    /// The reference video, when the mode can use it (r2v only).
+    /// The reference video.
     pub fn used_video(&self) -> Option<&RefVideo> {
-        self.video.as_ref().filter(|_| self.mode == Mode::R2v)
+        self.video.as_ref()
     }
 
     /// The real H3 length of the clip (unlimited when no duration is set).
@@ -731,10 +705,6 @@ impl RequestSpec {
     /// What is missing or does not fit about the reference video.
     fn video_warnings(&self, out: &mut Vec<String>) {
         let Some(v) = self.video.as_ref() else { return };
-        if self.mode == Mode::F2v {
-            out.push("f2v cannot use a reference video: switch to r2v (the video is left out)".to_string());
-            return;
-        }
         if v.shots.is_empty() {
             out.push(match v.path {
                 None => "Video 1 has no file and no shots: pick the video, then Find shots".to_string(),
@@ -780,12 +750,9 @@ impl RequestSpec {
         }
     }
 
-    /// `Ref N` (r2v) / `Picture N` (f2v) for the ref at `index`.
+    /// `Ref N` for the ref at `index`.
     fn ref_name(&self, index: usize) -> String {
-        match self.mode {
-            Mode::R2v => format!("Ref {}", index + 1),
-            Mode::F2v => format!("Picture {}", index + 1),
-        }
+        format!("Ref {}", index + 1)
     }
 
     fn ref_line(&self, index: usize, r: &RefImage) -> String {
@@ -795,16 +762,6 @@ impl RequestSpec {
             d => d,
         };
         match self.mode {
-            Mode::F2v => {
-                // Picture 1 is always the first frame; Picture 2 is the last frame when marked so.
-                let role = match r.role {
-                    _ if index == 0 => "first frame".to_string(),
-                    RefRole::LastFrame => "last frame".to_string(),
-                    RefRole::FirstFrame => "first frame".to_string(),
-                    other => other.label().to_ascii_lowercase(),
-                };
-                join_ref(&format!("Picture {n}"), desc, &role)
-            }
             Mode::R2v if index == 0 && self.first_frame_pinned => {
                 if desc.is_empty() {
                     "Ref 1 is the first frame.".to_string()
@@ -815,7 +772,7 @@ impl RequestSpec {
             Mode::R2v => {
                 // A picture that is no frame gives the look, not the photo's pose.
                 let desc = match r.role {
-                    RefRole::FirstFrame | RefRole::LastFrame | RefRole::Keyframe | RefRole::Pose => desc,
+                    RefRole::FirstFrame | RefRole::Keyframe | RefRole::Pose => desc,
                     _ => clean(crate::describe::without_pose(desc)),
                 };
                 let (role, extra) = match r.role {
@@ -837,7 +794,6 @@ impl RequestSpec {
                     RefRole::Prop => ("object".to_string(), None),
                     RefRole::Style => ("style only".to_string(), Some(format!("Only copy the look of Ref {n}."))),
                     RefRole::FirstFrame => ("first frame".to_string(), None),
-                    RefRole::LastFrame => ("last frame".to_string(), None),
                     RefRole::Keyframe => ("keyframe of a later shot".to_string(), None),
                     RefRole::Storyboard => {
                         ("storyboard".to_string(), Some("Follow its shot order and framing.".to_string()))
@@ -869,17 +825,16 @@ impl RequestSpec {
     }
 
     /// "6 s (real length 6.58 s), one take: <action>. Camera: <...>. Style: <...>." The real length
-    /// is spelled out, so Bonsai never has to work it out (the FL2VA line and the shot times need it).
+    /// is spelled out, so Bonsai never has to work it out (the shot times need it).
     fn shot_line(&self) -> String {
         let video_shots = self.used_video().map_or(0, |v| v.shots_within(self.real_length()).len());
-        let take = match (self.cuts, self.mode, video_shots) {
-            (_, _, 1) => "one take as in Video 1".to_string(),
-            (_, _, 2) => "1 cut as in Video 1".to_string(),
-            (_, _, n) if n > 2 => format!("{} cuts as in Video 1", n - 1),
-            (0, Mode::R2v, _) => "one take".to_string(),
-            (0, Mode::F2v, _) => "one shot".to_string(),
-            (1, _, _) => "1 cut".to_string(),
-            (n, _, _) => format!("{n} cuts"),
+        let take = match (self.cuts, video_shots) {
+            (_, 1) => "one take as in Video 1".to_string(),
+            (_, 2) => "1 cut as in Video 1".to_string(),
+            (_, n) if n > 2 => format!("{} cuts as in Video 1", n - 1),
+            (0, _) => "one take".to_string(),
+            (1, _) => "1 cut".to_string(),
+            (n, _) => format!("{n} cuts"),
         };
         let length = match self.duration_s {
             0 => "0 s".to_string(),
@@ -908,12 +863,12 @@ impl RequestSpec {
         line
     }
 
-    /// r2v without a reference video: "Length: detailed_description about 160 words per shot,
+    /// Without a reference video: "Length: detailed_description about 160 words per shot,
     /// about 480 in all." A word budget in numbers holds Bonsai to the guide's 350-500 words, which
     /// the system prompt's rule alone did not (picture prompts of 597-887 words, 2026-11-16); a
     /// reference video's lines carry their own budget.
     fn length_line(&self) -> Option<String> {
-        if self.mode != Mode::R2v || self.used_video().is_some() {
+        if self.used_video().is_some() {
             return None;
         }
         let shots = self.cuts as usize + 1;
@@ -949,27 +904,7 @@ impl RequestSpec {
         out
     }
 
-    fn f2v_role_warnings(&self, out: &mut Vec<String>) {
-        match self.refs.first() {
-            None => out.push("f2v needs Picture 1: add the exact first frame".to_string()),
-            Some(r) if r.role != RefRole::FirstFrame => out.push(
-                "f2v: Picture 1 must be the exact first frame (set its role to \"Exact first frame\")".to_string(),
-            ),
-            Some(_) => {}
-        }
-        for (i, r) in self.refs.iter().enumerate() {
-            if r.role == RefRole::LastFrame && i != 1 {
-                out.push(format!("Picture {}: the exact last frame must be Picture 2", i + 1));
-            }
-        }
-        if let Some(r) = self.refs.get(1) {
-            if r.role != RefRole::LastFrame {
-                out.push("f2v: Picture 2 is the last frame (set its role to \"Exact last frame\")".to_string());
-            }
-        }
-    }
-
-    fn r2v_role_warnings(&self, out: &mut Vec<String>) {
+    fn role_warnings(&self, out: &mut Vec<String>) {
         if self.refs.is_empty() && self.video.is_none() {
             out.push("r2v needs at least one reference picture".to_string());
         }
@@ -980,9 +915,9 @@ impl RequestSpec {
                     i + 1
                 ));
             }
-            if !r.role.allowed_in(Mode::R2v) {
+            if !r.role.allowed_in(self.mode) {
                 out.push(format!(
-                    "Ref {}: \"{}\" is an f2v role; in r2v use \"Keyframe of a shot\"",
+                    "Ref {}: \"{}\" is a role of a reference video's shots, not of a picture",
                     i + 1,
                     r.role.label()
                 ));
@@ -1080,7 +1015,6 @@ pub fn fill_missing(mut ctx: LintContext, from: &LintContext) -> LintContext {
     ctx.duration_s = ctx.duration_s.or(from.duration_s);
     ctx.ref_count = ctx.ref_count.or(from.ref_count);
     ctx.first_frame_pinned = ctx.first_frame_pinned.or(from.first_frame_pinned);
-    ctx.has_last_frame = ctx.has_last_frame.or(from.has_last_frame);
     if ctx.lora_triggers.is_empty() {
         ctx.lora_triggers = from.lora_triggers.clone();
     }
@@ -1152,12 +1086,6 @@ fn pinned_re() -> Option<&'static Regex> {
     cached_regex(&RE, r"(?i)\bref\s*1\b[^.\n]{0,40}?\b(first[\s-]+frame)\b")
 }
 
-/// `Picture 2`, `last frame`.
-fn last_frame_re() -> Option<&'static Regex> {
-    static RE: OnceLock<Option<Regex>> = OnceLock::new();
-    cached_regex(&RE, r"(?i)\bpicture\s*2\b|\blast[\s-]+frame\b")
-}
-
 /// The last `max` bytes of `text` (at a char boundary).
 fn tail(text: &str, max: usize) -> &str {
     let mut start = text.len().saturating_sub(max);
@@ -1167,8 +1095,8 @@ fn tail(text: &str, max: usize) -> &str {
     &text[start..]
 }
 
-/// The clause before byte `at` negates what follows: `not the first frame`, `no last frame`,
-/// `without a last frame`, `isn't Picture 2`. Clauses end at `. , ; : ( )` and line breaks.
+/// The clause before byte `at` negates what follows: `not the first frame`, `no first frame`,
+/// `without a first frame`, `isn't Ref 2`. Clauses end at `. , ; : ( )` and line breaks.
 fn negated(text: &str, at: usize) -> bool {
     let before = &text[..at];
     let start = before.rfind(['.', ',', ';', ':', '(', ')', '!', '?', '\n']).map_or(0, |i| i + 1);
@@ -1225,11 +1153,10 @@ fn request_length(text: &str) -> Option<f32> {
 }
 
 /// Check facts read from a text request, the way the request templates write them: the length
-/// ([`request_length`]: `6 s, one take: ...`), the highest `Ref N` / `Picture N` (f2v: `Picture N`
-/// only, so an r2v request read after a mode switch gives no last frame), `Ref 1 is the first
-/// frame` (r2v) and `Picture 2` / `last frame` (f2v); negated mentions (`no last frame`) do not
-/// count. A missing length or picture count stays unknown; the pin (r2v) and the last frame (f2v)
-/// count as off when not mentioned, because the request is the only place Bonsai learns about them.
+/// ([`request_length`]: `6 s, one take: ...`), the highest `Ref N` / `Picture N` and `Ref 1 is the
+/// first frame`; negated mentions (`not the first frame`) do not count. A missing length or
+/// picture count stays unknown; the pin counts as off when not mentioned, because the request is
+/// the only place Bonsai learns about it.
 /// LoRA trigger words come from the `LoRA ... trigger ...: "..."` lines ([`lora::triggers_in_request`]).
 pub fn context_from_text(mode: Mode, request: &str) -> LintContext {
     let duration_s = request_length(request);
@@ -1237,8 +1164,7 @@ pub fn context_from_text(mode: Mode, request: &str) -> LintContext {
         re.captures_iter(request)
             .filter_map(|caps| {
                 let (kind, number) = (caps.get(1)?, caps.get(2)?);
-                let counts = mode == Mode::R2v || kind.as_str().eq_ignore_ascii_case("picture");
-                (counts && !negated(request, kind.start())).then(|| number.as_str().parse::<usize>().ok())?
+                (!negated(request, kind.start())).then(|| number.as_str().parse::<usize>().ok())?
             })
             .max()
     });
@@ -1247,28 +1173,13 @@ pub fn context_from_text(mode: Mode, request: &str) -> LintContext {
             re.captures_iter(request).any(|caps| caps.get(group).is_some_and(|m| !negated(request, m.start())))
         })
     };
-    match mode {
-        Mode::R2v => LintContext {
-            mode,
-            duration_s,
-            ref_count: highest,
-            first_frame_pinned: Some(affirmed(pinned_re(), 1)),
-            has_last_frame: None,
-            lora_triggers: lora::triggers_in_request(request),
-            video: crate::video::facts_from_request(request),
-        },
-        Mode::F2v => {
-            let last = affirmed(last_frame_re(), 0) || highest.is_some_and(|n| n >= 2);
-            LintContext {
-                mode,
-                duration_s,
-                ref_count: Some(if last { 2 } else { 1 }),
-                first_frame_pinned: None,
-                has_last_frame: Some(last),
-                lora_triggers: lora::triggers_in_request(request),
-                video: None,
-            }
-        }
+    LintContext {
+        mode,
+        duration_s,
+        ref_count: highest,
+        first_frame_pinned: Some(affirmed(pinned_re(), 1)),
+        lora_triggers: lora::triggers_in_request(request),
+        video: crate::video::facts_from_request(request),
     }
 }
 
@@ -1285,17 +1196,14 @@ mod tests {
         assert_eq!(c.duration_s, Some(6.0));
         assert_eq!(c.ref_count, Some(2));
         assert_eq!(c.first_frame_pinned, Some(false));
-        assert_eq!(c.has_last_frame, None);
 
         let pinned = "Ref 1 is the first frame: a woman at a cafe table. <10> s, 2 cuts: she stands up.";
         let c = context_from_text(Mode::R2v, pinned);
         assert_eq!((c.duration_s, c.ref_count, c.first_frame_pinned), (Some(10.0), Some(1), Some(true)));
 
-        let f2v = "Picture 1: a man at an oak table. Picture 2: the man at the door. A 4-second shot: he walks out.";
-        let c = context_from_text(Mode::F2v, f2v);
-        assert_eq!((c.duration_s, c.ref_count, c.has_last_frame), (Some(4.0), Some(2), Some(true)));
-        let c = context_from_text(Mode::F2v, "Picture 1: a woman. 3s: she waves.");
-        assert_eq!((c.duration_s, c.ref_count, c.has_last_frame), (Some(3.0), Some(1), Some(false)));
+        let pictures = "<Picture 1> is a man at an oak table. <Picture 2> is the door. A 4-second shot: he walks out.";
+        let c = context_from_text(Mode::R2v, pictures);
+        assert_eq!((c.duration_s, c.ref_count), (Some(4.0), Some(2)));
 
         let none = context_from_text(Mode::R2v, "A 25-year-old woman with 3 sisters walks in.");
         assert_eq!((none.duration_s, none.ref_count), (None, None));
@@ -1308,9 +1216,7 @@ mod tests {
         let length = |text: &str| context_from_text(Mode::R2v, text).duration_s;
         // Ages and decades before the real length.
         assert_eq!(length("Ref 1: a woman in her late 20s with long hair. 6 s, one take: she sits."), Some(6.0));
-        let f2v =
-            "Picture 1: a man in his 50s at a desk. Picture 2: he stands at the door. 6 s, one take: he walks out.";
-        assert_eq!(context_from_text(Mode::F2v, f2v).duration_s, Some(6.0));
+        assert_eq!(length("Ref 1: a man in his 50s at a desk. Ref 2: a door. 6 s, one take: he walks out."), Some(6.0));
         assert_eq!(
             length("Ref 1: a woman, mid-30s. Style: 90s VHS look, 1990s colours. 8 seconds: she dances."),
             Some(8.0)
@@ -1333,24 +1239,19 @@ mod tests {
     }
 
     #[test]
-    fn negated_frames_set_no_pin_and_no_last_frame() {
+    fn negated_frames_set_no_pin() {
         let r2v = |text: &str| context_from_text(Mode::R2v, text).first_frame_pinned;
         assert_eq!(r2v("Ref 1 is not the first frame: it only gives her look. 6 s."), Some(false));
         assert_eq!(r2v("Ref 1 isn't the first frame. 6 s."), Some(false));
         assert_eq!(r2v("Ref 1: a portrait, not a first frame. 6 s."), Some(false));
         assert_eq!(r2v("Ref 1 (no filter) is the first frame. 6 s."), Some(true));
-        let f2v = |text: &str| {
-            let c = context_from_text(Mode::F2v, text);
-            (c.ref_count, c.has_last_frame)
-        };
-        assert_eq!(f2v("Picture 1: a man at a desk (first frame only, no last frame). 6 s."), (Some(1), Some(false)));
-        assert_eq!(f2v("Picture 1: a man at a desk, without a last frame. 6 s."), (Some(1), Some(false)));
-        assert_eq!(f2v("Picture 1: a man. There is no Picture 2. 6 s."), (Some(1), Some(false)));
-        assert_eq!(f2v("Picture 1: a man. Picture 2 is the last frame. 6 s."), (Some(2), Some(true)));
-        // An r2v request read as f2v (a fix switched the mode): Ref N are not f2v pictures.
-        let switched = "Ref 1: a woman. Ref 2: a cafe (place). Use the place from Ref 2. 6 s, one take: she sits.";
-        assert_eq!(f2v(switched), (Some(1), Some(false)));
-        assert_eq!(context_from_text(Mode::R2v, switched).ref_count, Some(2));
+        assert_eq!(r2v("Ref 1: a man, without a first frame. 6 s."), Some(false));
+        let refs = |text: &str| context_from_text(Mode::R2v, text).ref_count;
+        assert_eq!(refs("Ref 1: a man. There is no Ref 2. 6 s."), Some(1));
+        assert_eq!(
+            refs("Ref 1: a woman. Ref 2: a cafe (place). Use the place from Ref 2. 6 s, one take: she sits."),
+            Some(2)
+        );
     }
 
     #[test]
@@ -1365,11 +1266,9 @@ mod tests {
                 let ctx = context_from_text(spec.mode, &text);
                 assert_eq!(ctx, spec.lint_context(), "{text}");
             }
-            let spec = RequestSpec {
-                duration_s: d,
-                ..f2v(vec![r(RefRole::FirstFrame, "a man at a desk"), r(RefRole::LastFrame, "he stands")])
-            };
-            assert_eq!(context_from_text(Mode::F2v, &spec.build_text()), spec.lint_context());
+            let mut pinned = RequestSpec { duration_s: d, first_frame_pinned: true, ..example() };
+            pinned.refs[0].role = RefRole::FirstFrame;
+            assert_eq!(context_from_text(Mode::R2v, &pinned.build_text()), pinned.lint_context());
         }
         let twelve = RequestSpec { duration_s: 12, ..example() }.build_text();
         assert!(twelve.contains("\n12 s (real length 12.25 s), one take: "), "{twelve}");
@@ -1425,15 +1324,6 @@ mod tests {
             camera: CameraPreset::PushIn,
             dialogue: vec![DialogueLine { speaker: "she".into(), words: "Good morning.".into() }],
             notes: "Keep it gentle.".into(),
-            ..RequestSpec::default()
-        }
-    }
-
-    fn f2v(refs: Vec<RefImage>) -> RequestSpec {
-        RequestSpec {
-            mode: Mode::F2v,
-            refs,
-            action: "she walks to the window table and sits".into(),
             ..RequestSpec::default()
         }
     }
@@ -1511,32 +1401,18 @@ Keep it gentle.";
     }
 
     #[test]
-    fn f2v_uses_picture_wording() {
-        let spec = RequestSpec {
-            style: StylePreset::Custom,
-            ..f2v(vec![
-                r(RefRole::FirstFrame, "a woman in a white blouse at a cafe counter"),
-                r(RefRole::LastFrame, "the same woman seated at a window table"),
-            ])
-        };
-        assert_eq!(
-            spec.build_text(),
-            "Picture 1: a woman in a white blouse at a cafe counter (first frame).\n\
-Picture 2: the same woman seated at a window table (last frame).\n\
-6 s (real length 6.58 s), one shot: she walks to the window table and sits."
-        );
-        assert!(spec.has_last_frame());
-        assert!(spec.warnings().is_empty(), "{:?}", spec.warnings());
-        let ctx = spec.lint_context();
-        assert_eq!(ctx.mode, Mode::F2v);
-        assert_eq!(ctx.has_last_frame, Some(true));
-        assert_eq!(ctx.first_frame_pinned, None);
-        assert_eq!(ctx.ref_count, Some(2));
-        assert_eq!(ctx.duration_s, Some(6.0));
-        // Picture 1 is the first frame whatever its role says (and the role is flagged).
-        let unmarked = f2v(vec![r(RefRole::Person, "a woman at a counter")]);
-        assert!(unmarked.build_text().starts_with("Picture 1: a woman at a counter (first frame)."));
-        assert_eq!(unmarked.lint_context().has_last_frame, Some(false));
+    fn old_last_frame_roles_load_as_keyframes() {
+        // The last-frame role went with the first-frame mode (f2v); old files still load.
+        let old: RefImage =
+            serde_json::from_str(r#"{"description": "he stands", "role": "last_frame", "send_image": false}"#).unwrap();
+        assert_eq!(old.role, RefRole::Keyframe);
+        assert_eq!("last".parse::<RefRole>().unwrap(), RefRole::Keyframe);
+        assert_eq!(serde_json::to_string(&RefRole::Keyframe).unwrap(), "\"keyframe\"");
+        let spec: RequestSpec = serde_json::from_str(
+            r#"{"mode": "f2v", "refs": [{"role": "last_frame", "description": "", "send_image": false}]}"#,
+        )
+        .unwrap();
+        assert_eq!((spec.mode, spec.refs[0].role), (Mode::R2v, RefRole::Keyframe));
     }
 
     #[test]
@@ -1637,23 +1513,12 @@ Picture 2: the same woman seated at a window table (last frame).\n\
         assert!(!ten.build_text().contains("Ref 10"));
         assert_eq!(ten.lint_context().ref_count, Some(9));
 
-        let three = f2v(vec![r(RefRole::FirstFrame, "a"), r(RefRole::LastFrame, "b"), r(RefRole::LastFrame, "c")]);
-        assert!(has_warning(&three, "only a first frame and an optional last frame"));
-        assert!(has_warning(&three, "Picture 3: the exact last frame must be Picture 2"));
-
-        let no_first = f2v(vec![r(RefRole::Person, "a woman")]);
-        assert!(has_warning(&no_first, "Picture 1 must be the exact first frame"));
-        assert!(has_warning(&f2v(Vec::new()), "f2v needs Picture 1"));
-        let last_first = f2v(vec![r(RefRole::LastFrame, "a woman"), r(RefRole::FirstFrame, "b")]);
-        assert!(has_warning(&last_first, "Picture 1: the exact last frame must be Picture 2"));
-        assert!(has_warning(&last_first, "Picture 2 is the last frame"));
-
         let mut misplaced = example();
         misplaced.refs[1].role = RefRole::FirstFrame;
         assert!(has_warning(&misplaced, "Ref 2: only Ref 1 can be the exact first frame"));
-        let mut last_in_r2v = example();
-        last_in_r2v.refs[1].role = RefRole::LastFrame;
-        assert!(has_warning(&last_in_r2v, "is an f2v role"));
+        let mut video_role = example();
+        video_role.refs[1].role = RefRole::VideoShot;
+        assert!(has_warning(&video_role, "is a role of a reference video's shots"));
 
         let mut pin_only = example();
         pin_only.first_frame_pinned = true;
@@ -1698,7 +1563,6 @@ Picture 2: the same woman seated at a window table (last frame).\n\
         assert_eq!(ctx.duration_s, Some(6.0));
         assert_eq!(ctx.ref_count, Some(2));
         assert_eq!(ctx.first_frame_pinned, Some(false));
-        assert_eq!(ctx.has_last_frame, None);
         assert_eq!(RequestSpec { duration_s: 0, ..example() }.lint_context().duration_s, None);
 
         // The context fits a prompt Bonsai wrote for this kind of request.
@@ -1761,7 +1625,6 @@ Picture 2: the same woman seated at a window table (last frame).\n\
         assert_eq!(sentence("done!"), "done!");
         assert_eq!(clean("  text.. "), "text");
         assert_eq!(max_refs(Mode::R2v), MAX_R2V_REFS);
-        assert_eq!(max_refs(Mode::F2v), MAX_F2V_REFS);
         for role in RefRole::all() {
             assert!(!role.label().is_empty());
         }
@@ -1872,13 +1735,10 @@ Picture 2: the same woman seated at a window table (last frame).\n\
         let long = RequestSpec { duration_s: 15, ..motion_spec() };
         assert!(long.warnings().iter().any(|w| w.contains("is longer than Video 1 (11.75 s): 11 s fits it")));
 
-        // Motion needs a picture of the new person; f2v cannot use a video.
+        // Motion needs a picture of the new person.
         let no_person = RequestSpec { refs: Vec::new(), ..motion_spec() };
         assert!(no_person.warnings().iter().any(|w| w.starts_with("Motion from another person: add a picture")));
         assert!(!no_person.warnings().iter().any(|w| w.contains("at least one reference picture")));
-        let f2v = RequestSpec { mode: Mode::F2v, ..motion_spec() };
-        assert!(!f2v.build_text().contains("Video 1") && f2v.lint_context().video.is_none());
-        assert!(f2v.warnings().iter().any(|w| w.starts_with("f2v cannot use a reference video")));
     }
 
     #[test]

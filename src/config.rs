@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use crate::gen::{GenParams, Mode, ThinkingMode};
+use crate::gen::{GenParams, ThinkingMode};
 
 /// Environment variable that overrides the config/data directory (tests, portable use).
 pub const CONFIG_DIR_ENV: &str = "BH3_CONFIG_DIR";
@@ -101,8 +101,6 @@ pub struct AppConfig {
     pub fix_plan_first: bool,
     /// Defaults for free chat.
     pub chat_params: GenParams,
-    /// Last prompt mode used.
-    pub last_mode: Mode,
     /// Default clip length (seconds) in the request builder.
     pub default_duration: u32,
     /// Save every written prompt to the history folder.
@@ -208,7 +206,6 @@ impl Default for AppConfig {
             fix_steps_thinking: DEFAULT_FIX_STEPS_THINKING,
             fix_plan_first: true,
             chat_params: GenParams::chat(),
-            last_mode: Mode::R2v,
             default_duration: 6,
             save_history: true,
             auto_describe: true,
@@ -383,6 +380,10 @@ mod tests {
         assert!(!partial.auto_start);
         assert_eq!(partial.server_url, "http://127.0.0.1:8080");
         assert!(!dir.join("config.json.tmp").exists(), "temp file renamed");
+        // A config of a version with the f2v mode (`last_mode`, gone with it) keeps its settings.
+        std::fs::write(&path, r#"{"auto_start": false, "ctx_size": 8192, "last_mode": "f2v"}"#).unwrap();
+        let (old, warning) = AppConfig::load_with_warning_from(&path);
+        assert_eq!((old.auto_start, old.ctx_size, warning), (false, 8192, None));
         let _ = std::fs::remove_dir_all(dir);
     }
 

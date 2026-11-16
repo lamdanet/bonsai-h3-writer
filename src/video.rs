@@ -1067,8 +1067,8 @@ fn ffmetadata_fields(text: &str) -> Vec<(String, String)> {
 }
 
 /// [`RenderInfo`] from an ffmetadata dump: ComfyUI's `prompt` field is the API workflow as JSON;
-/// the prompt text is the longest string input that starts with `subject_definitions` (or an f2v
-/// first line), the picture and video are the inputs of Load Image / Load Video nodes.
+/// the prompt text is the longest string input that starts with `subject_definitions`, the picture
+/// and video are the inputs of Load Image / Load Video nodes.
 pub fn parse_render_info(text: &str) -> RenderInfo {
     let mut info = RenderInfo::default();
     static NAN: OnceLock<Option<Regex>> = OnceLock::new();
@@ -1088,10 +1088,7 @@ pub fn parse_render_info(text: &str) -> RenderInfo {
         let Some(inputs) = node.get("inputs").and_then(|i| i.as_object()) else { continue };
         for value in inputs.values().filter_map(|v| v.as_str()) {
             let t = value.trim_start();
-            let is_prompt = t.starts_with("subject_definitions")
-                || t.starts_with("integrated_multimodal_description")
-                || t.starts_with("I2VA")
-                || t.starts_with("FL2VA");
+            let is_prompt = t.starts_with("subject_definitions");
             if is_prompt && info.prompt.as_ref().is_none_or(|p| p.len() < value.len()) {
                 info.prompt = Some(value.trim().to_string());
             }

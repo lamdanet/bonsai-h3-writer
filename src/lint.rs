@@ -8,7 +8,7 @@
 //!   joined with ` + ` (`video editing`, `video continuation`, `audio reuse`... are errors here:
 //!   this app's reference video only guides shots, camera and movement, and it has no audio).
 //! - `[keyframe completion]`, `<Picture N> is the first frame`, `the shot begins from <Picture N>`
-//!   only when a picture is a real frame (context `first_frame_pinned` / last frame).
+//!   only when a picture is a real frame (context `first_frame_pinned`).
 //! - `<Picture N>` numbers must not exceed the reference count (max 9).
 //! - retention lines: `<Subject N> (appears in [Shot 1], ...): marker - ...` with marker in
 //!   fully_preserved | partially_preserved | attribute_transfer | weak_reference;
@@ -25,18 +25,10 @@
 //!   that its person is someone else, a recreation defines its person from `<Video 1>`.
 //! - overall_soundscape 1-4 sentences, non_diegetic_music 1-3 sentences or `N/A`.
 //!
-//! f2v rules - see `assets/library/guide_f2v.md`:
-//! - line 1 is exactly the I2VA line `For the target video, at 0.00 seconds into the target video,
-//!   <Picture 1> (from [Shot 1]) is fully referenced.` or the FL2VA line `How the reference pictures
-//!   align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the
-//!   target video; Picture 2 (from Shot N) aligns with the S.SS-second mark of the target video.`
-//!   (S.SS = [`crate::lengths::format_real`] of the duration; N = last shot), then a blank line.
-//! - FL2VA iff the context has a last frame.
-//! - then `integrated_multimodal_description: [Shot 1] ...`, `overall_soundscape:`, `non_diegetic_music:`.
-//! - no r2v words (`<Subject`, subject_definitions, summary:, retention_analysis, detailed_description).
-//! - same shot/time rules as r2v.
+//! The first-frame mode (f2v: I2VA / FL2VA) was removed on 2026-11-16; text of that format pasted
+//! into an r2v prompt is reported (`f2v-words-in-r2v`).
 //!
-//! Both: LoRA triggers of the context ([`LintContext::lora_triggers`]) must appear word for word
+//! Also: LoRA triggers of the context ([`LintContext::lora_triggers`]) must appear word for word
 //! (see [`crate::lora::find_trigger`]); `No subtitles, captions, text, watermarks or logos.`
 //! recommended (info; an app rule, not in the official guides); a `[Shot N]` opens a shot only at a line or sentence start (others are
 //! references); quoted on-screen text may hold times; dialogue must use
@@ -48,82 +40,71 @@
 //! error - 8 per warning - 2 per info, floored at 0. Facts missing from the [`LintContext`] skip
 //! the checks that need them.
 //!
-//! | Code | Severity | Mode | Meaning |
-//! |---|---|---|---|
-//! | `empty-prompt` | error | both | nothing to check |
-//! | `wrong-mode` | error | both | the text is a prompt of the other mode |
-//! | `internal` | error | both | the checker itself could not run |
-//! | `markdown-headings` | error | both | `**summary**` / `### summary` instead of `summary:` (sections are still parsed) |
-//! | `missing-section` | error | both | a required section / field is missing |
-//! | `duplicate-section` | error | both | a section appears twice |
-//! | `section-order` | error | both | sections are not in the required order |
-//! | `empty-section` | error | both | a section has no text |
-//! | `text-before-sections` | warning | both | lead-in text before the first section (f2v: besides line 1) |
-//! | `text-after-sections` | warning | both | notes after the last section, separated by a blank line |
-//! | `prompt-cut-off` | warning | both | the last section stops mid-sentence (a cut or half-pasted prompt) |
-//! | `missing-task-tag` | error | r2v | summary does not start with a `[task]` tag |
-//! | `bad-task-tag` | error | r2v | unknown or repeated tag, or a video editing / continuation / audio tag |
-//! | `keyframe-without-frame` | error | r2v | keyframe tag / "is the first frame" / "begins from <Picture" with the First-frame pin off |
-//! | `pinned-frame-not-used` | warning | r2v | Ref 1 is pinned but the tag / first-frame line / "begins from" is missing |
-//! | `first-frame-picture` | error | r2v | the first frame is a picture other than `<Picture 1>` |
-//! | `keyframe-tag-unused` | warning | r2v | `[keyframe completion]` but no picture is named as a frame |
-//! | `picture-out-of-range` | error | both | `<Picture N>` above the loaded pictures (or 0, or above 9 / 2) |
-//! | `unused-picture` | warning | both | a loaded picture is never cited |
-//! | `no-subjects` | error | r2v | subject_definitions defines no `<Subject N>` |
-//! | `undefined-subject` | error | r2v | `<Subject N>` used but not defined |
-//! | `unused-subject` | info | r2v | a defined subject never appears in detailed_description |
-//! | `missing-retention` | warning | r2v | a defined label has no retention_analysis line |
-//! | `retention-format` | warning | r2v | not `<Subject N> (appears in [Shot 1]): marker - ...` |
-//! | `bad-retention-marker` | error | r2v | marker is not fully_preserved / partially_preserved / attribute_transfer / weak_reference |
-//! | `speaker-id-in-retention` | error | r2v | `(S1)` ids in retention_analysis |
-//! | `unknown-shot` | warning | both | `[Shot N]` cited (r2v sections, or a reference inside the description) but there is no such shot |
-//! | `shot-count-mismatch` | warning | r2v | the summary's shot count differs from the description |
-//! | `missing-style-sentence` | warning | r2v | no style sentence before `[Shot 1]` |
-//! | `style-sentence-start` | info | r2v | the style sentence does not start "The target video is" |
-//! | `missing-shot-1` | error | both | no `[Shot 1]` in the description |
-//! | `f2v-description-start` | warning | f2v | integrated_multimodal_description does not start with `[Shot 1]` |
-//! | `shot-numbering` | error | both | shots are not numbered 1, 2, 3 ... |
-//! | `shot1-time` | error | both | `[Shot 1]` has a time |
-//! | `shot-time-missing` | error | both | a later shot has no time |
-//! | `shot-time-format` | error | both | a later shot's time is not `At MM:SS.mmm,` (e.g. `Around 00:05.000`) |
-//! | `shot-time-order` | error | both | shot times do not increase |
-//! | `shot-time-past-end` | error | both | a shot time is at or past the real clip length |
-//! | `short-shot` | info | both | a shot lasts under 1 s |
-//! | `many-cuts` | info | both | more cuts than [`crate::lengths::suggested_max_cuts`] |
-//! | `time-inside-shot` | warning | both | a time inside a shot ("At 00:01.200, she ...") |
-//! | `cut-without-shot` | warning | both | "cuts to" inside a shot instead of a new `[Shot N]` |
-//! | `single-take-with-shots` | error | both | "single continuous take" / "one take" (or "no cuts" in the summary / style text) but more than one shot |
-//! | `description-short` | warning | both | description under 200 words (f2v: 100) |
-//! | `description-below-target` | info | both | under 350 words (f2v: 150) |
-//! | `description-long` | info | both | over 600 words (f2v: 400) |
-//! | `description-too-long` | warning | both | over twice that (1,200 words; f2v: 800) |
-//! | `no-subtitles-line` | info | both | "No subtitles, captions, text, watermarks or logos." (this app's rule) is missing |
-//! | `soundscape-long` | info | both | overall_soundscape over 4 sentences |
-//! | `music-long` | info | both | non_diegetic_music over 3 sentences |
-//! | `dialogue-in-soundscape` | warning | both | speech in overall_soundscape |
-//! | `dialogue-unclosed` | error | both | `<d>` without `</d>` |
-//! | `dialogue-language` | warning | both | `<d>` without a `[Language]` tag |
-//! | `dialogue-speaker` | warning | both | `<d>` without a `(S1)` id before it |
-//! | `dialogue-not-tagged` | warning | both | quoted speech (`she says "..."`) outside `<d>` (not `a sign that says "..."`) |
-//! | `f2v-words-in-r2v` | error | r2v | an f2v field or alignment line in an r2v prompt |
-//! | `r2v-words-in-f2v` | error | f2v | `<Subject`, subject_definitions, summary: ... in an f2v prompt |
-//! | `f2v-line1-missing` | error | f2v | line 1 is not the I2VA / FL2VA alignment line |
-//! | `f2v-line1-format` | error | f2v | line 1 is not exactly the I2VA / FL2VA form |
-//! | `f2v-line1-mismatch` | error | f2v | I2VA with a last frame, or FL2VA without one |
-//! | `f2v-line1-blank` | warning | f2v | no blank line after line 1 |
-//! | `f2v-line1-dash` | info | f2v | the FL2VA line has no em dash |
-//! | `fl2va-length` | error | f2v | FL2VA seconds differ from [`crate::lengths::format_real`] of the duration |
-//! | `fl2va-shot` | error | f2v | FL2VA `Picture 2 (from Shot N)` is not the last shot |
-//! | `fl2va-ending` | warning | f2v | with a last frame, the description never reaches Picture 2 |
-//! | `lora-trigger-missing` | error | both | a LoRA trigger of the context is not in the prompt word for word |
-//! | `lora-trigger-altered` | warning | both | a LoRA trigger is there only with other case or apostrophes |
-//! | `video-out-of-range` | error | r2v | a reference video is loaded and `<Video N>` is not `<Video 1>` |
-//! | `unused-video` | warning | r2v | a reference video is loaded but `<Video 1>` is never cited |
-//! | `video-shot-count` | warning | r2v | the description has a different number of shots than the video |
-//! | `video-cut-time` | warning | r2v | a shot's time is more than 0.25 s from the video's cut |
-//! | `video-person-as-subject` | warning | r2v | motion / camera reference: a person is defined from `<Video 1>` |
-//! | `video-person-not-excluded` | warning | r2v | motion reference: nothing says the person in `<Video 1>` is someone else |
-//! | `video-subject-missing` | warning | r2v | recreation: no `<Subject N>` comes from `<Video 1>` |
+//! | Code | Severity | Meaning |
+//! |---|---|---|
+//! | `empty-prompt` | error | nothing to check |
+//! | `internal` | error | the checker itself could not run |
+//! | `markdown-headings` | error | `**summary**` / `### summary` instead of `summary:` (sections are still parsed) |
+//! | `missing-section` | error | a required section / field is missing |
+//! | `duplicate-section` | error | a section appears twice |
+//! | `section-order` | error | sections are not in the required order |
+//! | `empty-section` | error | a section has no text |
+//! | `text-before-sections` | warning | lead-in text before the first section |
+//! | `text-after-sections` | warning | notes after the last section, separated by a blank line |
+//! | `prompt-cut-off` | warning | the last section stops mid-sentence (a cut or half-pasted prompt) |
+//! | `missing-task-tag` | error | summary does not start with a `[task]` tag |
+//! | `bad-task-tag` | error | unknown or repeated tag, or a video editing / continuation / audio tag |
+//! | `keyframe-without-frame` | error | keyframe tag / "is the first frame" / "begins from <Picture" with the First-frame pin off |
+//! | `pinned-frame-not-used` | warning | Ref 1 is pinned but the tag / first-frame line / "begins from" is missing |
+//! | `first-frame-picture` | error | the first frame is a picture other than `<Picture 1>` |
+//! | `keyframe-tag-unused` | warning | `[keyframe completion]` but no picture is named as a frame |
+//! | `picture-out-of-range` | error | `<Picture N>` above the loaded pictures (or 0, or above 9) |
+//! | `unused-picture` | warning | a loaded picture is never cited |
+//! | `no-subjects` | error | subject_definitions defines no `<Subject N>` |
+//! | `undefined-subject` | error | `<Subject N>` used but not defined |
+//! | `unused-subject` | info | a defined subject never appears in detailed_description |
+//! | `missing-retention` | warning | a defined label has no retention_analysis line |
+//! | `retention-format` | warning | not `<Subject N> (appears in [Shot 1]): marker - ...` |
+//! | `bad-retention-marker` | error | marker is not fully_preserved / partially_preserved / attribute_transfer / weak_reference |
+//! | `speaker-id-in-retention` | error | `(S1)` ids in retention_analysis |
+//! | `unknown-shot` | warning | `[Shot N]` cited (r2v sections, or a reference inside the description) but there is no such shot |
+//! | `shot-count-mismatch` | warning | the summary's shot count differs from the description |
+//! | `missing-style-sentence` | warning | no style sentence before `[Shot 1]` |
+//! | `style-sentence-start` | info | the style sentence does not start "The target video is" |
+//! | `missing-shot-1` | error | no `[Shot 1]` in the description |
+//! | `shot-numbering` | error | shots are not numbered 1, 2, 3 ... |
+//! | `shot1-time` | error | `[Shot 1]` has a time |
+//! | `shot-time-missing` | error | a later shot has no time |
+//! | `shot-time-format` | error | a later shot's time is not `At MM:SS.mmm,` (e.g. `Around 00:05.000`) |
+//! | `shot-time-order` | error | shot times do not increase |
+//! | `shot-time-past-end` | error | a shot time is at or past the real clip length |
+//! | `short-shot` | info | a shot lasts under 1 s |
+//! | `many-cuts` | info | more cuts than [`crate::lengths::suggested_max_cuts`] |
+//! | `time-inside-shot` | warning | a time inside a shot ("At 00:01.200, she ...") |
+//! | `cut-without-shot` | warning | "cuts to" inside a shot instead of a new `[Shot N]` |
+//! | `single-take-with-shots` | error | "single continuous take" / "one take" (or "no cuts" in the summary / style text) but more than one shot |
+//! | `description-short` | warning | description under 200 words |
+//! | `description-below-target` | info | under 350 words |
+//! | `description-long` | info | over 600 words |
+//! | `description-too-long` | warning | over twice that (1,200 words) |
+//! | `no-subtitles-line` | info | "No subtitles, captions, text, watermarks or logos." (this app's rule) is missing |
+//! | `soundscape-long` | info | overall_soundscape over 4 sentences |
+//! | `music-long` | info | non_diegetic_music over 3 sentences |
+//! | `dialogue-in-soundscape` | warning | speech in overall_soundscape |
+//! | `dialogue-unclosed` | error | `<d>` without `</d>` |
+//! | `dialogue-language` | warning | `<d>` without a `[Language]` tag |
+//! | `dialogue-speaker` | warning | `<d>` without a `(S1)` id before it |
+//! | `dialogue-not-tagged` | warning | quoted speech (`she says "..."`) outside `<d>` (not `a sign that says "..."`) |
+//! | `f2v-words-in-r2v` | error | a field or alignment line of the removed first-frame (f2v) format |
+//! | `lora-trigger-missing` | error | a LoRA trigger of the context is not in the prompt word for word |
+//! | `lora-trigger-altered` | warning | a LoRA trigger is there only with other case or apostrophes |
+//! | `video-out-of-range` | error | a reference video is loaded and `<Video N>` is not `<Video 1>` |
+//! | `unused-video` | warning | a reference video is loaded but `<Video 1>` is never cited |
+//! | `video-shot-count` | warning | the description has a different number of shots than the video |
+//! | `video-cut-time` | warning | a shot's time is more than 0.25 s from the video's cut |
+//! | `video-person-as-subject` | warning | motion / camera reference: a person is defined from `<Video 1>` |
+//! | `video-person-not-excluded` | warning | motion reference: nothing says the person in `<Video 1>` is someone else |
+//! | `video-subject-missing` | warning | recreation: no `<Subject N>` comes from `<Video 1>` |
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -165,17 +146,15 @@ pub struct LintContext {
     pub mode: Mode,
     /// Requested duration in seconds (real length is derived).
     pub duration_s: Option<f32>,
-    /// Number of reference images loaded (r2v) or frames given (f2v).
+    /// Number of reference images loaded.
     pub ref_count: Option<usize>,
-    /// r2v: Ref 1 is pinned as the first frame (First-frame pin ON).
+    /// Ref 1 is pinned as the first frame (First-frame pin ON).
     pub first_frame_pinned: Option<bool>,
-    /// f2v: a last frame image is used (FL2VA).
-    pub has_last_frame: Option<bool>,
     /// Trigger phrases of the LoRAs in use ([`crate::lora`]): each must be in the prompt word for
     /// word. Empty = no LoRAs (nothing to check).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lora_triggers: Vec<String>,
-    /// r2v: the reference video (`<Video 1>`): its role and shot starts ([`crate::video`]).
+    /// The reference video (`<Video 1>`): its role and shot starts ([`crate::video`]).
     /// `None`: no video, or unknown (the video checks are skipped).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<VideoFacts>,
@@ -199,7 +178,7 @@ pub struct LintReport {
     /// 100 minus 25 per error, 8 per warning, 2 per info (floored at 0).
     pub score: u8,
     pub word_count: usize,
-    /// Words in detailed_description (r2v) / integrated_multimodal_description (f2v).
+    /// Words in detailed_description.
     pub description_words: usize,
     pub shots: Vec<ShotInfo>,
     pub issues: Vec<LintIssue>,
@@ -230,9 +209,6 @@ pub const R2V_SECTIONS: [&str; 6] = [
     "non_diegetic_music",
 ];
 
-/// The three f2v fields after line 1, in the required order.
-pub const F2V_SECTIONS: [&str; 3] = ["integrated_multimodal_description", "overall_soundscape", "non_diegetic_music"];
-
 /// The four retention markers of the reference guide.
 pub const RETENTION_MARKERS: [&str; 4] =
     ["fully_preserved", "partially_preserved", "attribute_transfer", "weak_reference"];
@@ -241,36 +217,8 @@ pub const RETENTION_MARKERS: [&str; 4] =
 /// logos. It is an app rule: the official guides only say to quote text that is visible on screen.
 pub const NO_TEXT_LINE: &str = "No subtitles, captions, text, watermarks or logos.";
 
-/// The exact I2VA first line (f2v, first frame only).
-pub const I2VA_LINE: &str =
-    "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.";
-
-/// The FL2VA first line with placeholders (`Shot N` = last shot, `S.SS` = real length).
-pub const FL2VA_TEMPLATE: &str = "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns \
-     with the 0.00-second mark of the target video; Picture 2 (from Shot N) aligns with the S.SS-second mark of the target video.";
-
-/// The exact FL2VA first line for a clip of `duration_s` requested seconds whose last shot is `last_shot`.
-pub fn fl2va_line(duration_s: f32, last_shot: u32) -> String {
-    format!(
-        "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second \
-         mark of the target video; Picture 2 (from Shot {last_shot}) aligns with the {}-second mark of the target video.",
-        lengths::format_real(duration_s)
-    )
-}
-
-/// Sections that only exist in r2v prompts.
-const R2V_ONLY: [&str; 4] = ["subject_definitions", "summary", "retention_analysis", "detailed_description"];
-
-/// All section names the parser recognises (both modes).
-const SECTION_NAMES: [&str; 7] = [
-    "subject_definitions",
-    "summary",
-    "retention_analysis",
-    "detailed_description",
-    "integrated_multimodal_description",
-    "overall_soundscape",
-    "non_diegetic_music",
-];
+/// All section names the parser recognises.
+const SECTION_NAMES: [&str; 6] = R2V_SECTIONS;
 
 /// Lint `text` as a prompt of `ctx.mode`.
 pub fn lint(text: &str, ctx: &LintContext) -> LintReport {
@@ -299,64 +247,15 @@ pub fn lint(text: &str, ctx: &LintContext) -> LintReport {
         report.issues.push(new_issue(Severity::Error, "empty-prompt", "the prompt is empty".to_string(), None));
         return finish(report);
     }
-    let (r2v_marked, f2v_marked) = mode_markers(text);
-    let (own, other, found) = match ctx.mode {
-        Mode::R2v => (r2v_marked, f2v_marked, Mode::F2v),
-        Mode::F2v => (f2v_marked, r2v_marked, Mode::R2v),
-    };
-    if !own && other {
-        let message = format!(
-            "this is an {found} prompt, but an {} prompt was asked for: lint it as {found} or rewrite it",
-            ctx.mode
-        );
-        report.issues.push(new_issue(Severity::Error, "wrong-mode", message, Some(1)));
-        return finish(report);
-    }
     let sections = parse_sections(text, re);
     let mut linter = Linter::new(text, ctx, re);
-    let (description_words, shots) = match ctx.mode {
-        Mode::R2v => linter.r2v(&sections),
-        Mode::F2v => linter.f2v(&sections),
-    };
+    let (description_words, shots) = linter.r2v(&sections);
     linter.cut_off(&sections);
     linter.lora_triggers();
     report.description_words = description_words;
     report.shots = shots;
     report.issues = linter.issues;
     finish(report)
-}
-
-/// Guess the prompt kind from its text: the I2VA or FL2VA first line -> f2v (it decides, so a stray
-/// r2v word such as `detailed_description` in an f2v prompt does not flip it), else an r2v section
-/// name (`subject_definitions:` ...) -> r2v, else `integrated_multimodal_description` -> f2v.
-pub fn detect_mode(text: &str) -> Option<Mode> {
-    if alignment_first_line(text) {
-        return Some(Mode::F2v);
-    }
-    match mode_markers(text) {
-        (true, _) => Some(Mode::R2v),
-        (false, true) => Some(Mode::F2v),
-        (false, false) => None,
-    }
-}
-
-/// (has r2v section names, has f2v field / alignment line).
-fn mode_markers(text: &str) -> (bool, bool) {
-    let lower = text.to_ascii_lowercase();
-    let r2v = ["subject_definitions", "retention_analysis", "detailed_description"].iter().any(|w| lower.contains(w));
-    let f2v = lower.contains("integrated_multimodal_description") || alignment_first_line(text);
-    (r2v, f2v)
-}
-
-/// The first non-empty line is the I2VA or FL2VA alignment line.
-fn alignment_first_line(text: &str) -> bool {
-    text.lines().map(str::trim).find(|l| !l.is_empty()).is_some_and(is_alignment_line)
-}
-
-/// `For the target video, at 0.00 seconds ...` (I2VA) / `How the reference pictures align ...` (FL2VA).
-fn is_alignment_line(line: &str) -> bool {
-    let lower = line.trim_start().to_ascii_lowercase();
-    lower.starts_with("for the target video, at 0.00 seconds") || lower.starts_with("how the reference pictures align")
 }
 
 /// Sort issues (errors first, then by line) and compute score / ok.
@@ -403,16 +302,14 @@ struct Patterns {
     lang_tag: Regex,
     untagged_speech: Regex,
     cut_words: Regex,
-    r2v_words: Regex,
     f2v_words: Regex,
-    fl2va: Regex,
 }
 
 impl Patterns {
     fn compile() -> Result<Self, regex::Error> {
         Ok(Self {
             header: Regex::new(
-                r"(?i)^[ \t]*(?P<pre>#{1,6}[ \t]*|\*\*|__)?[ \t]*(?P<name>subject_definitions|summary|retention_analysis|detailed_description|integrated_multimodal_description|overall_soundscape|non_diegetic_music)[ \t]*(?P<post>\*\*|__)?[ \t]*(?P<colon>:)?[ \t]*(?P<post2>\*\*|__)?[ \t]*(?P<rest>.*?)[ \t]*$",
+                r"(?i)^[ \t]*(?P<pre>#{1,6}[ \t]*|\*\*|__)?[ \t]*(?P<name>subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)[ \t]*(?P<post>\*\*|__)?[ \t]*(?P<colon>:)?[ \t]*(?P<post2>\*\*|__)?[ \t]*(?P<rest>.*?)[ \t]*$",
             )?,
             subject: Regex::new(r"<Subject\s*(\d+)>")?,
             subject_def: Regex::new(r"(?m)^[ \t]*(?:[-*][ \t]*)?<Subject\s*(\d+)>|<Subject\s*(\d+)>\s+(?:is|are)\b")?,
@@ -456,14 +353,8 @@ impl Patterns {
                 r#"(?i)\b(?:says|said|asks|asked|answers|answered|replies|replied|whispers|whispered|shouts|shouted)\b[^"“<\n.]{0,30}["“][^"”\n]{1,300}["”]"#,
             )?,
             cut_words: Regex::new(r"(?i)\bcuts?\s+(?:back\s+)?to\b|\b(?:hard|jump)\s+cut\b")?,
-            r2v_words: Regex::new(
-                r"(?i)<Subject\s*\d+>|\bsubject_definitions\b|\bsummary\s*:|\bretention_analysis\b|\bdetailed_description\b|\[(?:reference generation|keyframe completion)",
-            )?,
             f2v_words: Regex::new(
                 r"(?im)\bintegrated_multimodal_description\b|^[ \t]*For the target video, at 0\.00 seconds|^[ \t]*How the reference pictures align",
-            )?,
-            fl2va: Regex::new(
-                r"^How the reference pictures align with the target video ?(—|–|-{1,2}) ?Picture 1 \(from Shot 1\) aligns with the 0\.00-second mark of the target video; ?Picture 2 \(from Shot (\d+)\) aligns with the (\d+(?:\.\d+)?)-second mark of the target video\.?$",
             )?,
         })
     }
@@ -580,10 +471,13 @@ impl<'a> Linter<'a> {
         let (text, re) = (self.text, self.re);
         self.structure(sections, &R2V_SECTIONS);
         if let Some(m) = re.f2v_words.find(text) {
-            let msg = format!("\"{}\" belongs to f2v prompts; r2v uses the six sections only", snippet(m.as_str()));
+            let msg = format!(
+                "\"{}\" belongs to the removed first-frame (f2v) format; prompts use the six r2v sections only",
+                snippet(m.as_str())
+            );
             self.error("f2v-words-in-r2v", msg, Some(m.start()));
         }
-        self.text_before(sections, false);
+        self.text_before(sections);
         let defs = find_section(sections, "subject_definitions");
         let summary = find_section(sections, "summary");
         let retention = find_section(sections, "retention_analysis");
@@ -780,10 +674,7 @@ impl<'a> Linter<'a> {
     fn pictures(&mut self) {
         let (text, re) = (self.text, self.re);
         let mode = self.ctx.mode;
-        let max = match mode {
-            Mode::R2v => 9,
-            Mode::F2v => 2,
-        };
+        let max = 9;
         let loaded = self.ctx.ref_count;
         let limit = loaded.map_or(max, |c| c.min(max));
         let mut seen: BTreeMap<u32, usize> = BTreeMap::new();
@@ -1019,142 +910,8 @@ impl<'a> Linter<'a> {
         }
         let shots = self.shots(d.start, d.end);
         let words = word_count(body);
-        self.word_limits(words, d.header, Mode::R2v);
+        self.word_limits(words, d.header);
         (words, shots)
-    }
-
-    // ----- f2v ----------------------------------------------------------------------------
-
-    fn f2v(&mut self, sections: &[Section]) -> (usize, Vec<ShotInfo>) {
-        let (text, re) = (self.text, self.re);
-        self.structure(sections, &F2V_SECTIONS);
-        let regex_hit = re.r2v_words.find(text).map(|m| (m.start(), m.as_str().to_string()));
-        let section_hit =
-            sections.iter().find(|s| R2V_ONLY.contains(&s.name)).map(|s| (s.header, format!("{}:", s.name)));
-        if let Some((offset, word)) = [regex_hit, section_hit].into_iter().flatten().min_by_key(|(o, _)| *o) {
-            let msg = format!(
-                "\"{word}\" is r2v wording: f2v prompts use line 1 + integrated_multimodal_description / overall_soundscape / \
-                 non_diegetic_music, with no <Subject N>"
-            );
-            self.error("r2v-words-in-f2v", msg, Some(offset));
-        }
-        self.text_before(sections, true);
-        let description = find_section(sections, "integrated_multimodal_description");
-        // The suggested FL2VA line names the last shot of the description.
-        let last_shot = description
-            .and_then(|d| self.shot_markers(d.start, d.end).into_iter().rfind(|m| m.opens))
-            .map_or(1, |m| m.number.max(1));
-        let fl2va_shot = self.f2v_line1(last_shot);
-        self.pictures();
-        let mut words = 0;
-        let mut shots = Vec::new();
-        if let Some(d) = description {
-            let body = self.body(d);
-            if !re.shot.is_match(body) {
-                self.error(
-                    "missing-shot-1",
-                    "integrated_multimodal_description must start with [Shot 1]",
-                    Some(d.header),
-                );
-            } else if !body.trim_start().to_ascii_lowercase().starts_with("[shot 1]") {
-                let msg =
-                    "integrated_multimodal_description should start with \"[Shot 1] Live-action, cinematic, ...\"";
-                self.warn("f2v-description-start", msg, Some(d.header));
-            }
-            shots = self.shots(d.start, d.end);
-            words = word_count(body);
-            self.word_limits(words, d.header, Mode::F2v);
-            self.single_take(shots.len(), &[Some(d)]);
-            if self.ctx.has_last_frame == Some(true) && !body.contains("Picture 2") {
-                let msg = "with a last frame, end on \"settling into the pose, spacing, light and composition established by \
-                           Picture 2 at the end of the shot\"";
-                self.warn("fl2va-ending", msg, Some(d.header));
-            }
-        }
-        if let (Some((n, offset)), Some(last)) = (fl2va_shot, shots.last()) {
-            if n != last.number {
-                let msg =
-                    format!("line 1 says Picture 2 is from Shot {n}, but the last shot is [Shot {}]", last.number);
-                self.error("fl2va-shot", msg, Some(offset));
-            }
-        }
-        self.sound_and_music(sections);
-        self.trailing_text(sections);
-        self.dialogue();
-        self.no_text_line();
-        (words, shots)
-    }
-
-    /// Checks the I2VA / FL2VA line (a suggested FL2VA line names `last_shot`); returns the FL2VA
-    /// `Shot N` and the line offset.
-    fn f2v_line1(&mut self, last_shot: u32) -> Option<(u32, usize)> {
-        let (text, re) = (self.text, self.re);
-        let mut lines = Vec::new();
-        let mut offset = 0;
-        for raw in text.split_inclusive('\n') {
-            lines.push((offset, raw.trim()));
-            offset += raw.len();
-        }
-        let idx = lines.iter().position(|(_, l)| !l.is_empty())?;
-        let (off, line) = lines[idx];
-        let next_blank = lines.get(idx + 1).is_none_or(|(_, l)| l.is_empty());
-        let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        let lower = normalized.to_ascii_lowercase();
-        let has_last = self.ctx.has_last_frame;
-        let duration = self.ctx.duration_s;
-        let fl2va_example = duration.map_or_else(|| FL2VA_TEMPLATE.to_string(), |d| fl2va_line(d, last_shot));
-        let mut shot = None;
-        if lower.starts_with("for the target video") {
-            if normalized != I2VA_LINE {
-                self.error("f2v-line1-format", format!("line 1 must be exactly: {I2VA_LINE}"), Some(off));
-            }
-            if has_last == Some(true) {
-                let msg = format!("a last frame is used (FL2VA), so line 1 must be: {fl2va_example}");
-                self.error("f2v-line1-mismatch", msg, Some(off));
-            }
-        } else if lower.starts_with("how the reference pictures align") {
-            match re.fl2va.captures(&normalized) {
-                Some(c) => {
-                    if c.get(1).map_or("—", |m| m.as_str()) != "—" {
-                        let msg =
-                            "the FL2VA line uses an em dash: \"... the target video — Picture 1 (from Shot 1) ...\"";
-                        self.info("f2v-line1-dash", msg, Some(off));
-                    }
-                    let secs = c.get(3).map_or("", |m| m.as_str());
-                    if let Some(d) = duration {
-                        let want = lengths::format_real(d);
-                        if secs != want {
-                            let msg = format!(
-                                "line 1 says Picture 2 aligns with the {secs}-second mark, but a {d} s clip is really {want} s long: \
-                                 write \"the {want}-second mark\""
-                            );
-                            self.error("fl2va-length", msg, Some(off));
-                        }
-                    }
-                    shot = c.get(2).and_then(|m| m.as_str().parse::<u32>().ok()).map(|n| (n, off));
-                }
-                None => {
-                    let msg = format!("line 1 must be exactly: {fl2va_example} (Shot N = the last shot)");
-                    self.error("f2v-line1-format", msg, Some(off));
-                }
-            }
-            if has_last == Some(false) {
-                let msg = format!("no last frame is used (I2VA), so line 1 must be: {I2VA_LINE}");
-                self.error("f2v-line1-mismatch", msg, Some(off));
-            }
-        } else {
-            let want = if has_last == Some(true) { fl2va_example } else { I2VA_LINE.to_string() };
-            self.error(
-                "f2v-line1-missing",
-                format!("line 1 must be the alignment line, then a blank line: {want}"),
-                Some(off),
-            );
-            return None;
-        }
-        if !next_blank {
-            self.warn("f2v-line1-blank", "leave one blank line after line 1", Some(off));
-        }
-        shot
     }
 
     // ----- shared -------------------------------------------------------------------------
@@ -1195,24 +952,16 @@ impl<'a> Linter<'a> {
         }
     }
 
-    /// Lead-in text before the first heading (f2v: the first line may be the alignment line; any
-    /// other first line, such as `Here is the prompt:`, is lead-in).
-    fn text_before(&mut self, sections: &[Section], f2v: bool) {
+    /// Lead-in text before the first heading (`Here is the prompt:` ...).
+    fn text_before(&mut self, sections: &[Section]) {
         let text = self.text;
         let end = sections.first().map_or(text.len(), |s| s.header);
         let mut offset = 0;
-        let mut first = f2v;
         for raw in text[..end].split_inclusive('\n') {
             let here = offset;
             offset += raw.len();
             let line = raw.trim();
             if line.is_empty() {
-                continue;
-            }
-            let lower = line.to_ascii_lowercase();
-            if std::mem::take(&mut first)
-                && (lower.starts_with("for the target video") || lower.starts_with("how the reference pictures align"))
-            {
                 continue;
             }
             let msg = format!("text before the first section: \"{}\" - remove it", snippet(line));
@@ -1439,11 +1188,8 @@ impl<'a> Linter<'a> {
         }
     }
 
-    fn word_limits(&mut self, words: usize, offset: usize, mode: Mode) {
-        let (name, warn_below, info_below, info_above, target) = match mode {
-            Mode::R2v => ("detailed_description", 200, 350, 600, "350-500"),
-            Mode::F2v => ("integrated_multimodal_description", 100, 150, 400, "150-300"),
-        };
+    fn word_limits(&mut self, words: usize, offset: usize) {
+        let (name, warn_below, info_below, info_above, target) = ("detailed_description", 200, 350, 600, "350-500");
         // Each shot of a reference video needs its own words: 6 shots of ~110 words are no fault.
         let video_shots = self.ctx.video.as_ref().map_or(0, |v| v.shot_starts.len());
         let info_above = info_above.max(150 + 110 * video_shots);
@@ -1580,7 +1326,7 @@ impl<'a> Linter<'a> {
     fn no_text_line(&mut self) {
         if !self.text.to_lowercase().contains("no subtitles, captions, text, watermarks or logos") {
             let msg =
-                format!("add \"{NO_TEXT_LINE}\" (this app's rule; r2v: after the style sentence, f2v: at the end of the description)");
+                format!("add \"{NO_TEXT_LINE}\" (this app's rule: after the style sentence of detailed_description)");
             self.info("no-subtitles-line", msg, None);
         }
     }
@@ -1810,18 +1556,11 @@ mod tests {
     const SOUND: &str = "overall_soundscape: Quiet cafe room tone.";
     const MUSIC: &str = "non_diegetic_music: N/A";
 
-    const F2V_DESC: &str = "integrated_multimodal_description: [Shot 1] Live-action, cinematic, a medium shot opens on <Picture 1>: a young woman in a white blouse stands at a cafe counter. She turns and walks to a window table, then sits down while the camera tracks with her at slow speed. No subtitles, captions, text, watermarks or logos.";
-    const F2V_LAST: &str = " She sits, settling into the pose, spacing, light and composition established by Picture 2 at the end of the shot.";
-    const F2V_TAIL: &str = "overall_soundscape: Quiet cafe room tone.\n\nnon_diegetic_music: N/A\n";
-
     fn r2v_with(defs: &str, summary: &str, retention: &str, shots: &str) -> String {
         format!("{defs}\n\n{summary}\n\n{retention}\n\ndetailed_description:\n{STYLE}\n{shots}\n\n{SOUND}\n\n{MUSIC}\n")
     }
     fn base_r2v() -> String {
         r2v_with(DEFS, SUMMARY, RETENTION, SHOT1)
-    }
-    fn f2v_with(line1: &str, desc: &str) -> String {
-        format!("{line1}\n\n{desc}\n\n{F2V_TAIL}")
     }
     fn r2v_ctx(duration: f32, refs: usize, pinned: bool) -> LintContext {
         LintContext {
@@ -1829,18 +1568,6 @@ mod tests {
             duration_s: Some(duration),
             ref_count: Some(refs),
             first_frame_pinned: Some(pinned),
-            has_last_frame: None,
-            lora_triggers: Vec::new(),
-            video: None,
-        }
-    }
-    fn f2v_ctx(duration: f32, refs: usize, last: bool) -> LintContext {
-        LintContext {
-            mode: Mode::F2v,
-            duration_s: Some(duration),
-            ref_count: Some(refs),
-            first_frame_pinned: None,
-            has_last_frame: Some(last),
             lora_triggers: Vec::new(),
             video: None,
         }
@@ -1883,7 +1610,6 @@ mod tests {
                     "duration" => ctx.duration_s = Some(value.parse().expect("duration")),
                     "refs" => ctx.ref_count = Some(value.parse().expect("refs")),
                     "pinned" => ctx.first_frame_pinned = Some(value == "true"),
-                    "last_frame" => ctx.has_last_frame = Some(value == "true"),
                     "video" => {
                         let (role, starts) = value.split_once(':').expect("video=role:starts");
                         let shot_starts = starts.split(',').map(|t| t.parse().expect("start")).collect();
@@ -1909,7 +1635,6 @@ mod tests {
                 }
             }
             assert_eq!(report.ok, found.is_empty());
-            assert_eq!(detect_mode(&text), Some(ctx.mode), "{file}");
             let infos = report.issues.iter().filter(|i| i.severity == Severity::Info).count();
             let penalty = 25 * report.errors() + 8 * report.warnings() + 2 * infos;
             assert_eq!(report.score as usize, 100usize.saturating_sub(penalty), "{file}");
@@ -2451,125 +2176,22 @@ mod tests {
     }
 
     #[test]
-    fn clean_f2v_i2va_and_fl2va() {
-        let report = lint(&f2v_with(I2VA_LINE, F2V_DESC), &f2v_ctx(6.0, 1, false));
-        assert!(errs(&report).is_empty(), "{:#?}", report.issues);
-        assert_eq!(report.mode, Mode::F2v);
-        assert_eq!(report.shots.len(), 1);
-
-        let desc = format!("{F2V_DESC}{F2V_LAST}");
-        let report = lint(&f2v_with(&fl2va_line(6.0, 1), &desc), &f2v_ctx(6.0, 2, true));
-        assert!(errs(&report).is_empty(), "{:#?}", report.issues);
-        assert!(!has(&report, "fl2va-ending"));
-        assert!(fl2va_line(6.0, 1).contains("the 6.58-second mark"));
-    }
-
-    #[test]
-    fn f2v_line1_must_match_the_last_frame() {
-        let report = lint(&f2v_with(I2VA_LINE, &format!("{F2V_DESC}{F2V_LAST}")), &f2v_ctx(6.0, 2, true));
-        assert_eq!(errs(&report), vec!["f2v-line1-mismatch"]);
-        assert!(report.issues[0].message.contains("6.58-second mark"));
-        let report = lint(&f2v_with(&fl2va_line(6.0, 1), F2V_DESC), &f2v_ctx(6.0, 1, false));
-        assert!(error_codes(&report).contains("f2v-line1-mismatch"), "{:#?}", report.issues);
-        let ending = lint(&f2v_with(&fl2va_line(6.0, 1), F2V_DESC), &f2v_ctx(6.0, 2, true));
-        assert_eq!(severity_of(&ending, "fl2va-ending"), Some(Severity::Warning));
-    }
-
-    #[test]
-    fn fl2va_seconds_must_be_the_real_length() {
-        let desc = format!("{F2V_DESC}{F2V_LAST}");
-        let wrong = fl2va_line(6.0, 1).replace("6.58", "6.00");
-        let report = lint(&f2v_with(&wrong, &desc), &f2v_ctx(6.0, 2, true));
-        assert_eq!(errs(&report), vec!["fl2va-length"]);
-        assert!(report.issues[0].message.contains("6.58"));
-        assert_eq!(report.issues[0].line, Some(1));
-        let ten = lint(&f2v_with(&fl2va_line(10.0, 1), &desc), &f2v_ctx(10.0, 2, true));
-        assert!(errs(&ten).is_empty(), "{:#?}", ten.issues);
-        assert!(fl2va_line(10.0, 1).contains("10.13-second"));
-    }
-
-    #[test]
-    fn fl2va_shot_must_be_the_last_shot() {
-        let desc = format!(
-            "{F2V_DESC}\n[Shot 2] At 00:03.000, the camera cuts to her face as she sits, settling into the composition of Picture 2."
-        );
-        let report = lint(&f2v_with(&fl2va_line(6.0, 1), &desc), &f2v_ctx(6.0, 2, true));
-        assert_eq!(errs(&report), vec!["fl2va-shot"]);
-        let report = lint(&f2v_with(&fl2va_line(6.0, 2), &desc), &f2v_ctx(6.0, 2, true));
-        assert!(errs(&report).is_empty(), "{:#?}", report.issues);
-        // The suggested FL2VA line names the last shot, so pasting it in fixes the prompt.
-        let report = lint(&f2v_with(I2VA_LINE, &desc), &f2v_ctx(6.0, 2, true));
-        assert_eq!(errs(&report), vec!["f2v-line1-mismatch"]);
-        assert!(report.issues[0].message.ends_with(&fl2va_line(6.0, 2)), "{}", report.issues[0].message);
-    }
-
-    #[test]
-    fn f2v_lead_in_is_reported_instead_of_line_1() {
-        let ctx = f2v_ctx(6.0, 1, false);
-        let text = format!("Here is the prompt:\n\n{}", f2v_with(I2VA_LINE, F2V_DESC));
-        let report = lint(&text, &ctx);
-        assert_eq!(errs(&report), vec!["f2v-line1-missing"]);
-        let before: Vec<&str> =
-            report.issues.iter().filter(|i| i.code == "text-before-sections").map(|i| i.message.as_str()).collect();
-        assert_eq!(before.len(), 1);
-        assert!(before[0].contains("Here is the prompt"), "{}", before[0]);
-        assert!(!has(&lint(&f2v_with(I2VA_LINE, F2V_DESC), &ctx), "text-before-sections"));
-    }
-
-    #[test]
-    fn f2v_line1_missing_malformed_dash_and_blank() {
-        let ctx = f2v_ctx(6.0, 1, false);
-        let missing = format!("{F2V_DESC}\n\n{F2V_TAIL}");
-        assert_eq!(errs(&lint(&missing, &ctx)), vec!["f2v-line1-missing"]);
-        let malformed = f2v_with("For the target video, at 0.00 seconds, <Picture 1> is referenced.", F2V_DESC);
-        assert_eq!(errs(&lint(&malformed, &ctx)), vec!["f2v-line1-format"]);
-        let desc = format!("{F2V_DESC}{F2V_LAST}");
-        let hyphen = fl2va_line(6.0, 1).replace('—', "-");
-        let report = lint(&f2v_with(&hyphen, &desc), &f2v_ctx(6.0, 2, true));
-        assert!(errs(&report).is_empty(), "{:#?}", report.issues);
-        assert_eq!(severity_of(&report, "f2v-line1-dash"), Some(Severity::Info));
-        let squashed = format!("{I2VA_LINE}\n{F2V_DESC}\n\n{F2V_TAIL}");
-        assert_eq!(severity_of(&lint(&squashed, &ctx), "f2v-line1-blank"), Some(Severity::Warning));
-    }
-
-    #[test]
-    fn f2v_rejects_r2v_words_and_checks_field_order() {
-        let ctx = f2v_ctx(6.0, 1, false);
-        let subject = f2v_with(I2VA_LINE, &format!("{F2V_DESC} <Subject 1> smiles."));
-        assert_eq!(errs(&lint(&subject, &ctx)), vec!["r2v-words-in-f2v"]);
-        let summary = format!("{I2VA_LINE}\n\nsummary: a woman sits.\n\n{F2V_DESC}\n\n{F2V_TAIL}");
-        assert!(has(&lint(&summary, &ctx), "r2v-words-in-f2v"));
-        let order = format!("{I2VA_LINE}\n\noverall_soundscape: Quiet.\n\n{F2V_DESC}\n\nnon_diegetic_music: N/A\n");
-        assert_eq!(errs(&lint(&order, &ctx)), vec!["section-order"]);
-        let no_music = format!("{I2VA_LINE}\n\n{F2V_DESC}\n\noverall_soundscape: Quiet.\n");
-        assert_eq!(errs(&lint(&no_music, &ctx)), vec!["missing-section"]);
-        let picture2 = f2v_with(I2VA_LINE, &format!("{F2V_DESC} Picture 2 is not used."));
-        assert_eq!(errs(&lint(&picture2, &ctx)), vec!["picture-out-of-range"]);
-        let no_shot = f2v_with(I2VA_LINE, &F2V_DESC.replace("[Shot 1] ", ""));
-        assert_eq!(errs(&lint(&no_shot, &ctx)), vec!["missing-shot-1"]);
-    }
-
-    #[test]
     fn lora_triggers_must_be_word_for_word() {
         let triggers = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-        let mut ctx = f2v_ctx(6.0, 1, false);
-        let text = f2v_with(I2VA_LINE, F2V_DESC);
+        let mut ctx = r2v_ctx(6.0, 2, false);
+        let text = base_r2v();
         assert!(lint(&text, &ctx).ok);
-        ctx.lora_triggers = triggers(&["walks to a window table", "the camera tracks with her"]);
+        ctx.lora_triggers = triggers(&["walks to the window table", "pushes in with small amplitude"]);
         assert!(lint(&text, &ctx).ok, "both are there word for word");
-        ctx.lora_triggers = triggers(&["her hair blowing in the wind", "Walks To A Window Table"]);
+        ctx.lora_triggers = triggers(&["her hair blowing in the wind", "Walks To The Window Table"]);
         let report = lint(&text, &ctx);
         assert_eq!(errs(&report), vec!["lora-trigger-missing"]);
         assert_eq!(severity_of(&report, "lora-trigger-altered"), Some(Severity::Warning));
         let altered = report.issues.iter().find(|i| i.code == "lora-trigger-altered").unwrap();
-        assert_eq!(altered.line, Some(3));
-        assert!(altered.message.contains("\"walks to a window table\""), "{}", altered.message);
-
-        let mut r2v = r2v_ctx(6.0, 2, false);
-        r2v.lora_triggers = triggers(&["pushes in with small amplitude"]);
-        assert!(lint(&base_r2v(), &r2v).ok);
-        r2v.lora_triggers = triggers(&["sits down slowly"]);
-        assert_eq!(errs(&lint(&base_r2v(), &r2v)), vec!["lora-trigger-missing"]);
+        assert_eq!(altered.line, Some(14));
+        assert!(altered.message.contains("\"walks to the window table\""), "{}", altered.message);
+        ctx.lora_triggers = triggers(&["sits down slowly"]);
+        assert_eq!(errs(&lint(&text, &ctx)), vec!["lora-trigger-missing"]);
     }
 
     #[test]
@@ -2586,56 +2208,33 @@ mod tests {
         assert_eq!(errs(&report), vec!["missing-section"; 2], "soundscape and music");
         assert!(report.issues.iter().any(|i| i.message.contains("`overall_soundscape:` is missing: write it")));
 
-        let f2v = f2v_ctx(6.0, 1, false);
-        let music = |text: &str| format!("{I2VA_LINE}\n\n{F2V_DESC}\n\noverall_soundscape: Room tone.\n\n{text}\n");
+        let music = |text: &str| base_r2v().replace(MUSIC, text);
         for ok in [
             "non_diegetic_music: N/A",
             "non_diegetic_music: Soft piano!",
             "non_diegetic_music: A voice sings <d>[English] (S1) \"Hello.\"</d>",
         ] {
-            assert!(!has(&lint(&music(ok), &f2v), "prompt-cut-off"), "{ok}");
+            assert!(!has(&lint(&music(ok), &ctx), "prompt-cut-off"), "{ok}");
         }
-        assert!(has(&lint(&music("non_diegetic_music: Soft piano with a"), &f2v), "prompt-cut-off"));
+        assert!(has(&lint(&music("non_diegetic_music: Soft piano with a"), &ctx), "prompt-cut-off"));
         let notes = music("non_diegetic_music: N/A\n\nWant it longer");
-        assert!(!has(&lint(&notes, &f2v), "prompt-cut-off"), "notes are text-after-sections");
+        assert!(!has(&lint(&notes, &ctx), "prompt-cut-off"), "notes are text-after-sections");
     }
 
     #[test]
-    fn wrong_mode_and_empty_prompt() {
-        let f2v_text = f2v_with(I2VA_LINE, F2V_DESC);
-        let report = lint(&f2v_text, &r2v_ctx(6.0, 1, false));
-        assert_eq!(errs(&report), vec!["wrong-mode"]);
-        assert_eq!(report.issues.len(), 1);
-        let report = lint(&base_r2v(), &f2v_ctx(6.0, 1, false));
-        assert_eq!(errs(&report), vec!["wrong-mode"]);
+    fn pasted_first_frame_text_and_empty_prompt() {
+        // The removed first-frame (f2v) format is reported, not checked as a kind of its own.
+        let old = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] A woman walks to a table.\n\noverall_soundscape: Quiet.\n\nnon_diegetic_music: N/A\n";
+        let report = lint(old, &r2v_ctx(6.0, 1, false));
+        assert_eq!(report.mode, Mode::R2v);
+        assert!(has(&report, "f2v-words-in-r2v") && has(&report, "missing-section"), "{:#?}", report.issues);
+        let stray = base_r2v().replace(SHOT1, &format!("{SHOT1} Her integrated_multimodal_description stays."));
+        assert_eq!(errs(&lint(&stray, &r2v_ctx(6.0, 2, false))), vec!["f2v-words-in-r2v"]);
 
         let empty = lint("   \n", &LintContext::default());
         assert_eq!(errs(&empty), vec!["empty-prompt"]);
         assert_eq!(empty.score, 75);
         assert!(!empty.ok);
-    }
-
-    #[test]
-    fn detect_mode_cases() {
-        assert_eq!(detect_mode(&base_r2v()), Some(Mode::R2v));
-        assert_eq!(detect_mode("**subject_definitions**\n<Subject 1> is ..."), Some(Mode::R2v));
-        assert_eq!(detect_mode(&f2v_with(I2VA_LINE, F2V_DESC)), Some(Mode::F2v));
-        assert_eq!(detect_mode(F2V_DESC), Some(Mode::F2v));
-        assert_eq!(detect_mode(&format!("\n  {}\n", fl2va_line(6.0, 1))), Some(Mode::F2v));
-        assert_eq!(
-            detect_mode("For the target video, at 0.00 seconds into the target video, <Picture 1> ..."),
-            Some(Mode::F2v)
-        );
-        assert_eq!(detect_mode("A woman walks into a cafe."), None);
-        assert_eq!(detect_mode(""), None);
-        // The alignment line decides: a stray r2v field name in an f2v answer does not flip it.
-        let stray =
-            f2v_with(I2VA_LINE, &F2V_DESC.replace("integrated_multimodal_description:", "detailed_description:"));
-        assert_eq!(detect_mode(&stray), Some(Mode::F2v));
-        assert!(has(&lint(&stray, &f2v_ctx(6.0, 1, false)), "r2v-words-in-f2v"));
-        let mentioned = f2v_with(I2VA_LINE, &format!("{F2V_DESC} Her detailed_description stays the same."));
-        assert_eq!(detect_mode(&mentioned), Some(Mode::F2v));
-        assert_eq!(detect_mode(&format!("{}\n\n{I2VA_LINE}", base_r2v())), Some(Mode::R2v));
     }
 
     #[test]

@@ -36,8 +36,8 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   mode, wrong people), write it again with `bh3 write` instead of piling up fixes.
 - Keep the history on: `--no-history` means `bh3 fix --last` would fix an older prompt.
 - A prompt the user pastes (also a cut-off one) is fixed from a file or stdin:
-  `bh3 fix --file p.txt --from-lint --duration 6 --json` (`--mode` when the kind cannot be
-  detected). `prompt-cut-off` means it stops mid-sentence; `--from-lint` asks for it whole.
+  `bh3 fix --file p.txt --from-lint --duration 6 --json` (it is checked as r2v).
+  `prompt-cut-off` means it stops mid-sentence; `--from-lint` asks for it whole.
 - LoRAs only fire on their exact trigger words. When the user renders with LoRAs, pass
   `--lora NAME` (saved ones: `bh3 loras list --json`) or `--trigger "words"` to `write`: the
   request asks for the triggers and the check reports `lora-trigger-missing`. Fix that with
@@ -75,37 +75,31 @@ Style: film look: 35mm, soft grain, warm grade, shallow depth of field.
 She says "Good morning."
 ```
 
-- **r2v** (reference pictures): `Ref 1` ... `Ref 9` in the Load Image order of the ComfyUI workflow.
+- Prompts are **r2v** (reference pictures, the only mode; `--mode r2v` is the default and
+  `--mode f2v` is an error). `Ref 1` ... `Ref 9` in the Load Image order of the ComfyUI workflow.
   Say what each picture gives: person, place, outfit, prop or style. Write
   `Ref 1 is the first frame: ...` only when the user pins Ref 1 as the exact first frame.
-- **f2v** (first frame): `Picture 1: <the first frame>`; add `Picture 2: <the last frame>` only for
-  a first + last frame clip (FL2VA).
 - Describe each picture: who (age, hair, face, figure), clothes, pose, place, light, framing. The
   same person in several photos: say so (`Ref 2: the same woman, side view`).
 - Name the length (`6 s`) and the cuts (`one take`, `2 cuts`). One continuous action per shot,
   about one cut per 3 s at most (`bh3 lengths`). Dialogue: exact words in quotes.
-- The checker reads the facts from the request: the length, the number of pictures,
-  `Ref 1 is the first frame`, `Picture 2` / `last frame`. `.lint_context` shows what it used;
-  `--duration`, `--refs`, `--pinned[=false]`, `--last-frame[=false]` override it. When the text
-  is ambiguous (ages such as `in her 20s`, other numbers next to `s` or `Ref`), pass all four
-  explicitly, e.g. `--duration 6 --refs 2 --pinned=false` (f2v: `--last-frame=false`), and check
-  `.lint_context` with `--dry-run` first. A fix keeps the facts the entry was checked with.
+- The checker reads the facts from the request: the length, the number of pictures and
+  `Ref 1 is the first frame`. `.lint_context` shows what it used; `--duration`, `--refs` and
+  `--pinned[=false]` override it. When the text is ambiguous (ages such as `in her 20s`, other
+  numbers next to `s` or `Ref`), pass all three explicitly, e.g.
+  `--duration 6 --refs 2 --pinned=false`, and check `.lint_context` with `--dry-run` first. A fix keeps the facts the entry was checked with.
 
 ## The H3 format in brief
 
-- **r2v**: six sections, each `name:` on its own line (never markdown headings), in this order:
+- Six sections, each `name:` on its own line (never markdown headings), in this order:
   `subject_definitions` (`<Subject N> is the woman in <Picture N>, ...`), `summary` (starts with
   `[reference generation]`; `[keyframe completion]` only for a real frame), `retention_analysis`
   (`<Subject 1> (appears in [Shot 1]): fully_preserved - ...`), `detailed_description` (350-500
   words, a style sentence first), `overall_soundscape`, `non_diegetic_music` (or `N/A`).
-- **f2v**: line 1 is the exact I2VA line (`For the target video, at 0.00 seconds into the target
-  video, <Picture 1> (from [Shot 1]) is fully referenced.`) or, with a last frame, the FL2VA line
-  with the real length; a blank line; then `integrated_multimodal_description: [Shot 1] ...`,
-  `overall_soundscape: ...`, `non_diegetic_music: ...`.
 - Shots: `[Shot 1]` has no time; later shots open with `[Shot N] At MM:SS.mmm,`; times rise and stay
   inside the real length (6 s renders 6.58 s, see `bh3 lengths`).
 - Speech: `<Subject 1> (S1) says, <d>[English] Good morning.</d>`.
-- `bh3 guide r2v|f2v` prints the short guides (`bh3 guide video`: motion prompts from a reference
+- `bh3 guide r2v` prints the short guide (`bh3 guide video`: motion prompts from a reference
   video), `bh3 lint --file F --json` checks any prompt.
 
 ## Exit codes
@@ -124,13 +118,13 @@ She says "Good morning."
 | Command | Use |
 |---|---|
 | `status` | is Bonsai ready? install, model, GPU |
-| `write --mode r2v\|f2v --request-file F` | request -> prompt, checked and saved |
+| `write --request-file F` | request -> prompt (r2v), checked and saved |
 | `describe IMAGE --role ROLE` | a picture file -> one paragraph for its Ref line (cached; needs the vision projector) |
 | `video FILE [--role ROLE] [--describe]` | a reference video -> its shots with cut times and descriptions (ffmpeg; `write --video` does it itself) |
 | `fix --last \| --id ID \| --file F \| --stdin` + `--fix TEXT \| --from-lint` | follow-up change of a saved or a pasted prompt |
 | `lint [--file F]` | check any prompt (stdin without `--file`) |
 | `loras list \| show NAME \| add NAME --trigger T \| remove NAME` | saved LoRAs; `--lora NAME` / `--trigger T` on write, fix, lint |
-| `templates`, `template ID`, `fixes [--mode r2v\|f2v]` | request templates and tested fix texts |
+| `templates`, `template ID`, `fixes` | request templates and tested fix texts |
 | `history list \| show ID\|last \| export ID FILE` | saved prompts |
 | `lengths` | requested seconds -> frames, real length, max cuts, laptop size |
 | `chat --message TEXT [--system r2v]` | a free question to Bonsai |

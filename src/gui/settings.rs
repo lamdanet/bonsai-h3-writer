@@ -1228,18 +1228,14 @@ fn about_page(ui: &mut Ui) {
             });
             ui.add_space(10.0);
             ui.label(
-                "Writes MiniMax H3 video prompts - r2v (reference images) and f2v (first frame) - with your \
-                 local Bonsai 27B, checks them against the official guides, and starts and stops Bonsai so \
-                 ComfyUI gets the GPU back.",
+                "Writes MiniMax H3 reference-to-video (r2v) prompts with your local Bonsai 27B, checks them \
+                 against the official guide, and starts and stops Bonsai so ComfyUI gets the GPU back.",
             );
         });
     ui.add_space(6.0);
-    widgets::panel(ui, "settings-guides", "Official H3 Guides", true, |ui| {
+    widgets::panel(ui, "settings-guides", "Official H3 Guide", true, |ui| {
         widgets::prop_row(ui, "Reference (r2v)", |ui| {
             ui.hyperlink_to("VIDEO_PROMPT_WRITING_GUIDE_ref_en.md", bh3::GUIDE_REF_URL);
-        });
-        widgets::prop_row(ui, "First frame (f2v)", |ui| {
-            ui.hyperlink_to("VIDEO_PROMPT_WRITING_GUIDE_base_en.md", bh3::GUIDE_BASE_URL);
         });
     });
     widgets::panel(ui, "settings-tested", "Why These Defaults", true, |ui| {

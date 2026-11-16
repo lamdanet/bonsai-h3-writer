@@ -9,34 +9,36 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// Which kind of H3 prompt is written.
+/// Which kind of H3 prompt is written. Only r2v is left: the first-frame mode (f2v) was removed on
+/// 2026-11-16. Old saved files (history, config, write state) that say "f2v" still load, as r2v.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     /// Reference-to-video: up to 9 reference images (`<Picture 1>`..`<Picture 9>`).
     #[default]
+    #[serde(alias = "f2v")]
     R2v,
-    /// First-frame video (I2VA) or first + last frame (FL2VA).
-    F2v,
 }
 
+/// The message for a removed first-frame mode asked for by name (CLI, spec files, MCP).
+pub const F2V_REMOVED: &str = "the f2v (first-frame) mode was removed; only r2v (reference-to-video) exists";
+
 impl Mode {
-    pub fn all() -> [Mode; 2] {
-        [Mode::R2v, Mode::F2v]
-    }
-    /// Short id: `r2v` / `f2v`.
+    /// Short id: `r2v`.
     pub fn as_str(&self) -> &'static str {
         match self {
             Mode::R2v => "r2v",
-            Mode::F2v => "f2v",
         }
     }
     /// Human label for buttons.
     pub fn label(&self) -> &'static str {
         match self {
             Mode::R2v => "r2v - reference images",
-            Mode::F2v => "f2v - first frame",
         }
+    }
+    /// Whether a mode name names the removed first-frame mode (`f2v`, `i2va`, `fl2va`, ...).
+    pub fn is_removed_name(s: &str) -> bool {
+        matches!(s.trim().to_ascii_lowercase().as_str(), "f2v" | "i2v" | "i2va" | "fl2va" | "first" | "first-frame")
     }
 }
 
@@ -49,10 +51,12 @@ impl fmt::Display for Mode {
 impl FromStr for Mode {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> anyhow::Result<Self> {
+        if Mode::is_removed_name(s) {
+            bail!("{F2V_REMOVED}");
+        }
         match s.trim().to_ascii_lowercase().as_str() {
             "r2v" | "ref" | "reference" | "r2va" => Ok(Mode::R2v),
-            "f2v" | "i2v" | "i2va" | "fl2va" | "first" | "first-frame" => Ok(Mode::F2v),
-            other => bail!("unknown mode '{other}' (use r2v or f2v)"),
+            other => bail!("unknown mode '{other}' (only r2v exists)"),
         }
     }
 }
@@ -494,7 +498,13 @@ mod tests {
 
     #[test]
     fn parse_modes() {
-        assert_eq!("F2V".parse::<Mode>().unwrap(), Mode::F2v);
+        assert_eq!("R2V".parse::<Mode>().unwrap(), Mode::R2v);
+        let removed = "F2V".parse::<Mode>().unwrap_err().to_string();
+        assert!(removed.contains("removed") && removed.contains("only r2v"), "{removed}");
+        assert!("fl2va".parse::<Mode>().is_err());
+        // Old saved files that say f2v still load, as r2v.
+        assert_eq!(serde_json::from_str::<Mode>("\"f2v\"").unwrap(), Mode::R2v);
+        assert_eq!(serde_json::to_string(&Mode::R2v).unwrap(), "\"r2v\"");
         assert_eq!("xhigh".parse::<ThinkingMode>().unwrap(), ThinkingMode::High);
         assert!("bogus".parse::<Mode>().is_err());
     }

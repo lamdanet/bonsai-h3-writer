@@ -376,7 +376,7 @@ impl FixState {
             return vec![(ToastKind::Warn, text)];
         }
         let at_limit = result.finish_reason == "length";
-        let mut version = Version::new(&outcome.prompt, writer::lint_context_for(&job.job, &outcome.prompt), None);
+        let mut version = Version::new(&outcome.prompt, writer::lint_context_for(&job.job), None);
         version.lint = outcome.lint.clone();
         version.history_id = outcome.history_id.clone();
         version.at_limit = at_limit;
@@ -457,35 +457,33 @@ pub fn open_entries(app: &mut AppState, chain: &[HistoryEntry]) {
     fs.selected = fs.versions.len() - 1;
 }
 
-/// A prompt from elsewhere (the Review workspace) becomes v1, checked as the kind it is, with
-/// `fix` in the field to read and send.
+/// A prompt from elsewhere (the Review workspace) becomes v1, checked as an r2v prompt, with `fix`
+/// in the field to read and send.
 pub fn open_prompt(app: &mut AppState, prompt: &str, fix: String) {
     app.workspace = Workspace::Fix;
     if app.fix.job.is_some() {
         app.toast(ToastKind::Warn, "A fix is still being written: wait for it or cancel it first");
         return;
     }
-    let mode = lint::detect_mode(prompt).unwrap_or(app.config.last_mode);
     let selected = app.fix.find(prompt);
     match selected {
         Some(i) => {
             app.fix.selected = i;
             app.fix.show_job = false;
         }
-        None => app.fix.start(prompt, LintContext { mode, ..LintContext::default() }, None, None),
+        None => app.fix.start(prompt, LintContext::default(), None, None),
     }
     app.fix.fix_text = fix;
     app.fix.focus_fix = true;
 }
 
-/// The pasted prompt becomes v1, checked as the kind it is.
+/// The pasted prompt becomes v1, checked as an r2v prompt.
 fn start_pasted(app: &mut AppState) {
     let text = app.fix.paste.trim().to_string();
     if text.is_empty() {
         return;
     }
-    let mode = lint::detect_mode(&text).unwrap_or(app.config.last_mode);
-    app.fix.start(&text, LintContext { mode, ..LintContext::default() }, None, None);
+    app.fix.start(&text, LintContext::default(), None, None);
     app.fix.paste.clear();
 }
 
@@ -1053,10 +1051,7 @@ fn welcome(ui: &mut Ui, fs: &mut FixState, from_write: bool, acts: &mut Actions)
             ui.set_width(ui.available_width());
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.label(RichText::new("Paste a prompt").font(theme::semibold(14.0)).color(Palette::TEXT));
-                ui.label(
-                    RichText::new("Also a cut-off one: it is checked as the kind it is (r2v or f2v).")
-                        .color(Palette::TEXT_DIM),
-                );
+                ui.label(RichText::new("Also a cut-off one: it is checked as an r2v prompt.").color(Palette::TEXT_DIM));
                 ui.add_space(6.0);
                 ui.add(
                     TextEdit::multiline(&mut fs.paste)

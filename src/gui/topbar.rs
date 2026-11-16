@@ -69,7 +69,6 @@ enum Action {
     ZoomOut,
     ZoomReset,
     GuideRef,
-    GuideBase,
     About,
 }
 
@@ -379,8 +378,6 @@ fn view_menu(ui: &mut Ui, app: &AppState, action: &mut Option<Action>) {
 fn help_menu(ui: &mut Ui, action: &mut Option<Action>) {
     item(ui, action, Action::GuideRef, icons::GLOBE, "H3 guide - r2v reference mode", "")
         .on_hover_text(bh3::GUIDE_REF_URL);
-    item(ui, action, Action::GuideBase, icons::GLOBE, "H3 guide - f2v first frame", "")
-        .on_hover_text(bh3::GUIDE_BASE_URL);
     widgets::menu_separator(ui);
     item(ui, action, Action::About, icons::INFO, &format!("About {}...", bh3::APP_NAME), "");
 }
@@ -410,7 +407,6 @@ fn apply(app: &mut AppState, ctx: &egui::Context, action: Action) {
         Action::ZoomOut => set_scale(app, app.config.ui_scale - SCALE_STEP),
         Action::ZoomReset => set_scale(app, 1.0),
         Action::GuideRef => util::open_url(ctx, bh3::GUIDE_REF_URL),
-        Action::GuideBase => util::open_url(ctx, bh3::GUIDE_BASE_URL),
         Action::About => set_about(ctx, true),
     }
 }
@@ -684,8 +680,8 @@ fn show_about(ctx: &egui::Context) {
         });
         ui.add_space(12.0);
         ui.label(
-            "Writes MiniMax H3 video prompts (r2v reference mode and f2v first frame) with your local \
-             Bonsai 27B and checks them against the official H3 prompt guides.",
+            "Writes MiniMax H3 reference-to-video (r2v) prompts with your local Bonsai 27B and checks \
+             them against the official H3 prompt guide.",
         );
         ui.add_space(4.0);
         ui.label(
@@ -697,7 +693,6 @@ fn show_about(ctx: &egui::Context) {
         );
         ui.add_space(10.0);
         ui.hyperlink_to(format!("{} H3 guide - r2v reference mode", icons::GLOBE), bh3::GUIDE_REF_URL);
-        ui.hyperlink_to(format!("{} H3 guide - f2v first frame", icons::GLOBE), bh3::GUIDE_BASE_URL);
         ui.add_space(14.0);
         let mut close = false;
         ui.horizontal(|ui| {

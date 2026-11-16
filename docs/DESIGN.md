@@ -26,7 +26,7 @@ server.
 | `src/server.rs` | install detection, start/stop via the launcher or directly (app runtime), state, log |
 | `src/runtime.rs` | model / runtime manager: catalog, server builds, resumable downloads, zip extraction, import, VC++ check |
 | `src/gpu.rs` | nvidia-smi status |
-| `src/lint.rs` | prompt checker (r2v/f2v rules) |
+| `src/lint.rs` | prompt checker (r2v rules) |
 | `src/request.rs` | structured request form -> request text |
 | `src/library.rs` | built-in texts (`assets/library/*`) + user overrides |
 | `src/history.rs` | saved prompts (`history\<id>.json`) |
@@ -208,11 +208,11 @@ server.
 - `WriteJob::fix_of_prompt`: a follow-up on a prompt that is not in History (placeholder
   request, the prompt as the earlier answer, no pictures, no parent); `bh3 fix --file/--stdin`,
   MCP `fix_prompt` `prompt`. The GUI's pasted prompt already went through `fix_job` with no
-  `last_sent`; it is now checked as the kind `lint::detect_mode` finds.
+  `last_sent`; it is checked as an r2v prompt (the only kind since the f2v mode was removed).
 - `lint` `prompt-cut-off`: the last section does not end a sentence (`.` `!` `?` `…`, maybe in
   quotes or `</d>`; `N/A` is fine; skipped when notes follow). `writer::fix_from_report` (CLI
   `--from-lint`, GUI Fix from check and Write's automatic fix) asks for the whole prompt again when it finds that,
-  `missing-section`, `empty-section` or `f2v-line1-missing`, so the answer is not only the end.
+  `missing-section` or `empty-section`, so the answer is not only the end.
 
 ## Fix workspace
 - `gui/fix_ws.rs`: `FixState` holds the versions (`Version`: prompt, the fix that made it, the
@@ -360,7 +360,7 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   is the Watch workspace's; a reference video, LoRAs and the rest of the form are Nodes'.
 - **Chat** - left: conversations (new, rename, delete; saved in `chats\*.json`). Centre: messages
   (role, collapsible reasoning, copy), input (Enter send, Shift+Enter newline), attach images,
-  Stop. Right: system prompt (None / H3 r2v / H3 f2v / custom), generation settings, context usage
+  Stop. Right: system prompt (None / H3 r2v / custom), generation settings, context usage
   bar (prompt tokens / n_ctx), regenerate, clear.
 - **Library** - left: items (edited badge). Centre: editor with Save (Ctrl+S), Revert, Reset to
   built-in, Copy, token count (via service when Ready). Right: what the item does, parsed preview

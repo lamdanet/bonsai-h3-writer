@@ -78,10 +78,10 @@ pub enum SystemChoice {
     /// No system message.
     #[default]
     None,
-    /// The Library's H3 r2v writer prompt.
+    /// The Library's H3 r2v writer prompt. Old conversations saved with the removed f2v writer
+    /// prompt (`H3F2v`) load with this one.
+    #[serde(alias = "H3F2v")]
     H3R2v,
-    /// The Library's H3 f2v writer prompt.
-    H3F2v,
     /// The user's own text.
     Custom(String),
 }
@@ -92,7 +92,6 @@ impl SystemChoice {
         match self {
             SystemChoice::None => None,
             SystemChoice::H3R2v => Some(library.system_prompt(Mode::R2v)),
-            SystemChoice::H3F2v => Some(library.system_prompt(Mode::F2v)),
             SystemChoice::Custom(text) => Some(text.as_str()).filter(|t| !t.trim().is_empty()),
         }
     }
@@ -102,7 +101,6 @@ impl SystemChoice {
         match self {
             SystemChoice::None => None,
             SystemChoice::H3R2v => Some("H3 r2v writer"),
-            SystemChoice::H3F2v => Some("H3 f2v writer"),
             SystemChoice::Custom(_) => Some("Custom system"),
         }
     }
@@ -111,7 +109,6 @@ impl SystemChoice {
         match self {
             SystemChoice::None => SystemKind::None,
             SystemChoice::H3R2v => SystemKind::R2v,
-            SystemChoice::H3F2v => SystemKind::F2v,
             SystemChoice::Custom(_) => SystemKind::Custom,
         }
     }
@@ -122,18 +119,16 @@ impl SystemChoice {
 enum SystemKind {
     None,
     R2v,
-    F2v,
     Custom,
 }
 
 impl SystemKind {
-    const ALL: [SystemKind; 4] = [SystemKind::None, SystemKind::R2v, SystemKind::F2v, SystemKind::Custom];
+    const ALL: [SystemKind; 3] = [SystemKind::None, SystemKind::R2v, SystemKind::Custom];
 
     fn label(self) -> &'static str {
         match self {
             SystemKind::None => "None",
             SystemKind::R2v => "H3 r2v writer",
-            SystemKind::F2v => "H3 f2v writer",
             SystemKind::Custom => "Custom",
         }
     }
@@ -142,7 +137,6 @@ impl SystemKind {
         match self {
             SystemKind::None => "Plain chat: no system message",
             SystemKind::R2v => "The Library's system prompt for reference-image (r2v) prompts",
-            SystemKind::F2v => "The Library's system prompt for first-frame (f2v) prompts",
             SystemKind::Custom => "Your own system message",
         }
     }
@@ -151,7 +145,6 @@ impl SystemKind {
         match self {
             SystemKind::None => SystemChoice::None,
             SystemKind::R2v => SystemChoice::H3R2v,
-            SystemKind::F2v => SystemChoice::H3F2v,
             SystemKind::Custom => SystemChoice::Custom(custom.to_string()),
         }
     }
@@ -1412,8 +1405,8 @@ fn system_panel(
     ui.add_space(2.0);
     match system {
         SystemChoice::None => hint(ui, "No system message: Bonsai answers as a general assistant."),
-        SystemChoice::H3R2v | SystemChoice::H3F2v => {
-            let mode = if matches!(system, SystemChoice::H3R2v) { Mode::R2v } else { Mode::F2v };
+        SystemChoice::H3R2v => {
+            let mode = Mode::R2v;
             let words = word_count(library.system_prompt(mode));
             hint(
                 ui,
@@ -2792,7 +2785,7 @@ mod tests {
         let conv = Conversation {
             id: "20261028-101010-001".into(),
             title: "Test".into(),
-            system: SystemChoice::H3F2v,
+            system: SystemChoice::H3R2v,
             messages: vec![ChatEntry::user("hi".into(), vec![PathBuf::from("a.png")])],
             ..Conversation::default()
         };
@@ -2802,13 +2795,22 @@ mod tests {
             r#"{"title": "Old", "messages": [{"role": "user", "content": "x"}]}"#,
         )
         .unwrap();
+        // A conversation saved with the removed f2v writer prompt loads with the r2v one.
+        std::fs::write(
+            dir.join("20261028-101012-001.json"),
+            r#"{"id": "20261028-101012-001", "title": "Old f2v", "system": "H3F2v", "messages": []}"#,
+        )
+        .unwrap();
         std::fs::write(dir.join("broken.json"), "{").unwrap();
         let (list, failed) = load_conversations(&dir);
         assert_eq!(failed, 1);
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 3);
         let loaded = list.iter().find(|c| c.id == conv.id).unwrap();
         assert_eq!(loaded.messages, conv.messages);
-        assert_eq!(loaded.system, SystemChoice::H3F2v);
+        assert_eq!(loaded.system, SystemChoice::H3R2v);
+        let old = list.iter().find(|c| c.title == "Old f2v").unwrap();
+        assert_eq!(old.system, SystemChoice::H3R2v);
+        assert_eq!(serde_json::to_string(&old.system).unwrap(), "\"H3R2v\"");
         let _ = std::fs::remove_dir_all(dir);
     }
 

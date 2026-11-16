@@ -276,7 +276,6 @@ pub(super) fn role_icon(role: RefRole) -> &'static str {
         RefRole::Prop => ph::CUBE,
         RefRole::Style => ph::PALETTE,
         RefRole::FirstFrame => ph::FILM_STRIP,
-        RefRole::LastFrame => ph::FLAG_CHECKERED,
         RefRole::Keyframe => ph::FILM_REEL,
         RefRole::Storyboard => ph::SQUARES_FOUR,
         RefRole::VideoMotion | RefRole::VideoShot | RefRole::VideoCamera => ph::FILM_SLATE,
@@ -294,20 +293,11 @@ pub(super) fn context_line(ctx: &LintContext) -> String {
         let asked = if d.fract() == 0.0 { format!("{d:.0}") } else { format!("{d:.1}") };
         parts.push(format!("{asked} s ({} s)", lengths::format_real(d)));
     }
-    match ctx.mode {
-        Mode::R2v => {
-            if let Some(n) = ctx.ref_count {
-                parts.push(plural(n, "ref", "refs"));
-            }
-            if ctx.first_frame_pinned == Some(true) {
-                parts.push("first-frame pin".to_string());
-            }
-        }
-        Mode::F2v => match ctx.has_last_frame {
-            Some(true) => parts.push("first + last frame".to_string()),
-            Some(false) => parts.push("first frame only".to_string()),
-            None => {}
-        },
+    if let Some(n) = ctx.ref_count {
+        parts.push(plural(n, "ref", "refs"));
+    }
+    if ctx.first_frame_pinned == Some(true) {
+        parts.push("first-frame pin".to_string());
     }
     if !ctx.lora_triggers.is_empty() {
         parts.push(plural(ctx.lora_triggers.len(), "LoRA trigger", "LoRA triggers"));

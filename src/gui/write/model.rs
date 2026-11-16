@@ -244,7 +244,7 @@ pub(super) fn page_of_entry(entry: &HistoryEntry) -> Page {
                 .iter()
                 .filter_map(|r| {
                     let path = r.image_path.clone()?;
-                    // A frame role needs a pin or f2v, which this page has not: it is guessed.
+                    // A frame role needs the first-frame pin, which this page has not: it is guessed.
                     let keep = r.role.allowed_in(Mode::R2v) && r.role != RefRole::FirstFrame;
                     let description = if keep { r.description.trim().to_string() } else { String::new() };
                     let described_as = (!description.is_empty()).then_some(r.role);

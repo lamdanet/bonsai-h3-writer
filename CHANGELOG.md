@@ -678,6 +678,18 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Removed
 
+- **The f2v (first-frame video) mode** - I2VA and FL2VA prompts are gone from the whole app: the
+  f2v system prompt, guide, templates, fixes and checklist section, the f2v check rules and their
+  codes (`wrong-mode`, `r2v-words-in-f2v`, `f2v-line1-*`, `fl2va-*`, `f2v-description-start`;
+  `f2v-words-in-r2v` stays and reports pasted f2v text), the "last frame" picture role, Chat's
+  "H3 f2v writer", History's Mode filter and the f2v guide links. Every prompt is r2v: `--mode`
+  (CLI) and `mode` (MCP) are optional with r2v as the default, and `--last-frame` /
+  `has_last_frame` are gone. Old saved files still load: history entries, write and request
+  forms, chats and `config.json` that say f2v are read as r2v (a last-frame picture as a
+  keyframe), and f2v sections in your edited templates, fixes and checklist are skipped. Asking
+  for it is an error that says so: `bh3 ... --mode f2v` and a spec file with `"mode": "f2v"` or
+  a `last_frame` picture exit 2, and MCP tools return a usage error for `mode: "f2v"` (and
+  `chat` for `system: "f2v"`).
 - **Frames and Motion text pages**: the Watch page does what they were for (Bonsai watches the video
   itself: the movement from its video input, the camera from still frames), so they are gone, with
   Watch's Compare tab and its "the Frames page's video" button. Convert and Fix (from a render) show the shots.

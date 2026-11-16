@@ -525,12 +525,14 @@ impl<'a> ToolArgs<'a> {
     }
 }
 
-/// `r2v` / `f2v` (the CLI's aliases work too).
+/// `r2v` (the CLI's aliases work too); the removed first-frame mode (`f2v`, `i2va`, `fl2va`) is an
+/// error that says so.
 fn mode_arg(args: &ToolArgs<'_>, key: &str) -> Result<Option<Mode>, CliError> {
     let Some(text) = args.text(key)? else { return Ok(None) };
-    <ModeArg as ValueEnum>::from_str(text.trim(), true)
-        .map(|mode| Some(mode.into()))
-        .map_err(|_| args.bad(key, "\"r2v\" or \"f2v\""))
+    if Mode::is_removed_name(text) {
+        return Err(CliError::usage(format!("{}: '{key}': {}", args.tool, crate::gen::F2V_REMOVED)));
+    }
+    text.trim().parse().map(Some).map_err(|_| args.bad(key, "\"r2v\""))
 }
 
 /// `thinking`, `temperature`, `max_tokens` (the rest comes from the config).
@@ -550,14 +552,12 @@ fn gen_args(args: &ToolArgs<'_>) -> Result<GenArgs, CliError> {
     })
 }
 
-/// The check facts `duration_s`, `refs`, `first_frame_pinned`, `has_last_frame`, `video_role`,
-/// `video_cuts`.
+/// The check facts `duration_s`, `refs`, `first_frame_pinned`, `video_role`, `video_cuts`.
 fn context_args(args: &ToolArgs<'_>) -> Result<ContextArgs, CliError> {
     Ok(ContextArgs {
         duration: args.seconds("duration_s")?,
         refs: args.integer("refs", 1, request::MAX_R2V_REFS as u64)?.map(|n| n as usize),
         pinned: args.flag("first_frame_pinned")?,
-        last_frame: args.flag("has_last_frame")?,
         loras: owned(args.texts("loras")?),
         triggers: owned(args.texts("triggers")?),
         video_role: video_role_arg(args, "video_role")?,
@@ -625,7 +625,7 @@ fn integer(min: u64, max: u64, description: &str) -> Value {
 
 /// All tools, in the order `tools/list` shows them.
 fn tools() -> Vec<Tool> {
-    let mode = |what: &str| choice(&["r2v", "f2v"], what);
+    let mode = |what: &str| choice(&["r2v"], what);
     let thinking = || {
         choice(
             &["off", "low", "medium", "high"],
@@ -651,27 +651,21 @@ fn tools() -> Vec<Tool> {
             0.0,
             120.0,
             &format!(
-                "Requested clip length in seconds; shot times and the FL2VA line are checked against its real \
-                 length (6 s renders 6.58 s) [default: {default}]"
+                "Requested clip length in seconds; shot times are checked against its real length (6 s renders \
+                 6.58 s) [default: {default}]"
             ),
         )
     };
     let refs = |default: &str| {
-        integer(
-            1,
-            request::MAX_R2V_REFS as u64,
-            &format!("Number of pictures: r2v 1-9 (Ref 1..9), f2v 1-2 (first, last frame) [default: {default}]"),
-        )
+        integer(1, request::MAX_R2V_REFS as u64, &format!("Number of pictures: 1-9 (Ref 1..9) [default: {default}]"))
     };
-    let pinned = |default: &str| boolean(&format!("r2v: Ref 1 is the exact first frame [default: {default}]"));
-    let last_frame =
-        |default: &str| boolean(&format!("f2v: a last frame (Picture 2) is used, FL2VA [default: {default}]"));
+    let pinned = |default: &str| boolean(&format!("Ref 1 is the exact first frame [default: {default}]"));
     let unknown = "unknown, its checks are skipped";
     let video_role = |what: &str| {
         choice(
             &["motion", "recreate", "camera"],
             &format!(
-                "r2v reference video <Video 1>: motion (the person comes from the pictures, the video gives shots, \
+                "Reference video <Video 1>: motion (the person comes from the pictures, the video gives shots, \
                  camera, movement and body physics), recreate (the person in the video is the subject) or camera \
                  (only cut times and camera moves) [default: {what}]"
             ),
@@ -726,17 +720,17 @@ fn tools() -> Vec<Tool> {
                 "Write a MiniMax H3 video prompt with Bonsai from a request in plain words, clean it, check it \
                           against the official H3 format and save it to the history. Starts Bonsai when it is not \
                           running (loading takes about a minute) and leaves it running. Describe the pictures in \
-                          words (\"Ref 1: ...\" for r2v, \"Picture 1: ...\" for f2v), the length (\"6 s\"), the cuts, \
-                          the action, camera, style and dialogue in quotes. The check reads the length and picture \
-                          facts from the request; pass duration_s / refs / first_frame_pinned / has_last_frame when \
+                          words (\"Ref 1: ...\"), the length (\"6 s\"), the cuts, the action, camera, style and \
+                          dialogue in quotes. The check reads the length and picture facts from the request; pass \
+                          duration_s / refs / first_frame_pinned when \
                           the text is ambiguous (e.g. ages such as \"in her 20s\"). LoRAs: pass the names of saved \
                           ones in loras (list_loras) or their trigger phrases in triggers; the prompt must hold them \
-                          word for word. A reference video (r2v, <Video 1>): pass its file in video and its role in \
+                          word for word. A reference video (<Video 1>): pass its file in video and its role in \
                           video_role; ffmpeg finds its shots and Bonsai describes them (describe_video), and they go \
                           into the request with their cut times. Returns the prompt (give it to the user unchanged) \
                           and the check report; fix problems with fix_prompt.",
             properties: json!({
-                "mode": mode("Prompt kind: r2v (reference pictures Ref 1..9) or f2v (first frame, optional last frame)"),
+                "mode": mode("Prompt kind: r2v (reference pictures Ref 1..9), the only one [default: r2v]; the f2v first-frame mode was removed"),
                 "request": string(
                     "The request in plain words, like the templates (list_templates): one line per picture, the \
                      length and cuts (\"6 s, one take: ...\"), the action, camera, style, dialogue in quotes"
@@ -744,7 +738,6 @@ fn tools() -> Vec<Tool> {
                 "duration_s": duration("read from the request"),
                 "refs": refs("read from the request"),
                 "first_frame_pinned": pinned("read from the request (\"Ref 1 is the first frame\"), else false"),
-                "has_last_frame": last_frame("read from the request (\"Picture 2\", \"last frame\"), else false"),
                 "loras": loras(asked),
                 "triggers": triggers(asked),
                 "images": {
@@ -754,7 +747,7 @@ fn tools() -> Vec<Tool> {
                                     1,100 tokens and 18 s each with every prompt - describe_image once and the \
                                     description in the request is usually enough"
                 },
-                "video": string("r2v: a reference video file (absolute path) for <Video 1>; its shots are added to \
+                "video": string("A reference video file (absolute path) for <Video 1>; its shots are added to \
                                  the request (see scan_video)"),
                 "video_role": video_role("motion"),
                 "describe_video": boolean("With video: Bonsai describes each shot (its framing and movement, \
@@ -768,7 +761,7 @@ fn tools() -> Vec<Tool> {
                 "auto_start": auto_start(),
                 "save_history": save_history(),
             }),
-            required: &["mode", "request"],
+            required: &["request"],
             read_only: false,
             destructive: false,
             idempotent: false,
@@ -790,7 +783,7 @@ fn tools() -> Vec<Tool> {
                     &[
                         "person", "same-person", "face", "hair", "body", "pose", "place", "person-and-place", "outfit",
                         "prop", "style",
-                        "first-frame", "last-frame", "keyframe", "storyboard",
+                        "first-frame", "keyframe", "storyboard",
                     ],
                     "What the picture gives the video; decides what is described [default: person]"
                 ),
@@ -844,7 +837,7 @@ fn tools() -> Vec<Tool> {
                 "fix": string("What to change, in plain words (tested texts: see the CLI's `bh3 fixes`)"),
                 "history_id": string("The entry to fix, from list_history or write_prompt's history_id [default: last]"),
                 "prompt": string("A prompt to fix instead of a saved entry (pasted, maybe incomplete)"),
-                "mode": mode("Kind of prompt [default: detected from it]"),
+                "mode": mode("Kind of prompt: r2v, the only one [default: r2v]"),
                 "from_lint": boolean("Send the check's errors and warnings as the fix (instead of fix)"),
                 "two_steps": boolean(
                     "true: two requests in fresh contexts - Bonsai first lists every place the fix touches, then \
@@ -854,7 +847,6 @@ fn tools() -> Vec<Tool> {
                 "duration_s": duration("the entry's; with prompt: unknown, its checks are skipped"),
                 "refs": refs("the entry's; with prompt: unknown"),
                 "first_frame_pinned": pinned("the entry's; with prompt: unknown"),
-                "has_last_frame": last_frame("the entry's; with prompt: unknown"),
                 "video_role": video_role("the entry's; with prompt: no video checks"),
                 "video_cuts": video_cuts("the entry's"),
                 "loras": loras(" (added: asked for in the fix, alone or with fix; the prompt's own LoRAs stay checked)"),
@@ -881,16 +873,15 @@ fn tools() -> Vec<Tool> {
             title: "Check an H3 prompt",
             description: "Check an H3 prompt against the official format without Bonsai: errors break the format, \
                           warnings hurt the video, info are hints (stable codes). Give the facts you know \
-                          (duration_s, refs, first_frame_pinned, has_last_frame, and for a reference video \
-                          video_role and video_cuts); unknown facts skip their checks. The mode is detected when it \
-                          is missing.",
+                          (duration_s, refs, first_frame_pinned, and for a reference video video_role and \
+                          video_cuts); unknown facts skip their checks. Prompts are r2v (the f2v first-frame mode \
+                          was removed).",
             properties: json!({
                 "prompt": string("The H3 prompt text"),
-                "mode": mode("Prompt kind [default: detected from the text]"),
+                "mode": mode("Prompt kind: r2v, the only one [default: r2v]"),
                 "duration_s": duration(unknown),
                 "refs": refs(unknown),
                 "first_frame_pinned": pinned(unknown),
-                "has_last_frame": last_frame(unknown),
                 "video_role": video_role("no reference video checks"),
                 "video_cuts": video_cuts(unknown),
                 "loras": loras(""),
@@ -906,7 +897,7 @@ fn tools() -> Vec<Tool> {
             name: "clip_length",
             title: "H3 clip length",
             description: "What H3 renders for a requested length: frames and the real length (6 s renders 6.58 s; \
-                          FL2VA lines and shot times use it), the suggested most cuts and the largest output size \
+                          shot times use it), the suggested most cuts and the largest output size \
                           that rendered on the 8 GB laptop.",
             properties: json!({ "seconds": number(0.0, 120.0, "Requested length in seconds (more than 0)") }),
             required: &["seconds"],
@@ -922,10 +913,10 @@ fn tools() -> Vec<Tool> {
                           MiniMax guide; mode video gives the guide to motion prompts from a reference video (roles, \
                           what to check in the shot texts, LoRAs, the checks, ComfyUI).",
             properties: json!({ "mode": choice(
-                &["r2v", "f2v", "video"],
-                "r2v (reference pictures), f2v (first frame) or video (motion prompts from a reference video)"
+                &["r2v", "video"],
+                "r2v (reference pictures) or video (motion prompts from a reference video) [default: r2v]"
             ) }),
-            required: &["mode"],
+            required: &[],
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -935,7 +926,7 @@ fn tools() -> Vec<Tool> {
             name: "list_templates",
             title: "Request templates",
             description: "Request templates for write_prompt: plain-words requests with <...> parts to fill.",
-            properties: json!({ "mode": mode("Only the templates of this mode [default: both]") }),
+            properties: json!({ "mode": mode("Only the templates of this mode (r2v, the only one) [default: all]") }),
             required: &[],
             read_only: true,
             destructive: false,
@@ -1021,8 +1012,8 @@ fn tools() -> Vec<Tool> {
             properties: json!({
                 "message": string("The message"),
                 "system": string(
-                    "System prompt: none (default), r2v or f2v (the H3 prompt writers' system prompts), or your own \
-                     system prompt text"
+                    "System prompt: none (default), r2v (the H3 prompt writer's system prompt), or your own system \
+                     prompt text (the f2v first-frame mode was removed: \"f2v\" is an error)"
                 ),
                 "thinking": thinking(),
                 "temperature": temperature("0.7"),
@@ -1246,7 +1237,7 @@ fn tool_fix(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> 
         last: false,
         file: None,
         stdin: false,
-        mode: mode.map(Into::into),
+        mode,
         text,
         fix,
         from_lint,
@@ -1319,30 +1310,18 @@ fn tool_lint(_ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError
     if prompt.trim().is_empty() {
         return Err(CliError::usage("lint_prompt: 'prompt' is empty"));
     }
-    let mut note = None;
-    let mode = match mode_arg(args, "mode")? {
-        Some(mode) => mode,
-        None => lint::detect_mode(&prompt).unwrap_or_else(|| {
-            note = Some("the text is neither an r2v nor an f2v prompt; it was checked as r2v (pass mode)");
-            Mode::R2v
-        }),
-    };
+    let mode = mode_arg(args, "mode")?.unwrap_or_default();
     let lint_ctx = context_args(args)?.apply(LintContext { mode, ..LintContext::default() })?;
     let report = lint::lint(&prompt, &lint_ctx);
-    let mut data = value_of(&LintCmdJson { lint: LintJson::new(&report), context: &lint_ctx });
-    let mut text = lint_text(&report, &lint_ctx);
-    if let Some(note) = note {
-        data["note"] = json!(note);
-        text = format!("note: {note}\n{text}");
-    }
-    Ok(ToolOutput::ok(text, data))
+    let data = value_of(&LintCmdJson { lint: LintJson::new(&report), context: &lint_ctx });
+    Ok(ToolOutput::ok(lint_text(&report, &lint_ctx), data))
 }
 
 fn tool_length(_ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
     let seconds = args.seconds("seconds")?.unwrap_or_default();
     let row = LengthRow::of(seconds);
     let text = format!(
-        "{} s: H3 renders {} frames = {} s real (FL2VA lines and shot times use {}). At most {} suggested; the \
+        "{} s: H3 renders {} frames = {} s real (shot times use {}). At most {} suggested; the \
          largest size that rendered on the 8 GB laptop is {} MP.",
         fmt_num(seconds),
         row.frames,
@@ -1365,13 +1344,16 @@ fn tool_length(_ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliErr
 fn tool_guide(_ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
     let topic = match args.text("mode")? {
         None => GuideTopic::Mode(Mode::R2v),
-        Some(text) => parse_guide(text).map_err(|_| args.bad("mode", "\"r2v\", \"f2v\" or \"video\""))?,
+        Some(text) if Mode::is_removed_name(text) => {
+            return Err(CliError::usage(format!("get_guide: 'mode': {}", crate::gen::F2V_REMOVED)));
+        }
+        Some(text) => parse_guide(text).map_err(|_| args.bad("mode", "\"r2v\" or \"video\""))?,
     };
     let (item, mode) = match topic {
         GuideTopic::Mode(mode) => (topic.item(), mode),
         GuideTopic::Video => (LibraryItem::GuideVideo, Mode::R2v),
     };
-    let url = if mode == Mode::F2v { crate::GUIDE_BASE_URL } else { crate::GUIDE_REF_URL };
+    let url = crate::GUIDE_REF_URL;
     let library = Library::load();
     let guide = library.text(item);
     let data = json!({ "mode": mode, "text": guide, "official_guide": url, "overridden": library.is_overridden(item) });
@@ -1520,7 +1502,9 @@ fn tool_chat(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError>
     match system.to_ascii_lowercase().as_str() {
         "" | "none" | "off" | "no" => {}
         "r2v" => messages.push(ChatMessage::system(Library::load().system_prompt(Mode::R2v))),
-        "f2v" => messages.push(ChatMessage::system(Library::load().system_prompt(Mode::F2v))),
+        removed if Mode::is_removed_name(removed) => {
+            return Err(CliError::usage(format!("chat: 'system': {}", crate::gen::F2V_REMOVED)));
+        }
         _ => messages.push(ChatMessage::system(normalize_text(system))),
     }
     messages.push(ChatMessage::user(message.trim()));
@@ -1648,15 +1632,23 @@ mod tests {
         assert!(ToolArgs::check(lint, &missing).err().unwrap().message.contains("'prompt' is required"));
 
         let lenient = map(json!({
-            "prompt": "x", "duration_s": "6.5", "refs": 2.0, "first_frame_pinned": "yes", "has_last_frame": null,
-            "mode": "FL2VA"
+            "prompt": "x", "duration_s": "6.5", "refs": 2.0, "first_frame_pinned": "yes", "triggers": null,
+            "mode": "REF"
         }));
         let args = ToolArgs::check(lint, &lenient).unwrap();
         assert_eq!(args.seconds("duration_s").unwrap(), Some(6.5));
         assert_eq!(args.integer("refs", 1, 9).unwrap(), Some(2));
         assert_eq!(args.flag("first_frame_pinned").unwrap(), Some(true));
-        assert_eq!(args.flag("has_last_frame").unwrap(), None);
-        assert_eq!(mode_arg(&args, "mode").unwrap(), Some(Mode::F2v));
+        assert!(args.texts("triggers").unwrap().is_empty());
+        assert_eq!(mode_arg(&args, "mode").unwrap(), Some(Mode::R2v));
+        // The removed first-frame mode is an error that says so, and has_last_frame is no argument.
+        let removed = map(json!({ "prompt": "x", "mode": "f2v" }));
+        let removed = ToolArgs::check(lint, &removed).unwrap();
+        let err = mode_arg(&removed, "mode").unwrap_err();
+        assert_eq!(err.code, EXIT_USAGE);
+        assert!(err.message.contains("f2v (first-frame) mode was removed"), "{}", err.message);
+        let old = map(json!({ "prompt": "x", "has_last_frame": true }));
+        assert!(ToolArgs::check(lint, &old).err().unwrap().message.contains("unknown argument 'has_last_frame'"));
 
         let wrong =
             map(json!({ "prompt": 5, "duration_s": 0, "refs": 2.5, "first_frame_pinned": "maybe", "mode": "t2v" }));
@@ -1666,7 +1658,7 @@ mod tests {
         assert!(args.integer("refs", 1, 9).is_err());
         assert!(args.flag("first_frame_pinned").is_err());
         let err = mode_arg(&args, "mode").unwrap_err();
-        assert_eq!((err.code, err.message.as_str()), (EXIT_USAGE, "lint_prompt: 'mode' must be \"r2v\" or \"f2v\""));
+        assert_eq!((err.code, err.message.as_str()), (EXIT_USAGE, "lint_prompt: 'mode' must be \"r2v\""));
     }
 
     #[test]
@@ -1740,8 +1732,8 @@ mod tests {
         for (args, says) in [
             (json!({ "prompt": "x", "history_id": "last", "from_lint": true }), "not both"),
             (json!({ "prompt": " ", "from_lint": true }), "'prompt' is empty"),
-            (json!({ "mode": "f2v", "from_lint": true }), "mode is for a prompt"),
-            (json!({ "prompt": "a woman walks", "from_lint": true }), "r2v or f2v: name it with mode"),
+            (json!({ "mode": "r2v", "from_lint": true }), "mode is for a prompt"),
+            (json!({ "prompt": "x", "mode": "f2v", "from_lint": true }), "f2v (first-frame) mode was removed"),
         ] {
             let result = &call("fix_prompt", args)["result"];
             assert_eq!(result["isError"], true, "{says}");
@@ -1764,8 +1756,8 @@ mod tests {
             "cancelled: the request to Bonsai was aborted"
         );
         assert_eq!(
-            tool_text("--refs 3: f2v prompts use at most 2 pictures"),
-            "refs 3: f2v prompts use at most 2 pictures"
+            tool_text("--refs 10: r2v prompts use at most 9 pictures"),
+            "refs 10: r2v prompts use at most 9 pictures"
         );
         assert!(tool_text("Not starting Bonsai: x.\nClose the other program, or start Bonsai anyway with `bh3 start --force --wait` and run this command again.")
             .ends_with("with the start_bonsai tool (force: true) and call this tool again."));

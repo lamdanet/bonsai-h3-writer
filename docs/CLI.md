@@ -239,10 +239,10 @@ nothing was started.
 ## write
 
 ```text
-bh3 write --mode r2v|f2v (--request TEXT | --request-file FILE | --spec-file FILE | --stdin) [options]
+bh3 write [--mode r2v] (--request TEXT | --request-file FILE | --spec-file FILE | --stdin) [options]
 ```
 
-Sends the request to Bonsai with the system prompt of the mode, cleans the answer (code fences,
+Sends the request to Bonsai with the r2v system prompt, cleans the answer (code fences,
 lead-ins, markdown headings, trailing notes), checks it and saves it to the history.
 
 **Input** (exactly one):
@@ -253,14 +253,14 @@ lead-ins, markdown headings, trailing notes), checks it and saves it to the hist
 | `--request-file FILE` | the request from a text file (UTF-8, or UTF-16 with BOM) |
 | `--spec-file FILE` | a request form as JSON, see [Request spec files](#request-spec-files); it also gives the mode and the check facts |
 | `--stdin` | the request from stdin |
-| `--mode r2v\|f2v` | the prompt kind; required unless `--spec-file` gives it (then it overrides the spec's mode) |
+| `--mode r2v` | the prompt kind: r2v (reference-to-video), the only one and the default. The first-frame mode was removed on 2026-11-16: `--mode f2v` (also `i2va`, `fl2va`) is a usage error (exit 2), and so is a spec file with `"mode": "f2v"` or a `last_frame` picture |
 | `--image PATH` | a picture for Bonsai's vision input, repeatable, in Ref order. Costs ~1,100 tokens and ~18 s per picture with every prompt on the laptop; describing it once with [`bh3 describe`](#describe) and putting the text into the request is cheaper |
 | `--describe` | with `--spec-file`: Bonsai first describes the form's pictures that have no description (see [describe](#describe)); with `--video` also the video's shots |
-| `--video FILE` | r2v: a reference video (`<Video 1>`): ffmpeg finds its shots and their cut times, which go into the request (a typed one gets the lines of [video](#video) at its end; a spec file's `video` is set); the role comes from `--video-role` [default: `motion`] |
+| `--video FILE` | a reference video (`<Video 1>`): ffmpeg finds its shots and their cut times, which go into the request (a typed one gets the lines of [video](#video) at its end; a spec file's `video` is set); the role comes from `--video-role` [default: `motion`] |
 | `--one-call` | a motion request with a reference video is written **section by section** (setting `video_sections`, on by default): Bonsai writes subject_definitions, then each `[Shot N]` alone with its notes, cut and LoRA phrase, then the soundscape; the app writes the summary, the retention lines, the style sentence, `non_diegetic_music: N/A`, the cut times and the labels' brackets. `--one-call` writes the whole prompt in one request instead. Other roles, dialogue and fixes always use one request |
 
-Write the request like the templates (`bh3 templates`): one line per picture (`Ref 1: ...` for
-r2v, `Picture 1: ...` for f2v), the length and cuts (`6 s, one take: ...`), the action, camera and
+Write the request like the templates (`bh3 templates`): one line per picture (`Ref 1: ...`), the
+length and cuts (`6 s, one take: ...`), the action, camera and
 style, dialogue in quotes.
 
 **Check facts.** The checker needs a few facts about the clip. For a text request they are read
@@ -268,24 +268,23 @@ from the request; these options override them:
 
 | Option | Read from the request | Checks that use it |
 |---|---|---|
-| `--duration SECONDS` | the first length (`6 s`, `<6> s`, `10-second`, `15s`) | shot times inside the real length, the FL2VA seconds |
-| `--refs N` | the highest `Ref N` / `Picture N` (f2v: 1, or 2 with a last frame) | `<Picture N>` numbers, unused pictures |
-| `--pinned[=BOOL]` | r2v: `Ref 1 is the first frame` (off when not mentioned) | keyframe tags and first-frame lines |
-| `--last-frame[=BOOL]` | f2v: `Picture 2` or `last frame` (off when not mentioned) | I2VA vs FL2VA first line |
+| `--duration SECONDS` | the first length (`6 s`, `<6> s`, `10-second`, `15s`) | shot times inside the real length |
+| `--refs N` | the highest `Ref N` / `Picture N` | `<Picture N>` numbers, unused pictures |
+| `--pinned[=BOOL]` | `Ref 1 is the first frame` (off when not mentioned) | keyframe tags and first-frame lines |
 | `--lora NAME` | the quoted triggers of `LoRA ... trigger words ...: "..."` lines | the LoRA triggers word for word ([loras](#loras)) |
 | `--trigger TEXT` | (same) | the same, for one phrase without a saved LoRA |
-| `--video-role motion\|recreate\|camera` | r2v: a `Video 1:` line (its role) | the reference video's person rules (`video-person-*`, `video-subject-missing`) |
-| `--video-cuts TIMES` | r2v: the `Shot N (cut at MM:SS.mmm)` lines | one `[Shot N]` per shot of the video at its cut (`video-shot-count`, `video-cut-time`); seconds or `MM:SS.mmm`, separated by commas or spaces, 0 added |
+| `--video-role motion\|recreate\|camera` | a `Video 1:` line (its role) | the reference video's person rules (`video-person-*`, `video-subject-missing`) |
+| `--video-cuts TIMES` | the `Shot N (cut at MM:SS.mmm)` lines | one `[Shot N]` per shot of the video at its cut (`video-shot-count`, `video-cut-time`); seconds or `MM:SS.mmm`, separated by commas or spaces, 0 added |
 
 `--pinned` alone means true; write `--pinned=false` to say it is off (also `yes`/`no`, `1`/`0`).
-In f2v, `--refs 2` implies a last frame and `--last-frame` implies 2 pictures. `--lora` and
+`--lora` and
 `--trigger` are repeatable and add to the triggers the request already names; on `write` they
 also add their `LoRA ...` line to the request (a spec file gets the LoRA in its `loras`). A spec file gives
 all facts exactly. `lint_context` in the JSON shows the facts that were used.
 
 The request is read the way the templates write it, so other numbers can be misread (an age
 such as `in her 20s`, `3 sisters`). Scripts and agents should pass `--duration`, `--refs`,
-`--pinned` and `--last-frame` explicitly when a request text is ambiguous, and check
+and `--pinned` explicitly when a request text is ambiguous, and check
 `lint_context` with `--dry-run` first.
 
 **Generation** (defaults: `writer.*` in the config - thinking off, temperature 0.4, max tokens
@@ -362,8 +361,7 @@ JSON (`--json`): the fields of the written result, the mode and what the run did
     "mode": "r2v",
     "duration_s": 6.0,
     "ref_count": 2,
-    "first_frame_pinned": false,
-    "has_last_frame": null
+    "first_frame_pinned": false
   },
   "result": {
     "content": "subject_definitions:\n...",
@@ -408,7 +406,7 @@ JSON (`--json`): the fields of the written result, the mode and what the run did
   "mode": "r2v",
   "request": "Ref 1: a young woman in a red coat. ...",
   "parent_id": null,
-  "lint_context": { "mode": "r2v", "duration_s": 6.0, "ref_count": 2, "first_frame_pinned": false, "has_last_frame": null },
+  "lint_context": { "mode": "r2v", "duration_s": 6.0, "ref_count": 2, "first_frame_pinned": false },
   "params": { "thinking": "off", "temperature": 0.4, "top_p": 0.95, "top_k": 20, "min_p": 0.05, "max_tokens": 1500, "seed": null, "stream": true },
   "images": 0,
   "messages": 2,
@@ -431,7 +429,7 @@ time). It is what the app does when you pick a picture for a reference.
 | Option | Meaning |
 |---|---|
 | `IMAGE` | the picture: png, jpg, webp, gif or bmp (bigger than 1024 px: scaled down before sending) |
-| `--role ROLE` | what the picture gives the video, and so what is described [default: `person`]: `person` / `same-person` (age range, face, hair, skin, build, clothing with colours and materials, accessories, pose), `face` (only the face: age range, eyes, lips, skin, makeup, expression), `hair` (only the hairstyle), `body` (only the build), `pose` (only the body position, limbs, head and gaze; not who it is), `place` (setting, light, time of day, key objects, colours, mood; no people), `person-and-place`, `outfit` (the garments only), `prop` (the object only), `style` (colour grade, light, lens and film look; not the content), `first-frame` / `last-frame` / `keyframe` (exactly what the frame shows: who, pose, framing, camera angle, setting), `storyboard`. Also accepted: `background`, `object`, `look`, `identity`, `figure`, `first`, `last`, and `_` instead of `-` |
+| `--role ROLE` | what the picture gives the video, and so what is described [default: `person`]: `person` / `same-person` (age range, face, hair, skin, build, clothing with colours and materials, accessories, pose), `face` (only the face: age range, eyes, lips, skin, makeup, expression), `hair` (only the hairstyle), `body` (only the build), `pose` (only the body position, limbs, head and gaze; not who it is), `place` (setting, light, time of day, key objects, colours, mood; no people), `person-and-place`, `outfit` (the garments only), `prop` (the object only), `style` (colour grade, light, lens and film look; not the content), `first-frame` / `keyframe` (exactly what the frame shows: who, pose, framing, camera angle, setting), `storyboard`. Also accepted: `background`, `object`, `look`, `identity`, `figure`, `first`, `last` (a keyframe), and `_` instead of `-` |
 | `--no-cache` | ask Bonsai again even when this picture and role were described before |
 | `--thinking LEVEL` | `off` (default), `low`, `medium` or `high`: Bonsai reasons before it describes, with 3,000 / 5,000 / 8,000 more tokens for it; much slower and the GPU runs hot |
 | `--temperature T` | 0-2 [default: 0.2] |
@@ -547,7 +545,7 @@ ComfyUI: H3 reads every frame of the video as 1/24 s - give it a 24 fps copy, si
 ## fix
 
 ```text
-bh3 fix (--id ID | --last | --file FILE | --stdin [--mode r2v|f2v]) (--fix TEXT | --from-lint | --lora NAME | --remove-lora NAME) [options]
+bh3 fix (--id ID | --last | --file FILE | --stdin [--mode r2v]) (--fix TEXT | --from-lint | --lora NAME | --remove-lora NAME) [options]
 ```
 
 Sends a follow-up fix for a saved prompt: Bonsai gets the same system prompt, the entry's request,
@@ -579,7 +577,7 @@ request) for both. `--thinking` and `--max-tokens` override them for one fix. Me
 |---|---|
 | `--id ID` / `--last` | the entry to fix (`bh3 history list`); `--last` is the newest |
 | `--file FILE` / `--stdin` | fix this prompt instead of a saved one (see [Fixing a pasted prompt](#fixing-a-pasted-prompt)) |
-| `--mode r2v\|f2v` | kind of the `--file` / `--stdin` prompt [default: detected from it] |
+| `--mode r2v` | kind of the `--file` / `--stdin` prompt: r2v, the only one [default: r2v] |
 | `--fix TEXT` | what to change. Tested texts: `bh3 fixes` (fill their `<...>` parts) |
 | `--from-lint` | check the saved prompt again and send its errors and warnings as the fix ("Fix these problems and keep everything else the same: - ..."). Exit 1 when the check finds nothing to fix |
 | `--two-steps` / `--one-step` | how to send the fix [default: the `fix_method` setting, two steps] |
@@ -597,8 +595,8 @@ words", Bonsai had changed "breasts" to "chest" in every other trigger: the fix 
 whole phrase and lists what stays.
 
 The check facts are the ones the entry was checked with (saved with it; for older entries its
-form, or its request read as in `write`); `--duration`, `--refs`, `--pinned` and `--last-frame`
-override them, and after "Make it 10 s ..." the new length is taken from the fix. The pictures a
+form, or its request read as in `write`; an entry saved with the removed f2v mode is read as
+r2v); `--duration`, `--refs` and `--pinned` override them, and after "Make it 10 s ..." the new length is taken from the fix. The pictures a
 form sent to Bonsai's vision input are sent again; one that cannot be read any more is a
 warning, and the fix goes without the pictures. All generation, result and server options of
 `write` work the same, `--dry-run` included (it prints the fix text that would be sent). The JSON
@@ -617,10 +615,9 @@ previous prompt to the conversation.
 
 `--file FILE` or `--stdin` fixes a prompt that is not in History: one from another chat, an
 edited one, or one that is cut off (copied in part, or an answer that hit `--max-tokens`).
-Bonsai gets the system prompt of its kind, the prompt as its earlier answer and the fix; there
-are no pictures and no `parent_id`. The kind is detected from the text (`--mode` when it
-cannot be). The check knows only the facts you give (`--duration`, `--refs`, `--pinned`,
-`--last-frame`, `--lora`, `--trigger`); unknown facts skip their checks.
+Bonsai gets the r2v system prompt, the prompt as its earlier answer and the fix; there are no
+pictures and no `parent_id`. The check knows only the facts you give (`--duration`, `--refs`,
+`--pinned`, `--lora`, `--trigger`); unknown facts skip their checks.
 
 With `--from-lint`, a prompt that stops mid-sentence (`prompt-cut-off`) or misses a section is
 asked for again whole: "This prompt is incomplete. Write the whole prompt again from the start,
@@ -636,16 +633,16 @@ Get-Clipboard | bh3 fix --stdin --fix "Finish the last shot: she sits down and s
 ## lint
 
 ```text
-bh3 lint [--mode r2v|f2v] [--file FILE] [--duration N] [--refs N] [--pinned[=BOOL]] [--last-frame[=BOOL]]
+bh3 lint [--mode r2v] [--file FILE] [--duration N] [--refs N] [--pinned[=BOOL]]
          [--lora NAME]... [--trigger TEXT]... [--video-role ROLE] [--video-cuts TIMES] [--json]
 ```
 
 Checks a prompt against the official H3 format: sections and their order, task tags, picture
-numbers, retention lines, shot timestamps against the real clip length, the f2v first line,
-dialogue tags and description length. Exit 0 when there are no errors, 1 when there are.
+numbers, retention lines, shot timestamps against the real clip length, dialogue tags and description length. Exit 0 when there are no errors, 1 when there are.
 
 - Without `--file` the prompt is read from stdin (a terminal or empty stdin is a usage error).
-- Without `--mode` the mode is detected from the text (r2v when it cannot tell).
+- Every prompt is checked as r2v; text of the removed first-frame format (an I2VA / FL2VA line,
+  `integrated_multimodal_description`) is the error `f2v-words-in-r2v`.
 - The check facts are only what you pass: unknown facts skip their checks.
 - A motion transfer prompt: `--video-role motion --video-cuts "3.04, 4.6, 6.37"` checks one
   `[Shot N]` per shot of the video at its cut and the person rules (see `video-*` below).
@@ -677,7 +674,7 @@ JSON: the check report with counts and the facts used:
   "errors": 5,
   "warnings": 1,
   "infos": 2,
-  "context": { "mode": "r2v", "duration_s": 15.0, "ref_count": 2, "first_frame_pinned": null, "has_last_frame": null }
+  "context": { "mode": "r2v", "duration_s": 15.0, "ref_count": 2, "first_frame_pinned": null }
 }
 ```
 
@@ -767,7 +764,7 @@ A typed request can name triggers itself with a line such as `LoRA trigger: "slo
 
 ```powershell
 bh3 loras add Wind --trigger "hair blowing in the wind" --trigger "dress fluttering" --hint "Tie it to the gusts"
-bh3 write --mode f2v --request-file req.txt --lora wind --json
+bh3 write --request-file req.txt --lora wind --json
 bh3 lint --file prompt.txt --lora Wind
 ```
 
@@ -776,11 +773,11 @@ JSON (`list`): `{ "path": "...", "loras": [{ "name", "triggers", "hint", "reques
 ## chat
 
 ```text
-bh3 chat (--message TEXT | --message-file FILE | --stdin) [--system none|r2v|f2v|file:PATH] [--image PATH]... [options]
+bh3 chat (--message TEXT | --message-file FILE | --stdin) [--system none|r2v|file:PATH] [--image PATH]... [options]
 ```
 
-One message to Bonsai, like its web UI. `--system r2v` / `f2v` uses the H3 prompt writer's system
-prompt, `file:PATH` your own. Generation defaults are `chat.*` in the config (thinking off,
+One message to Bonsai, like its web UI. `--system r2v` uses the H3 prompt writer's system prompt,
+`file:PATH` your own. Generation defaults are `chat.*` in the config (thinking off,
 temperature 0.7, max tokens 2048). The server and output options of `write` work the same
 (`--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy`). Chats are not
 saved.
@@ -812,18 +809,18 @@ The texts behind the writer, including your edits from the app's Library workspa
 
 | Command | Prints | JSON |
 |---|---|---|
-| `bh3 templates [--mode r2v\|f2v]` | the request templates: number, id, mode, title | `[{"number", "id", "title", "mode", "text"}]` |
+| `bh3 templates [--mode r2v]` | the request templates: number, id, mode, title | `[{"number", "id", "title", "mode", "text"}]` |
 | `bh3 template <ID>` | one template's text (id or number) | `{"id", "title", "mode", "text"}` |
-| `bh3 fixes [--mode r2v\|f2v]` | the tested follow-up fixes, numbered; with `--mode` only those that suit that mode | `["Make the detailed_description longer ...", ...]` |
-| `bh3 system-prompt <r2v\|f2v>` | the system prompt Bonsai gets | `{"mode", "item", "overridden", "official_guide": null, "text"}` |
+| `bh3 fixes [--mode r2v]` | the tested follow-up fixes, numbered | `["Make the detailed_description longer ...", ...]` |
+| `bh3 system-prompt [r2v]` | the system prompt Bonsai gets | `{"mode", "item", "overridden", "official_guide": null, "text"}` |
 | `bh3 system-prompt r2v --video` | the r2v system prompt with the video rules at its end, as a request with a reference video gets it (without `--video`: as every other r2v request) | `{"mode", "item", "overridden", "official_guide", "text"}` |
-| `bh3 guide <r2v\|f2v\|video>` | the short readable H3 guide; `video` (also `motion`): motion prompts from a reference video, step by step | `{"mode", "item", "overridden", "official_guide", "text"}` |
+| `bh3 guide <r2v\|video>` | the short readable H3 guide; `video` (also `motion`): motion prompts from a reference video, step by step | `{"mode", "item", "overridden", "official_guide", "text"}` |
 
 `overridden` is true when the text is your edited version. Template ids: `1-photo-of-a-person`,
 `several-photos-of-the-same-person`, `person-place-photo`, `one-photo-gives-the-person-and-the-place`,
 `two-or-more-people`, `a-person-without-a-photo-joins-the-scene`, `outfit-or-prop-from-another-photo`,
-`style-mood-from-a-photo`, `ref-1-is-the-exact-first-frame`, `with-dialogue` (r2v) and
-`first-frame-only`, `first-last-frame` (f2v). An unknown id is exit 1 and lists them.
+`style-mood-from-a-photo`, `ref-1-is-the-exact-first-frame`, `with-dialogue`. An unknown id is
+exit 1 and lists them. Sections of an edited templates file that name f2v are skipped.
 
 ## history
 
@@ -833,7 +830,7 @@ Every prompt `write` and `fix` write is saved as `history\<id>.json` (unless `--
 ### history list
 
 ```text
-bh3 history list [--limit N] [--mode r2v|f2v] [--search WORDS] [--starred]
+bh3 history list [--limit N] [--mode r2v] [--search WORDS] [--starred]
 ```
 
 Newest first, 20 by default (`--limit 0` = all). `--search` keeps entries containing all the
@@ -1141,18 +1138,18 @@ fields get these defaults:
 
 | Field | Values |
 |---|---|
-| `mode` | `r2v`, `f2v` |
-| `refs[].role` | `person`, `same_person`, `place`, `person_and_place`, `outfit`, `prop`, `style`, `first_frame`, `last_frame`, `keyframe`, `storyboard` (f2v: Picture 1 is the first frame; `last_frame` marks Picture 2) |
+| `mode` | `r2v` (the default; `f2v` is a usage error) |
+| `refs[].role` | `person`, `same_person`, `place`, `person_and_place`, `outfit`, `prop`, `style`, `first_frame`, `keyframe`, `storyboard` (`last_frame` is a usage error) |
 | `refs[].image_path`, `refs[].send_image` | a picture file and whether to send its pixels to Bonsai with the prompt (relative paths are relative to the spec file and saved to the history as absolute paths); `write --describe` fills an empty `description` from the picture instead |
 | `refs[].auto_description` | set by the app / `--describe`: the description Bonsai wrote (while `description` equals it, it counts as Bonsai's text and may be replaced by a new description) |
 | `duration_s`, `cuts` | requested seconds; 0 cuts = one take |
 | `style` | `film35mm`, `natural`, `documentary`, `commercial`, `noir`, `anime`, `custom` (then `style_custom`) |
 | `camera` | `auto`, `static`, `push_in`, `pull_out`, `tracking`, `arc`, `handheld`, `close_side_view`, `custom` (then `camera_custom`) |
-| `first_frame_pinned` | r2v: Ref 1 is the exact first frame (First-frame pin on) |
+| `first_frame_pinned` | Ref 1 is the exact first frame (First-frame pin on) |
 | `loras` | LoRAs and their trigger words (see [loras](#loras)); default none. `--lora NAME` adds saved ones |
-| `video` | r2v: the reference video `{ "role": "motion" \| "recreate" \| "camera", "path", "length_s", "person", "shots": [{ "start_s", "description" }] }` (what `bh3 video --json` gives as `video`); a video with a `path` and no `shots` is scanned with ffmpeg, `--describe` describes shots without text; `write --video FILE` sets it |
+| `video` | the reference video `{ "role": "motion" \| "recreate" \| "camera", "path", "length_s", "person", "shots": [{ "start_s", "description" }] }` (what `bh3 video --json` gives as `video`); a video with a `path` and no `shots` is scanned with ffmpeg, `--describe` describes shots without text; `write --video FILE` sets it |
 
-r2v uses up to 9 refs, f2v up to 2. The form becomes a request text like the templates (see it
+Up to 9 refs are used. The form becomes a request text like the templates (see it
 with `--dry-run`), and its facts drive the check. Problems such as an empty action are printed as
 notes; a picture to send that cannot be read is exit 1.
 
@@ -1161,88 +1158,77 @@ notes; a picture to send that cannot be read is exit 1.
 Codes are stable: scripts and agents can match on them. Severity `error` breaks the H3 format
 (fix before rendering), `warning` is likely to hurt the video, `info` is a hint from the guides.
 
-| Code | Severity | Mode | Meaning |
-|---|---|---|---|
-| `empty-prompt` | error | both | nothing to check |
-| `wrong-mode` | error | both | the text is a prompt of the other mode |
-| `internal` | error | both | the checker itself could not run |
-| `markdown-headings` | error | both | `**summary**` / `### summary` instead of `summary:` (sections are still parsed) |
-| `missing-section` | error | both | a required section / field is missing |
-| `duplicate-section` | error | both | a section appears twice |
-| `section-order` | error | both | sections are not in the required order |
-| `empty-section` | error | both | a section has no text |
-| `text-before-sections` | warning | both | lead-in text before the first section (f2v: besides line 1) |
-| `text-after-sections` | warning | both | notes after the last section, separated by a blank line |
-| `prompt-cut-off` | warning | both | the last section stops mid-sentence: the prompt is cut off ([fix it](#fixing-a-pasted-prompt)) |
-| `missing-task-tag` | error | r2v | summary does not start with a `[task]` tag |
-| `bad-task-tag` | error | r2v | unknown or repeated tag, or a video editing / continuation / audio tag (a reference video that guides shots, camera or movement is `[reference generation]`) |
-| `keyframe-without-frame` | error | r2v | keyframe tag, `is the first frame` or `begins from <Picture N>` with the First-frame pin off |
-| `pinned-frame-not-used` | warning | r2v | Ref 1 is pinned but the tag / first-frame line / "begins from" is missing |
-| `first-frame-picture` | error | r2v | the first frame is a picture other than `<Picture 1>` |
-| `keyframe-tag-unused` | warning | r2v | `[keyframe completion]` but no picture is named as a frame |
-| `picture-out-of-range` | error | both | `<Picture N>` above the loaded pictures (or 0, or above 9 / 2) |
-| `unused-picture` | warning | both | a loaded picture is never cited |
-| `no-subjects` | error | r2v | subject_definitions defines no `<Subject N>` |
-| `undefined-subject` | error | r2v | `<Subject N>` used but not defined |
-| `unused-subject` | info | r2v | a defined subject never appears in detailed_description |
-| `missing-retention` | warning | r2v | a defined label has no retention_analysis line |
-| `retention-format` | warning | r2v | not `<Subject N> (appears in [Shot 1]): marker - ...` |
-| `bad-retention-marker` | error | r2v | marker is not fully_preserved / partially_preserved / attribute_transfer / weak_reference |
-| `speaker-id-in-retention` | error | r2v | `(S1)` ids in retention_analysis |
-| `unknown-shot` | warning | r2v | `[Shot N]` cited but the description has no such shot |
-| `shot-count-mismatch` | warning | r2v | the summary's shot count differs from the description |
-| `missing-style-sentence` | warning | r2v | no style sentence before `[Shot 1]` |
-| `style-sentence-start` | info | r2v | the style sentence does not start "The target video is" |
-| `missing-shot-1` | error | both | no `[Shot 1]` in the description |
-| `f2v-description-start` | warning | f2v | integrated_multimodal_description does not start with `[Shot 1]` |
-| `shot-numbering` | error | both | shots are not numbered 1, 2, 3 ... |
-| `shot1-time` | error | both | `[Shot 1]` has a time |
-| `shot-time-missing` | error | both | a later shot has no time |
-| `shot-time-format` | error | both | a later shot's time is not `At MM:SS.mmm,` (e.g. `Around 00:05.000`) |
-| `shot-time-order` | error | both | shot times do not increase |
-| `shot-time-past-end` | error | both | a shot time is at or past the real clip length |
-| `short-shot` | info | both | a shot lasts under 1 s |
-| `many-cuts` | info | both | more cuts than the length suggests (`bh3 lengths`, max cuts) |
-| `time-inside-shot` | warning | both | a time inside a shot ("At 00:01.200, she ...") |
-| `cut-without-shot` | warning | both | "cuts to" inside a shot instead of a new `[Shot N]` |
-| `single-take-with-shots` | error | both | "single continuous take" / "no cuts" / "one take" but more than one shot |
-| `description-short` | warning | both | description under 200 words (f2v: 100) |
-| `description-below-target` | info | both | under 350 words (f2v: 150) |
-| `description-long` | info | both | over 600 words (f2v: 400) |
-| `description-too-long` | warning | both | over twice that (1,200 words; f2v: 800) |
-| `no-subtitles-line` | info | both | "No subtitles, captions, text, watermarks or logos." is missing |
-| `soundscape-long` | info | both | overall_soundscape over 4 sentences |
-| `music-long` | info | both | non_diegetic_music over 3 sentences |
-| `dialogue-in-soundscape` | warning | both | speech in overall_soundscape |
-| `dialogue-unclosed` | error | both | `<d>` without `</d>` |
-| `dialogue-language` | warning | both | `<d>` without a `[Language]` tag |
-| `dialogue-speaker` | warning | both | `<d>` without a `(S1)` id before it |
-| `dialogue-not-tagged` | warning | both | quoted speech (`she says "..."`) outside `<d>` |
-| `f2v-words-in-r2v` | error | r2v | an f2v field or alignment line in an r2v prompt |
-| `r2v-words-in-f2v` | error | f2v | `<Subject`, subject_definitions, summary: ... in an f2v prompt |
-| `f2v-line1-missing` | error | f2v | line 1 is not the I2VA / FL2VA alignment line |
-| `f2v-line1-format` | error | f2v | line 1 is not exactly the I2VA / FL2VA form |
-| `f2v-line1-mismatch` | error | f2v | I2VA with a last frame, or FL2VA without one |
-| `f2v-line1-blank` | warning | f2v | no blank line after line 1 |
-| `f2v-line1-dash` | info | f2v | the FL2VA line has no em dash |
-| `fl2va-length` | error | f2v | FL2VA seconds differ from the real length of the duration (`bh3 lengths`) |
-| `fl2va-shot` | error | f2v | FL2VA `Picture 2 (from Shot N)` is not the last shot |
-| `fl2va-ending` | warning | f2v | with a last frame, the description never reaches Picture 2 |
-| `lora-trigger-missing` | error | both | a LoRA trigger is not in the prompt word for word ([loras](#loras)) |
-| `lora-trigger-altered` | warning | both | a LoRA trigger is there only with other case or apostrophes |
-| `video-out-of-range` | error | r2v | a reference video is known and `<Video N>` is not `<Video 1>` |
-| `unused-video` | warning | r2v | a reference video is known but `<Video 1>` is never cited |
-| `video-shot-count` | warning | r2v | the description has a different number of shots than the video (`--video-cuts`) |
-| `video-cut-time` | warning | r2v | a shot opens more than 0.25 s from the video's cut |
-| `video-person-as-subject` | warning | r2v | motion / camera reference: a person is defined from `<Video 1>` (she is someone else) |
-| `video-person-not-excluded` | warning | r2v | motion reference: nothing says the person in `<Video 1>` is a different person who does not appear |
-| `video-subject-missing` | warning | r2v | recreation: no `<Subject N>` comes from `<Video 1>` |
+| Code | Severity | Meaning |
+|---|---|---|
+| `empty-prompt` | error | nothing to check |
+| `internal` | error | the checker itself could not run |
+| `markdown-headings` | error | `**summary**` / `### summary` instead of `summary:` (sections are still parsed) |
+| `missing-section` | error | a required section / field is missing |
+| `duplicate-section` | error | a section appears twice |
+| `section-order` | error | sections are not in the required order |
+| `empty-section` | error | a section has no text |
+| `text-before-sections` | warning | lead-in text before the first section |
+| `text-after-sections` | warning | notes after the last section, separated by a blank line |
+| `prompt-cut-off` | warning | the last section stops mid-sentence: the prompt is cut off ([fix it](#fixing-a-pasted-prompt)) |
+| `missing-task-tag` | error | summary does not start with a `[task]` tag |
+| `bad-task-tag` | error | unknown or repeated tag, or a video editing / continuation / audio tag (a reference video that guides shots, camera or movement is `[reference generation]`) |
+| `keyframe-without-frame` | error | keyframe tag, `is the first frame` or `begins from <Picture N>` with the First-frame pin off |
+| `pinned-frame-not-used` | warning | Ref 1 is pinned but the tag / first-frame line / "begins from" is missing |
+| `first-frame-picture` | error | the first frame is a picture other than `<Picture 1>` |
+| `keyframe-tag-unused` | warning | `[keyframe completion]` but no picture is named as a frame |
+| `picture-out-of-range` | error | `<Picture N>` above the loaded pictures (or 0, or above 9) |
+| `unused-picture` | warning | a loaded picture is never cited |
+| `no-subjects` | error | subject_definitions defines no `<Subject N>` |
+| `undefined-subject` | error | `<Subject N>` used but not defined |
+| `unused-subject` | info | a defined subject never appears in detailed_description |
+| `missing-retention` | warning | a defined label has no retention_analysis line |
+| `retention-format` | warning | not `<Subject N> (appears in [Shot 1]): marker - ...` |
+| `bad-retention-marker` | error | marker is not fully_preserved / partially_preserved / attribute_transfer / weak_reference |
+| `speaker-id-in-retention` | error | `(S1)` ids in retention_analysis |
+| `unknown-shot` | warning | `[Shot N]` cited but the description has no such shot |
+| `shot-count-mismatch` | warning | the summary's shot count differs from the description |
+| `missing-style-sentence` | warning | no style sentence before `[Shot 1]` |
+| `style-sentence-start` | info | the style sentence does not start "The target video is" |
+| `missing-shot-1` | error | no `[Shot 1]` in the description |
+| `shot-numbering` | error | shots are not numbered 1, 2, 3 ... |
+| `shot1-time` | error | `[Shot 1]` has a time |
+| `shot-time-missing` | error | a later shot has no time |
+| `shot-time-format` | error | a later shot's time is not `At MM:SS.mmm,` (e.g. `Around 00:05.000`) |
+| `shot-time-order` | error | shot times do not increase |
+| `shot-time-past-end` | error | a shot time is at or past the real clip length |
+| `short-shot` | info | a shot lasts under 1 s |
+| `many-cuts` | info | more cuts than the length suggests (`bh3 lengths`, max cuts) |
+| `time-inside-shot` | warning | a time inside a shot ("At 00:01.200, she ...") |
+| `cut-without-shot` | warning | "cuts to" inside a shot instead of a new `[Shot N]` |
+| `single-take-with-shots` | error | "single continuous take" / "no cuts" / "one take" but more than one shot |
+| `description-short` | warning | description under 200 words |
+| `description-below-target` | info | under 350 words |
+| `description-long` | info | over 600 words |
+| `description-too-long` | warning | over twice that (1,200 words) |
+| `no-subtitles-line` | info | "No subtitles, captions, text, watermarks or logos." is missing |
+| `soundscape-long` | info | overall_soundscape over 4 sentences |
+| `music-long` | info | non_diegetic_music over 3 sentences |
+| `dialogue-in-soundscape` | warning | speech in overall_soundscape |
+| `dialogue-unclosed` | error | `<d>` without `</d>` |
+| `dialogue-language` | warning | `<d>` without a `[Language]` tag |
+| `dialogue-speaker` | warning | `<d>` without a `(S1)` id before it |
+| `dialogue-not-tagged` | warning | quoted speech (`she says "..."`) outside `<d>` |
+| `f2v-words-in-r2v` | error | a field or alignment line of the removed first-frame (f2v) format (`integrated_multimodal_description`, the I2VA / FL2VA line) |
+| `lora-trigger-missing` | error | a LoRA trigger is not in the prompt word for word ([loras](#loras)) |
+| `lora-trigger-altered` | warning | a LoRA trigger is there only with other case or apostrophes |
+| `video-out-of-range` | error | a reference video is known and `<Video N>` is not `<Video 1>` |
+| `unused-video` | warning | a reference video is known but `<Video 1>` is never cited |
+| `video-shot-count` | warning | the description has a different number of shots than the video (`--video-cuts`) |
+| `video-cut-time` | warning | a shot opens more than 0.25 s from the video's cut |
+| `video-person-as-subject` | warning | motion / camera reference: a person is defined from `<Video 1>` (she is someone else) |
+| `video-person-not-excluded` | warning | motion reference: nothing says the person in `<Video 1>` is a different person who does not appear |
+| `video-subject-missing` | warning | recreation: no `<Subject N>` comes from `<Video 1>` |
 
 `<Video 1> (...): marker - ...` lines are retention lines without any video facts too.
 
 ## Text encoding on Windows
 
-H3 prompts contain non-ASCII characters (the FL2VA line has an em dash). `bh3` writes UTF-8 to
+H3 prompts contain non-ASCII characters (an em dash, curly quotes). `bh3` writes UTF-8 to
 pipes and files, and the console shows it correctly. PowerShell, Windows PowerShell 5.1 and
 PowerShell 7 alike, decodes the output it captures from programs (`$r = bh3 ...`, `bh3 ... |
 ConvertFrom-Json`) with `[Console]::OutputEncoding`, which is the console code page (437, 850,
@@ -1275,7 +1261,7 @@ Set-Clipboard $r.prompt
 The same in bash:
 
 ```bash
-out=$(bh3 write --mode f2v --request-file req.txt --json) || { echo "$out" | jq -r .error; exit 1; }
+out=$(bh3 write --request-file req.txt --json) || { echo "$out" | jq -r .error; exit 1; }
 [ "$(echo "$out" | jq .lint.ok)" = true ] || out=$(bh3 fix --last --from-lint --json)
 echo "$out" | jq -r .prompt > prompt.txt
 ```

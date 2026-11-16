@@ -46,9 +46,6 @@ pub const APP_NAME: &str = "Bonsai H3 Writer";
 pub const APP_ID: &str = "BonsaiH3Writer";
 /// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Official H3 guide for first-frame / text prompts (T2VA, I2VA, FL2VA, L2VA).
-pub const GUIDE_BASE_URL: &str =
-    "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md";
 /// Official H3 guide for reference mode (r2v).
 pub const GUIDE_REF_URL: &str =
     "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md";

@@ -212,7 +212,7 @@ fn mcp_tools_without_bonsai() {
     let bad =
         server.call("lint_prompt", json!({ "prompt": fixture("bad_r2v_markdown_fake_shots.txt"), "duration_s": 15 }));
     assert!(bad["structuredContent"]["errors"].as_u64().unwrap() > 0, "{bad}");
-    assert_eq!(bad["structuredContent"]["mode"], "r2v", "detected from the text");
+    assert_eq!(bad["structuredContent"]["mode"], "r2v");
 
     let length = server.call("clip_length", json!({ "seconds": 6 }));
     assert_eq!(length["structuredContent"]["real_text"], "6.58", "{length}");
@@ -221,8 +221,26 @@ fn mcp_tools_without_bonsai() {
     assert!(guide["structuredContent"]["official_guide"].as_str().unwrap().ends_with("_ref_en.md"));
     let templates = server.call("list_templates", json!({}));
     assert!(templates["structuredContent"]["templates"].as_array().is_some_and(|t| t.len() >= 10), "{templates}");
-    let f2v = server.call("list_templates", json!({ "mode": "f2v" }));
-    assert!(f2v["structuredContent"]["templates"].as_array().unwrap().iter().all(|t| t["mode"] == "f2v"));
+    assert!(templates["structuredContent"]["templates"].as_array().unwrap().iter().all(|t| t["mode"] == "r2v"));
+
+    // The removed first-frame mode (f2v) is an error that says so, never a text sent to Bonsai.
+    for (tool, arguments) in [
+        ("list_templates", json!({ "mode": "f2v" })),
+        ("lint_prompt", json!({ "prompt": "subject_definitions:", "mode": "f2v" })),
+        ("get_guide", json!({ "mode": "f2v" })),
+        ("write_prompt", json!({ "mode": "f2v", "request": "Picture 1: a man. 6 s." })),
+        ("chat", json!({ "message": "hi", "system": "f2v" })),
+    ] {
+        let removed = server.call(tool, arguments);
+        assert_eq!(
+            (&removed["isError"], &removed["structuredContent"]["kind"]),
+            (&json!(true), &json!("usage")),
+            "{tool}: {removed}"
+        );
+        assert!(text(&removed).contains("f2v (first-frame) mode was removed"), "{tool}: {removed}");
+    }
+    let old = server.call("lint_prompt", json!({ "prompt": "subject_definitions:", "has_last_frame": false }));
+    assert_eq!(old["isError"], true, "has_last_frame went with the f2v mode: {old}");
 
     let status = server.call("bonsai_status", json!({}));
     assert_eq!(status["isError"], false, "{status}");

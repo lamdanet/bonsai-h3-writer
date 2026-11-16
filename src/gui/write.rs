@@ -445,7 +445,7 @@ fn finished(app: &mut AppState, outcome: &WriteOutcome) {
         }
         return end(app, Some((ToastKind::Warn, text)));
     }
-    let ctx = writer::lint_context_for(&job, &outcome.prompt);
+    let ctx = writer::lint_context_for(&job);
     let mut sent = run.sent.clone();
     let mut note = String::new();
     if let Some((fix, errors, score)) = run.fix.as_ref().filter(|_| stage == Stage::Fix) {

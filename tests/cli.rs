@@ -114,7 +114,7 @@ impl Fixture {
         fixtures().join(&self.file).to_string_lossy().into_owned()
     }
 
-    /// `lint --file <fixture> --mode .. --duration .. --refs .. --pinned=.. --last-frame=.. --json`.
+    /// `lint --file <fixture> --mode .. --duration .. --refs .. --pinned=.. --json`.
     fn lint_args(&self) -> Vec<String> {
         vec![
             "lint".into(),
@@ -127,7 +127,6 @@ impl Fixture {
             "--refs".into(),
             self.fact("refs").into(),
             format!("--pinned={}", self.fact("pinned")),
-            format!("--last-frame={}", self.fact("last_frame")),
             "--json".into(),
         ]
         .into_iter()
@@ -169,6 +168,13 @@ fn error_codes(report: &Value) -> Vec<String> {
         .map(|i| i["code"].as_str().unwrap().to_string())
         .collect()
 }
+
+/// A prompt of the removed first-frame (f2v) format, as old history entries hold them.
+const OLD_F2V_PROMPT: &str =
+    "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is \
+fully referenced.\n\nintegrated_multimodal_description: [Shot 1] Live-action, cinematic, a man at a table stands and \
+walks to the door. No subtitles, captions, text, watermarks or logos.\n\noverall_soundscape: Quiet room tone.\n\n\
+non_diegetic_music: N/A";
 
 /// A history entry file as the app writes it (`history\<id>.json`).
 fn write_entry(dir: &ConfigDir, id: &str, mode: &str, request: &str, output: &str, extra: Value) {
@@ -234,8 +240,10 @@ fn lint_checks_a_prompt_against_its_reference_video() {
         codes.contains(&"video-shot-count".to_string()) && codes.contains(&"video-cut-time".to_string()),
         "{codes:?}"
     );
-    // Video facts are r2v only.
-    dir.run(&["lint", "--mode", "f2v", "--file", &fixture.path(), "--video-role", "motion"]).expect(2);
+    // The removed first-frame mode is a usage error.
+    let run = dir.run(&["lint", "--mode", "f2v", "--file", &fixture.path(), "--video-role", "motion"]);
+    run.expect(2);
+    assert!(run.stderr.contains("f2v (first-frame) mode was removed"), "{}", run.stderr);
 }
 
 #[test]
@@ -322,22 +330,29 @@ fn lint_reports_the_errors_of_the_bad_fixture() {
 }
 
 #[test]
-fn lint_reads_stdin_and_detects_the_mode() {
+fn lint_reads_stdin_as_r2v() {
     let dir = ConfigDir::new("lint-stdin");
-    let f2v = std::fs::read_to_string(fixtures().join("good_f2v_e7.txt")).unwrap();
-    let run = dir.run_with_stdin(&["lint", "--json"], &f2v);
+    let r2v = std::fs::read_to_string(fixtures().join("good_r2v_e1.txt")).unwrap();
+    let run = dir.run_with_stdin(&["lint", "--json"], &r2v);
     run.expect(0);
-    assert_eq!(run.json()["mode"], "f2v");
+    assert_eq!(run.json()["mode"], "r2v");
 
     // CRLF and a BOM are fine too.
-    let crlf = format!("\u{feff}{}", f2v.replace('\n', "\r\n"));
-    dir.run_with_stdin(&["lint", "--duration", "3", "--last-frame=false"], &crlf).expect(0);
+    let crlf = format!("\u{feff}{}", r2v.replace('\n', "\r\n"));
+    dir.run_with_stdin(&["lint", "--duration", "3", "--refs", "1", "--pinned=false"], &crlf).expect(0);
 
-    // An r2v prompt checked as f2v is the wrong mode.
-    let r2v = std::fs::read_to_string(fixtures().join("good_r2v_e1.txt")).unwrap();
-    let run = dir.run_with_stdin(&["lint", "--mode", "f2v", "--json"], &r2v);
+    // A prompt of the removed first-frame format is reported, and --mode f2v / --last-frame are
+    // usage errors.
+    let old = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is \
+               fully referenced.\n\nintegrated_multimodal_description: [Shot 1] A man walks.\n\n\
+               overall_soundscape: Quiet.\n\nnon_diegetic_music: N/A\n";
+    let run = dir.run_with_stdin(&["lint", "--json"], old);
     run.expect(1);
-    assert_eq!(error_codes(&run.json()), vec!["wrong-mode"]);
+    assert!(error_codes(&run.json()).contains(&"f2v-words-in-r2v".to_string()), "{}", run.stdout);
+    let run = dir.run_with_stdin(&["lint", "--mode", "f2v", "--json"], &r2v);
+    run.expect(2);
+    assert!(run.stdout.contains("f2v (first-frame) mode was removed"), "{}", run.stdout);
+    dir.run_with_stdin(&["lint", "--last-frame=false"], &r2v).expect(2);
 }
 
 #[test]
@@ -380,18 +395,20 @@ fn library_commands_print_the_builtin_texts() {
     let templates = dir.run(&["templates", "--json"]).json();
     let templates = templates.as_array().unwrap();
     assert!(templates.len() >= 10);
-    let first_frame = templates.iter().find(|t| t["id"] == "first-frame-only").expect("first-frame-only");
-    assert_eq!(first_frame["mode"], "f2v");
-    let number = first_frame["number"].as_u64().unwrap().to_string();
+    assert!(templates.iter().all(|t| t["mode"] == "r2v"), "{templates:?}");
+    let pinned = templates.iter().find(|t| t["id"] == "ref-1-is-the-exact-first-frame").expect("pinned template");
+    let number = pinned["number"].as_u64().unwrap().to_string();
 
-    let f2v = dir.run(&["templates", "--mode", "f2v", "--json"]).json();
-    assert!(f2v.as_array().unwrap().iter().all(|t| t["mode"] == "f2v"));
+    let r2v = dir.run(&["templates", "--mode", "r2v", "--json"]).json();
+    assert_eq!(r2v.as_array().unwrap().len(), templates.len());
+    dir.run(&["templates", "--mode", "f2v"]).expect(2);
     let table = dir.run(&["templates"]);
-    assert!(table.stdout.contains("first-frame-only"), "{}", table.stdout);
+    assert!(table.stdout.contains("ref-1-is-the-exact-first-frame"), "{}", table.stdout);
+    dir.run(&["template", "first-frame-only"]).expect(1);
 
-    let run = dir.run(&["template", "first-frame-only"]);
+    let run = dir.run(&["template", "ref-1-is-the-exact-first-frame"]);
     run.expect(0);
-    assert!(run.stdout.starts_with("Picture 1:"), "{}", run.stdout);
+    assert!(run.stdout.starts_with("Ref 1 is the first frame:"), "{}", run.stdout);
     assert_eq!(dir.run(&["template", &number]).stdout, run.stdout, "by number");
     dir.run(&["template", "no-such-template"]).expect(1);
 
@@ -403,14 +420,14 @@ fn library_commands_print_the_builtin_texts() {
     let run = dir.run(&["system-prompt", "r2v"]);
     run.expect(0);
     assert!(run.stdout.starts_with("You write MiniMax H3 reference-to-video prompts"), "{}", run.stdout);
-    let system = dir.run(&["system-prompt", "f2v", "--json"]).json();
-    assert_eq!(system["item"], "system-f2v");
+    let system = dir.run(&["system-prompt", "--json"]).json();
+    assert_eq!(system["item"], "system-r2v");
     assert_eq!(system["overridden"], false);
-    assert!(system["text"].as_str().unwrap().contains("I2VA"));
+    let removed = dir.run(&["system-prompt", "f2v"]);
+    removed.expect(2);
+    assert!(removed.stderr.contains("f2v (first-frame) mode was removed"), "{}", removed.stderr);
 
-    let guide = dir.run(&["guide", "f2v"]);
-    guide.expect(0);
-    assert!(guide.stdout.contains("FL2VA"), "{}", guide.stdout);
+    dir.run(&["guide", "f2v"]).expect(2);
     let guide = dir.run(&["guide", "r2v", "--json"]).json();
     assert!(guide["official_guide"].as_str().unwrap().ends_with("VIDEO_PROMPT_WRITING_GUIDE_ref_en.md"));
     dir.run(&["guide", "t2v"]).expect(2);
@@ -557,7 +574,6 @@ fn logs_print_the_end_of_the_server_log() {
 fn history_list_show_export_delete() {
     let dir = ConfigDir::new("history");
     let prompt = std::fs::read_to_string(fixtures().join("good_r2v_e2.txt")).unwrap();
-    let f2v = std::fs::read_to_string(fixtures().join("good_f2v_e7.txt")).unwrap();
     write_entry(&dir, "20261027-090000-000", "r2v", "Ref 1: a woman. Ref 2: a man. 3 s, one take.", &prompt, json!({}));
     write_entry(
         &dir,
@@ -567,7 +583,25 @@ fn history_list_show_export_delete() {
         &prompt,
         json!({ "parent_id": "20261027-090000-000", "starred": true, "duration_s": 3 }),
     );
-    write_entry(&dir, "20261026-080000-000", "f2v", "Picture 1: a man at a table. 3 s.", &f2v, json!({}));
+    // An entry saved before the f2v (first-frame) mode was removed still loads, as r2v, and its
+    // last-frame picture as a keyframe.
+    let old_spec = json!({
+        "mode": "f2v",
+        "refs": [
+            { "role": "first_frame", "description": "a man at a table", "send_image": false },
+            { "role": "last_frame", "description": "the man at the door", "send_image": false }
+        ],
+        "duration_s": 3
+    });
+    let old_context = json!({ "mode": "f2v", "duration_s": 3.0, "ref_count": 2, "has_last_frame": true });
+    write_entry(
+        &dir,
+        "20261026-080000-000",
+        "f2v",
+        "Picture 1: a man at a table. 3 s.",
+        OLD_F2V_PROMPT,
+        json!({ "spec": old_spec, "lint_context": old_context }),
+    );
 
     let list = dir.run(&["history", "list", "--json"]).json();
     let ids: Vec<&str> = list.as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
@@ -576,10 +610,11 @@ fn history_list_show_export_delete() {
     assert_eq!(list[0]["parent_id"], "20261027-090000-000");
     assert_eq!(list[0]["date"], "2026-10-28 10:15");
     assert_eq!(dir.run(&["history", "list", "--limit", "1", "--json"]).json().as_array().unwrap().len(), 1);
-    let f2v_only = dir.run(&["history", "list", "--mode", "f2v", "--json"]).json();
-    assert_eq!(f2v_only.as_array().unwrap().len(), 1);
+    let r2v = dir.run(&["history", "list", "--mode", "r2v", "--json"]).json();
+    assert_eq!(r2v.as_array().unwrap().len(), 3, "the old f2v entry is listed as r2v");
+    dir.run(&["history", "list", "--mode", "f2v", "--json"]).expect(2);
     assert_eq!(dir.run(&["history", "list", "--starred", "--json"]).json().as_array().unwrap().len(), 1);
-    assert_eq!(dir.run(&["history", "list", "--search", "table", "--json"]).json()[0]["mode"], "f2v");
+    assert_eq!(dir.run(&["history", "list", "--search", "table", "--json"]).json()[0]["mode"], "r2v");
     let table = dir.run(&["history", "list"]);
     assert!(table.stdout.contains("20261027-090000-000  2026-10-27 09:00  r2v"), "{}", table.stdout);
 
@@ -593,8 +628,11 @@ fn history_list_show_export_delete() {
     );
     assert_eq!(dir.run(&["history", "show", "last", "--field", "fix"]).stdout.trim_end(), "Make it longer.");
     let full = dir.run(&["history", "show", "20261026-080000-000", "--json"]).json();
-    assert_eq!(full["mode"], "f2v");
+    assert_eq!(full["mode"], "r2v");
     assert_eq!(full["request"], "Picture 1: a man at a table. 3 s.");
+    assert_eq!(full["output"], OLD_F2V_PROMPT);
+    assert_eq!(full["spec"]["mode"], "r2v");
+    assert_eq!(full["spec"]["refs"][1]["role"], "keyframe");
     let view = dir.run(&["history", "show", "20261028-101500-000"]);
     assert!(view.stdout.contains("--- fix ---\nMake it longer."), "{}", view.stdout);
     dir.run(&["history", "show", "20261231-000000-000"]).expect(1);
@@ -634,7 +672,7 @@ fn usage_errors_exit_2() {
         &[],
         &["bogus"],
         &["write", "--mode", "r2v"],
-        &["write", "--request", "Ref 1: a woman."],
+        &["write", "--mode", "f2v", "--request", "Ref 1: a woman."],
         &["write", "--mode", "r2v", "--request", "x", "--stdin"],
         &["write", "--mode", "r2v", "--request", "x", "--thinking", "extreme"],
         &["write", "--mode", "r2v", "--request", "x", "--temperature", "9"],
@@ -659,6 +697,16 @@ fn usage_errors_exit_2() {
     assert_eq!(error["kind"], "usage");
     assert!(error["error"].as_str().unwrap().contains("bogus"));
 
+    // The removed first-frame mode (f2v) is a usage error that says so, also in a spec file.
+    let run = dir.run(&["write", "--mode", "f2v", "--request", "Ref 1: a woman. 6 s."]);
+    run.expect(2);
+    assert!(run.stderr.contains("the f2v (first-frame) mode was removed; only r2v"), "{}", run.stderr);
+    let old_spec = dir.path().join("old-spec.json");
+    std::fs::write(&old_spec, r#"{"mode": "f2v", "refs": [{"description": "a man"}], "action": "he waves"}"#).unwrap();
+    let run = dir.run(&["--json", "write", "--spec-file", old_spec.to_str().unwrap(), "--dry-run"]);
+    run.expect(2);
+    assert!(run.json()["error"].as_str().unwrap().contains("f2v (first-frame) mode was removed"), "{}", run.stdout);
+
     // Empty or invalid input is a usage error too (checked before Bonsai is needed).
     let write = |extra: &[&str]| {
         let mut args = vec!["--url", DEAD_URL, "write", "--no-auto-start"];
@@ -666,7 +714,7 @@ fn usage_errors_exit_2() {
         dir.run(&args)
     };
     write(&["--mode", "r2v", "--request", "   "]).expect(2);
-    write(&["--mode", "f2v", "--request", "Picture 1: a man.", "--refs", "3"]).expect(2);
+    write(&["--request", "Ref 1: a man.", "--refs", "10"]).expect(2);
     let spec = dir.path().join("spec.json");
     std::fs::write(&spec, "{ not json").unwrap();
     write(&["--spec-file", spec.to_str().unwrap()]).expect(2);
@@ -697,7 +745,7 @@ fn commands_that_need_bonsai_exit_3_when_it_is_not_running() {
     assert!(error["error"].as_str().unwrap().contains("127.0.0.1:9"), "{error}");
 
     // auto_start is off in the config: no start without --no-auto-start either.
-    let run = dir.run(&["--url", DEAD_URL, "write", "--mode", "f2v", "--request", "Picture 1: a man. 3 s."]);
+    let run = dir.run(&["--url", DEAD_URL, "write", "--request", "Ref 1: a man. 3 s."]);
     run.expect(3);
     assert!(run.stderr.contains("auto_start is off"), "{}", run.stderr);
 
@@ -723,9 +771,9 @@ fn commands_that_need_bonsai_exit_3_when_it_is_not_running() {
 #[test]
 fn fix_from_lint_needs_something_to_fix() {
     let dir = ConfigDir::new("from-lint");
-    let good = std::fs::read_to_string(fixtures().join("good_f2v_e8.txt")).unwrap();
-    let request = "Picture 1: a man at an oak table. Picture 2: the man at the door. 3 s, one shot: he walks out.";
-    write_entry(&dir, "20261028-090000-000", "f2v", request, &good, json!({}));
+    let good = std::fs::read_to_string(fixtures().join("good_r2v_romance_1.txt")).unwrap();
+    let request = "Ref 1: a woman (person). Ref 2: a cafe (place). 6 s, one take: she sits down.";
+    write_entry(&dir, "20261028-090000-000", "r2v", request, &good, json!({}));
     let run = dir.run(&["--url", DEAD_URL, "fix", "--last", "--from-lint", "--no-auto-start", "--json"]);
     run.expect(1);
     assert!(run.json()["error"].as_str().unwrap().contains("nothing to fix"), "{}", run.stdout);
@@ -762,8 +810,8 @@ fn fix_from_lint_needs_something_to_fix() {
 #[test]
 fn fix_a_pasted_prompt_that_is_cut_off() {
     let dir = ConfigDir::new("pasted-fix");
-    let good = std::fs::read_to_string(fixtures().join("good_f2v_e7.txt")).unwrap();
-    let cut = &good[..good.find("as he walks past").unwrap()];
+    let good = std::fs::read_to_string(fixtures().join("good_r2v_e1.txt")).unwrap();
+    let cut = &good[..good.find("at the same size").unwrap()];
     let file = dir.path().join("cut.txt");
     std::fs::write(&file, cut).unwrap();
     let file = file.to_str().unwrap();
@@ -779,7 +827,7 @@ fn fix_a_pasted_prompt_that_is_cut_off() {
     let dry = dir.run(&args);
     dry.expect(0);
     let dry = dry.json();
-    assert_eq!(dry["mode"], "f2v", "detected");
+    assert_eq!(dry["mode"], "r2v");
     assert_eq!(dry["parent_id"], Value::Null);
     // Two steps by default: the dry run shows the first (the editor's instructions, then the
     // prompt with the fix); --one-step sends the fix after a placeholder request and the prompt.
@@ -790,10 +838,7 @@ fn fix_a_pasted_prompt_that_is_cut_off() {
     assert_eq!(dry["lint_context"]["duration_s"], 3.0);
     let fix = dry["request"].as_str().unwrap();
     assert!(fix.starts_with("This prompt is incomplete. Write the whole prompt again from the start"), "{fix}");
-    assert!(
-        fix.contains("- the prompt stops mid-sentence at the end of `integrated_multimodal_description:`"),
-        "{fix}"
-    );
+    assert!(fix.contains("- the prompt stops mid-sentence at the end of `detailed_description:`"), "{fix}");
     assert!(fix.contains("- the section `overall_soundscape:` is missing: write it"), "{fix}");
 
     // From stdin with an own fix; Bonsai is needed for the real run.
@@ -803,43 +848,59 @@ fn fix_a_pasted_prompt_that_is_cut_off() {
     assert_eq!(dry.json()["request"], "Finish the last sentence.");
     dir.run_with_stdin(&["--url", DEAD_URL, "fix", "--stdin", "--from-lint", "--no-auto-start"], cut).expect(3);
 
-    // A text of no known kind needs --mode; --mode is only for a pasted prompt.
-    let unknown =
-        dir.run_with_stdin(&["--url", DEAD_URL, "fix", "--stdin", "--from-lint", "--dry-run"], "a woman walks");
-    unknown.expect(2);
-    assert!(unknown.stderr.contains("--mode"), "{}", unknown.stderr);
+    // Any text is fixed as r2v; --mode f2v is an error; --mode is only for a pasted prompt.
+    let plain = ["--url", DEAD_URL, "fix", "--stdin", "--from-lint", "--dry-run", "--json"];
+    assert_eq!(dir.run_with_stdin(&plain, "a woman walks").json()["mode"], "r2v");
     let r2v = ["--url", DEAD_URL, "fix", "--stdin", "--mode", "r2v", "--fix", "Write it.", "--dry-run", "--json"];
     assert_eq!(dir.run_with_stdin(&r2v, "a woman walks").json()["mode"], "r2v");
-    dir.run(&["--url", DEAD_URL, "fix", "--last", "--mode", "f2v", "--fix", "x"]).expect(2);
+    let f2v = ["--url", DEAD_URL, "fix", "--stdin", "--mode", "f2v", "--fix", "Write it.", "--dry-run"];
+    dir.run_with_stdin(&f2v, "a woman walks").expect(2);
+    dir.run(&["--url", DEAD_URL, "fix", "--last", "--mode", "r2v", "--fix", "x"]).expect(2);
     dir.run(&["--url", DEAD_URL, "fix", "--last", "--file", file, "--fix", "x"]).expect(2);
 }
 
 #[test]
 fn fix_uses_the_check_facts_saved_with_the_entry() {
     let dir = ConfigDir::new("saved-facts");
-    let good = std::fs::read_to_string(fixtures().join("good_f2v_e7.txt")).unwrap();
-    // An r2v request that a fix turned into an f2v prompt: the saved facts know no pictures, and
-    // the r2v text must not be read as f2v facts again (Ref 2 would mean a last frame).
-    let saved = json!({ "mode": "f2v", "duration_s": 6.0, "ref_count": null, "first_frame_pinned": null, "has_last_frame": null });
+    let good = std::fs::read_to_string(fixtures().join("good_r2v_romance_1.txt")).unwrap();
+    let saved = json!({ "mode": "r2v", "duration_s": 8.0, "ref_count": 1, "first_frame_pinned": false });
     let request = "Ref 1: a woman. Ref 2: a cafe. 6 s, one take: she sits down.";
-    write_entry(&dir, "20261028-110000-000", "f2v", request, &good, json!({ "lint_context": saved }));
+    write_entry(&dir, "20261028-110000-000", "r2v", request, &good, json!({ "lint_context": saved }));
     let dry = dir.run(&["--url", DEAD_URL, "fix", "--last", "--fix", "Make it longer.", "--dry-run", "--json"]);
     dry.expect(0);
     assert_eq!(dry.json()["lint_context"], saved);
+
+    // An entry saved with the removed f2v mode: its facts load as r2v facts (the old last frame
+    // is dropped), and it can be fixed.
+    let old =
+        json!({ "mode": "f2v", "duration_s": 3.0, "ref_count": 2, "first_frame_pinned": null, "has_last_frame": true });
+    write_entry(
+        &dir,
+        "20261028-120000-000",
+        "f2v",
+        "Picture 1: a man. 3 s.",
+        OLD_F2V_PROMPT,
+        json!({ "lint_context": old }),
+    );
+    let dry = dir.run(&["--url", DEAD_URL, "fix", "--last", "--fix", "Make it longer.", "--dry-run", "--json"]);
+    dry.expect(0);
+    let dry = dry.json();
+    assert_eq!(dry["mode"], "r2v");
+    assert_eq!(
+        dry["lint_context"],
+        json!({ "mode": "r2v", "duration_s": 3.0, "ref_count": 2, "first_frame_pinned": null })
+    );
 }
 
 #[test]
 fn fixes_of_one_mode() {
     let dir = ConfigDir::new("fixes-mode");
     let all = dir.run(&["fixes", "--json"]).json();
-    for mode in ["r2v", "f2v"] {
-        let some = dir.run(&["fixes", "--mode", mode, "--json"]);
-        some.expect(0);
-        let some = some.json();
-        let some = some.as_array().unwrap();
-        assert!(!some.is_empty(), "{mode}");
-        assert!(some.iter().all(|f| all.as_array().unwrap().contains(f)), "{mode}: {some:?}");
-    }
+    let some = dir.run(&["fixes", "--mode", "r2v", "--json"]);
+    some.expect(0);
+    assert_eq!(some.json(), all);
+    assert!(!all.as_array().unwrap().is_empty());
+    dir.run(&["fixes", "--mode", "f2v"]).expect(2);
     dir.run(&["fixes", "--mode", "t2v"]).expect(2);
 }
 
@@ -858,7 +919,7 @@ fn write_dry_run_shows_the_request_and_the_check_facts() {
     assert_eq!(dry["params"]["temperature"], 0.4);
     assert_eq!(
         dry["lint_context"],
-        json!({ "mode": "r2v", "duration_s": 6.0, "ref_count": 2, "first_frame_pinned": false, "has_last_frame": null })
+        json!({ "mode": "r2v", "duration_s": 6.0, "ref_count": 2, "first_frame_pinned": false })
     );
     // Options override what the request says.
     let args = ["--url", DEAD_URL, "write", "--mode", "r2v", "--request", request, "--duration", "8", "--pinned"];
@@ -871,8 +932,7 @@ fn write_dry_run_shows_the_request_and_the_check_facts() {
     // A hand-written spec only needs the fields it uses; relative images are next to the spec.
     let spec = dir.path().join("form.json");
     let form = json!({
-        "mode": "f2v",
-        "refs": [{ "description": "a man at an oak table" }, { "role": "last_frame", "description": "the man at the door" }],
+        "refs": [{ "description": "a man at an oak table" }, { "role": "keyframe", "description": "the man at the door" }],
         "duration_s": 4,
         "action": "he stands up and walks to the door",
         "dialogue": [{ "words": "See you." }]
@@ -881,13 +941,13 @@ fn write_dry_run_shows_the_request_and_the_check_facts() {
     let dry = dir.run(&["write", "--spec-file", spec.to_str().unwrap(), "--dry-run", "--json"]);
     dry.expect(0);
     let dry = dry.json();
-    assert_eq!(dry["mode"], "f2v");
+    assert_eq!(dry["mode"], "r2v");
     let text = dry["request"].as_str().unwrap();
-    assert!(text.starts_with("Picture 1: a man at an oak table (first frame)."), "{text}");
-    assert!(text.contains("Picture 2: the man at the door (last frame)."), "{text}");
-    assert_eq!(dry["lint_context"]["has_last_frame"], true);
+    assert!(text.starts_with("Ref 1: a man at an oak table (person)."), "{text}");
+    assert!(text.contains("Ref 2: the man at the door (keyframe of a later shot)."), "{text}");
     assert_eq!(dry["lint_context"]["ref_count"], 2);
-    // --mode overrides the spec's mode.
+    assert!(dry["lint_context"].get("has_last_frame").is_none());
+    // --mode r2v is accepted with a spec too.
     let dry = dir.run(&["write", "--spec-file", spec.to_str().unwrap(), "--mode", "r2v", "--dry-run", "--json"]);
     assert_eq!(dry.json()["mode"], "r2v");
     // A picture to send that does not exist is an error before Bonsai is needed.
@@ -1174,35 +1234,4 @@ fn live_write_r2v_then_fix_it() {
     let list = dir.run(&["history", "list", "--json"]).json();
     assert_eq!(list.as_array().unwrap().len(), 2);
     assert_eq!(list[0]["fix"], "Remove the music (non_diegetic_music: N/A).");
-}
-
-#[test]
-#[ignore = "needs the real Bonsai server on http://127.0.0.1:8080 (~20 s)"]
-fn live_write_f2v_without_history() {
-    let dir = ConfigDir::new("live-f2v");
-    let run = dir.run(&[
-        "write",
-        "--mode",
-        "f2v",
-        "--request",
-        "Picture 1: a man in a navy raincoat at a rainy bus stop at night, medium shot. 4 s: the bus arrives and he \
-         steps on board.",
-        "--no-history",
-        "--json",
-        "--no-auto-start",
-    ]);
-    run.expect(0);
-    let written = run.json();
-    assert_eq!(written["mode"], "f2v");
-    assert_eq!(written["history_id"], Value::Null);
-    assert!(written["prompt"].as_str().unwrap().contains("integrated_multimodal_description: [Shot 1]"), "{written}");
-    // The checker knows what the request said (one picture, no last frame), whatever Bonsai wrote.
-    assert_eq!(written["lint_context"]["ref_count"], 1);
-    assert_eq!(written["lint_context"]["has_last_frame"], false);
-    assert_eq!(written["lint_context"]["duration_s"], 4.0);
-    assert_eq!(dir.run(&["history", "list", "--json"]).json(), json!([]));
-    let prompt_file = dir.path().join("p.txt");
-    std::fs::write(&prompt_file, written["prompt"].as_str().unwrap()).unwrap();
-    let lint = dir.run(&["lint", "--file", prompt_file.to_str().unwrap(), "--json"]).json();
-    assert_eq!(lint["mode"], "f2v");
 }

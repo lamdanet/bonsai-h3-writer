@@ -118,7 +118,7 @@ impl WriteJob {
     /// The parts of a section-by-section write, when this job is one: [`WriteJob::sections`] on,
     /// a fresh r2v write (no fix) and a motion request [`crate::sections::parse`] reads.
     pub fn by_sections(&self) -> Option<crate::sections::Input> {
-        if !self.sections || self.followup.is_some() || self.mode != Mode::R2v {
+        if !self.sections || self.followup.is_some() {
             return None;
         }
         crate::sections::parse(&self.request)
@@ -127,8 +127,7 @@ impl WriteJob {
     /// The request has a reference video (its check facts, or a `Video 1:` line): the system
     /// prompt gets the video rules ([`Library::system_prompt_for`]).
     pub fn has_video(&self) -> bool {
-        self.mode == Mode::R2v
-            && (self.lint_ctx.video.is_some() || crate::video::facts_from_request(&self.request).is_some())
+        self.lint_ctx.video.is_some() || crate::video::facts_from_request(&self.request).is_some()
     }
 
     /// A reference video with several shots gets at least [`tokens_for_video`] new tokens: a
@@ -276,7 +275,7 @@ pub fn fix_from_report(report: &LintReport) -> Option<String> {
 }
 
 /// Check codes that mean part of the prompt is missing.
-const INCOMPLETE_CODES: [&str; 4] = ["prompt-cut-off", "missing-section", "empty-section", "f2v-line1-missing"];
+const INCOMPLETE_CODES: [&str; 3] = ["prompt-cut-off", "missing-section", "empty-section"];
 
 /// Result of a finished job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -381,7 +380,7 @@ pub fn fix_message(earlier: &[&str], fix: &str) -> String {
 pub const LOCATE_SYSTEM: &str = "You edit MiniMax H3 video prompts. You get a finished prompt and a change the user \
      wants. Find every place in the prompt that the change touches: the words it names, and everything that \
      describes the same person, thing or moment in any section (subject_definitions, summary, \
-     retention_analysis, detailed_description, integrated_multimodal_description, overall_soundscape). When \
+     retention_analysis, detailed_description, overall_soundscape). When \
      who someone is changes, their age, face, hair, body, voice, clothes and the way they move change \
      everywhere they are described, and details that no longer fit go (a man made into a boy has no beard). \
      Keep the prompt's format: section names, <Subject N> / <Picture N> tags, [Shot N] and times stay.\n\n\
@@ -473,24 +472,23 @@ fn followup_parts<'a>(job: &'a WriteJob, followup: &'a FollowUp) -> (&'a str, Ve
 /// - Headings of the known fields in any markdown form (`**summary:**`, `## Detailed description`,
 ///   `__non_diegetic_music__`, `1. **Retention analysis**`) become `name:`. The r2v block fields
 ///   (`subject_definitions`, `summary`, `retention_analysis`, `detailed_description`) get their
-///   own line with the text below; the inline fields (`integrated_multimodal_description`,
-///   `overall_soundscape`, `non_diegetic_music`) are `name: text` on one line.
-/// - The prompt starts at the first `subject_definitions:` (r2v), the I2VA / FL2VA first line or
-///   `integrated_multimodal_description:` (f2v), also when glued behind a lead-in on one line;
-///   without those at the first field heading or prompt line (`<Subject N> ...`, `[Shot N] ...`);
+///   own line with the text below; the inline fields (`overall_soundscape`, `non_diegetic_music`)
+///   are `name: text` on one line.
+/// - The prompt starts at the first `subject_definitions:`, also when glued behind a lead-in on one
+///   line; without it at the first field heading or prompt line (`<Subject N> ...`, `[Shot N] ...`);
 ///   without any of these nothing is cut.
 /// - After the `non_diegetic_music` paragraph, chatter is dropped, unless more prompt sections or
 ///   shots follow (then nothing is cut).
-/// - List markers and bold around `<Subject N>` / `<Picture N>` / `[Shot N]` go; a hyphen in the
-///   FL2VA line becomes the em dash; one blank line between sections, none under a block heading.
+/// - List markers and bold around `<Subject N>` / `<Picture N>` / `[Shot N]` go; one blank line
+///   between sections, none under a block heading.
 ///
 /// A prompt that is already clean comes back unchanged.
 pub fn clean_output(raw: &str) -> String {
     let text = crate::library::normalize_text(raw);
     let text = split_glued(after_think(&text));
     let raw_lines: Vec<Raw> = text.lines().map(classify).collect();
-    let mut lines = restructure(&raw_lines);
-    let start = find_start(&mut lines);
+    let lines = restructure(&raw_lines);
+    let start = find_start(&lines);
     let end = find_end(&lines, start).max(start);
     layout(&lines[start..end])
 }
@@ -511,11 +509,10 @@ pub fn finish_in(job: &WriteJob, result: ChatResult, history_dir: &Path) -> Writ
 /// The prompt checks [`finish`] runs (a stand-in can be given in tests).
 struct Linter {
     lint: fn(&str, &LintContext) -> LintReport,
-    detect_mode: fn(&str) -> Option<Mode>,
 }
 
 /// The real checks from [`crate::lint`].
-const LINTER: Linter = Linter { lint: lint::lint, detect_mode: lint::detect_mode };
+const LINTER: Linter = Linter { lint: lint::lint };
 
 fn finish_with(
     job: &WriteJob,
@@ -524,7 +521,7 @@ fn finish_with(
     save: impl FnOnce(&HistoryEntry) -> anyhow::Result<PathBuf>,
 ) -> WriteOutcome {
     let cleaned = clean_output(&result.content);
-    let ctx = context_with(job, &cleaned, linter.detect_mode);
+    let ctx = lint_context_for(job);
     let prompt = with_triggers(&cleaned, &ctx.lora_triggers);
     let report = (linter.lint)(&prompt, &ctx);
     let reasoning = result.reasoning.trim().to_string();
@@ -583,25 +580,13 @@ pub fn entry_lint_context(entry: &HistoryEntry) -> LintContext {
 
 /// Lint context for a finished job: `job.lint_ctx` with the job's mode. For a follow-up, a new
 /// length the fix asks for (`Make it 10 s ...`, see [`duration_in_fix`]; not a length it only
-/// quotes from a check message) replaces the duration, and an answer that clearly is the
-/// other prompt kind (`Rewrite it as an f2v ... prompt`) is linted as that kind (the picture facts
-/// of the old kind are dropped; the LoRA triggers stay).
-pub fn lint_context_for(job: &WriteJob, prompt: &str) -> LintContext {
-    context_with(job, prompt, lint::detect_mode)
-}
-
-fn context_with(job: &WriteJob, prompt: &str, detect_mode: fn(&str) -> Option<Mode>) -> LintContext {
+/// quotes from a check message) replaces the duration.
+pub fn lint_context_for(job: &WriteJob) -> LintContext {
     let mut ctx = LintContext { mode: job.mode, ..job.lint_ctx.clone() };
     if let Some(followup) = &job.followup {
         let (_, _, fix) = followup_parts(job, followup);
         if let Some(seconds) = duration_in_fix(fix) {
             ctx.duration_s = Some(seconds);
-        }
-        if let Some(mode) = detect_mode(prompt) {
-            if mode != job.mode {
-                let lora_triggers = std::mem::take(&mut ctx.lora_triggers);
-                ctx = LintContext { mode, duration_s: ctx.duration_s, lora_triggers, ..LintContext::default() };
-            }
         }
     }
     ctx
@@ -659,14 +644,13 @@ fn duration_in_fix(fix: &str) -> Option<f32> {
 // Output cleanup internals
 // ---------------------------------------------------------------------------------------------
 
-/// The fields of an H3 prompt (r2v: the six from `subject_definitions`; f2v: the last three).
+/// The six fields of an H3 prompt, from `subject_definitions`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
     SubjectDefinitions,
     Summary,
     RetentionAnalysis,
     DetailedDescription,
-    IntegratedMultimodalDescription,
     OverallSoundscape,
     NonDiegeticMusic,
 }
@@ -678,7 +662,6 @@ impl Field {
             Field::Summary => "summary",
             Field::RetentionAnalysis => "retention_analysis",
             Field::DetailedDescription => "detailed_description",
-            Field::IntegratedMultimodalDescription => "integrated_multimodal_description",
             Field::OverallSoundscape => "overall_soundscape",
             Field::NonDiegeticMusic => "non_diegetic_music",
         }
@@ -686,7 +669,7 @@ impl Field {
 
     /// Written `name: text` on one line (the others put `name:` on its own line).
     fn inline(self) -> bool {
-        matches!(self, Field::IntegratedMultimodalDescription | Field::OverallSoundscape | Field::NonDiegeticMusic)
+        matches!(self, Field::OverallSoundscape | Field::NonDiegeticMusic)
     }
 
     /// From heading words in any case and spacing (`Detailed description`, `non-diegetic music`).
@@ -697,7 +680,6 @@ impl Field {
             "summary" => Field::Summary,
             "retentionanalysis" => Field::RetentionAnalysis,
             "detaileddescription" => Field::DetailedDescription,
-            "integratedmultimodaldescription" => Field::IntegratedMultimodalDescription,
             "overallsoundscape" => Field::OverallSoundscape,
             "nondiegeticmusic" => Field::NonDiegeticMusic,
             _ => return None,
@@ -730,7 +712,7 @@ enum Line {
     Text(String),
 }
 
-const HEADING_PATTERN: &str = r"(?i)^(?:#{1,6}[ \t]*)?(?:(?:[-+*\x{2022}]|\d{1,2}[.)])[ \t]+)?(?P<open>[*_`]{0,3})[ \t]*(?P<name>subject[ \t_-]*definitions?|summary|retention[ \t_-]*analysis|detailed[ \t_-]*description|integrated[ \t_-]*multimodal[ \t_-]*description|overall[ \t_-]*soundscape|non[ \t_-]*diegetic[ \t_-]*music)(?:[ \t]*\([^)]*\))?[ \t]*(?P<c1>:?)[ \t]*(?P<close>[*_`]{0,3})[ \t]*(?P<c2>:?)[ \t]*(?P<rest>.*)$";
+const HEADING_PATTERN: &str = r"(?i)^(?:#{1,6}[ \t]*)?(?:(?:[-+*\x{2022}]|\d{1,2}[.)])[ \t]+)?(?P<open>[*_`]{0,3})[ \t]*(?P<name>subject[ \t_-]*definitions?|summary|retention[ \t_-]*analysis|detailed[ \t_-]*description|overall[ \t_-]*soundscape|non[ \t_-]*diegetic[ \t_-]*music)(?:[ \t]*\([^)]*\))?[ \t]*(?P<c1>:?)[ \t]*(?P<close>[*_`]{0,3})[ \t]*(?P<c2>:?)[ \t]*(?P<rest>.*)$";
 const LABEL_EMPHASIS_PATTERN: &str =
     r"(?:\*{1,2}|_{1,2})(?P<label>\[Shot \d+\]|<(?:Subject|Picture) \d+>)(?:\*{1,2}|_{1,2})";
 /// Asking for a new length (see [`duration_in_fix`]): a verb + `it` / `the clip`, `be N s long`,
@@ -763,13 +745,6 @@ fn duration_re() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
     cached_regex(&RE, DURATION_PATTERN)
 }
-
-/// Start of the I2VA first line.
-const I2VA_START: &str = "For the target video, at ";
-/// Start of the FL2VA first line.
-const FL2VA_START: &str = "How the reference pictures align";
-/// The FL2VA line up to its em dash.
-const FL2VA_HEAD: &str = "How the reference pictures align with the target video";
 
 /// Lines that are prompt content even without a heading above them.
 const PROMPT_LINE_STARTS: [&str; 5] =
@@ -806,7 +781,7 @@ fn split_glued(text: &str) -> String {
 
 /// Byte position of a fence / first-section marker that has real text before it on the line.
 fn glued_split_point(line: &str) -> Option<usize> {
-    const MARKERS: [&str; 4] = ["```", "~~~", "subject_definitions:", "integrated_multimodal_description:"];
+    const MARKERS: [&str; 3] = ["```", "~~~", "subject_definitions:"];
     let mut best: Option<usize> = None;
     for marker in MARKERS {
         let fence = &marker[..1];
@@ -969,7 +944,7 @@ fn restructure(raw: &[Raw]) -> Vec<Line> {
 
 /// Text that may be pulled up behind a bare inline heading.
 fn joinable(text: &str) -> bool {
-    !is_chatter(text) && first_line_phrase(text).is_none()
+    !is_chatter(text)
 }
 
 /// Remarks to the user, not prompt text ("Let me know ...", "Note: ...").
@@ -1015,33 +990,12 @@ fn is_chatter(text: &str) -> bool {
     PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
 }
 
-/// Byte position of the I2VA / FL2VA first-line phrase in `text`.
-fn first_line_phrase(text: &str) -> Option<usize> {
-    [I2VA_START, FL2VA_START].iter().filter_map(|p| text.find(p)).min()
-}
-
-/// Index of the first prompt line; cuts a lead-in glued to the f2v first line.
-fn find_start(lines: &mut [Line]) -> usize {
-    for (i, line) in lines.iter_mut().enumerate() {
-        match line {
-            Line::Heading { field: Field::SubjectDefinitions | Field::IntegratedMultimodalDescription, .. } => {
-                return i;
-            }
-            Line::Text(text) => {
-                if let Some(pos) = first_line_phrase(text) {
-                    if pos > 0 {
-                        let wrapped = text[..pos].ends_with(['*', '_', '`']);
-                        let mut cut = text[pos..].to_string();
-                        if wrapped {
-                            cut = cut.trim_end_matches(['*', '_', '`']).trim_end().to_string();
-                        }
-                        *text = cut;
-                    }
-                    return i;
-                }
-            }
-            _ => {}
-        }
+/// Index of the first prompt line.
+fn find_start(lines: &[Line]) -> usize {
+    if let Some(i) =
+        lines.iter().position(|line| matches!(line, Line::Heading { field: Field::SubjectDefinitions, .. }))
+    {
+        return i;
     }
     // No first-section marker: start at the first heading or prompt line, so no prompt text is lost.
     lines
@@ -1106,26 +1060,13 @@ fn layout(lines: &[Line]) -> String {
                 if pending_blank && !out.is_empty() {
                     out.push(String::new());
                 }
-                out.push(fix_fl2va_dash(text));
+                out.push(text.clone());
                 pending_blank = false;
                 under_block_heading = false;
             }
         }
     }
     out.join("\n")
-}
-
-/// `How the reference pictures align with the target video - Picture 1 ...` -> em dash.
-fn fix_fl2va_dash(text: &str) -> String {
-    if let Some(rest) = text.strip_prefix(FL2VA_HEAD) {
-        let after = rest.trim_start();
-        for sep in ["---", "--", "-", "\u{2013}", ":"] {
-            if let Some(tail) = after.strip_prefix(sep) {
-                return format!("{FL2VA_HEAD} \u{2014} {}", tail.trim_start());
-            }
-        }
-    }
-    text.to_string()
 }
 
 #[cfg(test)]
@@ -1153,14 +1094,6 @@ The target video is a cinematic live-action clip with a 35mm look and warm morni
 overall_soundscape: Quiet cafe room tone with a faint espresso-machine hiss and the scrape of a chair.
 
 non_diegetic_music: Soft acoustic guitar at a slow tempo with light, sparse notes.";
-
-    const CLEAN_F2V: &str = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.
-
-integrated_multimodal_description: [Shot 1] Live-action, cinematic, a medium shot opens on <Picture 1>: a young woman in a white blouse stands at a cafe counter, then walks to a window table and sits while the camera tracks with her at slow speed. No subtitles, captions, text, watermarks or logos.
-
-overall_soundscape: Quiet cafe room tone with her heels on the floor.
-
-non_diegetic_music: N/A";
 
     /// `clean_output`, checking that cleaning twice changes nothing.
     fn clean(raw: &str) -> String {
@@ -1223,8 +1156,6 @@ non_diegetic_music: N/A";
         // A typed request with the video lines, and a fix of a video prompt, get them too.
         let typed = WriteJob::from_text(Mode::R2v, job.request.clone(), GenParams::prompt_writer());
         assert!(typed.has_video());
-        let f2v = WriteJob::from_text(Mode::F2v, job.request.clone(), GenParams::prompt_writer());
-        assert_eq!(build_messages(&lib, &f2v)[0].content, lib.system_prompt(Mode::F2v));
     }
 
     #[test]
@@ -1245,8 +1176,6 @@ non_diegetic_music: N/A";
         // The system prompt is byte-identical between jobs (llama-server prompt cache).
         let other = WriteJob::from_text(Mode::R2v, "Something else", GenParams::chat());
         assert_eq!(build_messages(&lib, &other)[0], msgs[0]);
-        let f2v = WriteJob::from_text(Mode::F2v, "Picture 1: a man.", GenParams::prompt_writer());
-        assert_eq!(build_messages(&lib, &f2v)[0].content, lib.system_prompt(Mode::F2v));
     }
 
     #[test]
@@ -1295,7 +1224,6 @@ non_diegetic_music: N/A";
     #[test]
     fn clean_prompts_are_unchanged() {
         assert_eq!(clean(CLEAN_R2V), CLEAN_R2V);
-        assert_eq!(clean(CLEAN_F2V), CLEAN_F2V);
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
         let mut checked = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -1349,7 +1277,6 @@ non_diegetic_music: N/A";
             duration_s: Some(15.0),
             ref_count: Some(2),
             first_frame_pinned: Some(false),
-            has_last_frame: Some(false),
             ..LintContext::default()
         };
         let codes = |text: &str| lint::lint(text, &ctx).issues.into_iter().map(|i| i.code).collect::<Vec<_>>();
@@ -1370,19 +1297,11 @@ non_diegetic_music: N/A";
         // Content problems stay for the user (or a follow-up fix) to see.
         assert!(after.iter().any(|c| c == "shot-time-format"), "{after:?}");
 
-        // f2v: lead-in, markdown and chatter around a good answer -> no structural issues.
-        let f2v = include_str!("../tests/fixtures/good_f2v_e8.txt");
-        let ctx = LintContext {
-            mode: Mode::F2v,
-            duration_s: Some(3.0),
-            ref_count: Some(2),
-            first_frame_pinned: Some(false),
-            has_last_frame: Some(true),
-            ..LintContext::default()
-        };
-        let messy = format!("Here you go:\n\n{}\n\n---\nNote: one shot.", markdownify(f2v.trim()));
+        // Lead-in, markdown and chatter around a good answer -> the same issues as the answer.
+        let good = include_str!("../tests/fixtures/good_r2v_e1.txt");
+        let messy = format!("Here you go:\n\n{}\n\n---\nNote: one shot.", markdownify(good.trim()));
         let after: Vec<String> = lint::lint(&clean_output(&messy), &ctx).issues.into_iter().map(|i| i.code).collect();
-        let clean_codes: Vec<String> = lint::lint(f2v, &ctx).issues.into_iter().map(|i| i.code).collect();
+        let clean_codes: Vec<String> = lint::lint(good, &ctx).issues.into_iter().map(|i| i.code).collect();
         assert_eq!(after, clean_codes);
     }
 
@@ -1392,8 +1311,8 @@ non_diegetic_music: N/A";
             "Sure! Here is the prompt:\n\n```text\n{CLEAN_R2V}\n```\n\nLet me know if you want a longer description!\nHappy rendering."
         );
         assert_eq!(clean(&raw), CLEAN_R2V);
-        let raw = format!("```\n{CLEAN_F2V}```");
-        assert_eq!(clean(&raw), CLEAN_F2V);
+        let raw = format!("```\n{CLEAN_R2V}```");
+        assert_eq!(clean(&raw), CLEAN_R2V);
         let raw = format!("Here is the prompt: ```{CLEAN_R2V}\n```");
         assert_eq!(clean(&raw), CLEAN_R2V);
     }
@@ -1402,8 +1321,6 @@ non_diegetic_music: N/A";
     fn glued_markers_and_missing_first_heading_keep_prompt_text() {
         assert_eq!(clean(&format!("Here is the prompt: {CLEAN_R2V}")), CLEAN_R2V);
         assert_eq!(clean(&format!("Here is the prompt: **{}", CLEAN_R2V.replacen(':', ":**", 1))), CLEAN_R2V);
-        let imd_only = CLEAN_F2V.split_once("\n\n").map(|(_, rest)| rest).unwrap();
-        assert_eq!(clean(&format!("Here you go: {imd_only}")), imd_only);
 
         // No subject_definitions heading: the subject lines are kept, the lead-in goes.
         let without_heading = CLEAN_R2V.replacen("subject_definitions:\n", "Sure, here it is.\n\n", 1);
@@ -1458,40 +1375,13 @@ non_diegetic_music: N/A";
     }
 
     #[test]
-    fn f2v_lead_in_and_line_one_label() {
-        let body = CLEAN_F2V
-            .replace("integrated_multimodal_description: ", "**integrated_multimodal_description:**\n")
-            .replace("overall_soundscape: ", "**overall_soundscape:** ")
-            .replace("non_diegetic_music: ", "**non_diegetic_music:** ");
-        let raw = format!("Sure! Here's your f2v prompt:\n\n**Line 1:** {body}\n\n---\n*Note: I kept one shot.*");
-        assert_eq!(clean(&raw), CLEAN_F2V);
-    }
-
-    #[test]
-    fn bold_first_line_and_fl2va_hyphen() {
-        let fl2va = "How the reference pictures align with the target video \u{2014} Picture 1 (from Shot 1) aligns with \
-                     the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 6.58-second mark \
-                     of the target video.";
-        let rest =
-            "integrated_multimodal_description: [Shot 1] Live-action, cinematic, she walks to the table, settling \
-                    into the pose, spacing, light and composition established by Picture 2 at the end of the shot.\n\n\
-                    overall_soundscape: Quiet cafe room tone.\n\nnon_diegetic_music: N/A";
-        let expected = format!("{fl2va}\n\n{rest}");
-        let raw = format!("**{}**\n\n{rest}", fl2va.replace(" \u{2014} ", " - "));
-        assert_eq!(clean(&raw), expected);
-        let raw = format!("Prompt: {}\n{rest}", fl2va.replace(" \u{2014} ", " -- "));
-        assert_eq!(clean(&raw), expected);
-        assert_eq!(clean(&expected), expected);
-    }
-
-    #[test]
     fn crlf_and_think_block() {
         let raw = format!(
             "<think>\nI should write the prompt.\nsubject_definitions: hmm\n</think>\n\n{}",
             CLEAN_R2V.replace('\n', "\r\n")
         );
         assert_eq!(clean(&raw), CLEAN_R2V);
-        assert_eq!(clean(&format!("\u{feff}{CLEAN_F2V}\r\n")), CLEAN_F2V);
+        assert_eq!(clean(&format!("\u{feff}{CLEAN_R2V}\r\n")), CLEAN_R2V);
     }
 
     #[test]
@@ -1499,7 +1389,7 @@ non_diegetic_music: N/A";
         assert_eq!(clean(&format!("{CLEAN_R2V}\nLet me know if you want any changes.")), CLEAN_R2V);
         assert_eq!(clean(&format!("{CLEAN_R2V}\n---\nNotes: the outfit is kept.")), CLEAN_R2V);
         assert_eq!(clean(&format!("{CLEAN_R2V}\n\nThis keeps the outfit from Ref 1.\n\nEnjoy!")), CLEAN_R2V);
-        assert_eq!(clean(&format!("{CLEAN_F2V}\n\n**Note:** one shot only.")), CLEAN_F2V);
+        assert_eq!(clean(&format!("{CLEAN_R2V}\n\n**Note:** one shot only.")), CLEAN_R2V);
     }
 
     #[test]
@@ -1564,11 +1454,6 @@ non_diegetic_music: N/A";
             ("*Non-diegetic music:* N/A", NonDiegeticMusic, "N/A"),
             ("`overall_soundscape:` Rain.", OverallSoundscape, "Rain."),
             ("1. **Retention Analysis**", RetentionAnalysis, ""),
-            (
-                "- integrated_multimodal_description: [Shot 1] Live-action",
-                IntegratedMultimodalDescription,
-                "[Shot 1] Live-action",
-            ),
             ("**summary: [reference generation] text**", Summary, "[reference generation] text"),
             ("**summary** [reference generation] text", Summary, "[reference generation] text"),
             ("overall_soundscape:Rain.", OverallSoundscape, "Rain."),
@@ -1585,6 +1470,7 @@ non_diegetic_music: N/A";
             "The summary: x",
             "Overall, the soundscape is quiet.",
             "[reference generation] The target video",
+            "integrated_multimodal_description: [Shot 1] Live-action",
         ] {
             assert_eq!(parse_heading(line), None, "{line}");
         }
@@ -1607,7 +1493,6 @@ non_diegetic_music: N/A";
         // Lengths quoted from check messages (`bh3 fix --from-lint`) are not new lengths.
         for quoted in [
             "Fix these problems and keep everything else the same:\n- [Shot 3] at 00:07.000 is past the end: a 6 s clip is 6.58 s long",
-            "- line 1 says Picture 2 aligns with the 6.00-second mark, but a 6 s clip is really 6.58 s long: write \"the 6.58-second mark\"",
             "- 5 cuts in a 15 s clip; about one cut per 3 s (up to 4) works best",
             "Make it 45 s long.",
         ] {
@@ -1616,7 +1501,7 @@ non_diegetic_music: N/A";
     }
 
     #[test]
-    fn fix_chain_keeps_the_latest_length_and_mode() {
+    fn fix_chain_keeps_the_latest_length() {
         let dir = temp_dir("fix-chain");
         let save = |e: &HistoryEntry| history::save_in(&dir, e);
         let spec = RequestSpec {
@@ -1653,22 +1538,6 @@ non_diegetic_music: N/A";
         let c = history::load_in(&dir, c.history_id.as_deref().unwrap()).unwrap();
         assert_eq!((c.duration_s, c.lint_context.as_ref().and_then(|x| x.duration_s)), (Some(10), Some(10.0)));
         assert_eq!(c.lint_context.as_ref().and_then(|x| x.ref_count), Some(2));
-
-        // A fix that switches the mode: the next fix uses f2v and no r2v picture facts leak.
-        let job =
-            WriteJob::followup_of(&c, "Rewrite it as an f2v first-frame prompt (I2VA).", GenParams::prompt_writer());
-        let d = finish_with(&job, chat_result(CLEAN_F2V), &FAKE_LINTER, save);
-        let d = history::load_in(&dir, d.history_id.as_deref().unwrap()).unwrap();
-        let next = WriteJob::followup_of(&d, "Remove the music.", GenParams::prompt_writer());
-        assert_eq!(next.mode, Mode::F2v);
-        assert_eq!(
-            next.lint_ctx,
-            LintContext { mode: Mode::F2v, duration_s: Some(10.0), ..LintContext::default() },
-            "no ref count, pin or last frame from the r2v form"
-        );
-        let filled =
-            request::fill_missing(next.lint_ctx.clone(), &request::context_from_text(d.mode, d.original_request()));
-        assert_eq!((filled.ref_count, filled.has_last_frame), (Some(1), Some(false)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1710,34 +1579,34 @@ non_diegetic_music: N/A";
 
     #[test]
     fn lint_context_uses_the_job_mode() {
-        let mut job = WriteJob::from_text(Mode::F2v, "Picture 1: a man.", GenParams::prompt_writer());
+        let mut job = WriteJob::from_text(Mode::R2v, "Ref 1: a man.", GenParams::prompt_writer());
         job.lint_ctx =
             LintContext { mode: Mode::R2v, duration_s: Some(6.0), ref_count: Some(1), ..LintContext::default() };
-        let ctx = lint_context_for(&job, CLEAN_F2V);
-        assert_eq!(ctx.mode, Mode::F2v);
+        let ctx = lint_context_for(&job);
+        assert_eq!(ctx.mode, Mode::R2v);
         assert_eq!(ctx.duration_s, Some(6.0));
         assert_eq!(ctx.ref_count, Some(1));
     }
 
     #[test]
     fn followup_job_from_history_entry() {
-        let request = format!("Picture 1: a man.{}Make it longer.", history::FIX_MARKER);
-        let mut entry = HistoryEntry::new(Mode::F2v, &request, CLEAN_F2V);
+        let request = format!("Ref 1: a man.{}Make it longer.", history::FIX_MARKER);
+        let mut entry = HistoryEntry::new(Mode::R2v, &request, CLEAN_R2V);
         entry.duration_s = Some(6);
         let job = WriteJob::followup_of(&entry, "Remove the music.", GenParams::prompt_writer());
-        assert_eq!(job.mode, Mode::F2v);
+        assert_eq!(job.mode, Mode::R2v);
         assert_eq!(job.request, "Remove the music.");
-        assert_eq!(job.lint_ctx.mode, Mode::F2v);
+        assert_eq!(job.lint_ctx.mode, Mode::R2v);
         assert_eq!(job.lint_ctx.duration_s, Some(6.0));
         assert!(job.images.is_empty() && job.spec.is_none() && job.save_history);
         let followup = job.followup.as_ref().unwrap();
         assert_eq!(followup.previous_request, request);
-        assert_eq!(followup.previous_output, CLEAN_F2V);
+        assert_eq!(followup.previous_output, CLEAN_R2V);
         assert_eq!(followup.fix, "Remove the music.");
         assert_eq!(followup.parent_id.as_deref(), Some(entry.id.as_str()));
         let msgs = build_messages(&Library::builtin(), &job);
-        assert_eq!(msgs[1].content, "Picture 1: a man.");
-        assert_eq!(msgs[2].content, CLEAN_F2V);
+        assert_eq!(msgs[1].content, "Ref 1: a man.");
+        assert_eq!(msgs[2].content, CLEAN_R2V);
         assert_eq!(
             msgs[3].content,
             "Earlier fixes of this prompt - the new version keeps all of them (carry out any the prompt \
@@ -1747,8 +1616,8 @@ non_diegetic_music: N/A";
                 + CARRY_THROUGH
         );
         let saved =
-            build_history_entry(&job, &chat_result(CLEAN_F2V), CLEAN_F2V, &job.lint_ctx, &report(Mode::F2v, 9, 0));
-        assert_eq!(saved.original_request(), "Picture 1: a man.");
+            build_history_entry(&job, &chat_result(CLEAN_R2V), CLEAN_R2V, &job.lint_ctx, &report(Mode::R2v, 9, 0));
+        assert_eq!(saved.original_request(), "Ref 1: a man.");
         assert_eq!((saved.fix_text(), saved.earlier_fixes()), (Some("Remove the music."), vec!["Make it longer."]));
     }
 
@@ -1874,8 +1743,8 @@ non_diegetic_music: N/A";
 
     #[test]
     fn step_one_lists_the_problems_the_check_finds_too() {
-        let cut = &CLEAN_F2V[..CLEAN_F2V.find("overall_soundscape").unwrap() - 12];
-        let ctx = LintContext { mode: Mode::F2v, duration_s: Some(6.0), ..LintContext::default() };
+        let cut = &CLEAN_R2V[..CLEAN_R2V.find("overall_soundscape").unwrap() - 12];
+        let ctx = LintContext { mode: Mode::R2v, duration_s: Some(6.0), ..LintContext::default() };
         let job = WriteJob::fix_of_prompt(cut, "Make him smile.", ctx.clone(), GenParams::prompt_writer())
             .focused(GenParams::prompt_writer());
         let asked = &locate_messages(&job).unwrap()[1].content;
@@ -1890,8 +1759,8 @@ non_diegetic_music: N/A";
 
     #[test]
     fn a_pasted_cut_off_prompt_is_fixed_whole() {
-        let cut = &CLEAN_F2V[..CLEAN_F2V.find("overall_soundscape").unwrap() - 12];
-        let ctx = LintContext { mode: Mode::F2v, duration_s: Some(6.0), ..LintContext::default() };
+        let cut = &CLEAN_R2V[..CLEAN_R2V.find("overall_soundscape").unwrap() - 12];
+        let ctx = LintContext { mode: Mode::R2v, duration_s: Some(6.0), ..LintContext::default() };
         let report = lint::lint(cut, &ctx);
         let fix = fix_from_report(&report).expect("problems");
         assert!(fix.starts_with("This prompt is incomplete. Write the whole prompt again from the start"), "{fix}");
@@ -1899,21 +1768,22 @@ non_diegetic_music: N/A";
         assert!(fix.contains("\n- the section `overall_soundscape:` is missing: write it"), "{fix}");
 
         let job = WriteJob::fix_of_prompt(&format!("\n{cut}\n"), fix.clone(), ctx.clone(), GenParams::prompt_writer());
-        assert_eq!((job.mode, &job.lint_ctx, job.request.as_str()), (Mode::F2v, &ctx, fix.as_str()));
+        assert_eq!((job.mode, &job.lint_ctx, job.request.as_str()), (Mode::R2v, &ctx, fix.as_str()));
         assert!(job.images.is_empty() && job.spec.is_none() && job.save_history);
         let followup = job.followup.as_ref().unwrap();
         assert_eq!((followup.previous_output.as_str(), followup.parent_id.as_deref()), (cut.trim(), None));
         let msgs = build_messages(&Library::builtin(), &job);
-        assert_eq!(msgs[0].content, Library::builtin().system_prompt(Mode::F2v));
+        assert_eq!(msgs[0].content, Library::builtin().system_prompt(Mode::R2v));
         assert_eq!(msgs[1].content, PLACEHOLDER_REQUEST);
         assert_eq!(msgs[2].content, cut.trim());
         assert_eq!(msgs[3].content, format!("{fix}\n\n{CARRY_THROUGH}"));
 
         // A complete prompt with a smaller problem (a short description) keeps the short lead.
-        let fix = fix_from_report(&lint::lint(CLEAN_F2V, &ctx)).expect("a short description");
+        let fix = fix_from_report(&lint::lint(CLEAN_R2V, &ctx)).expect("a short description");
         assert!(fix.starts_with("Fix these problems and keep everything else the same:\n- "), "{fix}");
-        let no_music = CLEAN_F2V.replace("\n\nnon_diegetic_music: N/A", "");
-        let fix = fix_from_report(&lint::lint(&no_music, &ctx)).expect("problems");
+        let music = CLEAN_R2V.find("\n\nnon_diegetic_music:").unwrap();
+        let no_music = &CLEAN_R2V[..music];
+        let fix = fix_from_report(&lint::lint(no_music, &ctx)).expect("problems");
         assert!(fix.starts_with("This prompt is incomplete"), "a missing section is incomplete too: {fix}");
     }
 
@@ -1939,14 +1809,14 @@ non_diegetic_music: N/A";
 
     #[test]
     fn history_entry_from_a_job_without_the_linter() {
-        let mut job = WriteJob::from_text(Mode::F2v, "Picture 1: a man.\nHe sits.", GenParams::prompt_writer());
-        let result = chat_result(CLEAN_F2V);
-        let ctx = LintContext { mode: Mode::F2v, duration_s: Some(5.5), ..LintContext::default() };
-        let entry = build_history_entry(&job, &result, CLEAN_F2V, &ctx, &report(Mode::F2v, 73, 1));
-        assert_eq!(entry.mode, Mode::F2v);
-        assert_eq!(entry.request, "Picture 1: a man.\nHe sits.");
-        assert_eq!(entry.title, "Picture 1: a man.");
-        assert_eq!(entry.output, CLEAN_F2V);
+        let mut job = WriteJob::from_text(Mode::R2v, "Ref 1: a man.\nHe sits.", GenParams::prompt_writer());
+        let result = chat_result(CLEAN_R2V);
+        let ctx = LintContext { mode: Mode::R2v, duration_s: Some(5.5), ..LintContext::default() };
+        let entry = build_history_entry(&job, &result, CLEAN_R2V, &ctx, &report(Mode::R2v, 73, 1));
+        assert_eq!(entry.mode, Mode::R2v);
+        assert_eq!(entry.request, "Ref 1: a man.\nHe sits.");
+        assert_eq!(entry.title, "Ref 1: a man.");
+        assert_eq!(entry.output, CLEAN_R2V);
         assert_eq!(entry.reasoning, "thought");
         assert_eq!(entry.params, job.params);
         assert_eq!(entry.timings, result.timings);
@@ -1957,13 +1827,13 @@ non_diegetic_music: N/A";
 
         // Follow-up: earlier request + marker + fix, a "Fix: ..." title and the parent id.
         job.followup = Some(FollowUp {
-            previous_request: "Picture 1: a man.".into(),
-            previous_output: CLEAN_F2V.into(),
+            previous_request: "Ref 1: a man.".into(),
+            previous_output: CLEAN_R2V.into(),
             fix: "Make the detailed_description longer (about 350 words): add light, fabric and hair.".into(),
             parent_id: Some("20261028-102644-123".into()),
         });
-        let entry = build_history_entry(&job, &result, CLEAN_F2V, &ctx, &report(Mode::F2v, 100, 0));
-        assert_eq!(entry.original_request(), "Picture 1: a man.");
+        let entry = build_history_entry(&job, &result, CLEAN_R2V, &ctx, &report(Mode::R2v, 100, 0));
+        assert_eq!(entry.original_request(), "Ref 1: a man.");
         assert_eq!(
             entry.fix_text(),
             Some("Make the detailed_description longer (about 350 words): add light, fabric and hair.")
@@ -1976,7 +1846,7 @@ non_diegetic_music: N/A";
         for bad in [f32::NAN, -3.0, 0.0] {
             let bad_ctx = LintContext { duration_s: Some(bad), ..ctx.clone() };
             assert_eq!(
-                build_history_entry(&job, &result, CLEAN_F2V, &bad_ctx, &report(Mode::F2v, 1, 0)).duration_s,
+                build_history_entry(&job, &result, CLEAN_R2V, &bad_ctx, &report(Mode::R2v, 1, 0)).duration_s,
                 None
             );
         }
@@ -1989,18 +1859,7 @@ non_diegetic_music: N/A";
         r
     }
 
-    /// Stand-in for `lint::detect_mode`.
-    fn fake_detect(text: &str) -> Option<Mode> {
-        if text.starts_with("subject_definitions:") {
-            Some(Mode::R2v)
-        } else if text.starts_with(I2VA_START) || text.contains("integrated_multimodal_description:") {
-            Some(Mode::F2v)
-        } else {
-            None
-        }
-    }
-
-    const FAKE_LINTER: Linter = Linter { lint: fake_lint, detect_mode: fake_detect };
+    const FAKE_LINTER: Linter = Linter { lint: fake_lint };
 
     #[test]
     fn finish_saves_the_cleaned_prompt_and_run_facts() {
@@ -2061,7 +1920,7 @@ non_diegetic_music: N/A";
             fix: "Make it 10 s with 2 cuts.".into(),
             parent_id: Some("20261028-102644-123".into()),
         });
-        let ctx = context_with(&job, CLEAN_R2V, fake_detect);
+        let ctx = lint_context_for(&job);
         assert_eq!((ctx.mode, ctx.duration_s, ctx.ref_count), (Mode::R2v, Some(10.0), Some(2)));
         let out = finish_with(&job, chat_result(CLEAN_R2V), &FAKE_LINTER, |e: &HistoryEntry| history::save_in(&dir, e));
         let entry = history::load_in(&dir, out.history_id.as_deref().unwrap()).unwrap();
@@ -2071,45 +1930,6 @@ non_diegetic_music: N/A";
         assert_eq!(entry.title, "Fix: Make it 10 s with 2 cuts.");
         assert_eq!(entry.duration_s, Some(10));
         assert_eq!((entry.mode, out.lint.mode), (Mode::R2v, Mode::R2v));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn followup_rewritten_as_the_other_kind_is_linted_as_that_kind() {
-        let dir = temp_dir("finish-rewrite");
-        let fix = "Rewrite it as an f2v first-frame prompt (I2VA) instead.";
-        let mut job = WriteJob::from_text(Mode::R2v, fix, GenParams::prompt_writer());
-        job.lint_ctx = LintContext {
-            mode: Mode::R2v,
-            duration_s: Some(6.0),
-            ref_count: Some(2),
-            first_frame_pinned: Some(false),
-            lora_triggers: vec!["hair blowing in the wind".into()],
-            ..LintContext::default()
-        };
-        // An empty `fix` falls back to the job's request.
-        job.followup = Some(FollowUp {
-            previous_request: "Ref 1: a woman.".into(),
-            previous_output: CLEAN_R2V.into(),
-            fix: String::new(),
-            parent_id: None,
-        });
-        let ctx = context_with(&job, CLEAN_F2V, fake_detect);
-        let lora_triggers = vec!["hair blowing in the wind".to_string()];
-        assert_eq!(
-            ctx,
-            LintContext { mode: Mode::F2v, duration_s: Some(6.0), lora_triggers, ..LintContext::default() }
-        );
-        let out = finish_with(&job, chat_result(CLEAN_F2V), &FAKE_LINTER, |e: &HistoryEntry| history::save_in(&dir, e));
-        assert_eq!(out.lint.mode, Mode::F2v);
-        let entry = history::load_in(&dir, out.history_id.as_deref().unwrap()).unwrap();
-        assert_eq!(entry.mode, Mode::F2v);
-        assert_eq!(entry.title, format!("Fix: {fix}"));
-        assert_eq!(entry.fix_text(), Some(fix));
-
-        // A plain job is always linted as its own kind.
-        job.followup = None;
-        assert_eq!(context_with(&job, CLEAN_F2V, fake_detect).mode, Mode::R2v);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2183,7 +2003,7 @@ non_diegetic_music: N/A";
             fix: "Make it 10 s with 2 cuts.".into(),
             parent_id: None,
         });
-        assert_eq!(lint_context_for(&job, CLEAN_R2V).duration_s, Some(10.0));
+        assert_eq!(lint_context_for(&job).duration_s, Some(10.0));
         let out = finish(&job, chat_result(CLEAN_R2V));
         assert_eq!((out.lint.mode, out.history_id), (Mode::R2v, None));
     }

@@ -45,15 +45,5 @@ Ref 1 is the first frame: <what it shows exactly: who, pose, where, framing>.
 --- with dialogue ---
 ... <she> says "<exact words>". <he> answers "<exact words>". (Bonsai adds the (S1)/(S2) IDs and <d> tags.)
 
-==================== f2v (use system prompt 2b) ====================
-
---- first frame only ---
-Picture 1: <what the first frame shows: who, clothes, pose, place, light, framing>.
-<6> s: <what happens next, one continuous action>. Camera: <pulls back / tracks / static>.
-
---- first + last frame (turn the Last frame image ON in ComfyUI) ---
-Picture 1: <the first frame>. Picture 2: <the last frame>.
-<6> s, one shot: <how she gets from the first to the last frame>.
-
 ==================== length words ====================
 3 s quick test | 6 s one take or 1-2 cuts | 10 s up to 3 cuts | 15 s up to 4 cuts (heavy on the laptop: 0.2-0.3 MP)

@@ -103,18 +103,19 @@ where
 
 const AFTER_HELP: &str = "\
 Exit codes: 0 ok, 1 failure (lint errors), 2 usage, 3 Bonsai unavailable, 4 generation failed, 130 cancelled.
-Typical flow: bh3 status --json -> bh3 write --mode r2v --request-file req.txt --json -> bh3 fix --last --fix \"...\" --json
+Typical flow: bh3 status --json -> bh3 write --request-file req.txt --json -> bh3 fix --last --fix \"...\" --json
 Full reference: docs/CLI.md. Guide for LLM agents: bh3 agent-guide";
 
 const WRITE_EXAMPLES: &str = "\
 Examples:
   bh3 write --mode r2v --request \"Ref 1: a young woman with short black hair in a denim jacket. Place: a rainy neon street at night. 6 s, one take: she turns to the camera and smiles.\"
-  bh3 write --mode f2v --request-file req.txt --json --stop-after
+  bh3 write --request-file req.txt --json --stop-after
   bh3 write --spec-file form.json --out prompt.txt --copy
   bh3 write --mode r2v --video dance.mp4 --video-role motion --describe --request \"Ref 1: a woman in a white dress (person). 11 s.\"
-The checker reads the length (\"6 s\"), the pictures (\"Ref 2\" / \"Picture 2\"), \"Ref 1 is the first frame\" and
-\"last frame\" from the request; --duration / --refs / --pinned / --last-frame override that. --video adds a reference
-video (<Video 1>): ffmpeg finds its shots, --describe lets Bonsai describe them (see `bh3 video`).";
+Prompts are r2v (reference-to-video); --mode r2v is the default (the f2v first-frame mode was removed).
+The checker reads the length (\"6 s\"), the pictures (\"Ref 2\" / \"Picture 2\") and \"Ref 1 is the first frame\" from
+the request; --duration / --refs / --pinned override that. --video adds a reference video (<Video 1>): ffmpeg finds
+its shots, --describe lets Bonsai describe them (see `bh3 video`).";
 
 const VIDEO_EXAMPLES: &str = "\
 Examples:
@@ -137,7 +138,7 @@ Bonsai looks at the picture once (~18 s) and writes one paragraph of what it sho
 and role comes from the cache next time (descriptions folder in the config folder): no Bonsai needed. Use the text as
 the Ref's description, or let `bh3 write --spec-file form.json --describe` fill in the form's empty descriptions.
 Roles: person, same-person, face, hair, body, pose, place, person-and-place, outfit, prop, style, first-frame,
-last-frame, keyframe, storyboard";
+keyframe, storyboard";
 
 const FIX_EXAMPLES: &str = "\
 Examples:
@@ -145,7 +146,7 @@ Examples:
   bh3 fix --id 20261028-102644-123 --fix \"Remove the music (non_diegetic_music: N/A).\" --json
   bh3 fix --last --from-lint --json
   bh3 fix --file cut.txt --from-lint --duration 6          # a pasted prompt, maybe cut off
-  Get-Clipboard | bh3 fix --stdin --mode f2v --fix \"Finish the last shot.\"
+  Get-Clipboard | bh3 fix --stdin --fix \"Finish the last shot.\"
 Tested fix texts: bh3 fixes. The fix is saved as a new history entry (its parent_id is the fixed one;
 none for --file / --stdin).";
 
@@ -229,7 +230,7 @@ enum Cmd {
     Fixes(FixesArgs),
     /// Print the system prompt Bonsai gets for a mode
     SystemPrompt(SystemPromptArgs),
-    /// Print a short H3 prompt guide: r2v, f2v, or video (motion prompts from a reference video)
+    /// Print a short H3 prompt guide: r2v, or video (motion prompts from a reference video)
     Guide(GuideArgs),
     /// Saved LoRAs and their trigger words (use them with --lora NAME on write / fix / lint)
     #[command(subcommand)]
@@ -284,9 +285,9 @@ struct StartArgs {
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("input").required(true).args(["request", "request_file", "spec_file", "stdin"])))]
 struct WriteArgs {
-    /// Prompt kind: r2v (reference pictures) or f2v (first frame) [required unless --spec-file gives it]
-    #[arg(long, value_enum, required_unless_present = "spec_file")]
-    mode: Option<ModeArg>,
+    /// Prompt kind: r2v (reference pictures), the only one [default: r2v, or the --spec-file's]
+    #[arg(long, value_name = "r2v", value_parser = parse_mode)]
+    mode: Option<Mode>,
     /// The request in plain words
     #[arg(long, value_name = "TEXT")]
     request: Option<String>,
@@ -394,9 +395,9 @@ struct FixArgs {
     /// Fix the prompt read from stdin instead of a saved one
     #[arg(long)]
     stdin: bool,
-    /// Prompt kind of --file / --stdin [default: detected from the text]
-    #[arg(long, value_enum, requires = "pasted")]
-    mode: Option<ModeArg>,
+    /// Prompt kind of --file / --stdin: r2v, the only one [default: r2v]
+    #[arg(long, value_name = "r2v", value_parser = parse_mode, requires = "pasted")]
+    mode: Option<Mode>,
     /// The prompt to fix, given in code (MCP `fix_prompt`'s `prompt`)
     #[arg(skip)]
     text: Option<String>,
@@ -457,9 +458,9 @@ struct FormsArgs {
 
 #[derive(Debug, Args)]
 struct LintArgs {
-    /// Prompt kind [default: detected from the text]
-    #[arg(long, value_enum)]
-    mode: Option<ModeArg>,
+    /// Prompt kind: r2v, the only one [default: r2v]
+    #[arg(long, value_name = "r2v", value_parser = parse_mode)]
+    mode: Option<Mode>,
     /// The prompt file [default: read stdin]
     #[arg(long, value_name = "FILE")]
     file: Option<PathBuf>,
@@ -479,8 +480,8 @@ struct ChatArgs {
     /// Read the message from stdin
     #[arg(long)]
     stdin: bool,
-    /// System prompt: none, r2v, f2v (the H3 prompt writers) or file:PATH
-    #[arg(long, value_name = "none|r2v|f2v|file:PATH", default_value = "none", value_parser = parse_system)]
+    /// System prompt: none, r2v (the H3 prompt writer) or file:PATH
+    #[arg(long, value_name = "none|r2v|file:PATH", default_value = "none", value_parser = parse_system)]
     system: SystemArg,
     /// Picture for Bonsai's vision input, repeatable (~1,100 tokens and ~18 s each)
     #[arg(long = "image", value_name = "PATH")]
@@ -495,20 +496,16 @@ struct ChatArgs {
 #[derive(Debug, Clone, Default, Args)]
 #[command(next_help_heading = "Check facts")]
 struct ContextArgs {
-    /// Requested clip length in seconds (shot times and the FL2VA line are checked against the real length)
+    /// Requested clip length in seconds (shot times are checked against the real length)
     #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
     duration: Option<f32>,
-    /// Number of pictures: r2v 1-9 (Ref 1..9), f2v 1-2 (first, last frame)
+    /// Number of pictures: 1-9 (Ref 1..9)
     #[arg(long, value_name = "N", value_parser = parse_refs)]
     refs: Option<usize>,
-    /// r2v: Ref 1 is the exact first frame (First-frame pin on); --pinned=false says it is off
+    /// Ref 1 is the exact first frame (First-frame pin on); --pinned=false says it is off
     #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true",
           value_parser = clap::builder::BoolishValueParser::new())]
     pinned: Option<bool>,
-    /// f2v: a last frame is used (FL2VA); --last-frame=false says first frame only
-    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true",
-          value_parser = clap::builder::BoolishValueParser::new())]
-    last_frame: Option<bool>,
     /// A saved LoRA (`bh3 loras list`), repeatable: its trigger words must be in the prompt word for
     /// word (write / fix: they are also asked for)
     #[arg(long = "lora", value_name = "NAME")]
@@ -516,7 +513,7 @@ struct ContextArgs {
     /// A LoRA trigger phrase the prompt must hold word for word, repeatable (write / fix: also asked for)
     #[arg(long = "trigger", value_name = "TEXT")]
     triggers: Vec<String>,
-    /// r2v: what the reference video <Video 1> gives - motion (another person), recreate or camera
+    /// What the reference video <Video 1> gives - motion (another person), recreate or camera
     #[arg(long, value_name = "ROLE", value_parser = parse_video_role)]
     video_role: Option<VideoRole>,
     /// r2v: the reference video's cut times ("3.04, 4.61" or MM:SS.mmm): one [Shot N] per shot of the
@@ -593,45 +590,38 @@ struct RunArgs {
 
 #[derive(Debug, Args)]
 struct TemplatesArgs {
-    /// Only the templates of this mode
-    #[arg(long, value_enum)]
-    mode: Option<ModeArg>,
+    /// Only the templates of this mode (r2v, the only one)
+    #[arg(long, value_name = "r2v", value_parser = parse_mode)]
+    mode: Option<Mode>,
 }
 
 #[derive(Debug, Args)]
 struct FixesArgs {
-    /// Only the fixes that suit prompts of this mode [default: all]
-    #[arg(long, value_enum)]
-    mode: Option<ModeArg>,
+    /// Only the fixes that suit prompts of this mode (r2v, the only one) [default: all]
+    #[arg(long, value_name = "r2v", value_parser = parse_mode)]
+    mode: Option<Mode>,
 }
 
 #[derive(Debug, Args)]
 struct TemplateArgs {
-    /// Template id (e.g. first-frame-only) or its number in `bh3 templates`
+    /// Template id (e.g. with-dialogue) or its number in `bh3 templates`
     #[arg(value_name = "ID")]
     id: String,
 }
 
 #[derive(Debug, Args)]
-struct ModeArgs {
-    /// r2v or f2v
-    #[arg(value_enum)]
-    mode: ModeArg,
-}
-
-#[derive(Debug, Args)]
 struct SystemPromptArgs {
-    /// r2v or f2v
-    #[arg(value_enum)]
-    mode: ModeArg,
-    /// r2v: with the video rules added at the end, as a request with a reference video gets it
+    /// r2v, the only mode [default: r2v]
+    #[arg(value_name = "MODE", value_parser = parse_mode)]
+    mode: Option<Mode>,
+    /// With the video rules added at the end, as a request with a reference video gets it
     #[arg(long)]
     video: bool,
 }
 
 #[derive(Debug, Args)]
 struct GuideArgs {
-    /// r2v, f2v, or video (how to build a motion prompt from a reference video)
+    /// r2v, or video (how to build a motion prompt from a reference video)
     #[arg(value_name = "TOPIC", value_parser = parse_guide)]
     topic: GuideTopic,
 }
@@ -647,7 +637,6 @@ impl GuideTopic {
     fn item(self) -> LibraryItem {
         match self {
             GuideTopic::Mode(Mode::R2v) => LibraryItem::GuideR2v,
-            GuideTopic::Mode(Mode::F2v) => LibraryItem::GuideF2v,
             GuideTopic::Video => LibraryItem::GuideVideo,
         }
     }
@@ -657,9 +646,10 @@ impl GuideTopic {
 fn parse_guide(text: &str) -> Result<GuideTopic, String> {
     match text.trim().to_ascii_lowercase().as_str() {
         "video" | "motion" | "video-ref" | "reference-video" => Ok(GuideTopic::Video),
-        other => <ModeArg as ValueEnum>::from_str(other, true)
-            .map(|mode| GuideTopic::Mode(mode.into()))
-            .map_err(|_| format!("'{text}': use r2v, f2v or video")),
+        other if Mode::is_removed_name(other) => {
+            Err(format!("'{text}': {}; use r2v or video", crate::gen::F2V_REMOVED))
+        }
+        other => Mode::from_str(other).map(GuideTopic::Mode).map_err(|_| format!("'{text}': use r2v or video")),
     }
 }
 
@@ -680,9 +670,9 @@ struct HistoryListArgs {
     /// Show at most N entries (0 = all)
     #[arg(long, short = 'n', value_name = "N", default_value_t = DEFAULT_HISTORY_LIMIT)]
     limit: usize,
-    /// Only prompts of this mode
-    #[arg(long, value_enum)]
-    mode: Option<ModeArg>,
+    /// Only prompts of this mode (r2v, the only one)
+    #[arg(long, value_name = "r2v", value_parser = parse_mode)]
+    mode: Option<Mode>,
     /// Only entries containing all these words (title, request, prompt, id)
     #[arg(long, value_name = "WORDS")]
     search: Option<String>,
@@ -788,35 +778,6 @@ struct LogsArgs {
     lines: usize,
 }
 
-/// `--mode`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum ModeArg {
-    /// Reference-to-video: up to 9 reference pictures (<Picture 1>..<Picture 9>)
-    #[value(aliases = ["ref", "reference", "r2va"])]
-    R2v,
-    /// First-frame video (I2VA) or first + last frame (FL2VA)
-    #[value(aliases = ["i2v", "i2va", "fl2va", "first-frame"])]
-    F2v,
-}
-
-impl From<ModeArg> for Mode {
-    fn from(mode: ModeArg) -> Self {
-        match mode {
-            ModeArg::R2v => Mode::R2v,
-            ModeArg::F2v => Mode::F2v,
-        }
-    }
-}
-
-impl From<Mode> for ModeArg {
-    fn from(mode: Mode) -> Self {
-        match mode {
-            Mode::R2v => ModeArg::R2v,
-            Mode::F2v => ModeArg::F2v,
-        }
-    }
-}
-
 /// `--thinking`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ThinkingArg {
@@ -894,10 +855,19 @@ fn parse_system(text: &str) -> Result<SystemArg, String> {
     }
     match text.to_ascii_lowercase().as_str() {
         "" | "none" | "off" | "no" => Ok(SystemArg::None),
+        other if Mode::is_removed_name(other) => {
+            Err(format!("{}: use none, r2v or file:PATH", crate::gen::F2V_REMOVED))
+        }
         other => Mode::from_str(other)
             .map(SystemArg::Mode)
-            .map_err(|_| format!("use none, r2v, f2v or file:PATH (not '{other}')")),
+            .map_err(|_| format!("use none, r2v or file:PATH (not '{other}')")),
     }
+}
+
+/// `--mode`: `r2v` (also `ref`, `reference`); the removed first-frame mode (`f2v`, `i2va`, `fl2va`)
+/// is a usage error that says so.
+fn parse_mode(text: &str) -> Result<Mode, String> {
+    Mode::from_str(text).map_err(|e| e.to_string())
 }
 
 /// A number in `min..=max`.
@@ -1493,7 +1463,7 @@ fn dispatch(ctx: &Ctx, command: Cmd) -> CliResult {
         Cmd::Templates(args) => cmd_templates(ctx, &args),
         Cmd::Template(args) => cmd_template(ctx, &args),
         Cmd::Fixes(args) => cmd_fixes(ctx, &args),
-        Cmd::SystemPrompt(args) => cmd_system_prompt(ctx, args.mode.into(), args.video),
+        Cmd::SystemPrompt(args) => cmd_system_prompt(ctx, args.mode.unwrap_or_default(), args.video),
         Cmd::Guide(args) => match args.topic {
             GuideTopic::Mode(mode) => cmd_library_text(ctx, args.topic.item(), mode),
             GuideTopic::Video => cmd_library_text(ctx, LibraryItem::GuideVideo, Mode::R2v),
@@ -1940,7 +1910,7 @@ fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
     let mut job = if let Some(path) = &args.spec_file {
         let mut spec = read_spec(path)?;
         if let Some(mode) = args.mode {
-            spec.mode = mode.into();
+            spec.mode = mode;
         }
         for l in loras {
             if l.name.trim().is_empty() || !spec.loras.iter().any(|s| s.is_named(&l.name)) {
@@ -1965,7 +1935,7 @@ fn cmd_write(ctx: &Ctx, args: &WriteArgs) -> CliResult {
         }
         WriteJob::from_spec(&spec, params).map_err(CliError::from)?
     } else {
-        let mode: Mode = args.mode.map(Into::into).ok_or_else(|| CliError::usage("--mode r2v|f2v is required"))?;
+        let mode: Mode = args.mode.unwrap_or_default();
         let mut text = match (&args.request, &args.request_file) {
             (Some(text), _) => normalize_text(text),
             (None, Some(path)) => read_text_file(path)?,
@@ -2005,10 +1975,7 @@ fn describe_refs(
         let Some(path) = r.image_path.clone().filter(|_| !r.send_image && r.description.trim().is_empty()) else {
             continue;
         };
-        let name = match mode {
-            Mode::R2v => format!("Ref {}", i + 1),
-            Mode::F2v => format!("Picture {}", i + 1),
-        };
+        let name = format!("Ref {}", i + 1);
         let described = if dry_run {
             match cache.lookup(&path, r.role, r.describe_look) {
                 Some(hit) => hit,
@@ -2126,9 +2093,6 @@ fn with_video_lines(
     session: &mut Option<Session>,
 ) -> Result<String, CliError> {
     let (path, role, seconds) = video;
-    if mode == Mode::F2v {
-        return Err(CliError::usage("a reference video is for r2v prompts: f2v cannot use one"));
-    }
     let mut v = RefVideo { role, ..RefVideo::default() };
     v.set_path(absolute(path));
     fill_video(ctx, &mut v, ctx.config(), None, video::DEFAULT_THRESHOLD, fill, run, session)?;
@@ -2538,18 +2502,13 @@ fn fix_job(ctx: &Ctx, args: &FixArgs) -> Result<(WriteJob, Vec<String>), CliErro
     Ok((job, warnings))
 }
 
-/// The fix job for a prompt that is not in History (`--file`, `--stdin`, MCP `prompt`): its kind
-/// from `--mode` or the text, the check facts from the options only, no pictures and no parent.
+/// The fix job for a prompt that is not in History (`--file`, `--stdin`, MCP `prompt`): r2v, the
+/// check facts from the options only, no pictures and no parent.
 fn pasted_fix_job(ctx: &Ctx, args: &FixArgs, typed: Option<&str>, prompt: &str) -> Result<WriteJob, CliError> {
     if prompt.trim().is_empty() {
         return Err(CliError::usage("the prompt to fix is empty"));
     }
-    let mode = match args.mode {
-        Some(mode) => mode.into(),
-        None => lint::detect_mode(prompt).ok_or_else(|| {
-            CliError::usage("cannot tell whether the prompt to fix is r2v or f2v: name it with --mode")
-        })?,
-    };
+    let mode = args.mode.unwrap_or_default();
     let cfg = ctx.config();
     let (method, params) = fix_settings(args, cfg);
     let mut lint_ctx = args.context.apply(LintContext { mode, ..LintContext::default() })?;
@@ -2786,7 +2745,7 @@ fn run_job(
     if job.save_history && outcome.history_id.is_none() {
         late.push(format!("the prompt could not be saved to the history ({})", history::history_dir().display()));
     }
-    let lint_context = writer::lint_context_for(&job, &outcome.prompt);
+    let lint_context = writer::lint_context_for(&job);
     let delivery = deliver(&outcome.prompt, run);
     warnings.extend(late.iter().cloned());
     warnings.extend(delivery.problems().cloned());
@@ -2932,9 +2891,6 @@ fn job_line(job: &WriteJob) -> String {
     if ctx.first_frame_pinned == Some(true) {
         facts.push("Ref 1 is the first frame".to_string());
     }
-    if ctx.has_last_frame == Some(true) {
-        facts.push("with last frame".to_string());
-    }
     let mut details = facts.join(", ");
     if !details.is_empty() {
         details.push_str("; ");
@@ -3014,11 +2970,8 @@ fn context_words(ctx: &LintContext) -> String {
     if let Some(n) = ctx.ref_count {
         words.push(plural(n, "picture"));
     }
-    match (ctx.mode, ctx.first_frame_pinned, ctx.has_last_frame) {
-        (Mode::R2v, Some(true), _) => words.push("first frame pinned".to_string()),
-        (Mode::F2v, _, Some(true)) => words.push("with last frame".to_string()),
-        (Mode::F2v, _, Some(false)) => words.push("first frame only".to_string()),
-        _ => {}
+    if ctx.first_frame_pinned == Some(true) {
+        words.push("first frame pinned".to_string());
     }
     if !ctx.lora_triggers.is_empty() {
         words.push(plural(ctx.lora_triggers.len(), "LoRA trigger"));
@@ -3062,8 +3015,7 @@ impl ContextArgs {
         Ok(out)
     }
 
-    /// The options on top of `ctx`. In f2v, `--refs 2` implies a last frame and `--last-frame`
-    /// two pictures (unless both are given). The triggers of `--lora` / `--trigger` are added.
+    /// The options on top of `ctx`. The triggers of `--lora` / `--trigger` are added.
     fn apply(&self, mut ctx: LintContext) -> Result<LintContext, CliError> {
         lora::merge_triggers(&mut ctx.lora_triggers, lora::triggers_of(&self.loras()?));
         if let Some(seconds) = self.duration {
@@ -3075,25 +3027,11 @@ impl ContextArgs {
                 return Err(CliError::usage(format!("--refs {n}: {} prompts use at most {max} pictures", ctx.mode)));
             }
             ctx.ref_count = Some(n);
-            if ctx.mode == Mode::F2v && self.last_frame.is_none() {
-                ctx.has_last_frame = Some(n >= 2);
-            }
         }
         if let Some(pinned) = self.pinned {
             ctx.first_frame_pinned = Some(pinned);
         }
-        if let Some(last) = self.last_frame {
-            ctx.has_last_frame = Some(last);
-            if ctx.mode == Mode::F2v && self.refs.is_none() {
-                ctx.ref_count = Some(if last { 2 } else { 1 });
-            }
-        }
         if self.video_role.is_some() || self.video_cuts.is_some() {
-            if ctx.mode == Mode::F2v {
-                return Err(CliError::usage(
-                    "--video-role / --video-cuts are for r2v prompts (f2v has no reference video)",
-                ));
-            }
             let mut facts = ctx.video.take().unwrap_or_default();
             if let Some(role) = self.video_role {
                 facts.role = role;
@@ -3124,13 +3062,7 @@ fn cmd_lint(ctx: &Ctx, args: &LintArgs) -> CliResult {
         Some(path) => read_text_file(path)?,
         None => read_stdin_text("the prompt to check")?,
     };
-    let mode = match args.mode {
-        Some(mode) => mode.into(),
-        None => lint::detect_mode(&text).unwrap_or_else(|| {
-            ctx.note("note: the text is neither an r2v nor an f2v prompt; checking it as r2v (use --mode)");
-            Mode::R2v
-        }),
-    };
+    let mode = args.mode.unwrap_or_default();
     let lint_ctx = args.context.apply(LintContext { mode, ..LintContext::default() })?;
     let report = lint::lint(&text, &lint_ctx);
     if ctx.json {
@@ -3348,7 +3280,7 @@ struct TemplateJson<'a> {
 
 fn cmd_templates(ctx: &Ctx, args: &TemplatesArgs) -> CliResult {
     let templates = Library::load().templates();
-    let wanted: Option<Mode> = args.mode.map(Into::into);
+    let wanted: Option<Mode> = args.mode;
     let shown: Vec<TemplateJson<'_>> = templates
         .iter()
         .enumerate()
@@ -3398,7 +3330,7 @@ fn cmd_template(ctx: &Ctx, args: &TemplateArgs) -> CliResult {
 fn cmd_fixes(ctx: &Ctx, args: &FixesArgs) -> CliResult {
     let library = Library::load();
     let fixes = match args.mode {
-        Some(mode) => library.fixes_for(mode.into()),
+        Some(mode) => library.fixes_for(mode),
         None => library.fixes(),
     };
     if ctx.json {
@@ -3422,15 +3354,11 @@ struct LibraryTextJson<'a> {
     text: &'a str,
 }
 
-/// `system-prompt <mode> [--video]`: the system prompt a request gets (r2v with a reference video:
+/// `system-prompt [<mode>] [--video]`: the system prompt a request gets (with a reference video:
 /// the video rules after it).
 fn cmd_system_prompt(ctx: &Ctx, mode: Mode, video: bool) -> CliResult {
-    if video && mode == Mode::F2v {
-        return Err(CliError::usage("--video is for r2v: f2v has no reference video"));
-    }
     if !video {
-        let item = if mode == Mode::R2v { LibraryItem::SystemR2v } else { LibraryItem::SystemF2v };
-        return cmd_library_text(ctx, item, mode);
+        return cmd_library_text(ctx, LibraryItem::SystemR2v, mode);
     }
     let library = Library::load();
     let text = library.system_prompt_for(mode, true);
@@ -3458,7 +3386,6 @@ fn cmd_library_text(ctx: &Ctx, item: LibraryItem, mode: Mode) -> CliResult {
     if ctx.json {
         let official_guide = match item {
             LibraryItem::GuideR2v | LibraryItem::GuideVideo => Some(crate::GUIDE_REF_URL),
-            LibraryItem::GuideF2v => Some(crate::GUIDE_BASE_URL),
             _ => None,
         };
         print_json(&LibraryTextJson {
@@ -3548,7 +3475,7 @@ fn cmd_history(ctx: &Ctx, cmd: &HistoryCmd) -> CliResult {
 }
 
 fn history_list(ctx: &Ctx, args: &HistoryListArgs) -> CliResult {
-    let wanted: Option<Mode> = args.mode.map(Into::into);
+    let wanted: Option<Mode> = args.mode;
     let query = args.search.as_deref().unwrap_or("");
     let mut entries: Vec<HistoryEntry> = history::list()
         .into_iter()
@@ -4361,6 +4288,25 @@ fn fill_spec_defaults(spec: &mut serde_json::Value) {
     }
 }
 
+/// What a request spec asks of the removed first-frame mode, if anything: `"mode": "f2v"` (or
+/// `i2va`, `fl2va` ...) or a picture with the `last_frame` role. Old saved files still load such
+/// values (as r2v and a keyframe); a spec given to `bh3 write` is an error instead.
+pub(crate) fn removed_in_spec(spec: &serde_json::Value) -> Option<String> {
+    if spec.get("mode").and_then(serde_json::Value::as_str).is_some_and(Mode::is_removed_name) {
+        return Some(format!("\"mode\": {}", crate::gen::F2V_REMOVED));
+    }
+    let refs = spec.get("refs").and_then(serde_json::Value::as_array)?;
+    let last = refs.iter().position(|r| {
+        r.get("role").and_then(serde_json::Value::as_str).is_some_and(|role| {
+            let role = role.trim().to_ascii_lowercase().replace(['_', ' '], "-");
+            role == "last-frame"
+        })
+    })?;
+    Some(format!(
+        "refs[{last}]: the \"last_frame\" role went with the removed f2v (first-frame) mode; use \"keyframe\""
+    ))
+}
+
 /// A RequestSpec JSON file. Relative picture paths are relative to the file's folder.
 fn read_spec(path: &Path) -> Result<RequestSpec, CliError> {
     let invalid = |e: serde_json::Error| {
@@ -4371,6 +4317,9 @@ fn read_spec(path: &Path) -> Result<RequestSpec, CliError> {
     };
     let text = read_text_file(path)?;
     let mut value: serde_json::Value = serde_json::from_str(&text).map_err(invalid)?;
+    if let Some(removed) = removed_in_spec(&value) {
+        return Err(CliError::usage(format!("{}: {removed}", path.display())));
+    }
     fill_spec_defaults(&mut value);
     let mut spec: RequestSpec = serde_json::from_value(value).map_err(invalid)?;
     // Absolute, so the history keeps paths that work from any folder (`bh3 fix`, the app).
@@ -4539,20 +4488,26 @@ mod tests {
     }
 
     #[test]
-    fn write_needs_exactly_one_input_and_a_mode() {
+    fn write_needs_exactly_one_input_and_r2v() {
         assert!(parse(&["write", "--mode", "r2v", "--request", "Ref 1: a woman."]).is_ok());
         assert!(parse(&["write", "--spec-file", "form.json"]).is_ok(), "the spec gives the mode");
         let missing = parse(&["write", "--mode", "r2v"]).unwrap_err();
         assert_eq!(missing.exit_code(), EXIT_USAGE);
-        assert!(parse(&["write", "--request", "x"]).is_err(), "no mode");
+        assert!(parse(&["write", "--request", "x"]).is_ok(), "r2v is the default");
         assert!(parse(&["write", "--mode", "r2v", "--request", "x", "--stdin"]).is_err());
         assert!(parse(&["write", "--mode", "bogus", "--request", "x"]).is_err());
+        // The removed first-frame mode is a usage error that says so.
+        for removed in ["f2v", "fl2va", "I2VA"] {
+            let err = parse(&["write", "--mode", removed, "--request", "x"]).unwrap_err();
+            assert_eq!(err.exit_code(), EXIT_USAGE);
+            assert!(err.to_string().contains("f2v (first-frame) mode was removed"), "{err}");
+        }
         // Aliases, and global options after the subcommand.
-        let cli = parse(&["write", "--mode", "fl2va", "--stdin", "--json", "--thinking", "xhigh"]).unwrap();
+        let cli = parse(&["write", "--mode", "ref", "--stdin", "--json", "--thinking", "xhigh"]).unwrap();
         assert!(cli.global.json);
         match cli.command {
             Cmd::Write(args) => {
-                assert_eq!(args.mode, Some(ModeArg::F2v));
+                assert_eq!(args.mode, Some(Mode::R2v));
                 assert_eq!(args.gen.thinking, Some(ThinkingArg::High));
                 assert!(args.stdin);
             }
@@ -4566,8 +4521,9 @@ mod tests {
             Cmd::Lint(lint) => lint.context,
             other => panic!("{other:?}"),
         };
-        let c = ctx_of(&["lint", "--pinned", "--last-frame=false", "--refs", "2", "--duration", "6.5"]);
-        assert_eq!((c.pinned, c.last_frame, c.refs, c.duration), (Some(true), Some(false), Some(2), Some(6.5)));
+        let c = ctx_of(&["lint", "--pinned", "--refs", "2", "--duration", "6.5"]);
+        assert_eq!((c.pinned, c.refs, c.duration), (Some(true), Some(2), Some(6.5)));
+        assert!(parse(&["lint", "--last-frame=false"]).is_err(), "went with the f2v mode");
         assert_eq!(ctx_of(&["lint", "--pinned=no"]).pinned, Some(false));
         assert_eq!(ctx_of(&["lint"]).pinned, None);
         assert!(parse(&["lint", "--refs", "10"]).is_err());
@@ -4591,7 +4547,9 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(parse(&["config", "set", "writer.seed", "-5"]).is_ok());
-        assert!(parse(&["fixes", "--mode", "f2v"]).is_ok());
+        assert!(parse(&["fixes", "--mode", "r2v"]).is_ok());
+        assert!(parse(&["fixes", "--mode", "f2v"]).is_err());
+        assert!(parse(&["system-prompt"]).is_ok() && parse(&["system-prompt", "f2v"]).is_err());
         assert!(parse(&["fixes", "--mode", "t2v"]).is_err());
         assert!(parse(&["mcp"]).is_ok());
     }
@@ -4609,7 +4567,17 @@ mod tests {
         )
         .unwrap();
         let spec = read_spec(&file);
+        // A spec of the removed first-frame mode is an error, not read as r2v.
+        let old = dir.join("old.json");
+        std::fs::write(&old, r#"{"mode": "f2v", "refs": [{"description": "a man"}]}"#).unwrap();
+        let err = read_spec(&old).unwrap_err();
+        let last = dir.join("last.json");
+        std::fs::write(&last, r#"{"refs": [{"role": "person"}, {"role": "last_frame"}]}"#).unwrap();
+        let last_err = read_spec(&last).unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(err.code, EXIT_USAGE);
+        assert!(err.message.contains("f2v (first-frame) mode was removed"), "{}", err.message);
+        assert!(last_err.message.contains("refs[1]") && last_err.message.contains("keyframe"), "{}", last_err.message);
         let image = spec.unwrap().refs[0].image_path.clone().unwrap();
         assert!(image.is_absolute(), "{}", image.display());
         assert_eq!(image, absolute(&dir).join("ref1.png"));
@@ -4619,22 +4587,19 @@ mod tests {
     fn system_prompt_choices() {
         assert_eq!(parse_system("none"), Ok(SystemArg::None));
         assert_eq!(parse_system("R2V"), Ok(SystemArg::Mode(Mode::R2v)));
-        assert_eq!(parse_system("i2v"), Ok(SystemArg::Mode(Mode::F2v)));
+        assert!(parse_system("f2v").is_err_and(|e| e.contains("was removed")));
         assert_eq!(parse_system("file: my prompt.txt"), Ok(SystemArg::File(PathBuf::from("my prompt.txt"))));
         assert!(parse_system("file:").is_err());
         assert!(parse_system("pirate").is_err());
     }
 
     #[test]
-    fn context_options_override_and_link_f2v_facts() {
-        let base = request::context_from_text(Mode::F2v, "Picture 1: a man. 6 s: he waves.");
-        let opts = ContextArgs { refs: Some(2), ..ContextArgs::default() };
+    fn context_options_override_the_request() {
+        let base = request::context_from_text(Mode::R2v, "Ref 1: a man. 6 s: he waves.");
+        let opts = ContextArgs { refs: Some(2), duration: Some(3.0), pinned: Some(true), ..ContextArgs::default() };
         let c = opts.apply(base.clone()).unwrap();
-        assert_eq!((c.ref_count, c.has_last_frame), (Some(2), Some(true)));
-        let opts = ContextArgs { last_frame: Some(false), duration: Some(3.0), ..ContextArgs::default() };
-        let c = opts.apply(base.clone()).unwrap();
-        assert_eq!((c.ref_count, c.has_last_frame, c.duration_s), (Some(1), Some(false), Some(3.0)));
-        let too_many = ContextArgs { refs: Some(3), ..ContextArgs::default() };
+        assert_eq!((c.ref_count, c.duration_s, c.first_frame_pinned), (Some(2), Some(3.0), Some(true)));
+        let too_many = ContextArgs { refs: Some(10), ..ContextArgs::default() };
         assert_eq!(too_many.apply(base).unwrap_err().code, EXIT_USAGE);
 
         let partial = LintContext { mode: Mode::R2v, duration_s: Some(8.0), ..LintContext::default() };
@@ -4649,7 +4614,7 @@ mod tests {
     fn guide_topics() {
         assert_eq!(parse_guide("Video"), Ok(GuideTopic::Video));
         assert_eq!(parse_guide("motion"), Ok(GuideTopic::Video));
-        assert_eq!(parse_guide("fl2va"), Ok(GuideTopic::Mode(Mode::F2v)));
+        assert!(parse_guide("fl2va").is_err_and(|e| e.contains("was removed")));
         assert_eq!(parse_guide("r2v").map(GuideTopic::item), Ok(LibraryItem::GuideR2v));
         assert!(parse_guide("dance").is_err());
         assert_eq!(LibraryItem::from_id("guide_video.md"), Some(LibraryItem::GuideVideo));
@@ -4696,9 +4661,6 @@ mod tests {
         assert_eq!((kept.role, kept.shot_starts), (VideoRole::Recreate, facts.shot_starts));
         let bad = ContextArgs { video_cuts: Some("soon".into()), ..ContextArgs::default() };
         assert_eq!(bad.apply(r2v).unwrap_err().code, EXIT_USAGE);
-        let f2v = LintContext { mode: Mode::F2v, ..LintContext::default() };
-        let opts = ContextArgs { video_role: Some(VideoRole::Motion), ..ContextArgs::default() };
-        assert_eq!(opts.apply(f2v).unwrap_err().code, EXIT_USAGE);
     }
 
     #[test]
@@ -4797,12 +4759,12 @@ mod tests {
         assert_eq!(listed, report.errors() + report.warnings());
         assert!(!fix.contains("No subtitles"), "info issues are left out: {fix}");
 
-        let good = include_str!("../../tests/fixtures/good_f2v_e8.txt");
+        let good = include_str!("../../tests/fixtures/good_r2v_romance_1.txt");
         let ctx = LintContext {
-            mode: Mode::F2v,
-            duration_s: Some(3.0),
+            mode: Mode::R2v,
+            duration_s: Some(6.0),
             ref_count: Some(2),
-            has_last_frame: Some(true),
+            first_frame_pinned: Some(false),
             ..LintContext::default()
         };
         let report = lint::lint(good, &ctx);

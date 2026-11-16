@@ -16,7 +16,7 @@ pub fn real_seconds(seconds: f32) -> f32 {
     frames_for_seconds(seconds) as f32 / 24.0
 }
 
-/// Real length with two decimals, as the FL2VA alignment line needs it (`6.58`).
+/// Real length with two decimals, as the request and the length tables give it (`6.58`).
 /// Halves round up (10 s = 10.125 s -> `10.13`), matching the guides and system prompts.
 pub fn format_real(seconds: f32) -> String {
     let frames = frames_for_seconds(seconds) as u64;

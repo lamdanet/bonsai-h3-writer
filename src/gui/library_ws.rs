@@ -36,9 +36,8 @@ const ROW_SELECTED: Color32 = Color32::from_rgb(36, 54, 98);
 const ROW_HOVER: Color32 = Color32::from_rgb(29, 32, 39);
 /// "edited" badge: Blender's library-override teal.
 const EDITED: Color32 = Color32::from_rgb(80, 190, 190);
-/// Mode badges in the templates preview.
+/// Mode badge in the templates preview.
 const R2V_COLOR: Color32 = Palette::INFO;
-const F2V_COLOR: Color32 = Color32::from_rgb(190, 140, 235);
 /// Saving the shown item.
 const SAVE_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 /// A token count without an answer by then is given up (a failure arrives as an error toast
@@ -99,13 +98,11 @@ enum PreviewData {
 impl PreviewData {
     fn of(item: LibraryItem, text: &str) -> Self {
         match item {
-            LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => PreviewData::Prompt,
+            LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo => PreviewData::Prompt,
             LibraryItem::Templates => PreviewData::Templates(library::parse_templates(text)),
             LibraryItem::Fixes => PreviewData::Fixes(library::parse_fixes(text)),
             LibraryItem::Checklist => PreviewData::Checklist(library::parse_checklist(text)),
-            LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => {
-                PreviewData::Outline(outline(text))
-            }
+            LibraryItem::GuideR2v | LibraryItem::GuideVideo => PreviewData::Outline(outline(text)),
         }
     }
 }
@@ -517,9 +514,9 @@ enum Group {
 impl Group {
     fn of(item: LibraryItem) -> Self {
         match item {
-            LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => Group::SystemPrompts,
+            LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo => Group::SystemPrompts,
             LibraryItem::Templates | LibraryItem::Fixes | LibraryItem::Checklist => Group::Write,
-            LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => Group::Guides,
+            LibraryItem::GuideR2v | LibraryItem::GuideVideo => Group::Guides,
         }
     }
     fn title(self) -> &'static str {
@@ -533,16 +530,16 @@ impl Group {
 
 /// A readable guide (shown as a formatted page unless Edit is chosen).
 fn is_guide(item: LibraryItem) -> bool {
-    matches!(item, LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo)
+    matches!(item, LibraryItem::GuideR2v | LibraryItem::GuideVideo)
 }
 
 fn item_icon(item: LibraryItem) -> &'static str {
     match item {
-        LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => icons::CHAT,
+        LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo => icons::CHAT,
         LibraryItem::Templates => icons::NOTE,
         LibraryItem::Fixes => icons::WRENCH,
         LibraryItem::Checklist => icons::CHECK,
-        LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => icons::BOOK,
+        LibraryItem::GuideR2v | LibraryItem::GuideVideo => icons::BOOK,
     }
 }
 
@@ -1002,11 +999,10 @@ fn used_by(item: LibraryItem) -> &'static str {
         LibraryItem::SystemR2vVideo => {
             "Only r2v requests with a reference video (Video 1), after the r2v system prompt"
         }
-        LibraryItem::SystemF2v => "Every f2v request (Fix, bh3, MCP); Chat (H3 f2v)",
         LibraryItem::Templates => "bh3 templates / bh3 template, MCP (not shown in Write)",
         LibraryItem::Fixes => "Fix (the fix buttons), bh3 fixes",
         LibraryItem::Checklist => "Kept for reference (not shown in Write)",
-        LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => "Reading only - not sent to Bonsai",
+        LibraryItem::GuideR2v | LibraryItem::GuideVideo => "Reading only - not sent to Bonsai",
     }
 }
 
@@ -1088,18 +1084,14 @@ fn templates_preview(ui: &mut Ui, templates: &[Template]) {
         empty_note(ui, "No templates found - check the \"==== r2v ====\" and \"--- title ---\" lines.");
         return;
     }
-    let r2v = templates.iter().filter(|t| t.mode == Mode::R2v).count();
     ui.label(
-        RichText::new(format!("{r2v} r2v · {} f2v - hover one to see its text", templates.len() - r2v))
-            .small()
-            .color(Palette::TEXT_DIM),
+        RichText::new(format!("{} r2v - hover one to see its text", templates.len())).small().color(Palette::TEXT_DIM),
     );
     ui.add_space(2.0);
     for template in templates {
         let row = ui.horizontal(|ui| {
             let (label, color) = match template.mode {
                 Mode::R2v => ("r2v", R2V_COLOR),
-                Mode::F2v => ("f2v", F2V_COLOR),
             };
             widgets::badge(ui, label, color);
             ui.add(egui::Label::new(&template.title).wrap());
@@ -1176,16 +1168,16 @@ fn outline_preview(ui: &mut Ui, headings: &[(usize, String)], stats: TextStats) 
 
 fn tips_panel(ui: &mut Ui, item: LibraryItem) {
     let specific: &[&str] = match item {
-        LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo | LibraryItem::SystemF2v => &[
+        LibraryItem::SystemR2v | LibraryItem::SystemR2vVideo => &[
             "Change one thing at a time, then test it with a prompt in Write: its check shows \
              whether the prompt format still holds.",
             "The first request after a change is slower: llama-server reads the new system prompt once, \
              later requests reuse its cache.",
         ],
         LibraryItem::Templates => &[
-            "\"==== r2v ... ====\" / \"==== f2v ... ====\" starts a section, \"--- title ---\" a template.",
+            "\"==== r2v ... ====\" starts a section, \"--- title ---\" a template.",
             "Put what the user fills in between < >, e.g. <age, hair, clothes>.",
-            "Sections without r2v / f2v in the heading are ignored.",
+            "Sections without r2v in the heading (and old f2v ones) are ignored.",
         ],
         LibraryItem::Fixes => &[
             "One fix per line. The first paragraph (title in capitals) and a closing note are not fixes.",
@@ -1195,7 +1187,7 @@ fn tips_panel(ui: &mut Ui, item: LibraryItem) {
             "\"[ ]\" starts an item; indented lines continue it.",
             "Any other line names the section of the items below it.",
         ],
-        LibraryItem::GuideR2v | LibraryItem::GuideF2v | LibraryItem::GuideVideo => &[
+        LibraryItem::GuideR2v | LibraryItem::GuideVideo => &[
             "Markdown: lines starting with # are headings (see the outline above).",
             "Guides are for you to read - Bonsai never sees them.",
         ],

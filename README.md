@@ -38,14 +38,11 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
 
 ## What it does
 
-- **Writes official-format H3 prompts** for both ways of using H3:
-  - **r2v** (reference-to-video): up to 9 reference pictures (`<Picture 1>` ... `<Picture 9>`)
-    give the look of people, places, outfits, props or style. The prompt has the six sections
-    `subject_definitions`, `summary`, `retention_analysis`, `detailed_description`,
-    `overall_soundscape` and `non_diegetic_music`.
-  - **f2v** (first-frame video): a first frame (I2VA) or a first and a last frame (FL2VA). The
-    prompt starts with the alignment line, then `integrated_multimodal_description`,
-    `overall_soundscape` and `non_diegetic_music`.
+- **Writes official-format H3 reference-to-video (r2v) prompts**: up to 9 reference pictures
+  (`<Picture 1>` ... `<Picture 9>`) give the look of people, places, outfits, props or style, and
+  Ref 1 can be pinned as the exact first frame. The prompt has the six sections
+  `subject_definitions`, `summary`, `retention_analysis`, `detailed_description`,
+  `overall_soundscape` and `non_diegetic_music`.
 - **Describes your reference pictures once.** Pick a picture and Bonsai's vision input writes
   what it shows for its role (a person, a place, an outfit, the look) into the description, in
   about 18 s. Prompts are then written from that text: fast, cache-friendly, and you can correct
@@ -54,7 +51,7 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
   LoRA once with its triggers and add it to a request: Bonsai is asked to write them word for
   word, and the check flags a trigger that is missing or was changed.
 - **Uses the real clip length.** H3 renders 24 fps on a 17k+5 frame grid, so a requested 6 s clip
-  is really 6.58 s. Shot timestamps and the FL2VA alignment line use the real length.
+  is really 6.58 s. Shot timestamps use the real length.
 - **Checks every prompt** against the guides: sections and their order, task tags, picture
   numbers, retention markers, shot timestamps, dialogue format and description length. You get a
   score, a list of issues and one-click fixes.
@@ -316,13 +313,13 @@ Talk to Bonsai directly, as in its web UI.
   - **Videos** (mp4, mov, webm ...): ffmpeg finds the shots and each shot goes to Bonsai as one
     picture of three frames in time order, with the video's length and shot times (at most 12
     shots, ~1,100 tokens each). Needs ffmpeg, as for reference videos.
-- Right panel: system prompt (none, H3 r2v, H3 f2v or your own; **Load from a text file...**
+- Right panel: system prompt (none, H3 r2v or your own; **Load from a text file...**
   makes a .txt your own), generation settings, a context usage bar (prompt tokens of the context
   size, and what the attachments add), regenerate and clear.
 
 ### Library
 
-The texts behind the writer, ready to edit: the r2v and f2v system prompts, the r2v video rules
+The texts behind the writer, ready to edit: the r2v system prompt, the r2v video rules
 (added to the r2v system prompt only for a request with a reference video), the request templates,
 the follow-up fixes, the checklist and short readable guides - also **Guide - motion from a video**
 (the book button on the Reference video card opens it): building a motion prompt from a reference
@@ -750,7 +747,7 @@ bh3 status
 bh3 write --mode r2v --request "Ref 1: a young woman with short black hair in a denim jacket. Ref 2: a rainy neon street at night (place). 6 s, one take: she turns to the camera and smiles. Style: 35mm film look."
 
 # The same from a file, as JSON, and stop Bonsai afterwards if this command started it
-bh3 write --mode f2v --request-file req.txt --json --stop-after
+bh3 write --request-file req.txt --json --stop-after
 
 # Fix the newest prompt: with your own words, or with what the check found
 bh3 fix --last --fix "Make the detailed_description longer (about 350 words)."
@@ -931,12 +928,11 @@ library, history), `src\gui\` the desktop app, `src\cli\` the command line tool 
 
 ## Official H3 prompt guides
 
-The system prompts and the checker follow MiniMax's official guides:
+The system prompt and the checker follow MiniMax's official guide:
 
 - [Video prompt writing guide - reference mode (r2v)](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md)
-- [Video prompt writing guide - first frame and text (T2VA, I2VA, FL2VA, L2VA)](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md)
 
-Short summaries are built in: **Library > Guide - r2v (images)** and **Guide - f2v (first frame)**.
+A short summary is built in: **Library > Guide - r2v (images)**.
 
 ## License
 
