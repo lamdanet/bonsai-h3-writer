@@ -1,6 +1,7 @@
 //! The Write page's state and its automatic settings, without the UI: the pictures and how
-//! their roles are guessed ([`guess_roles`]), the cuts read from what happens ([`auto_cuts`]),
-//! the request built from the page ([`request_spec`]), the one automatic fix ([`auto_fix`]), a
+//! their roles are guessed ([`guess_roles`]), the request built from the page with the shots left
+//! to Bonsai ([`request_spec`], `cuts_auto`), the shots it chose ([`shots_text`]), the one
+//! automatic fix ([`auto_fix`]), a
 //! History entry opened here ([`page_of_entry`]) and `write.json` ([`read_page`],
 //! [`write_page`]).
 
@@ -15,7 +16,7 @@ use bh3::request::{CameraPreset, RefImage, RefRole, RequestSpec, StylePreset, MA
 use bh3::writer;
 use serde::{Deserialize, Serialize};
 
-use crate::gui::prompt_common::{self as common, SentRequest};
+use crate::gui::prompt_common::SentRequest;
 
 /// The page in the config folder (see [`Page`]).
 pub(super) const STATE_FILE: &str = "write.json";
@@ -110,38 +111,22 @@ pub(super) fn guess_roles(pictures: &mut [Picture]) {
     }
 }
 
-/// The cuts of a clip from what happens: none when the text asks for one take, else one fewer
-/// than its steps (split at `;`, "then" and sentence ends), at most what the length suits.
-pub(super) fn auto_cuts(action: &str, duration_s: u32) -> u32 {
-    let lower = action.to_lowercase();
-    let one_take = ["one take", "single take", "one continuous", "continuous", "single shot", "no cuts", "no cut"];
-    if one_take.iter().any(|w| lower.contains(w)) {
-        return 0;
-    }
-    let steps = lower
-        .split(';')
-        .flat_map(|part| part.split(" then "))
-        .flat_map(split_sentences)
-        .filter(|s| s.chars().any(char::is_alphanumeric))
-        .count();
-    (steps.saturating_sub(1) as u32).min(lengths::suggested_max_cuts(duration_s as f32))
-}
-
-/// Sentences of `text`: split after `.`, `!` or `?` followed by a space or the end (so `2.5 m`
-/// stays one).
-pub(super) fn split_sentences(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    for (k, &(i, c)) in chars.iter().enumerate() {
-        let next_is_space = chars.get(k + 1).is_none_or(|(_, n)| n.is_whitespace());
-        if matches!(c, '.' | '!' | '?') && next_is_space {
-            out.push(&text[start..i]);
-            start = i + c.len_utf8();
+/// The shots Bonsai chose, from the check of its prompt: "one take" or "3 shots, cuts at
+/// 00:03.400 and 00:06.800" (`None` before a prompt is checked).
+pub(super) fn shots_text(report: &LintReport) -> Option<String> {
+    let cuts: Vec<String> = report.shots.iter().filter_map(|s| s.time_s).map(lengths::shot_timestamp).collect();
+    match (report.shots.len(), cuts.len()) {
+        (0, _) => None,
+        (1, _) => Some("one take".to_string()),
+        (n, 0) => Some(format!("{n} shots")),
+        (n, _) => {
+            let times = match cuts.split_last() {
+                Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+                _ => cuts.join(""),
+            };
+            Some(format!("{n} shots, {} at {times}", if cuts.len() == 1 { "cut" } else { "cuts" }))
         }
     }
-    out.push(&text[start..]);
-    out
 }
 
 /// One of [`LENGTHS`] for a length from elsewhere: the first that is as long, else the longest.
@@ -172,7 +157,8 @@ pub(super) fn request_spec(page: &Page) -> RequestSpec {
         mode: Mode::R2v,
         refs,
         duration_s: page.duration_s,
-        cuts: auto_cuts(&page.action, page.duration_s),
+        cuts: 0,
+        cuts_auto: true,
         action: page.action.trim().to_string(),
         style: StylePreset::Natural,
         camera: CameraPreset::Auto,
@@ -329,12 +315,6 @@ pub(super) fn role_name(role: RefRole) -> &'static str {
     ROLES.iter().find(|(r, _)| *r == role).map_or_else(|| role.label(), |(_, name)| name)
 }
 
-pub(super) fn cuts_text(cuts: u32) -> String {
-    match cuts {
-        0 => "one take".to_string(),
-        n => common::plural(n as usize, "cut", "cuts"),
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -346,20 +326,35 @@ mod tests {
     }
 
     #[test]
-    fn cuts_follow_the_steps_of_the_text() {
-        assert_eq!(auto_cuts("", 6), 0);
-        assert_eq!(auto_cuts("She smiles.", 6), 0);
-        assert_eq!(auto_cuts("She walks to the window, then turns and smiles.", 6), 1);
-        assert_eq!(auto_cuts("She sits; she drinks; she laughs", 10), 2);
-        assert_eq!(auto_cuts("He runs. He jumps! He lands? He bows.", 10), 3);
-        // Clamped to what the length suits.
-        assert_eq!(auto_cuts("A. B. C. D. E. F. G.", 6), lengths::suggested_max_cuts(6.0));
-        // One take wins, whatever the steps.
-        assert_eq!(auto_cuts("One take: she walks in, then sits down.", 10), 0);
-        assert_eq!(auto_cuts("A continuous shot. She dances. She bows.", 10), 0);
-        assert_eq!(auto_cuts("Single shot; he turns", 6), 0);
-        // A decimal point is no sentence end.
-        assert_eq!(auto_cuts("She walks 2.5 m to the door.", 6), 0);
+    fn bonsai_decides_the_shots_and_the_page_shows_them() {
+        // Any wording: no cut count is sent, the request asks Bonsai to decide.
+        let mut page = Page { action: "She walks then stops; drone shot, a slow orbit.".into(), ..Page::default() };
+        page.duration_s = 10;
+        let spec = request_spec(&page);
+        assert!(spec.cuts_auto && spec.cuts == 0);
+        let text = spec.build_text();
+        assert!(text.contains(bh3::request::AUTO_SHOTS), "{text}");
+        assert!(text.contains("Length: detailed_description about 450 words in all"), "{text}");
+        assert!(text.contains("250 with 2 shots, 160 with 3 shots"), "{text}");
+        assert!(!text.contains(" cuts:") && !text.contains("one take:"), "{text}");
+        // What it chose, from the check of its prompt.
+        let shot = |number, time_s| bh3::lint::ShotInfo { number, time_s, words: 100 };
+        let mut report = LintReport {
+            mode: Mode::R2v,
+            ok: true,
+            score: 100,
+            word_count: 0,
+            description_words: 0,
+            shots: Vec::new(),
+            issues: Vec::new(),
+        };
+        assert_eq!(shots_text(&report), None);
+        report.shots = vec![shot(1, None)];
+        assert_eq!(shots_text(&report).as_deref(), Some("one take"));
+        report.shots.push(shot(2, Some(3.4)));
+        assert_eq!(shots_text(&report).as_deref(), Some("2 shots, cut at 00:03.400"));
+        report.shots.push(shot(3, Some(6.8)));
+        assert_eq!(shots_text(&report).as_deref(), Some("3 shots, cuts at 00:03.400 and 00:06.800"));
     }
 
     #[test]
@@ -397,7 +392,7 @@ mod tests {
         assert_eq!(undescribed(&page.pictures), vec![(PathBuf::from("beach.png"), RefRole::Place)]);
 
         let spec = request_spec(&page);
-        assert_eq!((spec.mode, spec.duration_s, spec.cuts), (Mode::R2v, 10, 1));
+        assert_eq!((spec.mode, spec.duration_s, spec.cuts, spec.cuts_auto), (Mode::R2v, 10, 0, true));
         assert_eq!(spec.action, "She waves, then she leaves.");
         assert_eq!(
             (spec.style, spec.camera, spec.first_frame_pinned),

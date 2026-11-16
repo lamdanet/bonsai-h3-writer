@@ -29,6 +29,13 @@ use crate::video::{RefVideo, VideoFacts, VideoRole};
 /// Most reference images an r2v prompt can use (`<Picture 1>`..`<Picture 9>`).
 pub const MAX_R2V_REFS: usize = 9;
 
+/// The take of a request whose shots Bonsai decides ([`RequestSpec::cuts_auto`]): the user's
+/// shots and camera moves when the action names them, else Bonsai's choice within the length.
+pub const AUTO_SHOTS: &str = "shots as the action needs (follow any shots, cuts or camera moves it names; one take if it \
+                              asks for one; otherwise at most about one cut per 3 s, each cut showing something new)";
+/// The word budget of such a request: the guide's 350-500 words, whatever the number of shots.
+pub const AUTO_WORDS: usize = 450;
+
 /// Approximate prompt tokens one picture costs on Bonsai's vision input at most: pictures are
 /// sent with their longest side at 1024 px or less ([`ImageAttachment::from_file`] scales big ones
 /// down, also on CUDA where llama-server does not cap them), about one token per 32x32 px.
@@ -404,6 +411,11 @@ pub struct RequestSpec {
     pub duration_s: u32,
     /// 0 = one continuous take.
     pub cuts: u32,
+    /// Bonsai decides the shots from the action ([`AUTO_SHOTS`]) and `cuts` is not sent: the
+    /// Write page, so the user can phrase the action freely (a word counter of the action's
+    /// sentences split "walks then stops" into two shots, 2026-11-16).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cuts_auto: bool,
     /// What happens (one continuous action per shot works best).
     pub action: String,
     /// Where it happens / light / time of day (when no picture gives the place).
@@ -437,6 +449,7 @@ impl Default for RequestSpec {
             refs: vec![RefImage::default()],
             duration_s: 6,
             cuts: 0,
+            cuts_auto: false,
             action: String::new(),
             place: String::new(),
             outfit: String::new(),
@@ -825,13 +838,15 @@ impl RequestSpec {
     }
 
     /// "6 s (real length 6.58 s), one take: <action>. Camera: <...>. Style: <...>." The real length
-    /// is spelled out, so Bonsai never has to work it out (the shot times need it).
+    /// is spelled out, so Bonsai never has to work it out (the shot times need it). With
+    /// `cuts_auto` the take reads [`AUTO_SHOTS`] instead of a number of cuts.
     fn shot_line(&self) -> String {
         let video_shots = self.used_video().map_or(0, |v| v.shots_within(self.real_length()).len());
         let take = match (self.cuts, video_shots) {
             (_, 1) => "one take as in Video 1".to_string(),
             (_, 2) => "1 cut as in Video 1".to_string(),
             (_, n) if n > 2 => format!("{} cuts as in Video 1", n - 1),
+            _ if self.cuts_auto => AUTO_SHOTS.to_string(),
             (0, _) => "one take".to_string(),
             (1, _) => "1 cut".to_string(),
             (n, _) => format!("{n} cuts"),
@@ -870,6 +885,20 @@ impl RequestSpec {
     fn length_line(&self) -> Option<String> {
         if self.used_video().is_some() {
             return None;
+        }
+        if self.cuts_auto {
+            // Words per shot for the shot counts the length allows: a total alone ran to 680 words
+            // (2026-11-16), a number per shot holds Bonsai closer.
+            let max_shots = lengths::suggested_max_cuts(self.duration_s as f32) as usize + 1;
+            let per_shot: Vec<String> = (2..=max_shots.max(2))
+                .map(|n| format!("{} with {n} shots", crate::video_prompt::words_per_shot(n)))
+                .collect();
+            return Some(format!(
+                "Length: detailed_description about {AUTO_WORDS} words in all, whatever the number of shots; \
+                 per shot about {} words in one take, {}.",
+                crate::video_prompt::words_per_shot(1),
+                per_shot.join(", ")
+            ));
         }
         let shots = self.cuts as usize + 1;
         let words = crate::video_prompt::words_per_shot(shots);

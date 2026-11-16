@@ -4,8 +4,9 @@
 //! place in the list until the user picks one, see [`model::guess_roles`], and Bonsai's description
 //! under it once made), **what happens** (one text) and the **length** (6, 10 or 15 s).
 //! Everything else is automatic: the tested generation settings ([`GenParams::prompt_writer`]),
-//! r2v with the natural look and the camera left to Bonsai, and the cuts read from the text
-//! ([`model::auto_cuts`]).
+//! r2v with the natural look, and the shots, cuts and camera left to Bonsai: what happens is
+//! sent as written (`RequestSpec::cuts_auto`), and the shots it chose are shown with the result
+//! ([`model::shots_text`]).
 //!
 //! **Write prompt** (Ctrl+Enter; Cancel or Esc stops it) does it all: it starts Bonsai when it
 //! is off and does not start by itself, has Bonsai describe each picture that has no description
@@ -42,8 +43,8 @@ use super::widgets::{self, icons};
 mod model;
 
 use model::{
-    add_pictures, auto_cuts, auto_fix, cuts_text, default_length, guess_roles, page_missing, page_of_entry, read_page,
-    request_spec, role_name, take_description, tidy, undescribed, write_page, Page, Picture, Written, LENGTHS, ROLES,
+    add_pictures, auto_fix, default_length, guess_roles, page_missing, page_of_entry, read_page,
+    request_spec, role_name, shots_text, take_description, tidy, undescribed, write_page, Page, Picture, Written, LENGTHS, ROLES,
     STATE_FILE,
 };
 
@@ -718,13 +719,10 @@ fn inputs(ui: &mut Ui, ws: &mut WriteState, bonsai: &BonsaiView, now: f64, acts:
                     .desired_rows(5)
                     .desired_width(f32::INFINITY)
                     .hint_text(
-                        "What happens, in order - e.g. \"Walks to the window, then turns and smiles.\" \
-                         Each step gets its own shot; say \"one take\" for no cuts.",
+                        "What happens, in your own words - e.g. \"She walks to the window, turns and smiles.\" \
+                         Name shots or camera moves if you want them; otherwise Bonsai chooses.",
                     ),
             );
-            let cuts = auto_cuts(&page.action, page.duration_s);
-            let text = format!("Cuts: {} (read from the text)", cuts_text(cuts));
-            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
         });
         widgets::panel(ui, "write-length", "Length", true, |ui| {
             let labels: Vec<(u32, String)> = LENGTHS.iter().map(|s| (*s, format!("{s} s"))).collect();
@@ -952,6 +950,10 @@ fn result(ui: &mut Ui, ws: &mut WriteState, monospace: bool, acts: &mut Actions)
                         .on_hover_text(report.summary());
                     let words = common::thousands(report.word_count as u64);
                     ui.label(RichText::new(format!("{words} words")).small().color(Palette::TEXT_DIM));
+                    if let Some(shots) = shots_text(report) {
+                        ui.label(RichText::new(format!("· {shots}")).small().color(Palette::TEXT_DIM))
+                            .on_hover_text("The shots Bonsai chose for what happens");
+                    }
                 }
                 _ => {}
             }

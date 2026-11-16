@@ -10,6 +10,14 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Write it in your own words** - the Write page no longer counts sentences, `;` and "then"
+  to decide the cuts (it split "walks then stops" into two shots, and made you phrase the text
+  its way). What happens is sent as you wrote it and Bonsai decides the shots: the shots, cuts
+  and camera moves you name, one take if you ask for one, otherwise at most about one cut per
+  3 s. The result shows what it chose ("3 shots, cuts at 00:03.500 and 00:07.000"). The word
+  budget lists words per shot for each shot count (a total alone ran to 680 words; with the
+  list, 482). Request forms and `--spec-file` take this as `cuts_auto: true`.
+
 - **Switch the model in one click** - a **Model: ...** menu in the top bar, next to the Bonsai
   switch, and a **Switch model** row at the top of Bonsai > Models offer **Bonsai** (the
   Bonsai-demo folder) and every model used before (e.g. **Qwen3.8 27B Q4**), each with a note on

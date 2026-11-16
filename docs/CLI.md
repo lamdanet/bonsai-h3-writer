@@ -1168,6 +1168,7 @@ fields get these defaults:
 | `refs[].image_path`, `refs[].send_image` | a picture file and whether to send its pixels to Bonsai with the prompt (relative paths are relative to the spec file and saved to the history as absolute paths); `write --describe` fills an empty `description` from the picture instead |
 | `refs[].auto_description` | set by the app / `--describe`: the description Bonsai wrote (while `description` equals it, it counts as Bonsai's text and may be replaced by a new description) |
 | `duration_s`, `cuts` | requested seconds; 0 cuts = one take |
+| `cuts_auto` | `true`: Bonsai decides the shots from `action` (the shots and camera moves it names, one take if it asks for one, else at most about one cut per 3 s) and `cuts` is not sent; the word budget then lists words per shot for each shot count. Default `false`. The Write page always sets it |
 | `style` | `film35mm`, `natural`, `documentary`, `commercial`, `noir`, `anime`, `custom` (then `style_custom`) |
 | `camera` | `auto`, `static`, `push_in`, `pull_out`, `tracking`, `arc`, `handheld`, `close_side_view`, `custom` (then `camera_custom`) |
 | `first_frame_pinned` | Ref 1 is the exact first frame (First-frame pin on) |
