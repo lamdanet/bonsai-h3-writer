@@ -544,6 +544,21 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Fixed
 
+- **A picture that only gives the look no longer gives the pose** - a Write prompt opened a
+  walking, crouching or sitting scene in the photo's pose ("in a three-quarter back pose, one hand
+  raised near her chin") in 6 of 8 tested scenarios. Bonsai's description of a person now ends
+  with a separate `Pose: ...` sentence, and the request leaves it out unless the picture is the
+  exact first frame (pin on), a keyframe or a pose reference. Descriptions made before keep their
+  pose; describe the picture again to get the new form.
+- **Write prompts keep to the guide's length** - the request now gives Bonsai a word budget in
+  numbers (`Length: detailed_description about 160 words per shot, about 480 in all.`), and the
+  system prompt asks to say the looks once instead of in every shot. One-take and two-shot
+  prompts now land at 380-480 words (they ran to 597-887); 15-second clips with 3-4 cuts can
+  still go over 500.
+- **Every picture is cited, and a place given in words is not credited to a picture** - another
+  photo of the same person whose outfit is not used still gives the face and hair (`<Picture 3>`
+  was left out), and a place or outfit typed in the form no longer becomes "the rainy street in
+  `<Picture 1>`".
 - **A Watch prompt always dresses the subject in the outfit you chose** - Bonsai wrote
   subject_definitions with the picture's face, hair and body but not its bikini, and the shots
   name no clothes (the video person's are taken out), so the render came out naked. After Bonsai

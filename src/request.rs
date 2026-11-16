@@ -504,6 +504,7 @@ impl RequestSpec {
             lines.push(format!("Place: {place}."));
         }
         lines.push(self.shot_line());
+        lines.extend(self.length_line());
         lines.extend(self.dialogue_lines());
         lines.extend(self.loras_in_use().iter().filter_map(lora::request_line));
         lines.extend(crate::video::lora_plan_line(&self.lora_shot_plan()));
@@ -812,6 +813,11 @@ impl RequestSpec {
                 }
             }
             Mode::R2v => {
+                // A picture that is no frame gives the look, not the photo's pose.
+                let desc = match r.role {
+                    RefRole::FirstFrame | RefRole::LastFrame | RefRole::Keyframe | RefRole::Pose => desc,
+                    _ => clean(crate::describe::without_pose(desc)),
+                };
                 let (role, extra) = match r.role {
                     RefRole::Person => ("person".to_string(), None),
                     RefRole::SamePerson => (self.same_person_words(index), None),
@@ -900,6 +906,22 @@ impl RequestSpec {
             line.push_str(&format!(" Style: {}", sentence(style)));
         }
         line
+    }
+
+    /// r2v without a reference video: "Length: detailed_description about 160 words per shot,
+    /// about 480 in all." A word budget in numbers holds Bonsai to the guide's 350-500 words, which
+    /// the system prompt's rule alone did not (picture prompts of 597-887 words, 2026-11-16); a
+    /// reference video's lines carry their own budget.
+    fn length_line(&self) -> Option<String> {
+        if self.mode != Mode::R2v || self.used_video().is_some() {
+            return None;
+        }
+        let shots = self.cuts as usize + 1;
+        let words = crate::video_prompt::words_per_shot(shots);
+        Some(match shots {
+            1 => format!("Length: detailed_description about {words} words."),
+            n => format!("Length: detailed_description about {words} words per shot, about {} in all.", words * n),
+        })
     }
 
     /// `She says "..."`, then `He answers "..."` (exact words kept, Bonsai adds the ids and `<d>` tags).
@@ -1434,10 +1456,31 @@ Ref 2: an empty sunlit cafe with tall windows (place). Use the place from Ref 2.
 Outfit: a white linen sundress.\n\
 A young man with short dark hair, blue shirt (no photo) is also in the scene.\n\
 6 s (real length 6.58 s), one take: she walks to the window table and sits down. Camera: the camera pushes in slowly. Style: film look: 35mm anamorphic, soft grain, warm grade, shallow depth of field.\n\
+Length: detailed_description about 450 words.\n\
 She says \"Good morning.\"\n\
 Keep it gentle.";
         assert_eq!(example().build_text(), want);
         assert!(example().warnings().is_empty(), "{:?}", example().warnings());
+    }
+
+    #[test]
+    fn a_look_picture_leaves_its_pose_out() {
+        let desc = "a woman with a low black ponytail in an orange bikini. Pose: standing in a three-quarter back \
+                    view, one hand raised to the chin.";
+        let spec = RequestSpec {
+            refs: vec![r(RefRole::Person, desc)],
+            cuts: 2,
+            duration_s: 10,
+            action: "she walks along the shore".into(),
+            ..RequestSpec::default()
+        };
+        let text = spec.build_text();
+        assert!(text.starts_with("Ref 1: a woman with a low black ponytail in an orange bikini (person).\n"), "{text}");
+        assert!(!text.contains("Pose:"), "{text}");
+        assert!(text.contains("Length: detailed_description about 160 words per shot, about 480 in all."), "{text}");
+        // The exact first frame keeps the pose: the video starts in it.
+        let pinned = RequestSpec { first_frame_pinned: true, ..spec };
+        assert!(pinned.build_text().contains("Pose: standing in a three-quarter back view"));
     }
 
     #[test]
@@ -1450,7 +1493,8 @@ Keep it gentle.";
         };
         assert_eq!(
             spec.build_text(),
-            "Ref 1: a man in a grey suit (person).\n6 s (real length 6.58 s), one take: he sits down."
+            "Ref 1: a man in a grey suit (person).\n6 s (real length 6.58 s), one take: he sits down.\n\
+             Length: detailed_description about 450 words."
         );
         let custom = RequestSpec {
             style_custom: "pastel colours, soft haze.".into(),
@@ -1461,7 +1505,8 @@ Keep it gentle.";
         };
         assert_eq!(
             custom.build_text(),
-            "Ref 1: a man in a grey suit (person).\nPlace: a rooftop at dusk.\n6 s (real length 6.58 s), one take: he sits down. Camera: slow crane up. Style: pastel colours, soft haze."
+            "Ref 1: a man in a grey suit (person).\nPlace: a rooftop at dusk.\n6 s (real length 6.58 s), one take: he sits down. Camera: slow crane up. Style: pastel colours, soft haze.\n\
+             Length: detailed_description about 450 words."
         );
     }
 

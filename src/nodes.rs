@@ -1077,7 +1077,8 @@ mod tests {
             "Ref 2: a grey ribbed cardigan; place: a cork-walled hall (outfit). Use the outfit from Ref 2."
         );
         assert!(lines[2].starts_with("6 s (real length 6.58 s), one take: she kneels and smiles."), "{}", lines[2]);
-        assert_eq!(&lines[3..], ["Use the place from Ref 2.", "Person 1 (the woman): she wears red lipstick."]);
+        assert_eq!(lines[3], "Length: detailed_description about 450 words.");
+        assert_eq!(&lines[4..], ["Use the place from Ref 2.", "Person 1 (the woman): she wears red lipstick."]);
         let roles: Vec<RefRole> = c.spec.refs.iter().map(|r| r.role).collect();
         assert_eq!(roles, vec![RefRole::Person, RefRole::Outfit]);
         assert_eq!(c.text, c.spec.build_text(), "the same text Write sends for this form");

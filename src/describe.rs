@@ -50,8 +50,30 @@ macro_rules! person_facts {
          and lips; the figure as it looks, overall and then how slim or full the bust, waist, hips and thighs are; \
          each garment - say whether it is one dress or a separate top and skirt - with its colour, material or knit, \
          fit, sleeves, neckline, buttons and length; the shoes, or \"feet not visible\"; the earrings, necklace and \
-         pendant with their shapes; the nails with their colours and nail art; then the pose and expression"
+         pendant with their shapes; the nails with their colours and nail art"
     };
+}
+
+/// The pose goes last, in its own sentence: a picture that only gives the look leaves it out of
+/// the request ([`without_pose`]), else the writer starts the video in the photo's pose (a
+/// walking or crouching scene opened "in a three-quarter back pose, one hand raised near her
+/// chin", 2026-11-16).
+macro_rules! pose_sentence {
+    () => {
+        " End with one separate sentence that starts \"Pose:\" and gives the pose and expression."
+    };
+}
+
+/// The marker of [`pose_sentence`].
+pub const POSE_MARK: &str = "Pose:";
+
+/// `description` without its closing "Pose: ..." sentence (whole when it has none or is only
+/// the pose).
+pub fn without_pose(description: &str) -> &str {
+    match description.find(POSE_MARK) {
+        Some(at) if at > 0 => description[..at].trim_end(),
+        _ => description,
+    }
 }
 /// Sampling temperature: low, the description should say what is there, not invent.
 pub const TEMPERATURE: f32 = 0.2;
@@ -76,7 +98,8 @@ pub fn instruction(role: RefRole) -> &'static str {
             concat!(
                 "In 70 to 120 words, describe the person, in this order: ",
                 person_facts!(),
-                ". Leave out the background."
+                ". Leave out the background.",
+                pose_sentence!()
             )
         }
         RefRole::Face => {
@@ -105,7 +128,8 @@ pub fn instruction(role: RefRole) -> &'static str {
             "In up to 150 words, describe the person first, in this order: ",
             person_facts!(),
             ". Then the place around them in about 30 words: the setting, the ground, the light and time of day, the \
-             key objects and colours."
+             key objects and colours.",
+            pose_sentence!()
         ),
         RefRole::Outfit => {
             "Describe only the outfit: each garment with its cut, colours, materials and details, plus shoes and \
@@ -885,9 +909,21 @@ mod tests {
             assert!(asked.contains("one dress or a separate top and skirt"), "{role}");
         }
         assert!(instruction(RefRole::PersonAndPlace).contains("Then the place around them"));
-        assert!(instruction(RefRole::Person).ends_with("Leave out the background."));
+        assert!(instruction(RefRole::Person).contains("Leave out the background."));
+        for role in [RefRole::Person, RefRole::SamePerson, RefRole::PersonAndPlace] {
+            assert!(instruction(role).ends_with("starts \"Pose:\" and gives the pose and expression."), "{role}");
+        }
         assert!(instruction(RefRole::VideoShot).contains("the place and its light"));
         assert!(instruction(RefRole::VideoCamera).contains("about the camera only"));
+    }
+
+    #[test]
+    fn the_pose_sentence_can_be_left_out() {
+        let d = "a woman with long black hair in a low ponytail, an orange bikini. Pose: standing in a three-quarter \
+                 back view, one hand raised to the chin.";
+        assert_eq!(without_pose(d), "a woman with long black hair in a low ponytail, an orange bikini.");
+        assert_eq!(without_pose("a woman in a red dress"), "a woman in a red dress");
+        assert_eq!(without_pose("Pose: kneeling on the sand."), "Pose: kneeling on the sand.", "only the pose");
     }
 
     #[test]
