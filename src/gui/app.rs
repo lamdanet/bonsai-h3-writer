@@ -304,6 +304,12 @@ impl AppState {
         self.status.state.is_ready()
     }
 
+    /// A Bonsai job runs or waits (writing, describing, a fix, Watch, chat), or a prompt / chat
+    /// answer was sent and has not ended: switching the model now would cancel it.
+    pub fn bonsai_job_running(&self) -> bool {
+        self.status.busy || self.status.queued > 0 || !self.open_jobs.is_empty()
+    }
+
     fn apply_theme_if_changed(&mut self, ctx: &egui::Context) {
         let key = (self.config.accent, self.config.ui_scale);
         if self.theme_applied != Some(key) {

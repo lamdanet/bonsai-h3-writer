@@ -4,7 +4,9 @@
 //! app's own runtime or the Bonsai-demo folder), running and finished tasks with progress bars
 //! (MB/s, ETA, Cancel, Resume), the server build for this PC, the models on this PC (Set active,
 //! Delete), the catalog and a form for any Hugging Face repo / file. Model files chosen with
-//! "Use a .gguf on this PC" stay where they are; only their paths are saved.
+//! "Use a .gguf on this PC" stay where they are; only their paths are saved. Every model chosen
+//! is remembered, so the "Switch model" row (and the top bar's Model menu) goes back to it in one
+//! click ([`switch_model`]).
 //!
 //! Tasks run in the service ([`Command::RunTask`]); [`on_event`] follows their events and applies
 //! the result when the task was started with a [`Then`] that says so.
@@ -12,10 +14,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use bh3::config::RuntimeConfig;
 use bh3::runtime::{
-    self, Backend, BackendChoice, InstalledBuild, InstalledModel, ModelSource, RuntimeTask, TaskProgress,
+    self, Backend, BackendChoice, ChoiceStart, InstalledBuild, InstalledModel, ModelChoice, ModelSource, RuntimeTask,
+    TaskProgress,
 };
-use bh3::server::ServerState;
+use bh3::server::{BonsaiInstall, ServerState};
 use bh3::service::{Command, Event, JobId};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, Ui};
 
@@ -28,6 +32,8 @@ use super::widgets::{self, icons};
 const SCAN_EVERY: f64 = 5.0;
 /// Width of the dim labels of the "In use" card.
 const LABEL_W: f32 = 64.0;
+/// Hover text of the model switch while a job runs.
+pub const SWITCH_BUSY: &str = "Finish or cancel the running job first";
 
 /// What to do with a finished task's files.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,6 +113,16 @@ pub struct ModelsState {
     pub restart_hint: bool,
     /// `BH3_MODELS_SCROLL` (screenshots): scroll the area this far down.
     scroll_env: Option<f32>,
+    /// The model switch's choices (they read the disk: kept a few seconds, and while the
+    /// settings they come from are the same).
+    choices: Option<ChoiceCache>,
+}
+
+/// [`runtime::model_choices`] of these settings at this time.
+struct ChoiceCache {
+    key: (Option<PathBuf>, RuntimeConfig),
+    at: f64,
+    list: Vec<ModelChoice>,
 }
 
 impl Default for ModelsState {
@@ -124,6 +140,7 @@ impl Default for ModelsState {
             confirm_delete: None,
             restart_hint: false,
             scroll_env: std::env::var("BH3_MODELS_SCROLL").ok().and_then(|v| v.trim().parse().ok()),
+            choices: None,
         }
     }
 }
@@ -215,14 +232,18 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
     }
 }
 
+/// Bonsai runs or is starting.
+fn server_running(app: &AppState) -> bool {
+    matches!(app.status.state, ServerState::Ready | ServerState::Loading | ServerState::Starting)
+}
+
 /// Use these files from the next start: `model` with its projector (`None` = no image input)
-/// and / or a server build. The files stay where they are.
+/// and / or a server build. The files stay where they are; the model is remembered.
 pub fn use_files(app: &mut AppState, model: Option<(PathBuf, Option<PathBuf>)>, server: Option<PathBuf>) {
     let mut what = Vec::new();
     if let Some((model, mmproj)) = model {
         what.push(file_name(&model));
-        app.config.runtime.model = Some(model);
-        app.config.runtime.mmproj = mmproj;
+        app.config.runtime.use_model(model, mmproj);
     }
     if let Some(server) = server {
         what.push(format!("server {}", short_path(&server, 2)));
@@ -230,7 +251,8 @@ pub fn use_files(app: &mut AppState, model: Option<(PathBuf, Option<PathBuf>)>, 
     }
     let install = app.apply_runtime();
     app.models.dirty = true;
-    let running = matches!(app.status.state, ServerState::Ready | ServerState::Loading | ServerState::Starting);
+    app.models.choices = None;
+    let running = server_running(app);
     let problems = install.as_ref().map(|i| i.problems()).unwrap_or_default();
     if running {
         app.models.restart_hint = true;
@@ -240,6 +262,74 @@ pub fn use_files(app: &mut AppState, model: Option<(PathBuf, Option<PathBuf>)>, 
         app.toast(ToastKind::Ok, format!("Using {} {when}", what.join(" + ")));
     } else {
         app.toast(ToastKind::Warn, format!("Using {} - still missing: {}", what.join(" + "), problems.join("; ")));
+    }
+}
+
+/// What the model switch offers ([`runtime::model_choices`]), read again every few seconds or
+/// when the settings change.
+pub fn choices(app: &mut AppState) -> Vec<ModelChoice> {
+    let key = (app.config.bonsai_dir.clone(), app.config.runtime.clone());
+    let now = app.time;
+    let fresh = app.models.choices.as_ref().is_some_and(|c| c.key == key && now - c.at <= SCAN_EVERY && now >= c.at);
+    if !fresh {
+        let list = runtime::model_choices(&app.config);
+        app.models.choices = Some(ChoiceCache { key, at: now, list });
+    }
+    app.models.choices.as_ref().map(|c| c.list.clone()).unwrap_or_default()
+}
+
+/// Make `choice` the model Bonsai runs: the Bonsai-demo folder (as "Use the Bonsai-demo folder
+/// instead") or a remembered model with its projector (as "Use a .gguf on this PC"). A running
+/// or starting Bonsai restarts with it at once; a stopped one uses it on its next start. Refused
+/// while a job runs (the restart would cancel it).
+pub fn switch_model(app: &mut AppState, choice: &ModelChoice) {
+    if choice.active {
+        return;
+    }
+    if app.bonsai_job_running() {
+        app.toast(ToastKind::Warn, SWITCH_BUSY);
+        return;
+    }
+    let running = server_running(app);
+    let install: Option<BonsaiInstall> = match &choice.start {
+        ChoiceStart::Folder { dir } => match app.set_bonsai_dir(dir.clone()) {
+            Ok(install) => Some(install),
+            Err(e) => {
+                app.toast(ToastKind::Error, format!("{e:#}"));
+                return;
+            }
+        },
+        ChoiceStart::Model { model, mmproj } => {
+            app.config.runtime.use_model(model.clone(), mmproj.clone());
+            app.apply_runtime()
+        }
+    };
+    app.models.dirty = true;
+    app.models.choices = None;
+    app.models.restart_hint = false;
+    let problems = match &install {
+        Some(i) => i.problems(),
+        None => vec!["nothing to start".to_string()],
+    };
+    if !problems.is_empty() {
+        let keeps = if running { " Bonsai keeps running the model it has." } else { "" };
+        app.toast(
+            ToastKind::Warn,
+            format!("{} is chosen but cannot start: {}.{keeps}", choice.label, problems.join("; ")),
+        );
+        return;
+    }
+    if running {
+        app.send(Command::RestartServer);
+        let load = choice.load_text();
+        let text = if load.is_empty() {
+            format!("Switching to {}", choice.label)
+        } else {
+            format!("Switching to {} - {load}", choice.label)
+        };
+        app.toast(ToastKind::Info, text);
+    } else {
+        app.toast(ToastKind::Ok, format!("Switched to {}: Bonsai uses it from its next start", choice.label));
     }
 }
 
@@ -453,6 +543,7 @@ enum Action {
     BrowseModel,
     BrowseServer,
     UseFolder,
+    Switch(ModelChoice),
     Delete(InstalledModel),
     Open(PathBuf),
     Restart,
@@ -571,6 +662,7 @@ fn apply(app: &mut AppState, action: Action) {
                 app.show_setup = true;
             }
         }
+        Action::Switch(choice) => switch_model(app, &choice),
         Action::Delete(model) => app.models.confirm_delete = Some(model),
         Action::Open(path) => {
             if let Err(e) = util::reveal_in_explorer(&path) {
@@ -610,9 +702,49 @@ fn path_line(ui: &mut Ui, ok: bool, path: Option<&Path>, none: &str) {
     }
 }
 
+/// "Switch model": one button per choice, the one in use selected (as the top bar's Model menu).
+fn switch_row(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let choices = choices(app);
+    if choices.len() < 2 {
+        return;
+    }
+    let busy = app.bonsai_job_running();
+    let running = server_running(app);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Switch model").color(Palette::TEXT_DIM));
+        ui.add_space(4.0);
+        for choice in &choices {
+            let enabled = !busy && (choice.usable || choice.active);
+            let mut tip = format!("{}\n{}", choice.note, choice.path().display());
+            if !choice.active {
+                tip.push_str(if running {
+                    "\nBonsai restarts with it now"
+                } else {
+                    "\nUsed from the next start of Bonsai"
+                });
+                let load = choice.load_text();
+                if !load.is_empty() {
+                    tip.push_str(&format!(" ({load})"));
+                }
+            }
+            let r = ui
+                .add_enabled(enabled, egui::SelectableLabel::new(choice.active, choice.label.as_str()))
+                .on_hover_text(tip)
+                .on_disabled_hover_text(if busy { SWITCH_BUSY } else { choice.note.as_str() });
+            if r.clicked() && !choice.active {
+                actions.push(Action::Switch(choice.clone()));
+            }
+        }
+    });
+    ui.add_space(6.0);
+    widgets::thin_separator(ui);
+    ui.add_space(6.0);
+}
+
 fn in_use(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
+    switch_row(app, ui, actions);
     let install = app.status.install.clone();
-    let running = matches!(app.status.state, ServerState::Ready | ServerState::Loading | ServerState::Starting);
+    let running = server_running(app);
     match install.as_ref().filter(|i| i.runtime) {
         Some(install) => {
             ui.label(
@@ -975,10 +1107,18 @@ pub fn delete_dialog(app: &mut AppState, ctx: &egui::Context) {
         Some(true) => {
             app.models.confirm_delete = None;
             match runtime::remove_model(&model, &runtime::models_dir(&app.config)) {
-                Ok(removed) => app.toast(ToastKind::Ok, format!("Deleted {} file(s) of {}", removed.len(), model.id)),
+                Ok(removed) => {
+                    app.toast(ToastKind::Ok, format!("Deleted {} file(s) of {}", removed.len(), model.id));
+                    let remembered = app.config.runtime.remembered.len();
+                    app.config.runtime.forget(&model.path);
+                    if app.config.runtime.remembered.len() != remembered {
+                        app.save_config();
+                    }
+                }
                 Err(e) => app.toast(ToastKind::Error, format!("{e:#}")),
             }
             app.models.dirty = true;
+            app.models.choices = None;
         }
         Some(false) => app.models.confirm_delete = None,
         None => {}

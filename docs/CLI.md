@@ -956,7 +956,7 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `bonsai_dir` | folder, or `none` | not set | the Bonsai-demo folder (`bh3 install set` checks it first); not used while `runtime.model` is set |
-| `runtime.model` | file, or `none` | not set | model `.gguf` started directly, where it is (set: no Bonsai-demo folder needed; `bh3 models use`) |
+| `runtime.model` | file, or `none` | not set | model `.gguf` started directly, where it is (set: no Bonsai-demo folder needed; `bh3 models use`, `bh3 models switch`) |
 | `runtime.mmproj` | file, or `none` | not set | its vision projector (none = no image input) |
 | `runtime.server_exe` | file, or `none` | not set | llama-server.exe (unset: the newest build in the app's storage, else `bonsai_dir`'s) |
 | `runtime.dir` | folder, or `none` | `%LOCALAPPDATA%\BonsaiH3Writer\runtime` | storage of downloads and imports |
@@ -1019,6 +1019,7 @@ models to `runtime.models_dir`).
 ```text
 bh3 models list                                     # models in the app's folder + the one in use, and the catalog
 bh3 models use <ID | FILE.gguf | none> [--mmproj FILE|none] [--server EXE]
+bh3 models switch [NAME] [--wait]                   # one step between Bonsai and the models used before
 bh3 models download <ID | hf:OWNER/REPO/FILE.gguf> [--mmproj FILE|none] [--use]
 bh3 models import <BONSAI_DEMO_DIR> [--move] [--no-use]
 bh3 models remove <ID> [--force]
@@ -1030,6 +1031,30 @@ bh3 models remove <ID> [--force]
   `.gguf` path works too and is used in place. `use none` switches back to `bonsai_dir`. Without a
   known llama-server it warns and names the build `bh3 runtime download` would get. Applies on the
   next start of Bonsai. JSON: `{"model", "mmproj", "server_exe", "bonsai_dir", "install"}`.
+- `switch` goes between the models used before in one step. Every model chosen (`use`,
+  `download --use`, `import`, the app's Models area and its top bar) is remembered in the config
+  (`runtime.remembered`, one entry per model file with the projector it was used with; the model in
+  use of an older config is added when it loads). The choices are `Bonsai` (the Bonsai-demo folder,
+  when `bonsai_dir` is set and usable) and every remembered model whose file is there (one whose
+  file is gone is not offered but stays in the config, e.g. for a drive that is not plugged in;
+  `remove` forgets the model it deletes). Without `NAME` it lists them, `*` marking the one in use,
+  with a short note on speed and memory:
+
+  ```text
+  * Bonsai          Bonsai-demo folder: fast, all on the GPU
+    Qwen3.8 27B Q4  Best prompts but slower: about 8-11 min per prompt, ~9 GB of it in RAM [qwen3.8-27b-q4]
+  ```
+
+  `NAME` is matched in any case against `bonsai`, a label, a catalog id (`qwen3.8-27b-q4`), a
+  model's file name (with or without `.gguf`) or path, else a unique start of one of them (`qwen`);
+  an unknown or ambiguous name is exit 2 (the message lists the choices). The choice is saved like
+  `use` / `use none`; when Bonsai runs (or loads) on the server URL it is restarted with it at once
+  (as `bh3 restart`; `--wait` waits until the new model is loaded, exit 3 when it fails), else it is
+  used on the next start. A choice that is already in use changes nothing. JSON of the list:
+  `{"active", "choices": [{"label", "note", "kind": "folder"|"model", "dir" | "model", "mmproj",
+  "catalog_id", "active", "usable", "load_secs"}]}`; of a switch: `{"choice", "changed",
+  "restarted", "server", "install", "message"}` (`server`: the restart as `bh3 restart --json`
+  reports it, `null` when Bonsai was not restarted).
 - `download` takes a catalog id - `27b-ptq1` (default for 8 GB GPUs, 5.5 GB + 600 MB projector),
   `27b-pq2`, `9b-ptq1`, `4b-ptq1`, `2b-ptq1` - or any Hugging Face file as `hf:owner/repo/file.gguf`
   (also a pasted `https://huggingface.co/.../resolve/main/...` link), with an optional projector of

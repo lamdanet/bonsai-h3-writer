@@ -14,6 +14,7 @@ use eframe::egui::{
 };
 
 use super::app::{AppState, ToastKind, Workspace};
+use super::models_ws;
 use super::settings::{self, Category};
 use super::theme::{self, Palette};
 use super::util;
@@ -479,10 +480,12 @@ fn nav_item(ui: &mut Ui, app: &mut AppState, ws: Workspace, height: f32) {
 
 // --- Bonsai power switch ---------------------------------------------------------------------
 
-/// Right end of the bar (laid out right to left): the switch, then the AUTO and busy badges.
+/// Right end of the bar (laid out right to left): the switch, the model menu, then the AUTO and
+/// busy badges.
 fn power_area(ui: &mut Ui, app: &mut AppState) {
     ui.spacing_mut().item_spacing.x = 6.0;
     power_switch(ui, app);
+    model_menu(ui, app);
     if app.config.auto_start {
         let auto_stop = auto_stop_text(app.config.auto_stop_idle_minutes)
             .map(|t| format!("\nAuto-stop: {t}, when this app started it."))
@@ -504,6 +507,59 @@ fn power_area(ui: &mut Ui, app: &mut AppState) {
             ("busy".to_string(), "Bonsai is working on a job".to_string())
         };
         small_badge(ui, &text, Palette::WARN).on_hover_text(tip);
+    }
+}
+
+/// "Model: <label>": the model Bonsai runs, switched in one click ([`models_ws::switch_model`]:
+/// a running Bonsai restarts with the new one). Disabled while a job runs or Bonsai stops.
+fn model_menu(ui: &mut Ui, app: &mut AppState) {
+    let choices = models_ws::choices(app);
+    if choices.is_empty() {
+        return;
+    }
+    let active = choices.iter().find(|c| c.active);
+    let busy = app.bonsai_job_running();
+    let stopping = app.status.state == ServerState::Stopping;
+    let running = matches!(app.status.state, ServerState::Ready | ServerState::Loading | ServerState::Starting);
+    let label = active.map_or("choose", |c| c.label.as_str());
+    let color = if active.is_some_and(|c| !c.usable) { Palette::ERR } else { Palette::TEXT };
+    let text = RichText::new(format!("Model: {label}")).size(12.5).color(color);
+    let mut picked = None;
+    let combo = ui.add_enabled_ui(!busy && !stopping, |ui| {
+        egui::ComboBox::from_id_salt("bh3-topbar-model")
+            .selected_text(text)
+            .width(60.0)
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .show_ui(ui, |ui| {
+                ui.set_min_width(300.0);
+                for choice in &choices {
+                    let enabled = choice.usable || choice.active;
+                    let r = ui.add_enabled(
+                        enabled,
+                        egui::SelectableLabel::new(choice.active, RichText::new(&choice.label).strong()),
+                    );
+                    if r.on_hover_text(choice.path().display().to_string()).clicked() && !choice.active {
+                        picked = Some(choice.clone());
+                    }
+                    ui.label(RichText::new(&choice.note).small().color(Palette::TEXT_DIM));
+                    ui.add_space(2.0);
+                }
+            })
+            .response
+    });
+    let mut tip = match active {
+        Some(c) => format!("Bonsai runs {}: {}", c.label, c.note),
+        None => "No model is chosen".to_string(),
+    };
+    tip.push_str(if running {
+        "\nPick another model to switch: Bonsai restarts with it."
+    } else {
+        "\nPick another model to switch: it is used on the next start."
+    });
+    let disabled = if busy { models_ws::SWITCH_BUSY } else { "Bonsai is stopping..." };
+    combo.inner.on_hover_text(tip).on_disabled_hover_text(disabled);
+    if let Some(choice) = picked {
+        models_ws::switch_model(app, &choice);
     }
 }
 

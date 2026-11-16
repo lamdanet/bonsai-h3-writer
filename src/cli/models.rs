@@ -15,14 +15,14 @@ use serde::Serialize;
 
 use super::{
     absolute, config, console, eprint_line, load_config_strict, print_json, print_line, CliError, CliResult, Ctx,
-    InstallJson, Source, CANCEL, EXIT_OK,
+    InstallJson, ServerActionJson, Source, StartArgs, CANCEL, EXIT_OK,
 };
 use crate::config::AppConfig;
 use crate::runtime::{
-    self, Backend, BackendChoice, CatalogModel, ImportMode, InstalledBuild, InstalledModel, ModelSource, RuntimeTask,
-    TaskOutcome, TaskProgress,
+    self, Backend, BackendChoice, CatalogModel, ImportMode, InstalledBuild, InstalledModel, ModelChoice, ModelSource,
+    RuntimeTask, TaskOutcome, TaskProgress,
 };
-use crate::server::BonsaiInstall;
+use crate::server::{self, BonsaiInstall, ServerState};
 
 #[derive(Debug, Subcommand)]
 pub(super) enum ModelsCmd {
@@ -34,6 +34,9 @@ pub(super) enum ModelsCmd {
     Import(ImportArgs),
     /// Use a model: an installed id, or any .gguf on this PC (used where it is - nothing is copied); `none` = back to bonsai_dir
     Use(UseArgs),
+    /// Switch between Bonsai (the Bonsai-demo folder) and the models used before, restarting a running server; no NAME: list them
+    #[command(after_help = SWITCH_EXAMPLES)]
+    Switch(SwitchArgs),
     /// Delete a downloaded or imported model (only files in the app's models folder)
     Remove(RemoveArgs),
 }
@@ -75,6 +78,27 @@ pub(super) struct UseArgs {
     /// llama-server.exe to start [default: the server build in the app, else the one of bonsai_dir]
     #[arg(long, value_name = "EXE")]
     server: Option<PathBuf>,
+}
+
+const SWITCH_EXAMPLES: &str = "\
+Examples:
+  bh3 models switch               list the choices (* = in use) with speed and memory notes
+  bh3 models switch qwen          Qwen3.8 27B Q4 (a unique start of a name is enough)
+  bh3 models switch bonsai        back to the Bonsai-demo folder
+  bh3 models switch qwen3.8-27b-q4 --wait
+The choices are \"Bonsai\" (the Bonsai-demo folder, when it is set and usable) and every model chosen
+before with `bh3 models use`, the app's Models area or the top bar (remembered in the config; one whose
+file is gone is not offered). A running Bonsai is restarted with the new model (like `bh3 restart`);
+a stopped one uses it on its next start.";
+
+#[derive(Debug, Args)]
+pub(super) struct SwitchArgs {
+    /// "bonsai", a name or catalog id from the list, a model file name, or a unique start of one ("qwen")
+    #[arg(value_name = "NAME")]
+    name: Option<String>,
+    /// When Bonsai is restarted: wait until the new model is loaded (exit 3 when the start fails)
+    #[arg(long)]
+    wait: bool,
 }
 
 #[derive(Debug, Args)]
@@ -126,6 +150,7 @@ pub(super) fn cmd_models(ctx: &Ctx, cmd: &ModelsCmd) -> CliResult {
         ModelsCmd::Download(args) => models_download(ctx, args),
         ModelsCmd::Import(args) => models_import(ctx, args),
         ModelsCmd::Use(args) => models_use(ctx, args),
+        ModelsCmd::Switch(args) => models_switch(ctx, args),
         ModelsCmd::Remove(args) => models_remove(ctx, args),
     }
 }
@@ -349,8 +374,9 @@ fn models_download(ctx: &Ctx, args: &DownloadArgs) -> CliResult {
     let outcome = run_with_progress(ctx, &task, &cfg)?;
     let mut install = None;
     if args.use_it {
-        cfg.runtime.model = outcome.model.clone();
-        cfg.runtime.mmproj = outcome.mmproj.clone();
+        if let Some(model) = outcome.model.clone() {
+            cfg.runtime.use_model(model, outcome.mmproj.clone());
+        }
         install = Some(save_and_describe(&cfg)?);
     } else if let Some(model) = &outcome.model {
         ctx.note(format!("Use it with `bh3 models use \"{}\"`.", model.display()));
@@ -377,9 +403,8 @@ fn models_import(ctx: &Ctx, args: &ImportArgs) -> CliResult {
         if outcome.server_exe.is_some() {
             cfg.runtime.server_exe = outcome.server_exe.clone();
         }
-        if outcome.model.is_some() {
-            cfg.runtime.model = outcome.model.clone();
-            cfg.runtime.mmproj = outcome.mmproj.clone();
+        if let Some(model) = outcome.model.clone() {
+            cfg.runtime.use_model(model, outcome.mmproj.clone());
         }
         install = Some(save_and_describe(&cfg)?);
     }
@@ -460,8 +485,7 @@ fn models_use(ctx: &Ctx, args: &UseArgs) -> CliResult {
             "no vision projector (*mmproj*.gguf) next to the model: image input is off (add one with --mmproj <file>)",
         );
     }
-    cfg.runtime.model = Some(model.path.clone());
-    cfg.runtime.mmproj = mmproj.clone();
+    cfg.runtime.use_model(model.path.clone(), mmproj.clone());
     let install = save_and_describe(&cfg)?;
     if install.server_exe.is_none() {
         let choice = runtime::detect_backend();
@@ -488,6 +512,117 @@ fn models_use(ctx: &Ctx, args: &UseArgs) -> CliResult {
     Ok(EXIT_OK)
 }
 
+#[derive(Debug, Serialize)]
+struct SwitchListJson {
+    /// Label of the choice in use (`None` when nothing is set).
+    active: Option<String>,
+    choices: Vec<ModelChoice>,
+}
+
+#[derive(Debug, Serialize)]
+struct SwitchJson {
+    /// The chosen entry (as it is now: `active` is true).
+    choice: ModelChoice,
+    /// The setting changed (false: it was already in use).
+    changed: bool,
+    /// Bonsai was running and was restarted with it.
+    restarted: bool,
+    /// The restart (`None` when Bonsai was not restarted).
+    server: Option<ServerActionJson>,
+    install: Option<InstallJson>,
+    message: String,
+}
+
+fn models_switch(ctx: &Ctx, args: &SwitchArgs) -> CliResult {
+    let Some(name) = args.name.as_deref() else {
+        return switch_list(ctx);
+    };
+    let mut cfg = load_config_strict()?;
+    let choices = runtime::model_choices(&cfg);
+    let choice = runtime::find_choice(&choices, name).map_err(CliError::usage)?.clone();
+    if !choice.usable {
+        return Err(CliError::fail(format!("{} cannot be started: {}", choice.label, choice.note)));
+    }
+    let changed = !choice.active;
+    if changed {
+        runtime::apply_choice(&mut cfg, &choice);
+        cfg.save_to(&config::config_path()).map_err(CliError::from)?;
+    }
+    let install = server::install_from_config(&cfg);
+    let problems = install.as_ref().map(BonsaiInstall::problems).unwrap_or_default();
+    let mut probe = ctx.manager(None);
+    let state = probe.refresh().clone();
+    let running = state.is_ready() || state == ServerState::Loading || !probe.server_pids().is_empty();
+    let what = format!("{} ({})", choice.label, choice.note);
+    let mut server = None;
+    let message = if !changed {
+        format!("{what} is already in use.")
+    } else if running && problems.is_empty() {
+        let restart = StartArgs { wait: args.wait, timeout: None, force: false };
+        let action = super::start_server(&ctx.reloaded(), &restart, true)?;
+        let load =
+            if args.wait || choice.load_secs.is_none() { String::new() } else { format!(" ({})", choice.load_text()) };
+        let message = format!("Switched to {what}.\n{}{load}", action.message);
+        server = Some(action);
+        message
+    } else if running {
+        format!(
+            "Switched to {what}, but it cannot start yet ({}); Bonsai keeps running the model it has.",
+            problems.join("; ")
+        )
+    } else {
+        format!("Switched to {what}: it is used on the next start of Bonsai.")
+    };
+    if !running {
+        for problem in &problems {
+            ctx.warn(problem);
+        }
+    }
+    let source = if choice.is_folder() { Source::Config } else { Source::Runtime };
+    let report = SwitchJson {
+        choice: ModelChoice { active: true, ..choice },
+        changed,
+        restarted: server.is_some(),
+        server,
+        install: install.as_ref().map(|i| InstallJson::of(i, Some(source))),
+        message,
+    };
+    if ctx.json {
+        print_json(&report)?;
+    } else {
+        print_line(&report.message);
+    }
+    Ok(EXIT_OK)
+}
+
+fn switch_list(ctx: &Ctx) -> CliResult {
+    let choices = runtime::model_choices(ctx.config());
+    let report = SwitchListJson { active: choices.iter().find(|c| c.active).map(|c| c.label.clone()), choices };
+    if ctx.json {
+        print_json(&report)?;
+        return Ok(EXIT_OK);
+    }
+    if report.choices.is_empty() {
+        print_line(
+            "No models to switch between yet: set the Bonsai-demo folder (`bh3 install set <DIR>`) or use a model \
+             (`bh3 models use <ID|FILE.gguf>`); every model used is remembered here.",
+        );
+        return Ok(EXIT_OK);
+    }
+    let width = report.choices.iter().map(|c| c.label.chars().count()).max().unwrap_or(0);
+    let mut lines = Vec::new();
+    for c in &report.choices {
+        let mark = if c.active { "*" } else { " " };
+        let id = c.catalog_id.map(|id| format!(" [{id}]")).unwrap_or_default();
+        lines.push(format!("{mark} {:<width$}  {}{id}", c.label, c.note));
+    }
+    lines.push(String::new());
+    lines
+        .push("Switch with `bh3 models switch <NAME>` (\"bonsai\", a name, an id or its start, e.g. \"qwen\").".into());
+    print_line(&lines.join("\n"));
+    Ok(EXIT_OK)
+}
+
 fn models_remove(ctx: &Ctx, args: &RemoveArgs) -> CliResult {
     let mut cfg = load_config_strict()?;
     let dir = runtime::models_dir(&cfg);
@@ -507,10 +642,16 @@ fn models_remove(ctx: &Ctx, args: &RemoveArgs) -> CliResult {
         )));
     }
     let removed = runtime::remove_model(model, &dir).map_err(CliError::from)?;
+    let remembered = cfg.runtime.remembered.len();
+    cfg.runtime.forget(&model.path);
     if active {
         cfg.runtime.model = None;
         cfg.runtime.mmproj = None;
+    }
+    if active || cfg.runtime.remembered.len() != remembered {
         cfg.save_to(&config::config_path()).map_err(CliError::from)?;
+    }
+    if active {
         ctx.warn("it was the model in use: no model is set now (`bh3 models use <ID>`)");
     }
     if ctx.json {

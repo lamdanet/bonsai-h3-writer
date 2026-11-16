@@ -33,7 +33,7 @@ use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, RememberedModel};
 
 /// Release of PrismML's llama.cpp fork the server builds come from.
 pub const RELEASE_TAG: &str = "prism-b10787-73bfe6c";
@@ -98,6 +98,10 @@ pub struct CatalogModel {
     /// `27b-ptq1`, ... (what `bh3 models download <id>` takes).
     pub id: &'static str,
     pub title: &'static str,
+    /// Short name for the model switch (`Qwen3.8 27B Q4`).
+    pub label: &'static str,
+    /// One line on speed and memory for the model switch.
+    pub brief: &'static str,
     /// Hugging Face repo (`owner/name`).
     pub repo: &'static str,
     pub model: CatalogFile,
@@ -140,6 +144,8 @@ pub const CATALOG: [CatalogModel; 6] = [
     CatalogModel {
         id: "27b-ptq1",
         title: "Bonsai 2 27B PTQ1_0 (recommended)",
+        label: "Bonsai 2 27B",
+        brief: "Fast: all on the 8 GB GPU (~7.7 GB VRAM)",
         repo: REPO_27B,
         model: CatalogFile {
             name: "Ternary-Bonsai-2-27B-PTQ1_0.gguf",
@@ -153,6 +159,8 @@ pub const CATALOG: [CatalogModel; 6] = [
     CatalogModel {
         id: "27b-pq2",
         title: "Bonsai 2 27B PQ2_0",
+        label: "Bonsai 2 27B PQ2",
+        brief: "Faster prompt reading; needs more than 8 GB VRAM",
         repo: REPO_27B,
         model: CatalogFile {
             name: "Ternary-Bonsai-2-27B-PQ2_0.gguf",
@@ -166,6 +174,8 @@ pub const CATALOG: [CatalogModel; 6] = [
     CatalogModel {
         id: "9b-ptq1",
         title: "Bonsai 2 9B PTQ1_0",
+        label: "Bonsai 2 9B",
+        brief: "Smaller and faster; weaker H3 prompts",
         repo: "prism-ml/Ternary-Bonsai-2-9B-gguf",
         model: CatalogFile {
             name: "Ternary-Bonsai-2-9B-PTQ1_0.gguf",
@@ -183,6 +193,8 @@ pub const CATALOG: [CatalogModel; 6] = [
     CatalogModel {
         id: "4b-ptq1",
         title: "Bonsai 2 4B PTQ1_0",
+        label: "Bonsai 2 4B",
+        brief: "Small: runs next to ComfyUI or on the CPU",
         repo: "prism-ml/Ternary-Bonsai-2-4B-gguf",
         model: CatalogFile {
             name: "Ternary-Bonsai-2-4B-PTQ1_0.gguf",
@@ -200,6 +212,8 @@ pub const CATALOG: [CatalogModel; 6] = [
     CatalogModel {
         id: "2b-ptq1",
         title: "Bonsai 2 2B PTQ1_0",
+        label: "Bonsai 2 2B",
+        brief: "Tiny: for tests",
         repo: "prism-ml/Ternary-Bonsai-2-2B-gguf",
         model: CatalogFile {
             name: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
@@ -217,6 +231,8 @@ pub const CATALOG: [CatalogModel; 6] = [
     CatalogModel {
         id: "qwen3.8-27b-q4",
         title: "Qwen3.8 27B abliterated Q4_K_M (best prompts, slow)",
+        label: "Qwen3.8 27B Q4",
+        brief: "Best prompts but slower: about 8-11 min per prompt, ~9 GB of it in RAM",
         repo: REPO_QWEN38_27B,
         model: CatalogFile {
             name: "Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf",
@@ -272,11 +288,8 @@ const QWEN38_27B_Q4: LaunchProfile = LaunchProfile {
     image_tokens: 1024,
     mmproj_cpu: true,
 };
-const QWEN38_27B_Q3: LaunchProfile = LaunchProfile {
-    name: "Qwen3.8 27B Q3 (tuned for 8 GB VRAM)",
-    gpu_layers: 32,
-    ..QWEN38_27B_Q4
-};
+const QWEN38_27B_Q3: LaunchProfile =
+    LaunchProfile { name: "Qwen3.8 27B Q3 (tuned for 8 GB VRAM)", gpu_layers: 32, ..QWEN38_27B_Q4 };
 
 /// The tuned launch for `model` (by file name), `None` for models that fit the GPU (Bonsai).
 pub fn tuned_launch(model: &Path) -> Option<LaunchProfile> {
@@ -941,6 +954,226 @@ fn remove_file_if_exists(path: &Path, removed: &mut Vec<PathBuf>) -> anyhow::Res
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(in_use_error(e, path)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Model switch
+
+/// Load time of a model that fits the GPU (Bonsai 27B from the Bonsai-demo folder took 10-22 s
+/// on the 8 GB laptop).
+const LOAD_SECS_GPU: u32 = 15;
+/// Load time of a model with a [`tuned_launch`] (Qwen3.8 27B Q4: 31-32 s).
+const LOAD_SECS_TUNED: u32 = 35;
+
+/// How a [`ModelChoice`] starts its model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChoiceStart {
+    /// The launcher of the Bonsai-demo folder (`bonsai_dir`, no `runtime.model`).
+    Folder { dir: PathBuf },
+    /// A remembered model GGUF, started directly (`runtime.model` / `runtime.mmproj`).
+    Model { model: PathBuf, mmproj: Option<PathBuf> },
+}
+
+/// One entry of the model switch (top bar, Models area, `bh3 models switch`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelChoice {
+    /// Short name: "Bonsai" for the folder, the catalog label (`Qwen3.8 27B Q4`) or the file stem.
+    pub label: String,
+    /// One line on speed and memory.
+    pub note: String,
+    #[serde(flatten)]
+    pub start: ChoiceStart,
+    /// Catalog id of the model file (`qwen3.8-27b-q4`).
+    pub catalog_id: Option<&'static str>,
+    /// What the next start uses.
+    pub active: bool,
+    /// The files are there (a choice whose files are gone is only listed while it is active).
+    pub usable: bool,
+    /// About how many seconds it takes to load, when known.
+    pub load_secs: Option<u32>,
+}
+
+impl ModelChoice {
+    /// The Bonsai-demo folder start.
+    pub fn is_folder(&self) -> bool {
+        matches!(self.start, ChoiceStart::Folder { .. })
+    }
+
+    /// The model file (`None` for the folder).
+    pub fn model(&self) -> Option<&Path> {
+        match &self.start {
+            ChoiceStart::Model { model, .. } => Some(model),
+            ChoiceStart::Folder { .. } => None,
+        }
+    }
+
+    /// The path it starts from, for a tooltip.
+    pub fn path(&self) -> &Path {
+        match &self.start {
+            ChoiceStart::Folder { dir } => dir,
+            ChoiceStart::Model { model, .. } => model,
+        }
+    }
+
+    /// "it loads in about 35 s" (empty when unknown).
+    pub fn load_text(&self) -> String {
+        self.load_secs.map(|s| format!("it loads in about {s} s")).unwrap_or_default()
+    }
+
+    /// Lowercase names `bh3 models switch` matches: "bonsai" for the folder, the label, the
+    /// catalog id, the file stem and the file name.
+    fn keys(&self) -> Vec<String> {
+        let mut keys = vec![self.label.to_lowercase()];
+        if self.is_folder() {
+            keys.push("bonsai".into());
+        }
+        keys.extend(self.catalog_id.map(str::to_lowercase));
+        if let Some(model) = self.model() {
+            let name = file_name(model).to_lowercase();
+            keys.extend(name.strip_suffix(".gguf").map(str::to_string));
+            keys.push(name);
+        }
+        keys
+    }
+}
+
+/// What the model switch offers: "Bonsai" (the Bonsai-demo folder, when it is set and usable)
+/// and every remembered model whose file is there ([`crate::config::RuntimeConfig::remembered`],
+/// plus the model in use when it is not remembered). A choice whose files are gone is left out
+/// unless it is the active one (then `usable` is false). Reads the disk (the folder's files).
+pub fn model_choices(cfg: &AppConfig) -> Vec<ModelChoice> {
+    let runtime_on = cfg.runtime.is_active();
+    let mut out = Vec::new();
+    if let Some(dir) = cfg.bonsai_dir.as_ref().filter(|d| !d.as_os_str().is_empty()) {
+        let usable = crate::server::BonsaiInstall::detect(dir).is_ok_and(|i| i.is_usable());
+        if usable || !runtime_on {
+            out.push(ModelChoice {
+                label: "Bonsai".into(),
+                note: if usable {
+                    "Bonsai-demo folder: fast, all on the GPU".into()
+                } else {
+                    format!("Bonsai-demo folder not usable: {}", dir.display())
+                },
+                start: ChoiceStart::Folder { dir: dir.clone() },
+                catalog_id: None,
+                active: !runtime_on,
+                usable,
+                load_secs: Some(LOAD_SECS_GPU),
+            });
+        }
+    }
+    let mut remembered = cfg.runtime.remembered.clone();
+    if let Some(model) = cfg.runtime.model.as_ref().filter(|_| runtime_on) {
+        if !remembered.iter().any(|r| same_file(&r.model, model)) {
+            remembered.push(RememberedModel { model: model.clone(), mmproj: cfg.runtime.mmproj.clone() });
+        }
+    }
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for entry in remembered {
+        if seen.iter().any(|s| same_file(s, &entry.model)) {
+            continue;
+        }
+        seen.push(entry.model.clone());
+        let active = runtime_on && cfg.runtime.model.as_deref().is_some_and(|m| same_file(m, &entry.model));
+        let usable = entry.model.is_file();
+        if !usable && !active {
+            continue;
+        }
+        // The active one starts with the projector in use.
+        let mmproj = if active { cfg.runtime.mmproj.clone() } else { entry.mmproj };
+        out.push(file_choice(entry.model, mmproj, active, usable));
+    }
+    // Two files with the same catalog label: the second is named by its file.
+    for i in 1..out.len() {
+        if out[..i].iter().any(|c| c.label.eq_ignore_ascii_case(&out[i].label)) {
+            if let Some(stem) = out[i].model().map(file_name) {
+                out[i].label = stem.strip_suffix(".gguf").unwrap_or(&stem).to_string();
+            }
+        }
+    }
+    out
+}
+
+fn file_choice(model: PathBuf, mmproj: Option<PathBuf>, active: bool, usable: bool) -> ModelChoice {
+    let name = file_name(&model);
+    let catalog = catalog_by_file(&name);
+    let tuned = tuned_launch(&model).is_some();
+    let label = match catalog {
+        Some(c) => c.label.to_string(),
+        None => name.strip_suffix(".gguf").or_else(|| name.strip_suffix(".GGUF")).unwrap_or(&name).to_string(),
+    };
+    let note = if !usable {
+        format!("File not found: {}", model.display())
+    } else if let Some(c) = catalog {
+        c.brief.to_string()
+    } else if tuned {
+        "Slower: about 8-11 min per prompt, part of it runs from RAM (tuned settings)".to_string()
+    } else {
+        let size = fs::metadata(&model).map(|m| fmt_bytes(m.len())).unwrap_or_default();
+        let vision = if mmproj.is_some() { "with vision" } else { "no vision" };
+        format!("{size} GGUF, {vision}")
+    };
+    let load_secs = if tuned {
+        Some(LOAD_SECS_TUNED)
+    } else if catalog.is_some() {
+        Some(LOAD_SECS_GPU)
+    } else {
+        None
+    };
+    ModelChoice {
+        label,
+        note,
+        start: ChoiceStart::Model { model, mmproj },
+        catalog_id: catalog.map(|c| c.id),
+        active,
+        usable,
+        load_secs,
+    }
+}
+
+/// The choice `name` means (any case): "bonsai", a label, a catalog id, a file stem or name, a
+/// path of a remembered model, else the one choice whose name starts with it ("qwen").
+pub fn find_choice<'a>(choices: &'a [ModelChoice], name: &str) -> Result<&'a ModelChoice, String> {
+    let key = name.trim().to_lowercase();
+    let names = || choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>().join(", ");
+    if key.is_empty() {
+        return Err(format!("name a model: {}", names()));
+    }
+    if let Some(c) = choices.iter().find(|c| c.keys().contains(&key)) {
+        return Ok(c);
+    }
+    if let Some(c) = choices.iter().find(|c| c.model().is_some_and(|m| same_file(m, Path::new(name.trim())))) {
+        return Ok(c);
+    }
+    let found: Vec<&ModelChoice> = choices.iter().filter(|c| c.keys().iter().any(|k| k.starts_with(&key))).collect();
+    match found.as_slice() {
+        [one] => Ok(one),
+        [] if choices.is_empty() => Err(format!(
+            "no model to switch to: set a Bonsai-demo folder (`bh3 install set <DIR>`) or use a model \
+             (`bh3 models use <file.gguf>`) first, not '{}'",
+            name.trim()
+        )),
+        [] => Err(format!("no model '{}' to switch to: {}", name.trim(), names())),
+        many => Err(format!(
+            "'{}' fits more than one model: {}",
+            name.trim(),
+            many.iter().map(|c| c.label.as_str()).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// Make `choice` the one the next start uses (the config is not saved here). A remembered model
+/// is used with its projector; the folder switches the app's runtime off.
+pub fn apply_choice(cfg: &mut AppConfig, choice: &ModelChoice) {
+    match &choice.start {
+        ChoiceStart::Folder { dir } => {
+            cfg.bonsai_dir = Some(dir.clone());
+            cfg.runtime.model = None;
+            cfg.runtime.mmproj = None;
+        }
+        ChoiceStart::Model { model, mmproj } => cfg.runtime.use_model(model.clone(), mmproj.clone()),
     }
 }
 
@@ -2953,5 +3186,88 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         result.unwrap();
         assert!(len > 1000, "{len}");
+    }
+
+    fn touch(path: &Path) -> PathBuf {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"x").unwrap();
+        path.to_path_buf()
+    }
+
+    /// The switch offers the usable Bonsai-demo folder and the remembered models whose files are
+    /// there, with short labels and notes; names match by label, id, file or a unique prefix;
+    /// applying a choice keeps the others remembered.
+    #[test]
+    fn model_choices_and_switch_names() {
+        let dir = temp_dir("choices");
+        let folder = dir.join("Bonsai-demo");
+        for part in
+            ["scripts/start_llama_server.ps1", "bin/cuda/llama-server.exe", "models/bonsai2-gguf/27B/m-PTQ1_0.gguf"]
+        {
+            touch(&folder.join(part));
+        }
+        let qwen = touch(&dir.join("q").join("Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf"));
+        let qwen_mmproj = touch(&dir.join("q").join("mmproj-model-bf16.gguf"));
+        let custom = touch(&dir.join("o").join("Bonsai-Custom.gguf"));
+        let gone = dir.join("gone").join("Gone.gguf");
+        let mut cfg = AppConfig { bonsai_dir: Some(folder.clone()), ..AppConfig::default() };
+        cfg.runtime.use_model(qwen.clone(), Some(qwen_mmproj.clone()));
+        cfg.runtime.remember(&custom, None);
+        cfg.runtime.remember(&gone, None);
+
+        let choices = model_choices(&cfg);
+        let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Bonsai", "Qwen3.8 27B Q4", "Bonsai-Custom"], "a missing file is left out");
+        assert_eq!(choices.iter().map(|c| c.active).collect::<Vec<_>>(), [false, true, false]);
+        assert!(choices.iter().all(|c| c.usable));
+        let (bonsai, q, other) = (&choices[0], &choices[1], &choices[2]);
+        assert!(bonsai.is_folder() && bonsai.note.contains("fast"), "{}", bonsai.note);
+        assert_eq!(q.catalog_id, Some("qwen3.8-27b-q4"));
+        assert!(q.note.contains("8-11 min") && q.note.contains("RAM"), "{}", q.note);
+        assert_eq!(q.load_text(), "it loads in about 35 s");
+        assert_eq!(q.start, ChoiceStart::Model { model: qwen.clone(), mmproj: Some(qwen_mmproj.clone()) });
+        assert!(other.note.contains("no vision") && other.load_secs.is_none(), "{}", other.note);
+
+        let name = |n: &str| find_choice(&choices, n).map(|c| c.label.clone());
+        assert_eq!(name("BONSAI").unwrap(), "Bonsai", "the folder before the prefix of Bonsai-Custom");
+        assert_eq!(name("qwen").unwrap(), "Qwen3.8 27B Q4");
+        assert_eq!(name("qwen3.8-27b-q4").unwrap(), "Qwen3.8 27B Q4");
+        assert_eq!(name(" qwen3.8 27b q4 ").unwrap(), "Qwen3.8 27B Q4");
+        assert_eq!(name("Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf").unwrap(), "Qwen3.8 27B Q4");
+        assert_eq!(name("bonsai-c").unwrap(), "Bonsai-Custom");
+        assert_eq!(name(custom.to_str().unwrap()).unwrap(), "Bonsai-Custom");
+        let unknown = name("llama").unwrap_err();
+        assert!(unknown.contains("Bonsai, Qwen3.8 27B Q4, Bonsai-Custom"), "{unknown}");
+        let many = name("bo").unwrap_err();
+        assert!(many.contains("more than one") && many.contains("Bonsai-Custom"), "{many}");
+        assert!(name("").is_err());
+        assert!(find_choice(&[], "bonsai").unwrap_err().contains("bh3 models use"));
+
+        // To the folder and back: the runtime goes off, Qwen keeps its projector.
+        apply_choice(&mut cfg, bonsai);
+        assert!(!cfg.runtime.is_active() && cfg.runtime.mmproj.is_none());
+        let back = model_choices(&cfg);
+        assert_eq!(back.iter().map(|c| c.active).collect::<Vec<_>>(), [true, false, false]);
+        apply_choice(&mut cfg, &back[1]);
+        assert_eq!((cfg.runtime.model.as_ref(), cfg.runtime.mmproj.as_ref()), (Some(&qwen), Some(&qwen_mmproj)));
+        assert_eq!(cfg.runtime.remembered.len(), 3, "nothing added twice: {:?}", cfg.runtime.remembered);
+
+        // A folder that is not usable is only listed while it is in use.
+        cfg.bonsai_dir = Some(dir.join("no-folder"));
+        let labels: Vec<String> = model_choices(&cfg).into_iter().map(|c| c.label).collect();
+        assert_eq!(labels, ["Qwen3.8 27B Q4", "Bonsai-Custom"]);
+        cfg.runtime.model = None;
+        let folder_only = model_choices(&cfg);
+        assert!(folder_only[0].is_folder() && folder_only[0].active && !folder_only[0].usable);
+        // The model in use whose file is gone stays listed (not usable); one never remembered too.
+        cfg.runtime.model = Some(gone.clone());
+        let listed = model_choices(&cfg);
+        let missing = listed.iter().find(|c| c.label == "Gone").expect("the active one is listed");
+        assert!(missing.active && !missing.usable && missing.note.starts_with("File not found"), "{missing:?}");
+        cfg.runtime.remembered.clear();
+        cfg.runtime.model = Some(custom.clone());
+        let labels: Vec<String> = model_choices(&cfg).into_iter().map(|c| c.label).collect();
+        assert_eq!(labels, ["Bonsai-Custom"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

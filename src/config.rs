@@ -39,12 +39,62 @@ pub struct RuntimeConfig {
     pub models_dir: Option<PathBuf>,
     /// Hugging Face token for gated or private repos (else the `HF_TOKEN` environment variable).
     pub hf_token: Option<String>,
+    /// Every model chosen so far (one per model file, in the order first chosen), so going back
+    /// to one after the Bonsai-demo folder is one click ([`crate::runtime::model_choices`]).
+    /// An entry stays while its file is missing (a drive may be unplugged); it is dropped when
+    /// the app deletes the file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remembered: Vec<RememberedModel>,
+}
+
+/// A model chosen once: its GGUF and the vision projector it was used with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedModel {
+    pub model: PathBuf,
+    #[serde(default)]
+    pub mmproj: Option<PathBuf>,
 }
 
 impl RuntimeConfig {
     /// A model is chosen: Bonsai starts from these files, not from `bonsai_dir`'s launcher.
     pub fn is_active(&self) -> bool {
         self.model.as_ref().is_some_and(|m| !m.as_os_str().is_empty())
+    }
+
+    /// Use `model` with `mmproj` from the next start, and remember them.
+    pub fn use_model(&mut self, model: PathBuf, mmproj: Option<PathBuf>) {
+        self.remember(&model, mmproj.as_deref());
+        self.model = Some(model);
+        self.mmproj = mmproj;
+    }
+
+    /// Add `model` to [`remembered`](Self::remembered), or update the projector of its entry.
+    pub fn remember(&mut self, model: &Path, mmproj: Option<&Path>) {
+        if model.as_os_str().is_empty() {
+            return;
+        }
+        let mmproj = mmproj.map(Path::to_path_buf);
+        match self.remembered.iter_mut().find(|r| crate::runtime::same_file(&r.model, model)) {
+            Some(entry) => entry.mmproj = mmproj,
+            None => self.remembered.push(RememberedModel { model: model.to_path_buf(), mmproj }),
+        }
+    }
+
+    /// Remember the model in use (a config written before models were remembered, or by hand).
+    pub fn remember_active(&mut self) {
+        if !self.is_active() {
+            return;
+        }
+        let Some(model) = self.model.clone() else { return };
+        if !self.remembered.iter().any(|r| crate::runtime::same_file(&r.model, &model)) {
+            let mmproj = self.mmproj.clone();
+            self.remember(&model, mmproj.as_deref());
+        }
+    }
+
+    /// Forget `model` (its file was deleted).
+    pub fn forget(&mut self, model: &Path) {
+        self.remembered.retain(|r| !crate::runtime::same_file(&r.model, model));
     }
 }
 
@@ -271,6 +321,7 @@ impl AppConfig {
             }
             config.ui_style = UI_STYLE;
         }
+        config.runtime.remember_active();
         Ok(config)
     }
 
@@ -430,6 +481,7 @@ mod tests {
                 dir: None,
                 models_dir: Some(PathBuf::from(r"E:\models")),
                 hf_token: Some("hf_x".into()),
+                remembered: vec![RememberedModel { model: PathBuf::from(r"E:\models\M-PTQ1_0.gguf"), mmproj: None }],
             },
             gpu_layers: Some(40),
             image_max_tokens: Some(0),
@@ -468,6 +520,41 @@ mod tests {
                 ("BONSAI_IMAGE_MAX_TOKENS".to_string(), "0".to_string()),
             ]
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The model in use of a config written before models were remembered is remembered on load;
+    /// a model chosen again updates its entry (no duplicate, any case); a deleted one is forgotten.
+    #[test]
+    fn models_are_remembered() {
+        let dir = std::env::temp_dir().join(format!("bh3-cfg-remember-{}", std::process::id()));
+        let path = dir.join("config.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"bonsai_dir": "D:\\Bonsai-demo", "runtime": {"model": "D:\\m\\Q.gguf", "mmproj": "D:\\m\\mmproj.gguf"}}"#,
+        )
+        .unwrap();
+        let mut cfg = AppConfig::load_from(&path).unwrap();
+        let qwen =
+            RememberedModel { model: PathBuf::from(r"D:\m\Q.gguf"), mmproj: Some(PathBuf::from(r"D:\m\mmproj.gguf")) };
+        assert_eq!(cfg.runtime.remembered, vec![qwen.clone()]);
+        // Back to the folder: the model stays remembered, also through a save.
+        cfg.runtime.model = None;
+        cfg.runtime.mmproj = None;
+        cfg.save_to(&path).unwrap();
+        let mut cfg = AppConfig::load_from(&path).unwrap();
+        assert_eq!(cfg.runtime.remembered, vec![qwen.clone()]);
+        cfg.runtime.use_model(PathBuf::from(r"E:\b\B.gguf"), None);
+        cfg.runtime.use_model(PathBuf::from(r"d:\M\q.GGUF"), None);
+        assert_eq!(cfg.runtime.remembered.len(), 2, "{:?}", cfg.runtime.remembered);
+        assert_eq!(cfg.runtime.remembered[0].mmproj, None, "the projector of the last use");
+        assert_eq!(cfg.runtime.model.as_deref(), Some(Path::new(r"d:\M\q.GGUF")));
+        cfg.runtime.forget(Path::new(r"E:\b\B.gguf"));
+        assert_eq!(cfg.runtime.remembered.len(), 1);
+        // An old file without the list loads with an empty one.
+        std::fs::write(&path, r#"{"runtime": {"hf_token": "x"}}"#).unwrap();
+        assert!(AppConfig::load_from(&path).unwrap().runtime.remembered.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

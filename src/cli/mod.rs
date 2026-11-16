@@ -251,7 +251,7 @@ enum Cmd {
     /// Find, show or set the Bonsai-demo folder
     #[command(subcommand)]
     Install(InstallCmd),
-    /// Model files: list, download, import from a Bonsai-demo folder, use (in place), remove
+    /// Model files: list, download, import from a Bonsai-demo folder, use (in place), switch (one step, restarts Bonsai), remove
     #[command(subcommand)]
     Models(models::ModelsCmd),
     /// The llama-server build the app starts: show, download

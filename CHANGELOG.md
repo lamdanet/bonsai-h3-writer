@@ -10,6 +10,18 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Switch the model in one click** - a **Model: ...** menu in the top bar, next to the Bonsai
+  switch, and a **Switch model** row at the top of Bonsai > Models offer **Bonsai** (the
+  Bonsai-demo folder) and every model used before (e.g. **Qwen3.8 27B Q4**), each with a note on
+  speed and memory. Picking one while Bonsai runs restarts it with that model at once ("Switching
+  to Qwen3.8 27B Q4 - it loads in about 35 s"); while it is off, the next start uses it. While a
+  job runs the switch is off ("Finish or cancel the running job first"). Models are now
+  remembered in the config (`runtime.remembered`): every model chosen in the app or with `bh3
+  models use` / `download --use` / `import`, and the one in use when an older config loads, so
+  going back to Qwen after Bonsai no longer means browsing for the file. A model whose file is
+  gone is not offered; deleting one in the app forgets it. `bh3 models switch` lists the choices
+  (`--json` too); `bh3 models switch qwen` (a name, a catalog id or a unique start of one) or
+  `bh3 models switch bonsai` switches and restarts a running Bonsai (`--wait` waits for the load).
 - **A fix is one plan, with questions** - Bonsai no longer offers three options to pick from: it
   plans the fix in steps, in the order it will do them, each with its changes. When parts of the
   fix go against each other or the prompt, or something is unclear, it asks (saying which way it

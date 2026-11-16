@@ -58,8 +58,9 @@ prompt is needed, checks the result, and stops Bonsai again so ComfyUI gets the 
 - **Manages Bonsai for you.** It starts Bonsai when a prompt or chat message needs it, stops it
   again after 10 idle minutes and when the app closes (if the app started it), refuses to start
   while ComfyUI holds the VRAM, and has a **Free GPU for ComfyUI** button. A power switch at the
-  top right turns Bonsai on or off at any time. It only stops the Bonsai on its own address
-  (port 8080), never another program's `llama-server`.
+  top right turns Bonsai on or off at any time, and the **Model** menu next to it switches between
+  Bonsai and the other models you used (e.g. Qwen3.8 27B Q4) in one click. It only stops the
+  Bonsai on its own address (port 8080), never another program's `llama-server`.
 - **Replaces Bonsai's web UI**: chat with pictures, videos and text files (long pastes become
   file chips), thinking levels, sampling settings, a context usage bar, the live server log and a
   GPU monitor, all without a browser.
@@ -590,7 +591,17 @@ first and only ever deletes files in the app's models folder), the catalog (27B 
 9B, 4B, 2B) and a form for any Hugging Face model. Settings > Bonsai server holds the paths and the
 launch options (GPU layers, image tokens, 4-bit KV cache, extra arguments).
 
-From the command line: `bh3 models list | download | import | use | remove` and
+**Switching models.** Every model you choose is remembered, so going back and forth is one click:
+the **Model: ...** menu in the top bar (next to the Bonsai switch) and the **Switch model** row at
+the top of Bonsai > Models list **Bonsai** (the Bonsai-demo folder) and each model used before, with
+a note on speed and memory (Qwen3.8 27B Q4: better prompts, but about 8-11 min per prompt with
+~9 GB in RAM). Picking one while Bonsai runs restarts it with the new model right away (Qwen loads in
+about 35 s); while it is off, the next start uses it. While a job runs (writing, describing, a fix,
+Watch, chat) the switch waits: finish or cancel the job first. A model whose file is gone is not
+offered. From the command line: `bh3 models switch` lists the choices, `bh3 models switch qwen` /
+`bh3 models switch bonsai` switches (and restarts a running Bonsai).
+
+From the command line: `bh3 models list | download | import | use | switch | remove` and
 `bh3 runtime show | download | ffmpeg` (see [docs/CLI.md](docs/CLI.md#models)).
 
 ## New PC without Bonsai-demo
