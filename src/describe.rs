@@ -423,11 +423,15 @@ fn lower_first(text: &str) -> String {
     }
 }
 
-/// Describe one picture for `role` (not a video role): the role's description, then for a
-/// person ([`asks_pose`]) the pose question, whose answer replaces any pose the description gave
-/// ([`pose_sentence`]). The picture is sent at full detail ([`ImageAttachment::for_description`]).
-/// `ask` sends one request (the app streams it, the CLI prints it); `fail` turns an error into the
-/// caller's.
+/// Describe one picture for `role` (not a video role), in one conversation so llama-server reads
+/// the picture once: the role's description; for a person or a frame ([`asks_pose`]) the pose
+/// question, whose answer replaces any pose the description gave ([`pose_sentence`]); for a
+/// person ([`looks_closer`]) then the close-up: the box of the face ([`FACE_BOX_QUESTION`]), that
+/// part cut from the picture and enlarged ([`close_up_region`]), asked about on its own in fixed
+/// lines ([`HEAD_QUESTION`], [`head_facts`]), and the description written again with those facts
+/// ([`merge_question`], kept only when it is about as long, [`accept_rewrite`]). The picture is
+/// sent at full detail ([`ImageAttachment::for_description`]). `ask` sends one request (the app
+/// streams it, the CLI prints it); `fail` turns an error into the caller's.
 pub fn describe_picture<E>(
     path: &Path,
     role: RefRole,
@@ -437,22 +441,209 @@ pub fn describe_picture<E>(
     fail: impl Fn(anyhow::Error) -> E,
 ) -> Result<Described, E> {
     let image = ImageAttachment::for_description(path).map_err(&fail)?;
-    let asked = messages(image, role);
-    let result = ask(&asked, &look.params())?;
+    let size = image.dimensions();
+    let mut talk = messages(image, role);
+    let result = ask(&talk, &look.params())?;
     let mut described = finish(path, role, &result, model).map_err(&fail)?;
     if role == RefRole::Pose {
         // The answer is the pose question's lines (one paragraph when it gave none).
         if let Some(pose) = pose_sentence(&result.content) {
             described.description = pose;
         }
-    } else if asks_pose(role) {
-        let answer = ask(&pose_messages(asked, &described.description), &pose_params())?;
+        return Ok(described);
+    }
+    if !asks_pose(role) {
+        return Ok(described);
+    }
+    let mut looks = without_pose(&described.description).to_string();
+    talk = pose_messages(talk, &described.description);
+    let answer = ask(&talk, &pose_params())?;
+    described.elapsed_ms += answer.elapsed_ms;
+    talk.push(ChatMessage::assistant(answer.content.clone()));
+    let pose = pose_sentence(&answer.content);
+    if looks_closer(role) {
+        talk.push(ChatMessage::user(FACE_BOX_QUESTION));
+        let answer = ask(&talk, &box_params())?;
         described.elapsed_ms += answer.elapsed_ms;
-        if let Some(pose) = pose_sentence(&answer.content) {
-            described.description = format!("{} {pose}", with_full_stop(without_pose(&described.description)));
+        talk.push(ChatMessage::assistant(answer.content.clone()));
+        let (width, height) = size.unwrap_or((1000, 1000));
+        let region = parse_box(&answer.content, width, height).and_then(close_up_region);
+        // A part that cannot be cut is no reason to fail the description.
+        let close_up =
+            region.and_then(|r| ImageAttachment::crop_for_description(path, r.left, r.top, r.right, r.bottom).ok());
+        if let Some(close_up) = close_up {
+            // A fresh look, without the description to lean on (asked in the same talk, Bonsai
+            // kept its own words: "dark brown eyes" for grey ones, no headband).
+            let fresh = vec![ChatMessage::user(HEAD_QUESTION).with_images(vec![close_up]).images_first()];
+            let answer = ask(&fresh, &head_params())?;
+            described.elapsed_ms += answer.elapsed_ms;
+            if let Some(facts) = head_facts(&answer.content) {
+                talk.push(ChatMessage::user(merge_question(&facts)));
+                let answer = ask(&talk, &look.params())?;
+                described.elapsed_ms += answer.elapsed_ms;
+                let mut again = clean_description(&answer.content);
+                if answer.finish_reason == "length" {
+                    again = without_cut_sentence(&again).to_string();
+                }
+                if accept_rewrite(&looks, without_pose(&again)) {
+                    looks = without_pose(&again).to_string();
+                }
+            }
         }
     }
+    described.description = match pose {
+        Some(pose) => format!("{} {pose}", with_full_stop(&looks)),
+        None => looks,
+    };
     Ok(described)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The close-up of a person's head
+// ---------------------------------------------------------------------------------------------
+
+/// The question for the box of the face, asked after the pose (the face: asked for the head and
+/// hair, Bonsai's box took in a ponytail down the back, and the close-up was 38% of the picture).
+/// Qwen-VL models give boxes in thousandths of the picture; a model that answers in pixels is
+/// understood too ([`parse_box`]).
+pub const FACE_BOX_QUESTION: &str = "Give the box around the subject's face as four whole numbers from 0 to 1000 - \
+left, top, right, bottom, as parts of the picture's width and height - and nothing else, like: 410 90 560 260. If no \
+face is visible, answer NONE.";
+
+/// The question with the close-up, asked on its own (the picture first, no system prompt). In
+/// the reviews of 2026-11-17 the descriptions missed or got wrong mostly small things at the
+/// head: thin see-through bangs ("no bangs"), grey eyes ("dark eyes"), a pink headband
+/// ("white"), lip colour. Looking at the close-up afresh, Bonsai saw the wispy bangs, the
+/// grey-green eyes and the pink headband it had missed.
+pub const HEAD_QUESTION: &str = "Look closely at this close-up of the subject's head. Answer in exactly these lines, \
+a few words each, and nothing else:
+HAIR: colour, and how it is worn
+BANGS: hair that falls over the forehead - none, or how it looks (full, wispy, see-through); loose strands at the temples or cheeks are not bangs
+EYES: the colour of the irises
+LIPS: colour and finish
+ON THE HEAD: headbands, clips, bows or ribbons with their colours, or none
+EARRINGS: their shape, or none visible
+NECKLACE: each chain and pendant with its shape, or none
+SKIN: tone and finish";
+
+/// The labels of [`HEAD_QUESTION`]'s lines.
+const HEAD_LINES: [&str; 8] = ["hair", "bangs", "eyes", "lips", "on the head", "earrings", "necklace", "skin"];
+
+/// The request to write the description again with the close-up's facts (in the description's
+/// talk, after the pose and the box).
+pub fn merge_question(facts: &str) -> String {
+    format!("A closer look at the head, in an enlarged part of the picture, found:\n{facts}\n{MERGE_ASK}")
+}
+
+/// The ask of [`merge_question`] after the facts.
+const MERGE_ASK: &str = "Write your first description again (the paragraph before the pose) with these head \
+details: where it says otherwise, use these; add the ones it lacks. Keep everything else as it was, in the same order \
+and about as long, as one plain paragraph without the pose.";
+
+/// Most new tokens of the box answer (four numbers, or a short JSON).
+pub const BOX_MAX_TOKENS: u32 = 60;
+/// Most new tokens of the head answer (eight short lines).
+pub const HEAD_MAX_TOKENS: u32 = 200;
+
+/// A person's picture gets the close-up ([`FACE_BOX_QUESTION`], [`HEAD_QUESTION`]).
+pub fn looks_closer(role: RefRole) -> bool {
+    matches!(role, RefRole::Person | RefRole::SamePerson | RefRole::PersonAndPlace)
+}
+
+/// Generation settings of the box question: thinking off, temperature 0, a few tokens.
+pub fn box_params() -> GenParams {
+    GenParams { temperature: 0.0, max_tokens: BOX_MAX_TOKENS, ..params() }
+}
+
+/// Generation settings of the head question: thinking off, temperature 0, eight short lines.
+pub fn head_params() -> GenParams {
+    GenParams { temperature: 0.0, max_tokens: HEAD_MAX_TOKENS, ..params() }
+}
+
+/// The lines of [`HEAD_QUESTION`]'s answer that it asked for, as "hair: black, ponytail" (in the
+/// question's order, markdown and list marks removed). `None` with fewer than three: the answer
+/// is not what was asked, so the description is kept.
+pub fn head_facts(answer: &str) -> Option<String> {
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for line in answer.lines() {
+        let line = line.replace("**", "");
+        let line = line.trim().trim_start_matches(['-', '*', '\u{2022}']).trim();
+        let Some((label, value)) = line.split_once(':') else { continue };
+        let label = label.trim().to_ascii_lowercase();
+        let Some(index) = HEAD_LINES.iter().position(|l| *l == label) else { continue };
+        let value = value.trim().trim_end_matches(['.', ' ']);
+        if !value.is_empty() && !found.iter().any(|(i, _)| *i == index) {
+            found.push((index, value.to_string()));
+        }
+    }
+    found.sort_by_key(|(i, _)| *i);
+    (found.len() >= 3)
+        .then(|| found.iter().map(|(i, v)| format!("{}: {v}", HEAD_LINES[*i])).collect::<Vec<_>>().join("\n"))
+}
+
+/// A box in parts of the picture's width and height (0 to 1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Region {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Region {
+    fn width(&self) -> f32 {
+        self.right - self.left
+    }
+
+    fn height(&self) -> f32 {
+        self.bottom - self.top
+    }
+}
+
+/// The box of [`FACE_BOX_QUESTION`]'s answer: its last four numbers ("310 80 620 400",
+/// `[310, 80, 620, 400]`, `{"bbox_2d": [...]}`), in thousandths, or in pixels of the `width` x
+/// `height` picture sent when one is over 1000. `None` for NONE, fewer numbers or a box under 3%
+/// of the picture across.
+pub fn parse_box(answer: &str, width: u32, height: u32) -> Option<Region> {
+    let numbers: Vec<f32> = answer
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter_map(|s| s.trim_matches('.').parse::<f32>().ok())
+        .collect();
+    let [l, t, r, b] = numbers.get(numbers.len().checked_sub(4)?..)? else { return None };
+    let (sx, sy) =
+        if [l, t, r, b].iter().any(|v| **v > 1000.0) { (width as f32, height as f32) } else { (1000.0, 1000.0) };
+    let unit = |v: f32, scale: f32| (v / scale.max(1.0)).clamp(0.0, 1.0);
+    let region = Region {
+        left: unit(l.min(*r), sx),
+        top: unit(t.min(*b), sy),
+        right: unit(l.max(*r), sx),
+        bottom: unit(t.max(*b), sy),
+    };
+    (region.width() >= 0.03 && region.height() >= 0.03).then_some(region)
+}
+
+/// The part cut for the close-up around the `face` box: wider by a third of it on each side
+/// (hair, ears, earrings), a little above it (a headband) and down by its height (neck, necklace,
+/// shoulders). Bonsai's face boxes were loose (on the test pictures up to 1.7 times the face each
+/// way, but always around it), so it is not widened more: with more, three of four close-ups
+/// were half the picture. `None` when the part is half the picture or more: the picture is a
+/// close-up already.
+pub fn close_up_region(face: Region) -> Option<Region> {
+    let (w, h) = (face.width(), face.height());
+    let part = Region {
+        left: (face.left - 0.3 * w).max(0.0),
+        top: (face.top - 0.15 * h).max(0.0),
+        right: (face.right + 0.3 * w).min(1.0),
+        bottom: (face.bottom + h).min(1.0),
+    };
+    (part.width() * part.height() < 0.5).then_some(part)
+}
+
+/// The description written again with the close-up is kept when it has from 70% to 150% of the
+/// first one's words (a much shorter or longer answer lost or invented parts).
+pub fn accept_rewrite(first: &str, again: &str) -> bool {
+    let (a, b) = (first.split_whitespace().count(), again.split_whitespace().count());
+    b > 0 && b * 10 >= a * 7 && b * 10 <= a * 15
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -941,6 +1132,11 @@ pub fn asked_tag(role: RefRole) -> String {
     if asks_pose(role) {
         hasher.update(POSE_QUESTION);
     }
+    if looks_closer(role) {
+        hasher.update(FACE_BOX_QUESTION);
+        hasher.update(HEAD_QUESTION);
+        hasher.update(MERGE_ASK);
+    }
     hasher.finalize().iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
@@ -1140,20 +1336,56 @@ mod tests {
         let picture = dir.join("her.png");
         image::RgbImage::new(64, 96).save(&picture).expect("png");
         let mut asked: Vec<Vec<ChatMessage>> = Vec::new();
-        let answers = ["a 25-year-old woman with long black hair Pose: kneeling.", "BODY: standing\nTURNED: side view"];
+        let answers = [
+            "a 25-year-old woman with long black hair and no bangs Pose: kneeling.",
+            "BODY: standing\nTURNED: side view",
+            "400 100 600 300",
+            "HAIR: black, ponytail\nBANGS: wispy\nEYES: grey\nON THE HEAD: none",
+            "a 25-year-old woman with long black hair in a ponytail and wispy bangs, grey eyes",
+        ];
         let ask = |messages: &[ChatMessage], _: &GenParams| -> Result<ChatResult, String> {
             asked.push(messages.to_vec());
             let content = answers[asked.len() - 1].to_string();
             Ok(ChatResult { content, finish_reason: "stop".into(), elapsed_ms: 10, ..ChatResult::default() })
         };
         let d = describe_picture(&picture, RefRole::Person, Look::default(), "m", ask, |e| e.to_string()).expect("ok");
-        // The pose the description gave is replaced by the answer, not added next to it (and the
-        // looks end with a full stop).
-        assert_eq!(d.description, "a 25-year-old woman with long black hair. Pose: standing, side view.");
-        assert_eq!(d.elapsed_ms, 20);
-        assert_eq!(asked.len(), 2);
+        // The looks are written again with the close-up's facts; the pose the description gave is
+        // replaced by the pose answer, not added next to it (and the looks end with a full stop).
+        assert_eq!(
+            d.description,
+            "a 25-year-old woman with long black hair in a ponytail and wispy bangs, grey eyes. Pose: standing, side view."
+        );
+        assert_eq!(d.elapsed_ms, 50);
+        assert_eq!(asked.len(), 5, "looks, pose, face box, close-up, looks again");
+        // The pose and the box continue the description's talk (the picture is read once).
         assert_eq!(asked[1].len(), asked[0].len() + 2, "the same request, the answer, then the question");
         assert_eq!(asked[1][..asked[0].len()], asked[0][..]);
+        assert_eq!(asked[2][..asked[1].len()], asked[1][..]);
+        assert_eq!(asked[2].last().map(|m| m.content.as_str()), Some(FACE_BOX_QUESTION));
+        // The close-up is asked about on its own: one message, the cut part and the head question.
+        assert_eq!(asked[3].len(), 1);
+        assert_eq!(asked[3][0].images.len(), 1);
+        assert!(asked[3][0].images[0].path.is_none(), "a cut part, not the file");
+        // The facts go back into the talk.
+        assert_eq!(asked[4][..asked[2].len()], asked[2][..]);
+        let merge = &asked[4].last().expect("merge").content;
+        assert!(merge.contains("hair: black, ponytail\nbangs: wispy\neyes: grey\non the head: none"), "{merge}");
+        // No face box, or a picture that is a close-up already: the first looks stay.
+        for box_answer in ["NONE", "0 0 1000 1000"] {
+            let answers = ["a woman with no bangs.", "BODY: standing", box_answer];
+            let mut count = 0;
+            let ask = |_: &[ChatMessage], _: &GenParams| -> Result<ChatResult, String> {
+                count += 1;
+                Ok(ChatResult {
+                    content: answers[count - 1].into(),
+                    finish_reason: "stop".into(),
+                    ..ChatResult::default()
+                })
+            };
+            let d =
+                describe_picture(&picture, RefRole::Person, Look::default(), "m", ask, |e| e.to_string()).expect("ok");
+            assert_eq!((d.description.as_str(), count), ("a woman with no bangs. Pose: standing.", 3), "{box_answer}");
+        }
         // A place is one request.
         let mut count = 0;
         let ask = |_: &[ChatMessage], _: &GenParams| -> Result<ChatResult, String> {
@@ -1182,6 +1414,44 @@ mod tests {
             describe_picture(&picture, RefRole::FirstFrame, Look::default(), "m", ask, |e| e.to_string()).expect("ok");
         assert_eq!(d.description, "an empty street at dawn");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_face_box_gives_the_close_up() {
+        // Bonsai's answers for the test pictures (thousandths), other forms, pixels, nothing.
+        let face = parse_box("370 30 620 320", 1024, 1536).expect("box");
+        assert_eq!((face.left, face.top, face.right, face.bottom), (0.37, 0.03, 0.62, 0.32));
+        assert_eq!(parse_box("[370, 30, 620, 320]", 1024, 1536), Some(face));
+        assert_eq!(parse_box("{\"bbox_2d\": [370, 30, 620, 320], \"label\": \"face\"}", 1024, 1536), Some(face));
+        let pixels = parse_box("512 768 1024 1536", 1024, 1536).expect("pixels");
+        assert_eq!((pixels.left, pixels.top, pixels.right, pixels.bottom), (0.5, 0.5, 1.0, 1.0));
+        assert_eq!(parse_box("NONE", 1024, 1536), None);
+        assert_eq!(parse_box("500 500 510 900", 1024, 1536), None, "under 3% across");
+        // The part: a third wider each side, a little above, one face height below.
+        let part = close_up_region(face).expect("part");
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        assert!(near(part.left, 0.295) && near(part.top, 0.0) && near(part.right, 0.695) && near(part.bottom, 0.61));
+        assert_eq!(
+            close_up_region(Region { left: 0.1, top: 0.1, right: 0.9, bottom: 0.6 }),
+            None,
+            "a close-up already"
+        );
+    }
+
+    #[test]
+    fn the_head_answer_and_the_rewrite() {
+        let answer = "**HAIR:** black, ponytail\nBANGS: wispy.\n- EYES: grey\nLIPS: pink, glossy\nMOOD: calm";
+        assert_eq!(
+            head_facts(answer).as_deref(),
+            Some("hair: black, ponytail\nbangs: wispy\neyes: grey\nlips: pink, glossy")
+        );
+        assert_eq!(head_facts("HAIR: black\nEYES: grey"), None, "too few lines");
+        assert_eq!(head_facts("a woman with black hair"), None);
+        let first = "one two three four five six seven eight nine ten";
+        assert!(accept_rewrite(first, "one two three four five six seven eight"));
+        assert!(!accept_rewrite(first, "one two three four five six"), "too short");
+        assert!(!accept_rewrite(first, &[first, first].join(" ")), "too long");
+        assert!(!accept_rewrite(first, ""));
     }
 
     #[test]

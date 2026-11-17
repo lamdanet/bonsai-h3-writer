@@ -10,6 +10,16 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **A close-up of the head** - after the description and the pose, a person's picture gets a
+  closer look: the model gives the box of the face, that part is cut from the picture at its own
+  resolution (down to the shoulders, for the necklace) and enlarged, the model is asked about it
+  on its own in fixed lines (hair, bangs, eyes, lips, what is on the head, earrings, necklace,
+  skin), and the description is written again with those facts. In a blind review of the four
+  test pictures the head details went from 16 to 20 of 28 right (wispy bangs instead of "straight"
+  or "no bangs", grey eyes instead of "dark", the pink headband that was missing); one picture got
+  worse (loose strands read as bangs). Asked in the same conversation, Bonsai only copied its own
+  words, so the close-up is a fresh question. About 12 s more per person picture with Bonsai.
+
 - **The pose is asked on its own** - in one long description every model guessed the pose: in
   blind reviews (Bonsai, Qwen 27B and three smaller vision models, 2026-11-17) a woman standing
   bent forward with her hands on her knees became "kneeling" or "crouching", one sitting on a pool

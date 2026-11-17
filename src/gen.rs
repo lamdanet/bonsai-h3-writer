@@ -268,6 +268,51 @@ impl ImageAttachment {
         Ok(image)
     }
 
+    /// A part of a picture for a closer look: the box `left, top, right, bottom` (parts of the
+    /// upright picture's width and height, 0 to 1) cut from the file at its own resolution and
+    /// brought into the description range like [`Self::for_description`] (a small part is
+    /// enlarged to about 1,024 image tokens), as JPEG.
+    pub fn crop_for_description(path: &Path, left: f32, top: f32, right: f32, bottom: f32) -> anyhow::Result<Self> {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
+        let mut decoder = reader.into_decoder()?;
+        let orientation = image::ImageDecoder::orientation(&mut decoder).ok();
+        let mut picture = image::DynamicImage::from_decoder(decoder)?;
+        if let Some(orientation) = orientation {
+            picture.apply_orientation(orientation);
+        }
+        let (width, height) = (picture.width() as f32, picture.height() as f32);
+        let x = (left.clamp(0.0, 1.0) * width).floor() as u32;
+        let y = (top.clamp(0.0, 1.0) * height).floor() as u32;
+        let w = ((right.clamp(0.0, 1.0) * width).ceil() as u32).saturating_sub(x).max(1);
+        let h = ((bottom.clamp(0.0, 1.0) * height).ceil() as u32).saturating_sub(y).max(1);
+        let mut part = picture.crop_imm(x, y, w, h);
+        let scale = describe_scale(part.width(), part.height());
+        if scale != 1.0 {
+            let (w, h) = (part.width() as f64 * scale, part.height() as f64 * scale);
+            part = part.resize_exact(
+                w.round().max(1.0) as u32,
+                h.round().max(1.0) as u32,
+                image::imageops::FilterType::Lanczos3,
+            );
+        }
+        let mut out = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, DESCRIBE_JPEG_QUALITY);
+        part.to_rgb8().write_with_encoder(encoder)?;
+        Ok(Self {
+            path: None,
+            mime: "image/jpeg".to_string(),
+            base64: base64::engine::general_purpose::STANDARD.encode(out),
+            caption: None,
+        })
+    }
+
+    /// Width and height of the picture sent (`None` for a video or bytes that do not decode).
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(&self.base64).ok()?;
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
+    }
+
     /// [`Self::from_file`] without scaling.
     fn from_file_unscaled(path: &Path) -> anyhow::Result<Self> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();

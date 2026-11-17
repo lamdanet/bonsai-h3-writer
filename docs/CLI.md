@@ -452,6 +452,14 @@ time). It is what the app does when you pick a picture for a reference.
   on the right thigh; ...". A `pose` picture is that question alone; a frame with no one in it
   gets no pose. In a prompt request only a frame's and a pose picture's pose is used (a person's
   picture gives the look, not the photo's pose).
+- **A close-up of the head:** for `person`, `same-person` and `person-and-place` the model then
+  gives the box of the face (`410 90 560 260`, thousandths of the picture), that part is cut from
+  the picture at its own resolution (a third wider each side, down to the shoulders for the
+  necklace) and enlarged to about 1 megapixel, and the model is asked about it on its own, in fixed
+  lines: hair, bangs, eyes, lips, what is on the head, earrings, necklace, skin. The description is
+  then written again with those facts (kept only when it has 70% to 150% of the first one's words).
+  No face, or a picture that is a close-up already: no close-up. About 12 s more with Bonsai on the
+  GPU (about 30 s for a person in all).
 - The answer is cleaned: quotes, markdown, list marks and lead-ins such as "This image shows" are
   removed, so it starts with the subject ("a young woman in her twenties with ..."). A paragraph
   cut at the token limit loses its unfinished last sentence (a warning says so).
