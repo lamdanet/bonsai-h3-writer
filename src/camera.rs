@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-/// How much of the person the frame holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Size {
     CloseUp,
