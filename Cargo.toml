@@ -44,6 +44,11 @@ egui-phosphor = { version = "=0.9.0", features = ["regular", "fill"] }
 [build-dependencies]
 winresource = "0.1"
 
+# Debug builds keep line numbers for panics and backtraces but not the full debugger info: each
+# build copy in target\ is much smaller and links faster. Old copies: scripts\clean-target.ps1.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
 

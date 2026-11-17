@@ -10,6 +10,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Smaller build folder** - `target\` had grown to 32 GB because cargo keeps every older copy
+  of a build (each cargo-watch rebuild, each test build); the current build was under 6 GB.
+  `scripts\clean-target.ps1` deletes build files not written in the last 3 days (`-Days N`,
+  `-WhatIf` to see what it would delete); cargo rebuilds what it still needs. Debug builds now
+  keep only line numbers for panics and backtraces (`debug = "line-tables-only"`), not the full
+  debugger info, so each copy is smaller and links faster.
+
 - **Pictures are described at full detail** - a picture is described once and cached, so it is
   now sent at its own resolution instead of shrunk to 1024 px: enlarged to at least 1 megapixel
   (about 1,024 image tokens; Qwen-VL misreads colours below that) and shrunk to at most 3.5
