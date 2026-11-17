@@ -10,6 +10,18 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **The pose is asked on its own** - in one long description every model guessed the pose: in
+  blind reviews (Bonsai, Qwen 27B and three smaller vision models, 2026-11-17) a woman standing
+  bent forward with her hands on her knees became "kneeling" or "crouching", one sitting on a pool
+  deck "kneeling", a hand at the back of the thigh "on her hip". A person's or a frame's picture
+  is now described without the pose, then asked a short question in fixed lines (body position,
+  which way the chest and hips face, head, each hand, legs, expression), with the positions told
+  apart by where the weight rests; the answer becomes the closing "Pose: ..." sentence. On the
+  four test pictures Bonsai now gets all four positions right (two before), and the question
+  costs about 4 s because llama-server reuses the picture. A `pose` picture is that question
+  alone; a frame with no one in it gets no pose. Nails hidden behind the head are "nails not
+  visible" instead of a guessed colour. Descriptions are made again once (new cache tag).
+
 - **Smaller build folder** - `target\` had grown to 32 GB because cargo keeps every older copy
   of a build (each cargo-watch rebuild, each test build); the current build was under 6 GB.
   `scripts\clean-target.ps1` deletes build files not written in the last 3 days (`-Days N`,

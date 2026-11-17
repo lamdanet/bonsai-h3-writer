@@ -431,7 +431,7 @@ time). It is what the app does when you pick a picture for a reference.
 | Option | Meaning |
 |---|---|
 | `IMAGE` | the picture: png, jpg, webp, gif or bmp (bigger than 1024 px: scaled down before sending) |
-| `--role ROLE` | what the picture gives the video, and so what is described [default: `person`]: `person` / `same-person` (age range, face, hair, skin, build, clothing with colours and materials, accessories, pose), `face` (only the face: age range, eyes, lips, skin, makeup, expression), `hair` (only the hairstyle), `body` (only the build), `pose` (only the body position, limbs, head and gaze; not who it is), `place` (setting, light, time of day, key objects, colours, mood; no people), `person-and-place`, `outfit` (the garments only), `prop` (the object only), `style` (colour grade, light, lens and film look; not the content), `first-frame` / `keyframe` (exactly what the frame shows: who, pose, framing, camera angle, setting), `storyboard`. Also accepted: `background`, `object`, `look`, `identity`, `figure`, `first`, `last` (a keyframe), and `_` instead of `-` |
+| `--role ROLE` | what the picture gives the video, and so what is described [default: `person`]: `person` / `same-person` (age range, face, hair, skin, build, clothing with colours and materials, accessories, pose), `face` (only the face: age range, eyes, lips, skin, makeup, expression), `hair` (only the hairstyle), `body` (only the build), `pose` (only the pose, in fixed lines: body position, turn, head and gaze, each hand, legs, expression; not who it is), `place` (setting, light, time of day, key objects, colours, mood; no people), `person-and-place`, `outfit` (the garments only), `prop` (the object only), `style` (colour grade, light, lens and film look; not the content), `first-frame` / `keyframe` (exactly what the frame shows: who, framing, camera angle, setting, then the pose), `storyboard`. Also accepted: `background`, `object`, `look`, `identity`, `figure`, `first`, `last` (a keyframe), and `_` instead of `-` |
 | `--no-cache` | ask the model again even when this picture and role were described before |
 | `--thinking LEVEL` | `off` (default), `low`, `medium` or `high`: the model reasons before it describes, with 3,000 / 5,000 / 8,000 more tokens for it; much slower and the GPU runs hot |
 | `--temperature T` | 0-2 [default: 0.2] |
@@ -442,6 +442,16 @@ time). It is what the app does when you pick a picture for a reference.
   thinking room with `--thinking`); a fixed system prompt (cached by llama-server), the role's
   instruction and the picture. A description made with other thinking or temperature is cached
   apart from the default one.
+- **The pose is a question of its own:** for `person`, `same-person`, `person-and-place`,
+  `first-frame` and `keyframe` the description leaves the pose out, and a second request (the same
+  conversation, so llama-server reuses the picture: about 4 s) asks for it in fixed lines - body
+  position (standing, standing bent forward, sitting, kneeling, crouching, lying, walking), which
+  way the chest and hips face, head and gaze, each hand, legs, expression - told apart by where the
+  weight rests. The answer ends the description as one sentence: "Pose: standing bent forward,
+  facing the camera; head: tilted slightly down, eyes looking at the camera; right hand: resting
+  on the right thigh; ...". A `pose` picture is that question alone; a frame with no one in it
+  gets no pose. In a prompt request only a frame's and a pose picture's pose is used (a person's
+  picture gives the look, not the photo's pose).
 - The answer is cleaned: quotes, markdown, list marks and lead-ins such as "This image shows" are
   removed, so it starts with the subject ("a young woman in her twenties with ..."). A paragraph
   cut at the token limit loses its unfinished last sentence (a warning says so).

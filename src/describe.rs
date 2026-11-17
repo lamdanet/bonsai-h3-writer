@@ -12,6 +12,9 @@
 //! - [`params`]: thinking off, temperature 0.2, at most [`MAX_TOKENS`] new tokens. A picture (or a
 //!   reference video) may have its own [`Look`]: thinking and temperature, with room for the
 //!   thinking ([`Look::params`]); a look other than the default is cached apart ([`Look::tag`]).
+//! - A person's picture ([`asks_pose`]) is two requests ([`describe_picture`]): the looks, then
+//!   the pose question ([`POSE_QUESTION`]: body position, turn, head, each hand, legs,
+//!   expression), whose answer becomes the closing "Pose: ..." sentence ([`pose_sentence`]).
 //! - [`clean_description`] removes quotes, markdown and lead-ins such as "This image shows".
 //! - [`DescriptionCache`]: `config_dir()\descriptions\<sha256 of the file>-<role>-<asked>.json`
 //!   (`asked`: [`asked_tag`] of the texts Bonsai gets), so the same picture and role is never
@@ -50,21 +53,24 @@ macro_rules! person_facts {
          and lips; the figure as it looks, overall and then how slim or full the bust, waist, hips and thighs are; \
          each garment - say whether it is one dress or a separate top and skirt - with its colour, material or knit, \
          fit, sleeves, neckline, buttons and length; the shoes, or \"feet not visible\"; the earrings, necklace and \
-         pendant with their shapes; the nails with their colours and nail art"
+         pendant with their shapes; the nails with their colours and nail art, or \"nails not visible\" when the \
+         hands are hidden"
     };
 }
 
-/// The pose goes last, in its own sentence: a picture that only gives the look leaves it out of
-/// the request ([`without_pose`]), else the writer starts the video in the photo's pose (a
-/// walking or crouching scene opened "in a three-quarter back pose, one hand raised near her
-/// chin", 2026-11-16).
-macro_rules! pose_sentence {
+/// The pose is not part of the description: it is asked next, on its own ([`POSE_QUESTION`]),
+/// and goes last as one "Pose: ..." sentence. In one long description every model (Bonsai, Qwen
+/// 27B and three smaller vision models, blind reviews 2026-11-17) guessed it: a woman standing
+/// bent forward with her hands on her knees became "kneeling" or "crouching", a hand at the back
+/// of the thigh "on her hip". A picture that only gives the look leaves the pose out of the
+/// request ([`without_pose`]), else the writer starts the video in the photo's pose.
+macro_rules! pose_asked_next {
     () => {
-        " End with one separate sentence that starts \"Pose:\" and gives the pose and expression."
+        " Leave out the pose and the expression: they are asked next."
     };
 }
 
-/// The marker of [`pose_sentence`].
+/// The marker of the pose sentence ([`pose_sentence`]).
 pub const POSE_MARK: &str = "Pose:";
 
 /// `description` without its closing "Pose: ..." sentence (whole when it has none or is only
@@ -99,7 +105,7 @@ pub fn instruction(role: RefRole) -> &'static str {
                 "In 70 to 120 words, describe the person, in this order: ",
                 person_facts!(),
                 ". Leave out the background.",
-                pose_sentence!()
+                pose_asked_next!()
             )
         }
         RefRole::Face => {
@@ -115,11 +121,8 @@ pub fn instruction(role: RefRole) -> &'static str {
             "Describe only the build: overall body type, proportions, height impression and skin tone. Leave out the \
              face, the clothing details, the pose (how the body is bent, turned or placed) and the background."
         }
-        RefRole::Pose => {
-            "Describe only the pose: the body position (standing, sitting, kneeling, lying), where the arms, hands, \
-             legs and feet are, the head angle and gaze, and how the body is turned to the camera. Do not describe \
-             the person's looks, the clothing or the background."
-        }
+        // The answer's lines become the "Pose: ..." text (describe_picture).
+        RefRole::Pose => POSE_QUESTION,
         RefRole::Place => {
             "Describe the place only: the kind of setting, the light and time of day, the key objects and \
              surfaces, the colours and the mood. Leave out any people."
@@ -129,7 +132,7 @@ pub fn instruction(role: RefRole) -> &'static str {
             person_facts!(),
             ". Then the place around them in about 30 words: the setting, the ground, the light and time of day, the \
              key objects and colours.",
-            pose_sentence!()
+            pose_asked_next!()
         ),
         RefRole::Outfit => {
             "Describe only the outfit: each garment with its cut, colours, materials and details, plus shoes and \
@@ -144,11 +147,12 @@ pub fn instruction(role: RefRole) -> &'static str {
              direction, contrast), the lens and depth of field, grain or texture, and the overall style (for \
              example 35mm film, glossy commercial, 2D anime). Do not describe the people or objects."
         }
-        RefRole::FirstFrame | RefRole::Keyframe => {
-            "Describe exactly what this frame shows: who is in it (apparent age range, hair, clothing), their pose \
-             and position in the frame, the framing (close-up, medium or wide shot), the camera angle and height, \
-             and the setting with its light."
-        }
+        RefRole::FirstFrame | RefRole::Keyframe => concat!(
+            "Describe exactly what this frame shows: who is in it (apparent age range, hair, clothing), their \
+             position in the frame, the framing (close-up, medium or wide shot), the camera angle and height, and \
+             the setting with its light.",
+            pose_asked_next!()
+        ),
         RefRole::Storyboard => {
             "Describe the storyboard: how many panels, and for each panel in order its framing, subject and \
              action, in one paragraph."
@@ -298,6 +302,157 @@ pub fn check_vision(props: &ServerProps) -> anyhow::Result<()> {
     } else {
         bail!("{NO_VISION}")
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The pose of a picture
+// ---------------------------------------------------------------------------------------------
+
+/// The question after a person's description: the pose in fixed lines, with the positions the
+/// models mixed up told apart by where the weight rests.
+pub const POSE_QUESTION: &str = "Look only at how the subject in the picture is posed. If no person or creature is \
+in the picture, answer only NONE. Else answer in exactly these seven lines, a few words each, and nothing else:
+BODY: standing, standing bent forward, sitting, kneeling, crouching, lying or walking (pick one, or say the position in a few words)
+TURNED: which way the chest and hips face: facing the camera, three-quarter, side view or back to the camera
+HEAD: how the head is turned or tilted and where the eyes look
+RIGHT HAND: where the subject's own right hand is and what it touches, or not visible
+LEFT HAND: where the subject's own left hand is and what it touches, or not visible
+LEGS: where the legs and feet are (straight, bent, apart, crossed, one knee raised), or not visible
+EXPRESSION: the expression of the face
+Tell the positions apart by where the weight rests: kneeling - on the knees, on the ground; standing \
+bent forward - on the feet, the upper body leaning forward, the hands perhaps on the knees or thighs; crouching - \
+squatting low on the feet; sitting - on the buttocks, on the ground or a seat, even with one leg folded flat on the \
+ground or a hand propped behind. The back faces the camera also when the head turns to look over the shoulder. When \
+the subject faces the camera, its right hand is on the left side of the picture.";
+
+/// The lines of [`POSE_QUESTION`], in the order of the pose sentence. The first two are said
+/// as they are ("standing bent forward, facing the camera"), the rest after their label.
+const POSE_LINES: [&str; 7] = ["body", "turned", "head", "right hand", "left hand", "legs", "expression"];
+
+/// Most new tokens of the pose answer (seven short lines).
+pub const POSE_MAX_TOKENS: u32 = 200;
+
+/// The description is followed by the pose question ([`POSE_QUESTION`]). A pose reference is
+/// the pose question alone (its [`instruction`]). The request keeps the pose of a frame and a
+/// pose reference; a person's pose is only shown with the description (the request leaves it out,
+/// [`without_pose`]).
+pub fn asks_pose(role: RefRole) -> bool {
+    matches!(
+        role,
+        RefRole::Person | RefRole::SamePerson | RefRole::PersonAndPlace | RefRole::FirstFrame | RefRole::Keyframe
+    )
+}
+
+/// The pose request: the description's request and answer, then [`POSE_QUESTION`] (the same
+/// system prompt, text and picture first, so llama-server can reuse the picture it just read).
+pub fn pose_messages(mut asked: Vec<ChatMessage>, description: &str) -> Vec<ChatMessage> {
+    asked.push(ChatMessage::assistant(description));
+    asked.push(ChatMessage::user(POSE_QUESTION));
+    asked
+}
+
+/// Generation settings of the pose question: thinking off, temperature 0, seven short lines.
+pub fn pose_params() -> GenParams {
+    GenParams { temperature: 0.0, max_tokens: POSE_MAX_TOKENS, ..params() }
+}
+
+/// The pose answer as one sentence: "Pose: standing bent forward, facing the camera; head:
+/// tilted slightly, looking at the camera; right hand: on the right knee; ...". An answer without
+/// the lines is kept as it is ("Pose: ..."); `None` when it is empty.
+pub fn pose_sentence(answer: &str) -> Option<String> {
+    if answer.trim().trim_end_matches('.').eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for line in answer.lines() {
+        let line = line.replace("**", "");
+        let line = line.trim().trim_start_matches(['-', '*', '\u{2022}']).trim();
+        let Some((label, value)) = line.split_once(':') else { continue };
+        let label = label.trim().to_ascii_lowercase();
+        let Some(index) = POSE_LINES.iter().position(|l| *l == label) else { continue };
+        let value = value.trim();
+        let value = value.strip_prefix("other:").unwrap_or(value).trim().trim_end_matches(['.', ' ']);
+        // "HEAD: head tilted" -> "head: tilted".
+        let value = strip_word(value, POSE_LINES[index]);
+        if !value.is_empty() && !found.iter().any(|(i, _)| *i == index) {
+            found.push((index, lower_first(value)));
+        }
+    }
+    if found.is_empty() {
+        let text = clean_description(answer);
+        let text = text.strip_prefix(POSE_MARK).unwrap_or(&text).trim().trim_end_matches(['.', ' ']);
+        return (!text.is_empty()).then(|| format!("{POSE_MARK} {}.", lower_first(text)));
+    }
+    found.sort_by_key(|(i, _)| *i);
+    let mut parts = Vec::new();
+    let stance: Vec<&str> = found.iter().filter(|(i, _)| *i < 2).map(|(_, v)| v.as_str()).collect();
+    if !stance.is_empty() {
+        parts.push(stance.join(", "));
+    }
+    parts.extend(found.iter().filter(|(i, _)| *i >= 2).map(|(i, v)| format!("{}: {v}", POSE_LINES[*i])));
+    Some(format!("{POSE_MARK} {}.", parts.join("; ")))
+}
+
+/// `value` without a leading `label` ("head tilted" -> "tilted"), in any case.
+fn strip_word<'a>(value: &'a str, label: &str) -> &'a str {
+    match value.get(..label.len()) {
+        Some(start) if start.eq_ignore_ascii_case(label) && value[label.len()..].starts_with(' ') => {
+            value[label.len()..].trim_start()
+        }
+        _ => value,
+    }
+}
+
+/// `text` ending with a full stop (kept as it is when it ends with one, "!" or "?").
+fn with_full_stop(text: &str) -> String {
+    let text = text.trim_end();
+    if text.is_empty() || text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
+    }
+}
+
+/// "Standing" -> "standing" (a word in capitals such as "OK" keeps its case).
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(_), Some(second)) if second.is_uppercase() => text.to_string(),
+        (Some(first), _) => first.to_lowercase().chain(text[first.len_utf8()..].chars()).collect(),
+        (None, _) => String::new(),
+    }
+}
+
+/// Describe one picture for `role` (not a video role): the role's description, then for a
+/// person ([`asks_pose`]) the pose question, whose answer replaces any pose the description gave
+/// ([`pose_sentence`]). The picture is sent at full detail ([`ImageAttachment::for_description`]).
+/// `ask` sends one request (the app streams it, the CLI prints it); `fail` turns an error into the
+/// caller's.
+pub fn describe_picture<E>(
+    path: &Path,
+    role: RefRole,
+    look: Look,
+    model: &str,
+    mut ask: impl FnMut(&[ChatMessage], &GenParams) -> Result<ChatResult, E>,
+    fail: impl Fn(anyhow::Error) -> E,
+) -> Result<Described, E> {
+    let image = ImageAttachment::for_description(path).map_err(&fail)?;
+    let asked = messages(image, role);
+    let result = ask(&asked, &look.params())?;
+    let mut described = finish(path, role, &result, model).map_err(&fail)?;
+    if role == RefRole::Pose {
+        // The answer is the pose question's lines (one paragraph when it gave none).
+        if let Some(pose) = pose_sentence(&result.content) {
+            described.description = pose;
+        }
+    } else if asks_pose(role) {
+        let answer = ask(&pose_messages(asked, &described.description), &pose_params())?;
+        described.elapsed_ms += answer.elapsed_ms;
+        if let Some(pose) = pose_sentence(&answer.content) {
+            described.description = format!("{} {pose}", with_full_stop(without_pose(&described.description)));
+        }
+    }
+    Ok(described)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -783,6 +938,9 @@ pub fn asked_tag(role: RefRole) -> String {
         // 2026-11-17: descriptions made from the 1024 px copy are not reused.
         hasher.update(PICTURE_DETAIL);
     }
+    if asks_pose(role) {
+        hasher.update(POSE_QUESTION);
+    }
     hasher.finalize().iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
@@ -919,8 +1077,19 @@ mod tests {
         assert!(instruction(RefRole::PersonAndPlace).contains("Then the place around them"));
         assert!(instruction(RefRole::Person).contains("Leave out the background."));
         for role in [RefRole::Person, RefRole::SamePerson, RefRole::PersonAndPlace] {
-            assert!(instruction(role).ends_with("starts \"Pose:\" and gives the pose and expression."), "{role}");
+            assert!(
+                instruction(role).ends_with("Leave out the pose and the expression: they are asked next."),
+                "{role}"
+            );
+            assert!(instruction(role).contains("or \"nails not visible\" when the hands are hidden"), "{role}");
+            assert!(asks_pose(role), "{role}");
         }
+        assert!(!asks_pose(RefRole::Place) && !asks_pose(RefRole::Pose) && !asks_pose(RefRole::VideoMotion));
+        // A frame's pose is asked next too; a pose reference is the pose question itself.
+        for role in [RefRole::FirstFrame, RefRole::Keyframe] {
+            assert!(asks_pose(role) && instruction(role).ends_with("they are asked next."), "{role}");
+        }
+        assert_eq!(instruction(RefRole::Pose), POSE_QUESTION);
         assert!(instruction(RefRole::VideoShot).contains("the place and its light"));
         assert!(instruction(RefRole::VideoCamera).contains("about the camera only"));
     }
@@ -932,6 +1101,87 @@ mod tests {
         assert_eq!(without_pose(d), "a woman with long black hair in a low ponytail, an orange bikini.");
         assert_eq!(without_pose("a woman in a red dress"), "a woman in a red dress");
         assert_eq!(without_pose("Pose: kneeling on the sand."), "Pose: kneeling on the sand.", "only the pose");
+    }
+
+    #[test]
+    fn the_pose_answer_becomes_one_sentence() {
+        // Lines in any order, with markdown and a trailing full stop; an unknown line is ignored.
+        let answer =
+            "**BODY:** Standing bent forward\nTURNED: facing the camera\nHEAD: head tilted slightly, looking at \
+                      the camera.\n- RIGHT HAND: resting on the right knee\nLEFT HAND: resting on the left knee\nLEGS: \
+                      knees slightly bent and close together\nEXPRESSION: soft, lips parted\nNOTE: none";
+        assert_eq!(
+            pose_sentence(answer).as_deref(),
+            Some(
+                "Pose: standing bent forward, facing the camera; head: tilted slightly, looking at the camera; right \
+                 hand: resting on the right knee; left hand: resting on the left knee; legs: knees slightly bent and \
+                 close together; expression: soft, lips parted."
+            )
+        );
+        assert_eq!(
+            pose_sentence("BODY: other: sitting on a low wall\nRIGHT HAND: not visible").as_deref(),
+            Some("Pose: sitting on a low wall; right hand: not visible.")
+        );
+        // An answer without the lines is kept; an empty one gives nothing.
+        assert_eq!(
+            pose_sentence("Pose: Kneeling on the sand, hands on the thighs.").as_deref(),
+            Some("Pose: kneeling on the sand, hands on the thighs.")
+        );
+        assert_eq!(pose_sentence("  "), None);
+        // No one in the picture (a first frame of an empty street).
+        assert_eq!(pose_sentence("NONE"), None);
+        assert_eq!(pose_sentence(" None. "), None);
+    }
+
+    #[test]
+    fn a_person_is_described_then_asked_the_pose() {
+        let dir = std::env::temp_dir().join(format!("bh3-describe-pose-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let picture = dir.join("her.png");
+        image::RgbImage::new(64, 96).save(&picture).expect("png");
+        let mut asked: Vec<Vec<ChatMessage>> = Vec::new();
+        let answers = ["a 25-year-old woman with long black hair Pose: kneeling.", "BODY: standing\nTURNED: side view"];
+        let ask = |messages: &[ChatMessage], _: &GenParams| -> Result<ChatResult, String> {
+            asked.push(messages.to_vec());
+            let content = answers[asked.len() - 1].to_string();
+            Ok(ChatResult { content, finish_reason: "stop".into(), elapsed_ms: 10, ..ChatResult::default() })
+        };
+        let d = describe_picture(&picture, RefRole::Person, Look::default(), "m", ask, |e| e.to_string()).expect("ok");
+        // The pose the description gave is replaced by the answer, not added next to it (and the
+        // looks end with a full stop).
+        assert_eq!(d.description, "a 25-year-old woman with long black hair. Pose: standing, side view.");
+        assert_eq!(d.elapsed_ms, 20);
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[1].len(), asked[0].len() + 2, "the same request, the answer, then the question");
+        assert_eq!(asked[1][..asked[0].len()], asked[0][..]);
+        // A place is one request.
+        let mut count = 0;
+        let ask = |_: &[ChatMessage], _: &GenParams| -> Result<ChatResult, String> {
+            count += 1;
+            Ok(ChatResult { content: "a beach".into(), finish_reason: "stop".into(), ..ChatResult::default() })
+        };
+        let d = describe_picture(&picture, RefRole::Place, Look::default(), "m", ask, |e| e.to_string()).expect("ok");
+        assert_eq!((d.description.as_str(), count), ("a beach", 1));
+        // A pose reference: one request, its lines become the pose text.
+        let ask = |_: &[ChatMessage], _: &GenParams| -> Result<ChatResult, String> {
+            Ok(ChatResult {
+                content: "BODY: sitting\nLEGS: crossed".into(),
+                finish_reason: "stop".into(),
+                ..ChatResult::default()
+            })
+        };
+        let d = describe_picture(&picture, RefRole::Pose, Look::default(), "m", ask, |e| e.to_string()).expect("ok");
+        assert_eq!(d.description, "Pose: sitting; legs: crossed.");
+        // A first frame with no one in it keeps its description without a pose.
+        let mut answers = vec!["NONE".to_string(), "an empty street at dawn".to_string()];
+        let ask = |_: &[ChatMessage], _: &GenParams| -> Result<ChatResult, String> {
+            let content = answers.pop().expect("two requests");
+            Ok(ChatResult { content, finish_reason: "stop".into(), ..ChatResult::default() })
+        };
+        let d =
+            describe_picture(&picture, RefRole::FirstFrame, Look::default(), "m", ask, |e| e.to_string()).expect("ok");
+        assert_eq!(d.description, "an empty street at dawn");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -64,7 +64,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::client::{BonsaiClient, ChatResult, ServerProps, SlotsActivity, StreamEvent};
 use crate::config::AppConfig;
 use crate::describe::{self, Described, DescriptionCache};
-use crate::gen::{ChatMessage, GenParams, ImageAttachment, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams, ThinkingMode};
 use crate::gpu::{self, GpuInfo};
 use crate::library::Library;
 use crate::runtime::{self, RuntimeTask, TaskOutcome, TaskProgress};
@@ -1588,20 +1588,13 @@ fn run_job(ctx: &JobContext) -> Event {
     let id = ctx.id;
     let out = &ctx.out;
     if let JobKind::Describe { image, role, look, .. } = &ctx.kind {
-        if crate::request::RefRole::video_roles().contains(role) {
-            return describe_shot_job(ctx, image, *role, *look);
-        }
+        return describe_job(ctx, image, *role, *look);
     }
     if let JobKind::Write(job) = &ctx.kind {
         if let Some(input) = job.by_sections() {
             return write_by_sections(ctx, job, &input);
         }
     }
-    let describe_params = match &ctx.kind {
-        JobKind::Describe { look, .. } => look.params(),
-        _ => describe::params(),
-    };
-    let mut model = String::new();
     // A focused fix gets its edits in the first request; the job then carries them.
     let mut write_job = match &ctx.kind {
         JobKind::Write(job) => Some(job.clone()),
@@ -1635,19 +1628,13 @@ fn run_job(ctx: &JobContext) -> Event {
             (Cow::Owned(writer::build_messages(&Library::load(), job)), job.prompt_params())
         }
         (JobKind::Chat { messages, params }, _) => (Cow::Borrowed(messages.as_slice()), params),
-        (JobKind::Describe { image, role, .. }, _) => match describe_request(&ctx.client, image, *role) {
-            Ok((messages, name)) => {
-                model = name;
-                (Cow::Owned(messages), &describe_params)
-            }
-            Err(e) => return Event::JobFailed { id, error: format!("{e:#}") },
-        },
+        (JobKind::Describe { .. }, _) => unreachable!("a describe job is sent above"),
         (JobKind::Write(_), None) => unreachable!("a write job is cloned above"),
     };
     match stream_request(ctx, &messages, params) {
         Ok(result) => match &write_job {
             Some(job) => finish_write(id, job, result),
-            None => finish_job(id, &ctx.kind, result, &model),
+            None => finish_job(id, &ctx.kind, result),
         },
         Err(event) => event,
     }
@@ -1697,19 +1684,6 @@ fn stream_request(ctx: &JobContext, messages: &[ChatMessage], params: &GenParams
     }
 }
 
-/// The messages of a describe job and the model name, after checking that the server can see
-/// pictures (`/props`) and reading the picture.
-fn describe_request(
-    client: &BonsaiClient,
-    image: &std::path::Path,
-    role: crate::request::RefRole,
-) -> anyhow::Result<(Vec<ChatMessage>, String)> {
-    let props = client.props()?;
-    describe::check_vision(&props)?;
-    let picture = ImageAttachment::for_description(image)?;
-    Ok((describe::messages(picture, role), props.model_name))
-}
-
 /// A write job done section by section ([`crate::sections::write`]): each request is a phase
 /// ("Writing shot 3 of 6"); their text is not streamed (the parts would run together), the whole
 /// prompt comes at the end like any write.
@@ -1730,11 +1704,13 @@ fn write_by_sections(ctx: &JobContext, job: &WriteJob, input: &crate::sections::
     }
 }
 
-/// A describe job for a video shot's still: [`describe::describe_shot`]'s two requests (the
-/// framing, then the action), both streamed; the result is cached like a picture's.
-fn describe_shot_job(
+/// A describe job, after checking that the server can see pictures (`/props`): a video shot's
+/// still is [`describe::describe_shot`]'s requests (the framing, then the action), a picture
+/// [`describe::describe_picture`]'s (a person's looks, then the pose), each streamed; the result
+/// is cached.
+fn describe_job(
     ctx: &JobContext,
-    strip: &std::path::Path,
+    image: &std::path::Path,
     role: crate::request::RefRole,
     look: describe::Look,
 ) -> Event {
@@ -1745,7 +1721,12 @@ fn describe_shot_job(
     };
     let fail = |e: anyhow::Error| Event::JobFailed { id, error: format!("{e:#}") };
     let ask = |messages: &[ChatMessage], params: &GenParams| stream_request(ctx, messages, params);
-    match describe::describe_shot(strip, role, look, &model, ask, fail) {
+    let described = if crate::request::RefRole::video_roles().contains(&role) {
+        describe::describe_shot(image, role, look, &model, ask, fail)
+    } else {
+        describe::describe_picture(image, role, look, &model, ask, fail)
+    };
+    match described {
         Ok(outcome) => {
             if let Err(e) = DescriptionCache::open().store(&outcome, look) {
                 eprintln!("describe cache: {e:#}");
@@ -1766,20 +1747,12 @@ fn finish_write(id: JobId, job: &WriteJob, result: ChatResult) -> Event {
     }
 }
 
-/// Final event of a completed request (`model`: the server's model, for describe jobs).
-fn finish_job(id: JobId, kind: &JobKind, result: ChatResult, model: &str) -> Event {
+/// Final event of a completed request.
+fn finish_job(id: JobId, kind: &JobKind, result: ChatResult) -> Event {
     match kind {
         JobKind::Write(job) => finish_write(id, job, result),
         JobKind::Chat { .. } => Event::ChatDone { id, result: Box::new(result) },
-        JobKind::Describe { image, role, look, .. } => match describe::finish(image, *role, &result, model) {
-            Ok(outcome) => {
-                if let Err(e) = DescriptionCache::open().store(&outcome, *look) {
-                    eprintln!("describe cache: {e:#}");
-                }
-                Event::DescribeDone { id, outcome: Box::new(outcome) }
-            }
-            Err(e) => Event::JobFailed { id, error: format!("{e:#}") },
-        },
+        JobKind::Describe { .. } => unreachable!("a describe job is sent by describe_job"),
     }
 }
 

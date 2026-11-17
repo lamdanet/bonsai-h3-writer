@@ -2327,7 +2327,8 @@ fn describe_picture(
             return Ok(hit);
         }
     }
-    let image = ImageAttachment::for_description(&path).map_err(|e| CliError::usage(format!("{e:#}")))?;
+    // Read before the model is made ready: a broken picture is a usage error.
+    ImageAttachment::for_description(&path).map_err(|e| CliError::usage(format!("{e:#}")))?;
     let session = match session {
         Some(session) => session,
         None => session.insert(ctx.ensure_ready(run)?),
@@ -2338,8 +2339,15 @@ fn describe_picture(
         .props()
         .map_err(|e| CliError::unavailable(format!("cannot read {}'s /props: {e:#}", session.model)))?;
     describe::check_vision(&props).map_err(|e| CliError::fail(format!("{e:#}")))?;
-    // A video shot is three requests: its framing twice, then the movement.
-    let seconds = if RefRole::video_roles().contains(&role) { 35 } else { request::IMAGE_SECONDS };
+    // A video shot is three requests: its framing twice, then the movement; a person two: the
+    // looks, then the pose.
+    let seconds = if RefRole::video_roles().contains(&role) {
+        35
+    } else if describe::asks_pose(role) {
+        request::IMAGE_SECONDS + 10
+    } else {
+        request::IMAGE_SECONDS
+    };
     let seconds = if look.thinking == ThinkingMode::Off { seconds.to_string() } else { format!("{seconds}+") };
     ctx.note(format!(
         "{} looks at {} as {} (about {seconds} s)...",
@@ -2347,19 +2355,18 @@ fn describe_picture(
         file_label(&path),
         role.label().to_ascii_lowercase()
     ));
+    let fail = |e: anyhow::Error| CliError::generation(format!("{e:#}"));
+    let ask = |messages: &[ChatMessage], params: &GenParams| {
+        let result = ctx.generate(session, messages, params, run.stream)?;
+        ctx.note(timing_line(&result));
+        Ok(result)
+    };
     let described = if RefRole::video_roles().contains(&role) {
         // A video shot: the framing question over its frames, then the action.
-        let fail = |e: anyhow::Error| CliError::generation(format!("{e:#}"));
-        let ask = |messages: &[ChatMessage], params: &GenParams| {
-            let result = ctx.generate(session, messages, params, run.stream)?;
-            ctx.note(timing_line(&result));
-            Ok(result)
-        };
         describe::describe_shot(&path, role, look, &props.model_name, ask, fail)?
     } else {
-        let result = ctx.generate(session, &describe::messages(image, role), &look.params(), run.stream)?;
-        ctx.note(timing_line(&result));
-        describe::finish(&path, role, &result, &props.model_name).map_err(|e| CliError::generation(format!("{e:#}")))?
+        // A picture: the description, and for a person then the pose.
+        describe::describe_picture(&path, role, look, &props.model_name, ask, fail)?
     };
     if let Err(e) = cache.store(&described, look) {
         ctx.warn(format!("the description could not be cached: {e:#}"));
