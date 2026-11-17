@@ -46,15 +46,31 @@ pub const MAX_TOKENS: u32 = 340;
 /// Bonsai's lacked: how the hair is worn (a render gave her the video woman's pigtails), eyes and
 /// lips, the shapes of the jewellery, the nail colours, the shoes (left out, she came out barefoot
 /// like the video woman) and dress or top and skirt.
+///
+/// Worded for any person (2026-11-17, a varied test set: a man in a suit in a café, character
+/// sheets, two people on a beach): asked about earrings, necklace and pendant one by one, Bonsai
+/// listed what a man did not have ("no earrings, no visible necklace") and gave a suit "a slim
+/// waist and hips". Naming more items (a watch, a beard, painted nails) made it worse: it invented
+/// them or listed them as absent. So the original list stays, in words for anyone, jewellery is
+/// not itemised, and only what is there is said (feet and hidden nails excepted: the writer needs
+/// "feet not visible", and "nails not visible" stops a guessed nail colour).
 macro_rules! person_facts {
     () => {
-        "the apparent age as one number (\"a 25-year-old woman\"); the hair - colour, length, texture, how it is \
-         worn (loose down the back, over the shoulders, ponytail, pigtails, bun) and the bangs; the skin tone, eyes \
-         and lips; the figure as it looks, overall and then how slim or full the bust, waist, hips and thighs are; \
-         each garment - say whether it is one dress or a separate top and skirt - with its colour, material or knit, \
-         fit, sleeves, neckline, buttons and length; the shoes, or \"feet not visible\"; the earrings, necklace and \
-         pendant with their shapes; the nails with their colours and nail art, or \"nails not visible\" when the \
-         hands are hidden"
+        "the apparent age as one number (\"a 25-year-old woman\", \"a 50-year-old man\"); the hair - colour, \
+         length, texture, how it is worn (loose down the back, over the shoulders, ponytail, pigtails, bun) and \
+         the bangs; the skin tone, eyes and lips; the figure as it looks, overall and then how slim or full the \
+         chest or bust, waist, hips and thighs are; each garment - say whether it is one piece (a dress, a suit) \
+         or separate pieces - with its colour, material or knit, fit, sleeves, neckline, buttons and length; the \
+         shoes, or \"feet not visible\"; any jewellery with its shapes; the nails with their colours and nail \
+         art, or \"nails not visible\" when the hands are hidden. Say only what is there: no \"no earrings\""
+    };
+}
+
+/// A picture of several people: each is described ("the person" alone gave one of two people on
+/// a beach in full and the other only as "the man" in the pose).
+macro_rules! each_person {
+    () => {
+        " With more than one person, describe each in turn and say where each one is."
     };
 }
 
@@ -105,6 +121,7 @@ pub fn instruction(role: RefRole) -> &'static str {
                 "In 70 to 120 words, describe the person, in this order: ",
                 person_facts!(),
                 ". Leave out the background.",
+                each_person!(),
                 pose_asked_next!()
             )
         }
@@ -132,6 +149,7 @@ pub fn instruction(role: RefRole) -> &'static str {
             person_facts!(),
             ". Then the place around them in about 30 words: the setting, the ground, the light and time of day, the \
              key objects and colours.",
+            each_person!(),
             pose_asked_next!()
         ),
         RefRole::Outfit => {
@@ -317,7 +335,7 @@ TURNED: which way the chest and hips face: facing the camera, three-quarter, sid
 HEAD: how the head is turned or tilted and where the eyes look
 RIGHT HAND: where the subject's own right hand is and what it touches, or not visible
 LEFT HAND: where the subject's own left hand is and what it touches, or not visible
-LEGS: where the legs and feet are (straight, bent, apart, crossed, one knee raised), or not visible
+LEGS: where the legs and feet are (straight or bent, together or apart, crossed, one knee raised), or not visible
 EXPRESSION: the expression of the face
 Tell the positions apart by where the weight rests: kneeling - on the knees, on the ground; standing \
 bent forward - on the feet, the upper body leaning forward, the hands perhaps on the knees or thighs; crouching - \
@@ -1274,13 +1292,21 @@ mod tests {
         // The framing comes from the framing questions, not from the strip.
         assert!(instruction(RefRole::VideoMotion).contains("Never describe the shot size or the camera"));
         assert!(instruction(RefRole::VideoShot).contains("leave out the shot size and the camera"));
-        assert!(instruction(RefRole::Person).contains("how slim or full the bust, waist, hips and thighs are"));
+        assert!(instruction(RefRole::Person).contains("how slim or full the chest or bust, waist, hips and thighs are"));
         // What Claude's lines had and Bonsai's lacked: how the hair is worn, eyes, shoes, nail colours.
         for role in [RefRole::Person, RefRole::SamePerson, RefRole::PersonAndPlace] {
             let asked = instruction(role);
             assert!(asked.contains("how it is worn (loose down the back") && asked.contains("eyes and lips"), "{role}");
             assert!(asked.contains("the shoes, or \"feet not visible\"") && asked.contains("nail art"), "{role}");
-            assert!(asked.contains("one dress or a separate top and skirt"), "{role}");
+            assert!(asked.contains("one piece (a dress, a suit) or separate pieces"), "{role}");
+            // For anyone, and only what is there (a man was given "no earrings, no visible nails").
+            assert!(
+                asked.contains("\"a 50-year-old man\"") && asked.contains("any jewellery with its shapes"),
+                "{role}"
+            );
+            assert!(asked.contains("Say only what is there: no \"no earrings\""), "{role}");
+            assert!(asked.contains("or \"nails not visible\" when the hands are hidden"), "{role}");
+            assert!(asked.contains("With more than one person, describe each in turn"), "{role}");
         }
         assert!(instruction(RefRole::PersonAndPlace).contains("Then the place around them"));
         assert!(instruction(RefRole::Person).contains("Leave out the background."));
@@ -1289,7 +1315,6 @@ mod tests {
                 instruction(role).ends_with("Leave out the pose and the expression: they are asked next."),
                 "{role}"
             );
-            assert!(instruction(role).contains("or \"nails not visible\" when the hands are hidden"), "{role}");
             assert!(asks_pose(role), "{role}");
         }
         assert!(!asks_pose(RefRole::Place) && !asks_pose(RefRole::Pose) && !asks_pose(RefRole::VideoMotion));

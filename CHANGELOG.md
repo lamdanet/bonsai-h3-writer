@@ -603,6 +603,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Changed
 
+- **The describe instruction works on any kind of picture** - tested on varied pictures (a man in
+  a café, character sheets of a man and a woman, two people on a beach, a woman in a cabana, a
+  pool photo), not only the earlier beach set. The looks list now speaks of any person ("a
+  25-year-old woman", "a 50-year-old man"), asks whether the clothes are one piece or separate
+  pieces, names "any jewellery" instead of listing kinds, and says to state only what is there (the
+  model used to pad with "no earrings, no bracelet"). With more than one person it describes each
+  in turn and says where each is (before, the second person was often left out). The pose
+  question's legs line asks for straight or bent, together or apart. In a blind review against
+  the old and a longer wording, the new one was best on 5 of 6 pictures, with the fewest mistakes
+  (14 vs 16 and 24) and the least padding (7 vs 12 and 16), at about 100 words.
+
 - **The app is now called H3 Writer, and its texts name the model that runs.** It writes with
   Bonsai or Qwen3.8 27B Q4, so the window title, the About box, the setup dialog, `bh3 --help`,
   the MCP server's title and the docs say **H3 Writer** instead of Bonsai H3 Writer. Where a text
