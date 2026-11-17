@@ -45,6 +45,52 @@ pub struct RuntimeConfig {
     /// the app deletes the file.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub remembered: Vec<RememberedModel>,
+    /// Another model for describing pictures (and video shots), with its vision projector:
+    /// the app switches to it for a describe and back to the chosen model ([`model`](Self::model))
+    /// for everything else. Unset: the chosen model describes too. In tests on the 8 GB laptop
+    /// (2026-11-17) Qwen3.8 27B wrote the best prompts and Bonsai 27B PQ2 described as well as it
+    /// at 6 times its speed; the two do not fit the GPU together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub describe_with: Option<RememberedModel>,
+    /// Another model for refining a prompt (a fix: the Fix page, the Write page's automatic fix);
+    /// unset: the chosen model refines too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refine_with: Option<RememberedModel>,
+}
+
+/// What a model does in the app; each job is done by the model of its task
+/// ([`RuntimeConfig::model_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTask {
+    /// Writing a prompt (and chat): the chosen model ([`RuntimeConfig::model`]).
+    Write,
+    /// Describing pictures and video shots ([`RuntimeConfig::describe_with`]).
+    Describe,
+    /// Refining a prompt with a fix ([`RuntimeConfig::refine_with`]).
+    Refine,
+}
+
+impl ModelTask {
+    pub const ALL: [ModelTask; 3] = [ModelTask::Write, ModelTask::Describe, ModelTask::Refine];
+
+    /// "Write prompts", "Describe pictures", "Refine prompts".
+    pub fn label(self) -> &'static str {
+        match self {
+            ModelTask::Write => "Write prompts",
+            ModelTask::Describe => "Describe pictures",
+            ModelTask::Refine => "Refine prompts",
+        }
+    }
+
+    /// `write`, `describe`, `refine` (the CLI's names).
+    pub fn id(self) -> &'static str {
+        match self {
+            ModelTask::Write => "write",
+            ModelTask::Describe => "describe",
+            ModelTask::Refine => "refine",
+        }
+    }
 }
 
 /// A model chosen once: its GGUF and the vision projector it was used with.
@@ -95,6 +141,35 @@ impl RuntimeConfig {
     /// Forget `model` (its file was deleted).
     pub fn forget(&mut self, model: &Path) {
         self.remembered.retain(|r| !crate::runtime::same_file(&r.model, model));
+        for slot in [&mut self.describe_with, &mut self.refine_with] {
+            if slot.as_ref().is_some_and(|d| crate::runtime::same_file(&d.model, model)) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// The setting of `task`'s own model (`None` for [`ModelTask::Write`]: that is
+    /// [`model`](Self::model)).
+    pub fn task_slot(&mut self, task: ModelTask) -> Option<&mut Option<RememberedModel>> {
+        match task {
+            ModelTask::Write => None,
+            ModelTask::Describe => Some(&mut self.describe_with),
+            ModelTask::Refine => Some(&mut self.refine_with),
+        }
+    }
+
+    /// The model `task` uses when it is another one than the chosen model; `None`: the chosen
+    /// model does it (always for [`ModelTask::Write`]).
+    pub fn model_for(&self, task: ModelTask) -> Option<&RememberedModel> {
+        let other = match task {
+            ModelTask::Write => return None,
+            ModelTask::Describe => self.describe_with.as_ref(),
+            ModelTask::Refine => self.refine_with.as_ref(),
+        }
+        .filter(|d| !d.model.as_os_str().is_empty())?;
+        let same =
+            self.is_active() && self.model.as_deref().is_some_and(|m| crate::runtime::same_file(m, &other.model));
+        (!same).then_some(other)
     }
 }
 
@@ -470,6 +545,26 @@ mod tests {
     }
 
     #[test]
+    fn a_task_may_have_its_own_model() {
+        let qwen = PathBuf::from(r"D:\m\qwen.gguf");
+        let pq2 =
+            RememberedModel { model: PathBuf::from(r"D:\m\pq2.gguf"), mmproj: Some(PathBuf::from(r"D:\m\mm.gguf")) };
+        let mut rt = RuntimeConfig { model: Some(qwen.clone()), ..RuntimeConfig::default() };
+        assert!(ModelTask::ALL.iter().all(|t| rt.model_for(*t).is_none()), "by default the chosen model does all");
+        *rt.task_slot(ModelTask::Describe).expect("slot") = Some(pq2.clone());
+        assert_eq!(rt.model_for(ModelTask::Describe), Some(&pq2));
+        assert_eq!((rt.model_for(ModelTask::Write), rt.model_for(ModelTask::Refine)), (None, None));
+        assert!(rt.task_slot(ModelTask::Write).is_none(), "writing is the chosen model");
+        // The same file as the chosen model is no model of its own (no switching).
+        *rt.task_slot(ModelTask::Refine).expect("slot") = Some(RememberedModel { model: qwen, mmproj: None });
+        assert_eq!(rt.model_for(ModelTask::Refine), None);
+        // A deleted file is no longer a task's model.
+        rt.forget(&pq2.model);
+        assert_eq!(rt.describe_with, None);
+        assert_eq!(ModelTask::ALL.map(ModelTask::id), ["write", "describe", "refine"]);
+    }
+
+    #[test]
     fn runtime_settings_round_trip_and_old_files_load() {
         let dir = std::env::temp_dir().join(format!("bh3-cfg-rt-{}", std::process::id()));
         let path = dir.join("config.json");
@@ -482,6 +577,11 @@ mod tests {
                 models_dir: Some(PathBuf::from(r"E:\models")),
                 hf_token: Some("hf_x".into()),
                 remembered: vec![RememberedModel { model: PathBuf::from(r"E:\models\M-PTQ1_0.gguf"), mmproj: None }],
+                describe_with: Some(RememberedModel {
+                    model: PathBuf::from(r"E:\models\M-PQ2_0.gguf"),
+                    mmproj: Some(PathBuf::from(r"E:\models\mmproj.gguf")),
+                }),
+                refine_with: None,
             },
             gpu_layers: Some(40),
             image_max_tokens: Some(0),

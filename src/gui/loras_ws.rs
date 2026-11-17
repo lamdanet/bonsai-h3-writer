@@ -490,7 +490,7 @@ fn ask(app: &mut AppState) {
     let messages = lora_words::ask_messages(&d.name, &d.description);
     let stopped = matches!(app.status.state, ServerState::Stopped | ServerState::Failed(_));
     if stopped && !app.config.auto_start && app.status.install_ok {
-        app.send(Command::StartServer);
+        app.send(Command::StartForJob);
     }
     let job = app.submit(JobKind::Chat { messages, params: lora_words::ask_params() });
     let now = app.time;

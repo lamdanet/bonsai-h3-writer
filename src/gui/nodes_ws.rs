@@ -1970,7 +1970,7 @@ fn start_run(app: &mut AppState) {
     }
     // The click starts Bonsai when it is off and does not start by itself (Write's button does too).
     if prompt_common::needs_start(app) {
-        app.send(Command::StartServer);
+        app.send(Command::StartForJob);
     }
     let Some(output) = compiled.output.map(NodeId) else { return };
     // A person taken whole from a picture is one describe (Graph::whole_person), not one per aspect.

@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use bh3::config::{ModelTask, RememberedModel};
 use bh3::server::ServerState;
 use bh3::service::Command;
 use eframe::egui::{
@@ -529,7 +530,7 @@ fn model_menu(ui: &mut Ui, app: &mut AppState) {
     let running = matches!(app.status.state, ServerState::Ready | ServerState::Loading | ServerState::Starting);
     let label = active.map_or("choose", |c| c.label.as_str());
     let color = if active.is_some_and(|c| !c.usable) { Palette::ERR } else { Palette::TEXT };
-    let text = RichText::new(format!("Model: {label}")).size(12.5).color(color);
+    let text = RichText::new(format!("Write: {label}")).size(12.5).color(color);
     let mut picked = None;
     let combo = ui.add_enabled_ui(!busy && !stopping, |ui| {
         egui::ComboBox::from_id_salt("bh3-topbar-model")
@@ -554,7 +555,7 @@ fn model_menu(ui: &mut Ui, app: &mut AppState) {
             .response
     });
     let mut tip = match active {
-        Some(c) => format!("The server runs {}: {}", c.label, c.note),
+        Some(c) => format!("{} writes prompts (and chats): {}", c.label, c.note),
         None => "No model is chosen".to_string(),
     };
     tip.push_str(if running {
@@ -567,6 +568,81 @@ fn model_menu(ui: &mut Ui, app: &mut AppState) {
     combo.inner.on_hover_text(tip).on_disabled_hover_text(disabled);
     if let Some(choice) = picked {
         models_ws::switch_model(app, &choice);
+    }
+    task_menu(ui, app, ModelTask::Describe);
+    task_menu(ui, app, ModelTask::Refine);
+}
+
+/// "Describe: <label>" / "Refine: <label>": the model of a task that may have its own
+/// ([`bh3::config::RuntimeConfig::model_for`]); "same as Write" by default. The app switches to it
+/// for that task's jobs and back. A model for describing needs its vision file.
+fn task_menu(ui: &mut Ui, app: &mut AppState, task: ModelTask) {
+    let own = app.config.runtime.model_for(task).cloned();
+    let config = &app.config;
+    let label = match &own {
+        Some(m) => bh3::runtime::model_file_label(
+            &m.model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        ),
+        None => "same".to_string(),
+    };
+    let short = match task {
+        ModelTask::Describe => "Describe",
+        ModelTask::Refine => "Refine",
+        ModelTask::Write => "Write",
+    };
+    let busy = app.bonsai_job_running();
+    let mut picked: Option<Option<RememberedModel>> = None;
+    let combo = ui.add_enabled_ui(!busy, |ui| {
+        egui::ComboBox::from_id_salt(("bh3-topbar-task", task.id()))
+            .selected_text(RichText::new(format!("{short}: {label}")).size(12.5))
+            .width(60.0)
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .show_ui(ui, |ui| {
+                ui.set_min_width(300.0);
+                if ui.selectable_label(own.is_none(), RichText::new("Same as Write").strong()).clicked()
+                    && own.is_some()
+                {
+                    picked = Some(None);
+                }
+                ui.label(
+                    RichText::new("The writing model does this too: no switching").small().color(Palette::TEXT_DIM),
+                );
+                ui.add_space(2.0);
+                // Read only while the menu is open (it looks at the disk).
+                for choice in bh3::runtime::task_models(config) {
+                    let usable = task != ModelTask::Describe || choice.mmproj.is_some();
+                    let selected = own.as_ref().is_some_and(|o| bh3::runtime::same_file(&o.model, &choice.model));
+                    let r = ui.add_enabled(
+                        usable,
+                        egui::SelectableLabel::new(selected, RichText::new(&choice.label).strong()),
+                    );
+                    let r = r
+                        .on_hover_text(choice.model.display().to_string())
+                        .on_disabled_hover_text("No vision file: it cannot see pictures");
+                    if r.clicked() && !selected {
+                        picked =
+                            Some(Some(RememberedModel { model: choice.model.clone(), mmproj: choice.mmproj.clone() }));
+                    }
+                    ui.label(RichText::new(&choice.note).small().color(Palette::TEXT_DIM));
+                    ui.add_space(2.0);
+                }
+            })
+            .response
+    });
+    let tip = match &own {
+        Some(_) => format!(
+            "{} with {label}: the app switches to it for these jobs and back for writing (each switch \
+             loads the other model, about 15-35 s)",
+            task.label()
+        ),
+        None => format!("{} with the writing model", task.label()),
+    };
+    combo.inner.on_hover_text(tip).on_disabled_hover_text(models_ws::SWITCH_BUSY);
+    if let Some(choice) = picked {
+        if let Some(slot) = app.config.runtime.task_slot(task) {
+            *slot = choice;
+        }
+        app.save_config();
     }
 }
 

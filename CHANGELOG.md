@@ -10,6 +10,18 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **A model for each task** - writing prompts, describing pictures and refining prompts can each
+  use another model: the top bar has **Write**, **Describe** and **Refine** menus ("same as Write"
+  by default), and `bh3 models task [write|describe|refine] [NAME|FILE.gguf|same]` sets them.
+  The two do not fit an 8 GB GPU together, so the app switches the model server for each job
+  that needs the other model ("Switching models...") and back: a Write run that still has to
+  describe its pictures switches once each way. In tests on the 8 GB laptop Qwen3.8 27B wrote
+  the best prompts (36 of 40 against Bonsai's 32-33: Bonsai went over the length) while Bonsai
+  27B PQ2 described as well as Qwen at 6 times its speed, so the defaults set here are Qwen for
+  writing and refining and Bonsai PQ2 for describing. A click that starts the model for a job
+  now starts that job's model (and nothing when the description was in the cache). Uncensored
+  remakes of catalog models are named like them ("Bonsai 2 27B PQ2").
+
 - **Edit a picture's description** - on the Write page, open a picture's description and correct
   what the model got wrong: the prompt is written from your text (it counts as yours, not the
   model's), and it is saved to the describe cache, so the same picture in the same role brings it

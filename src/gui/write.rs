@@ -339,7 +339,7 @@ fn describe_picture(app: &mut AppState, index: usize) {
         return;
     }
     if common::needs_start(app) {
-        app.send(Command::StartServer);
+        app.send(Command::StartForJob);
     }
     app.write.describe_note = None;
     let kind = JobKind::Describe { image: path.clone(), role, use_cache, look: Look::default() };
@@ -407,7 +407,7 @@ fn start(app: &mut AppState) {
         return;
     }
     if common::needs_start(app) {
-        app.send(Command::StartServer);
+        app.send(Command::StartForJob);
     }
     let ws = &mut app.write;
     ws.error = None;

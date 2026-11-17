@@ -176,7 +176,7 @@ impl Default for WatchState {
 fn wake_bonsai(app: &AppState) {
     let stopped = matches!(app.status.state, ServerState::Stopped | ServerState::Failed(_));
     if stopped && !app.config.auto_start && app.status.install_ok {
-        app.send(Command::StartServer);
+        app.send(Command::StartForJob);
     }
 }
 
@@ -1546,7 +1546,7 @@ fn start_run(app: &mut AppState, only: Option<usize>, forced: Vec<Step>) {
     }
     let stopped = matches!(app.status.state, ServerState::Stopped | ServerState::Failed(_));
     if stopped && !app.config.auto_start && app.status.install_ok {
-        app.send(Command::StartServer);
+        app.send(Command::StartForJob);
     }
     let st = &mut app.watch;
     st.run_error = None;
@@ -1707,7 +1707,7 @@ fn start_combine(app: &mut AppState, whole: bool) {
     }
     let stopped = matches!(app.status.state, ServerState::Stopped | ServerState::Failed(_));
     if stopped && !app.config.auto_start && app.status.install_ok {
-        app.send(Command::StartServer);
+        app.send(Command::StartForJob);
     }
     let now = app.time;
     let st = &mut app.watch;

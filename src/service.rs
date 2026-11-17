@@ -98,6 +98,10 @@ pub enum Command {
     Refresh,
     /// Manual start (forced: starts even when other programs use VRAM).
     StartServer,
+    /// A click is about to submit a job while the model is off and does not start by itself: start
+    /// the model of the job that follows (its task's own, [`crate::config::ModelTask`]), forced.
+    /// Without a job within [`JOB_START_WINDOW`] (a description found in the cache) nothing starts.
+    StartForJob,
     /// Stop the server (also one started elsewhere); cancels all jobs first.
     StopServer,
     /// Stop, then start (forced); the running job is cancelled, queued jobs run afterwards.
@@ -208,6 +212,8 @@ pub mod phase {
     pub const QUEUED: &str = "Waiting for the previous job...";
     /// A stop (manual, restart or idle) is in progress; the job continues after it.
     pub const WAIT_STOP: &str = "Waiting for {model} to stop...";
+    /// The job needs another model: the running one stops, then the job's model starts.
+    pub const SWITCHING: &str = "Switching models: {model} stops, then the next one loads...";
     /// The launcher runs; nothing answers yet.
     pub const STARTING: &str = "Starting {model}...";
     /// llama-server answers 503 while it loads the model.
@@ -330,6 +336,8 @@ pub fn spawn(config: AppConfig, repaint: Arc<dyn Fn() + Send + Sync>) -> Service
 
 /// The control loop wakes up at least this often.
 const TICK: Duration = Duration::from_millis(200);
+/// How long a [`Command::StartForJob`] waits for its job.
+pub const JOB_START_WINDOW: Duration = Duration::from_secs(5);
 /// A status snapshot goes out at least this often.
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// Server state refresh.
@@ -416,6 +424,41 @@ enum StopReason {
     Restart,
     /// Idle auto-stop after this many minutes.
     Idle(u32),
+    /// The next job needs another model (its task has its own, [`crate::config::ModelTask`]).
+    Switch,
+}
+
+/// The task a job is for, which decides its model: a describe describes, a write with a fix
+/// refines, any other write and chat write.
+pub fn job_task(kind: &JobKind) -> crate::config::ModelTask {
+    use crate::config::ModelTask;
+    match kind {
+        JobKind::Describe { .. } => ModelTask::Describe,
+        JobKind::Write(job) if job.followup.is_some() => ModelTask::Refine,
+        JobKind::Write(_) | JobKind::Chat { .. } => ModelTask::Write,
+    }
+}
+
+/// The installs of the tasks that have their own model in `config`.
+fn task_installs(config: &AppConfig) -> Vec<(crate::config::ModelTask, BonsaiInstall)> {
+    crate::config::ModelTask::ALL
+        .into_iter()
+        .filter_map(|task| server::task_install_from_config(config, task).map(|install| (task, install)))
+        .collect()
+}
+
+/// The running server must stop before the next job: it runs another model than the job's
+/// (`target` differs from the install the manager was `built` with) and this app started it. A
+/// server started elsewhere is used as it is; a stopped one is simply started with the job's.
+fn switch_needs_stop(
+    target: Option<&BonsaiInstall>,
+    built: Option<&BonsaiInstall>,
+    state: &ServerState,
+    started_by_us: bool,
+) -> bool {
+    target != built
+        && started_by_us
+        && matches!(state, ServerState::Ready | ServerState::Starting | ServerState::Loading)
 }
 
 /// A stop running on the helper thread.
@@ -735,6 +778,14 @@ struct Service {
     built_url: String,
     /// The install the UI chose (applied to the manager by `reconcile_manager`).
     desired_install: Option<BonsaiInstall>,
+    /// The installs of the tasks that have their own model ([`server::task_install_from_config`]);
+    /// a job of another task uses `desired_install`.
+    task_installs: Vec<(crate::config::ModelTask, BonsaiInstall)>,
+    /// The server was stopped to switch to the next job's model: the start that follows belongs to
+    /// that job (it happens with auto-start off too).
+    switching: bool,
+    /// When a click asked to start the model for the job it submits next ([`Command::StartForJob`]).
+    job_start: Option<Instant>,
     install_ok: bool,
     stopping: Option<StopInProgress>,
     /// Start (forced) once the running stop is done (restart, or Start pressed while stopping).
@@ -777,6 +828,7 @@ impl Service {
         let gpu_stop = Arc::new(AtomicBool::new(false));
         spawn_gpu_poller(internal_tx.clone(), Arc::clone(&gpu_stop));
         let install_ok = desired_install.as_ref().is_some_and(BonsaiInstall::is_usable);
+        let tasks = task_installs(&config);
         let now = Instant::now();
         Self {
             config,
@@ -786,6 +838,9 @@ impl Service {
             manager: Some(manager),
             built_install: desired_install.clone(),
             built_url,
+            task_installs: tasks,
+            switching: false,
+            job_start: None,
             desired_install,
             install_ok,
             stopping: None,
@@ -839,6 +894,10 @@ impl Service {
                 self.dirty = true;
             }
             Command::StartServer => self.manual_start(),
+            Command::StartForJob => {
+                self.job_start = Some(Instant::now());
+                self.dirty = true;
+            }
             Command::StopServer => self.manual_stop(),
             Command::RestartServer => self.restart(),
             Command::Submit { id, kind } => self.submit(id, kind),
@@ -847,6 +906,7 @@ impl Service {
             Command::UpdateConfig(config) => {
                 // A new server URL is applied by `reconcile_manager` on this round's tick.
                 self.config = *config;
+                self.task_installs = task_installs(&self.config);
                 self.dirty = true;
             }
             Command::SetInstall(install) => {
@@ -1026,7 +1086,8 @@ impl Service {
     /// manager that started it). Returns true when it rebuilt.
     fn reconcile_manager(&mut self) -> bool {
         let want_url = self.config.base_url();
-        if self.built_install == self.desired_install && self.built_url == want_url {
+        let want_install = self.target_install();
+        if self.built_install == want_install && self.built_url == want_url {
             return false;
         }
         if self.running.is_some() || self.start_wait.is_some() {
@@ -1036,9 +1097,8 @@ impl Service {
         if mgr.started_by_us() && !matches!(mgr.state(), ServerState::Stopped | ServerState::Failed(_)) {
             return false;
         }
-        let install = self.desired_install.clone().unwrap_or_default();
-        self.manager = Some(ServerManager::new(install, &want_url));
-        self.built_install = self.desired_install.clone();
+        self.manager = Some(ServerManager::new(want_install.clone().unwrap_or_default(), &want_url));
+        self.built_install = want_install;
         self.built_url = want_url;
         self.props = None;
         self.log_stamp = None;
@@ -1048,10 +1108,35 @@ impl Service {
         true
     }
 
-    /// The name texts use for the model ([`runtime::model_name`]): the running one, else the chosen one.
+    /// The name texts use for the model ([`runtime::model_name`]): the running one, else the one
+    /// the manager starts (a task's own model while switching), else the chosen one.
     fn model(&self) -> runtime::ModelName {
         let running = self.props.as_ref().filter(|_| self.last_state.is_ready());
+        if running.is_none() {
+            let other = self.built_install.as_ref().filter(|i| i.runtime && Some(*i) != self.desired_install.as_ref());
+            if let Some(install) = other {
+                return install.model_name();
+            }
+        }
         runtime::model_name(&self.config, running.map(|p| p.model_path.as_str()))
+    }
+
+    /// The install for a job of `kind`: its task's own model, else the chosen one.
+    fn install_for(&self, kind: &JobKind) -> Option<BonsaiInstall> {
+        let task = job_task(kind);
+        self.task_installs
+            .iter()
+            .find(|(t, _)| *t == task)
+            .map(|(_, i)| i.clone())
+            .or_else(|| self.desired_install.clone())
+    }
+
+    /// The install the manager should have: the next job's, else (idle) the chosen one.
+    fn target_install(&self) -> Option<BonsaiInstall> {
+        match self.queue.front() {
+            Some(job) => self.install_for(&job.kind),
+            None => self.desired_install.clone(),
+        }
     }
 
     fn no_install_error(&self) -> String {
@@ -1134,6 +1219,11 @@ impl Service {
     fn pump(&mut self) {
         if self.queue.is_empty() {
             self.start_wait = None;
+            self.switching = false;
+            // A start asked for a job that did not come (found in the cache): nothing starts.
+            if self.job_start.is_some_and(|at| at.elapsed() > JOB_START_WINDOW) {
+                self.job_start = None;
+            }
             return;
         }
         if self.running.is_some() {
@@ -1141,7 +1231,20 @@ impl Service {
             return;
         }
         if self.manager.is_none() {
-            self.set_queue_phase(phase::WAIT_STOP);
+            self.set_queue_phase(if self.switching { phase::SWITCHING } else { phase::WAIT_STOP });
+            return;
+        }
+        // The next job needs another model than the one this app started: stop it first; the
+        // job's model starts when the stop is done (`reconcile_manager`, then `start_for_queue`).
+        let target = self.target_install();
+        let needs_stop = self.manager.as_ref().is_some_and(|mgr| {
+            switch_needs_stop(target.as_ref(), self.built_install.as_ref(), &self.last_state, mgr.started_by_us())
+        });
+        if needs_stop {
+            self.switching = true;
+            self.start_wait = None;
+            self.set_queue_phase(phase::SWITCHING);
+            self.begin_stop(StopReason::Switch);
             return;
         }
         let now = Instant::now();
@@ -1169,14 +1272,19 @@ impl Service {
             return; // new install / URL: decide on the next round with the new manager's state
         }
         let usable = self.manager.as_ref().is_some_and(|m| m.install().is_usable());
-        match start_decision(usable, self.config.auto_start) {
+        // After a switch the job's model starts like the one it replaced (forced: the stopped
+        // server's graphics memory may still look in use for a moment); a click's start for this
+        // job is forced like the Start button.
+        let switching = self.switching || self.job_start.take().is_some();
+        match start_decision(usable, self.config.auto_start || switching) {
             StartDecision::NoInstall => {
                 let error = self.no_install_error();
                 self.fail_queue(&error);
             }
             StartDecision::AutoStartOff => self.fail_queue(NOT_RUNNING),
-            StartDecision::Start => match self.launch(false) {
+            StartDecision::Start => match self.launch(switching) {
                 Ok(()) => {
+                    self.switching = false;
                     self.start_wait = Some(StartWait { since: Instant::now(), issued: true });
                     self.next_refresh = Instant::now() + REFRESH_FAST;
                     self.set_queue_phase(phase::STARTING);
@@ -1192,6 +1300,7 @@ impl Service {
 
     /// Run the next job on a worker thread.
     fn dispatch(&mut self) {
+        self.job_start = None;
         let Some(job) = self.queue.pop_front() else { return };
         let Some(mgr) = self.manager.as_mut() else {
             self.queue.push_front(job);
@@ -1429,12 +1538,17 @@ impl Service {
             Ok(()) => match reason {
                 StopReason::Manual => self.out.notice(self.model().fill("{model} stopped")),
                 StopReason::Idle(minutes) => self.out.notice(self.model().fill(&idle_stop_notice(minutes))),
-                StopReason::Restart => {}
+                StopReason::Restart | StopReason::Switch => {}
             },
             Err(e) => {
                 self.out.error(format!("Could not stop {}: {e}", self.model().mid()));
                 if let (StopReason::Idle(_), Some(mgr)) = (reason, self.manager.as_mut()) {
                     mgr.touch(); // try again after another idle period, not on every round
+                }
+                if reason == StopReason::Switch {
+                    // Not again on every round: the waiting jobs fail with the reason.
+                    self.switching = false;
+                    self.fail_queue(&format!("Could not switch models: {{model}} did not stop ({e})"));
                 }
             }
         }
@@ -2199,6 +2313,99 @@ mod tests {
         assert!(!ev.saw(|e| matches!(e, Event::Status(s) if s.state == ServerState::Stopping)));
         svc.send(Command::Shutdown);
         assert!(svc.wait_shutdown(Duration::from_secs(15)));
+    }
+
+    /// Each job's task decides its model; a server this app started with another model stops first,
+    /// one started elsewhere is used as it is, a stopped one just starts with the job's.
+    #[test]
+    fn a_job_of_another_task_switches_the_model() {
+        use crate::config::ModelTask;
+        let describe = JobKind::Describe {
+            image: "her.png".into(),
+            role: crate::request::RefRole::Person,
+            use_cache: true,
+            look: describe::Look::default(),
+        };
+        assert_eq!(job_task(&describe), ModelTask::Describe);
+        assert_eq!(job_task(&chat_job("hi", 8)), ModelTask::Write);
+        let mut write = WriteJob::from_text(Mode::R2v, "a woman walks", describe::params());
+        assert_eq!(job_task(&JobKind::Write(write.clone())), ModelTask::Write);
+        write.followup = Some(crate::writer::FollowUp {
+            previous_request: "a woman walks".into(),
+            previous_output: "...".into(),
+            fix: "make it longer".into(),
+            parent_id: None,
+        });
+        assert_eq!(job_task(&JobKind::Write(write)), ModelTask::Refine);
+
+        let qwen = BonsaiInstall { models: vec!["qwen.gguf".into()], runtime: true, ..BonsaiInstall::default() };
+        let bonsai = BonsaiInstall { models: vec!["bonsai.gguf".into()], runtime: true, ..BonsaiInstall::default() };
+        let (q, b) = (Some(&qwen), Some(&bonsai));
+        for state in [ServerState::Ready, ServerState::Loading, ServerState::Starting] {
+            assert!(switch_needs_stop(b, q, &state, true), "{state:?}: ours, another model: stop it");
+            assert!(!switch_needs_stop(b, q, &state, false), "{state:?}: started elsewhere: use it");
+            assert!(!switch_needs_stop(q, q, &state, true), "{state:?}: the job's model runs");
+        }
+        assert!(!switch_needs_stop(b, q, &ServerState::Stopped, true), "stopped: just start the job's");
+        assert!(!switch_needs_stop(b, q, &ServerState::Failed("x".into()), true));
+    }
+
+    /// With the user's settings (a describe model of its own): a describe starts that model, the
+    /// chat after it switches to the writing model, then the service stops what it started. Needs
+    /// the models of the config and nothing running on its port.
+    #[test]
+    #[ignore = "starts the user's models (describe, then write): run with --ignored"]
+    fn live_describe_then_write_switches_models() {
+        let mut cfg = AppConfig::load();
+        cfg.auto_start = true;
+        cfg.stop_on_exit = true;
+        let describe_model = cfg.runtime.model_for(crate::config::ModelTask::Describe).cloned();
+        let Some(describe_model) = describe_model else {
+            panic!("set a describe model first (bh3 models task describe ...)")
+        };
+        let write_model = cfg.runtime.model.clone().expect("a writing model");
+        let svc = spawn(cfg, Arc::new(|| {}));
+        let mut ev = Events::new(&svc);
+        let picture = PathBuf::from(r"D:\Comfy-Desktop\ComfyUI-Shared\input\003_26Gl_kosato.jpg");
+        let role = crate::request::RefRole::Place;
+        svc.send(Command::Submit {
+            id: 1,
+            kind: JobKind::Describe { image: picture, role, use_cache: false, look: describe::Look::default() },
+        });
+        let done = ev.wait_for(Duration::from_secs(600), |e| {
+            matches!(e, Event::DescribeDone { id: 1, .. } | Event::JobFailed { id: 1, .. })
+        });
+        let Some(Event::DescribeDone { outcome, .. }) = done else {
+            panic!("describe: {done:?} {:#?}", ev.job_events())
+        };
+        assert!(
+            crate::runtime::same_file(Path::new(&outcome.model), &describe_model.model)
+                || outcome.model.contains("PQ2"),
+            "described by {} (want {})",
+            outcome.model,
+            describe_model.model.display()
+        );
+        svc.send(Command::Submit { id: 2, kind: chat_job("Say OK.", 8) });
+        let done = ev.wait_for(Duration::from_secs(900), |e| {
+            matches!(e, Event::ChatDone { id: 2, .. } | Event::JobFailed { id: 2, .. })
+        });
+        assert!(matches!(done, Some(Event::ChatDone { .. })), "chat: {done:?} {:#?}", ev.job_events());
+        assert!(
+            ev.saw(|e| matches!(e, Event::JobPhase { id: 2, phase } if phase.starts_with("Switching models"))),
+            "the chat switched models: {:#?}",
+            ev.job_events()
+        );
+        let ready = ev.wait_for(Duration::from_secs(5), |e| matches!(e, Event::Status(s) if s.props.is_some()));
+        if let Some(Event::Status(s)) = ready {
+            let running = s.props.map(|p| p.model_path).unwrap_or_default();
+            assert!(
+                crate::runtime::same_file(Path::new(&running), &write_model),
+                "runs {running}, want {}",
+                write_model.display()
+            );
+        }
+        svc.send(Command::Shutdown);
+        assert!(svc.wait_shutdown(Duration::from_secs(60)));
     }
 
     /// A handle dropped without `Shutdown` (a UI panic) still ends the service before it returns.

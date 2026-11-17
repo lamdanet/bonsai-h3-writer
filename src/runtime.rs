@@ -1133,6 +1133,51 @@ fn file_choice(model: PathBuf, mmproj: Option<PathBuf>, active: bool, usable: bo
     }
 }
 
+/// A model file a task can use ([`crate::config::RuntimeConfig::model_for`]): every usable
+/// [`model_choices`] entry by its files; the Bonsai-demo folder by its model and projector
+/// (labelled like the folder choice, "Bonsai").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskModel {
+    pub label: String,
+    pub note: String,
+    pub model: PathBuf,
+    pub mmproj: Option<PathBuf>,
+}
+
+/// The models a task can use (see [`TaskModel`]). Reads the disk like [`model_choices`].
+pub fn task_models(cfg: &AppConfig) -> Vec<TaskModel> {
+    let mut out: Vec<TaskModel> = Vec::new();
+    for choice in model_choices(cfg).into_iter().filter(|c| c.usable) {
+        let (model, mmproj) = match &choice.start {
+            ChoiceStart::Model { model, mmproj } => (model.clone(), mmproj.clone()),
+            ChoiceStart::Folder { dir } => {
+                let Ok(install) = crate::server::BonsaiInstall::detect(dir) else { continue };
+                let Some(model) = install.primary_model().cloned() else { continue };
+                (model, install.mmproj.clone())
+            }
+        };
+        if out.iter().any(|t| same_file(&t.model, &model)) {
+            continue;
+        }
+        out.push(TaskModel { label: choice.label, note: choice.note, model, mmproj });
+    }
+    out
+}
+
+/// The task model `name` means: a label, a file stem or name (any case), or a unique start of one.
+pub fn find_task_model<'a>(models: &'a [TaskModel], name: &str) -> Option<&'a TaskModel> {
+    let key = name.trim().to_lowercase();
+    let keys = |t: &TaskModel| {
+        let file = file_name(&t.model).to_lowercase();
+        vec![t.label.to_lowercase(), file.trim_end_matches(".gguf").to_string(), file]
+    };
+    if let Some(t) = models.iter().find(|t| keys(t).contains(&key)) {
+        return Some(t);
+    }
+    let found: Vec<&TaskModel> = models.iter().filter(|t| keys(t).iter().any(|k| k.starts_with(&key))).collect();
+    (found.len() == 1).then(|| found[0])
+}
+
 /// The choice `name` means (any case): "bonsai", a label, a catalog id, a file stem or name, a
 /// path of a remembered model, else the one choice whose name starts with it ("qwen").
 pub fn find_choice<'a>(choices: &'a [ModelChoice], name: &str) -> Result<&'a ModelChoice, String> {
@@ -1218,14 +1263,27 @@ impl std::fmt::Display for ModelName {
     }
 }
 
-/// The short name of a model file: its catalog label ("Qwen3.8 27B Q4") or its file stem.
+/// The short name of a model file: its catalog label ("Qwen3.8 27B Q4"), the label of the
+/// catalog file it is an uncensored version of ("Ternary-Bonsai-2-27B-Uncensored-Heretic-PQ2_0"
+/// is "Bonsai 2 27B PQ2"), or its file stem.
 pub fn model_file_label(file_name: &str) -> String {
-    match catalog_by_file(file_name) {
+    match catalog_by_file(file_name).or_else(|| catalog_by_file(&without_uncensored_tags(file_name))) {
         Some(c) => c.label.to_string(),
         None => {
             file_name.strip_suffix(".gguf").or_else(|| file_name.strip_suffix(".GGUF")).unwrap_or(file_name).to_string()
         }
     }
+}
+
+/// `file_name` without the tags uncensored remakes add ("-Uncensored", "-Heretic", "-v2").
+fn without_uncensored_tags(file_name: &str) -> String {
+    let mut name = file_name.to_string();
+    for tag in ["-Uncensored", "-Heretic", "-v2"] {
+        while let Some(at) = name.to_ascii_lowercase().find(&tag.to_ascii_lowercase()) {
+            name.replace_range(at..at + tag.len(), "");
+        }
+    }
+    name
 }
 
 /// The name texts use for the model the app talks to (GUI, CLI and service). The running
@@ -2754,6 +2812,16 @@ mod tests {
 
     fn sha_of(bytes: &[u8]) -> String {
         hex(&Sha256::digest(bytes))
+    }
+
+    /// An uncensored remake of a catalog model is named like it; others by their file stem.
+    #[test]
+    fn uncensored_remakes_get_the_catalog_label() {
+        assert_eq!(model_file_label("Ternary-Bonsai-2-27B-Uncensored-Heretic-PQ2_0.gguf"), "Bonsai 2 27B PQ2");
+        assert_eq!(model_file_label("Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf"), "Bonsai 2 27B");
+        assert_eq!(model_file_label("Ternary-Bonsai-2-27B-Uncensored-Heretic-v2-PQ2_0.gguf"), "Bonsai 2 27B PQ2");
+        assert_eq!(model_file_label("Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf"), "Qwen3.8 27B Q4");
+        assert_eq!(model_file_label("other-model.gguf"), "other-model");
     }
 
     #[test]

@@ -965,7 +965,7 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: &Acts) {
 fn wake_bonsai(app: &AppState) {
     let stopped = matches!(app.status.state, ServerState::Stopped | ServerState::Failed(_));
     if stopped && !app.config.auto_start && app.status.install_ok {
-        app.send(Command::StartServer);
+        app.send(Command::StartForJob);
     }
 }
 
