@@ -243,7 +243,7 @@ pub mod phase {
 
     /// `text` is a phase jobs wait in: queued, starting, loading, stopping or cancelling.
     pub fn is_waiting(text: &str) -> bool {
-        [QUEUED, STARTING, LOADING, WAIT_STOP, CANCELLING].iter().any(|key| same(key, text))
+        [QUEUED, STARTING, LOADING, WAIT_STOP, SWITCHING, CANCELLING].iter().any(|key| same(key, text))
     }
 }
 
@@ -1834,7 +1834,11 @@ fn describe_job(
         Err(e) => return Event::JobFailed { id, error: format!("{e:#}") },
     };
     let fail = |e: anyhow::Error| Event::JobFailed { id, error: format!("{e:#}") };
-    let ask = |messages: &[ChatMessage], params: &GenParams| stream_request(ctx, messages, params);
+    // Each request of the describe (looks, pose, close-up...) starts with reading its prompt.
+    let ask = |messages: &[ChatMessage], params: &GenParams| {
+        ctx.out.send(Event::JobPhase { id, phase: phase::PROMPT.to_string() });
+        stream_request(ctx, messages, params)
+    };
     let described = if crate::request::RefRole::video_roles().contains(&role) {
         describe::describe_shot(image, role, look, &model, ask, fail)
     } else {

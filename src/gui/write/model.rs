@@ -50,6 +50,9 @@ pub(super) struct Picture {
     /// The user changed the description: it is their text, not the model's (a new description
     /// from the model replaces it only on "Describe again").
     pub(super) edited: bool,
+    /// How the description was made this session ("33.2 tok/s · 25 s", "from the cache"); not saved.
+    #[serde(skip)]
+    pub(super) made: Option<String>,
 }
 
 impl Picture {
@@ -241,7 +244,15 @@ pub(super) fn page_of_entry(entry: &HistoryEntry) -> Page {
                     let described_as = (!description.is_empty()).then_some(r.role);
                     // Text that is not the model's own was edited (or typed) by the user.
                     let edited = !description.is_empty() && !r.description_is_auto();
-                    Some(Picture { path, role: r.role, role_by_hand: keep, description, described_as, edited })
+                    Some(Picture {
+                        path,
+                        role: r.role,
+                        role_by_hand: keep,
+                        description,
+                        described_as,
+                        edited,
+                        made: None,
+                    })
                 })
                 .take(MAX_R2V_REFS)
                 .collect()

@@ -75,12 +75,57 @@ enum Stage {
     Fix,
 }
 
-/// A picture Bonsai is describing.
+/// A picture Bonsai is describing, with what it has written so far (shown under the picture like
+/// the prompt streams while it is written).
 #[derive(Clone, Debug)]
 struct Describing {
     id: JobId,
     path: PathBuf,
     role: RefRole,
+    /// The answers so far; each request of the describe (looks, pose, close-up) a paragraph.
+    live: String,
+    /// The job's phase ("Processing prompt...", "Switching models...").
+    phase: String,
+    /// `AppState::time` when it was asked for.
+    started: f64,
+    /// When the text of the current request began, and how long it is (for the speed).
+    text_since: Option<(f64, usize)>,
+}
+
+impl Describing {
+    fn new(id: JobId, path: PathBuf, role: RefRole, now: f64) -> Self {
+        Self { id, path, role, live: String::new(), phase: String::new(), started: now, text_since: None }
+    }
+
+    /// Its phase and streamed text from the service.
+    fn on_event(&mut self, ev: &Event, now: f64) {
+        match ev {
+            Event::JobPhase { phase, .. } => {
+                // A new request of the same describe: its answer starts a new paragraph.
+                if phase::same(phase::PROMPT, phase) && !self.live.trim().is_empty() {
+                    self.live.push_str("\n\n");
+                    self.text_since = None;
+                }
+                self.phase = phase.clone();
+            }
+            Event::JobDelta { content, .. } if !content.is_empty() => {
+                if self.text_since.is_none() {
+                    self.text_since = Some((now, self.live.len()));
+                }
+                self.live.push_str(content);
+            }
+            _ => {}
+        }
+    }
+
+    /// About how many tokens a second the current request writes (four characters a token;
+    /// `None` before a second of text).
+    fn speed(&self, now: f64) -> Option<f64> {
+        let (since, from) = self.text_since?;
+        let secs = now - since;
+        let chars = self.live[from.min(self.live.len())..].chars().count();
+        (secs >= 1.0 && chars > 0).then(|| chars as f64 / 4.0 / secs)
+    }
 }
 
 /// A run of the main button.
@@ -344,8 +389,32 @@ fn describe_picture(app: &mut AppState, index: usize) {
     app.write.describe_note = None;
     let kind = JobKind::Describe { image: path.clone(), role, use_cache, look: Look::default() };
     let id = app.submit(kind);
-    app.write.background.push(Describing { id, path, role });
+    let now = app.time;
+    app.write.background.push(Describing::new(id, path, role, now));
     update_activity(app);
+}
+
+/// A finished description into the pictures, with how fast it was made (the last request's speed
+/// and the time of all its requests; none from the cache).
+fn take_outcome(app: &mut AppState, d: &Describing, outcome: &Described) {
+    if outcome.timings.is_some() {
+        app.last_timings = outcome.timings.clone();
+    }
+    take_description(&mut app.write.page.pictures, &d.path, d.role, &outcome.description);
+    let file = Path::new(&outcome.model).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let by = if file.is_empty() { String::new() } else { format!("{} · ", bh3::runtime::model_file_label(&file)) };
+    let made = if outcome.cached {
+        format!("{by}from the cache")
+    } else {
+        let secs = widgets::fmt_secs(outcome.elapsed_ms / 1000);
+        match &outcome.timings {
+            Some(t) => format!("{by}{:.1} tok/s · {secs}", t.predicted_per_second),
+            None => format!("{by}{secs}"),
+        }
+    };
+    for p in app.write.page.pictures.iter_mut().filter(|p| p.path == d.path && p.role == d.role) {
+        p.made = Some(made.clone());
+    }
 }
 
 /// Keep the user's edit of picture `index`'s description in the describe cache, so this file in
@@ -371,13 +440,12 @@ const EDITED_BY_HAND: &str = "edited by hand";
 /// An event of a picture described outside a run (true when it was one).
 fn background_event(app: &mut AppState, id: JobId, ev: &Event) -> bool {
     let Some(pos) = app.write.background.iter().position(|d| d.id == id) else { return false };
+    let now = app.time;
     match ev {
+        Event::JobPhase { .. } | Event::JobDelta { .. } => app.write.background[pos].on_event(ev, now),
         Event::DescribeDone { outcome, .. } => {
             let d = app.write.background.remove(pos);
-            if outcome.timings.is_some() {
-                app.last_timings = outcome.timings.clone();
-            }
-            take_description(&mut app.write.page.pictures, &d.path, d.role, &outcome.description);
+            take_outcome(app, &d, outcome);
         }
         Event::JobFailed { error, .. } => {
             let d = app.write.background.remove(pos);
@@ -452,7 +520,8 @@ fn advance(app: &mut AppState) {
             .into_iter()
             .map(|(path, role)| {
                 let kind = JobKind::Describe { image: path.clone(), role, use_cache: true, look: Look::default() };
-                Describing { id: app.submit(kind), path, role }
+                let now = app.time;
+                Describing::new(app.submit(kind), path, role, now)
             })
             .collect();
         if let Some(run) = app.write.run.as_mut() {
@@ -606,11 +675,22 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
     if background_event(app, id, ev) {
         return;
     }
+    let now = app.time;
     let Some(run) = app.write.run.as_mut().filter(|r| r.owns(id)) else { return };
+    // A picture's describe streams under the picture, not into the prompt.
+    let describe = run.describes.iter_mut().find(|d| d.id == id);
     match ev {
         Event::JobPhase { phase, .. } => {
+            if let Some(d) = describe {
+                d.on_event(ev, now);
+            }
             if !run.cancel_requested {
                 run.phase = phase.clone();
+            }
+        }
+        Event::JobDelta { .. } if describe.is_some() => {
+            if let Some(d) = describe {
+                d.on_event(ev, now);
             }
         }
         Event::JobDelta { content, .. } => app.write.stream.push_str(content),
@@ -619,10 +699,7 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
             let Some(pos) = run.describes.iter().position(|d| d.id == id) else { return };
             let d = run.describes.remove(pos);
             let (cancelled, left) = (run.cancel_requested, run.ids().len());
-            if outcome.timings.is_some() {
-                app.last_timings = outcome.timings.clone();
-            }
-            take_description(&mut app.write.page.pictures, &d.path, d.role, &outcome.description);
+            take_outcome(app, &d, outcome);
             match (cancelled, left) {
                 (true, 0) => end(app, Some((ToastKind::Info, "Cancelled".to_string()))),
                 (true, _) => {}
@@ -835,7 +912,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, mut acts: Actions) {
 fn inputs(ui: &mut Ui, ws: &mut WriteState, bonsai: &BonsaiView, now: f64, acts: &mut Actions) {
     let running = ws.run.is_some();
     ui.add_enabled_ui(!running, |ui| {
-        pictures_panel(ui, ws, acts);
+        pictures_panel(ui, ws, now, acts);
         let page = &mut ws.page;
         let model = &ws.model;
         widgets::panel(ui, "write-what", "What happens", true, |ui| {
@@ -870,25 +947,20 @@ fn inputs(ui: &mut Ui, ws: &mut WriteState, bonsai: &BonsaiView, now: f64, acts:
     main_button(ui, ws, bonsai, now, acts);
 }
 
-fn pictures_panel(ui: &mut Ui, ws: &mut WriteState, acts: &mut Actions) {
+fn pictures_panel(ui: &mut Ui, ws: &mut WriteState, now: f64, acts: &mut Actions) {
     let count = ws.page.pictures.len();
     let title = match count {
         0 => "Pictures".to_string(),
         n => format!("Pictures  ·  {n}/{MAX_R2V_REFS}"),
     };
-    let describing: Vec<(PathBuf, RefRole)> = ws
-        .run
-        .iter()
-        .flat_map(|r| r.describes.iter())
-        .chain(ws.background.iter())
-        .map(|d| (d.path.clone(), d.role))
-        .collect();
+    let describing: Vec<&Describing> =
+        ws.run.iter().flat_map(|r| r.describes.iter()).chain(ws.background.iter()).collect();
     let note = ws.describe_note.clone();
     let model = ws.model.clone();
     widgets::panel(ui, "write-pictures", &title, true, |ui| {
         for (i, p) in ws.page.pictures.iter_mut().enumerate() {
-            let busy = describing.iter().any(|(path, role)| *path == p.path && *role == p.role);
-            picture_card(ui, i, p, busy, &model, acts);
+            let busy = describing.iter().find(|d| d.path == p.path && d.role == p.role).copied();
+            picture_card(ui, i, p, busy, &model, now, acts);
             ui.add_space(6.0);
         }
         if let Some(note) = &note {
@@ -900,7 +972,15 @@ fn pictures_panel(ui: &mut Ui, ws: &mut WriteState, acts: &mut Actions) {
 }
 
 /// One picture: thumbnail, name, role chip, remove; Bonsai's description under it.
-fn picture_card(ui: &mut Ui, index: usize, p: &mut Picture, describing: bool, model: &ModelName, acts: &mut Actions) {
+fn picture_card(
+    ui: &mut Ui,
+    index: usize,
+    p: &mut Picture,
+    describing: Option<&Describing>,
+    model: &ModelName,
+    now: f64,
+    acts: &mut Actions,
+) {
     egui::Frame::new()
         .fill(CARD_FILL)
         .stroke(Stroke::new(1.0_f32, CARD_LINE))
@@ -927,7 +1007,7 @@ fn picture_card(ui: &mut Ui, index: usize, p: &mut Picture, describing: bool, mo
                     ui.add(egui::Label::new(name).truncate()).on_hover_text(p.path.display().to_string());
                 });
             });
-            description_row(ui, index, p, describing, model, acts);
+            description_row(ui, index, p, describing, model, now, acts);
         });
 }
 
@@ -974,25 +1054,67 @@ fn role_chip(ui: &mut Ui, index: usize, p: &mut Picture) -> bool {
     changed
 }
 
+/// A describe in progress, like the prompt while it is written: what the model does now (a model
+/// switch, reading the picture, writing), for how long and about how fast, then the text as it
+/// comes (the last lines of it).
+fn live_describe(ui: &mut Ui, d: &Describing, model: &ModelName, now: f64) {
+    let secs = widgets::fmt_secs((now - d.started).max(0.0) as u64);
+    let step = if d.phase.trim().is_empty() { "Waiting...".to_string() } else { d.phase.clone() };
+    let speed = d.speed(now).map(|s| format!("  ·  ~{s:.0} tok/s")).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.add(egui::Spinner::new().size(12.0));
+        let text = format!("{}  {step}  {secs}{speed}", model.fill("{model} is describing it:"));
+        ui.label(RichText::new(text).small().color(Palette::TEXT_DIM))
+            .on_hover_text("The speed is estimated from the text so far; the exact one shows when it is done");
+    });
+    let text = d.live.trim();
+    if !text.is_empty() {
+        // The end of what it wrote, so the newest words stay in view.
+        let tail: String = {
+            let chars: Vec<char> = text.chars().collect();
+            let from = chars.len().saturating_sub(LIVE_TAIL_CHARS);
+            let mut tail: String = chars[from..].iter().collect();
+            if from > 0 {
+                tail.insert_str(0, "... ");
+            }
+            tail
+        };
+        egui::Frame::new()
+            .fill(Palette::INPUT)
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(tail).small().color(Palette::TEXT_DIM));
+            });
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+}
+
+/// How much of a describe's text the picture shows while it is written.
+const LIVE_TAIL_CHARS: usize = 700;
+
 /// The description (folded; open, it can be edited), "Describe again", or what happens to a
 /// picture not described.
 fn description_row(
     ui: &mut Ui,
     index: usize,
     p: &mut Picture,
-    describing: bool,
+    describing: Option<&Describing>,
     model: &ModelName,
+    now: f64,
     acts: &mut Actions,
 ) {
     let dim = |text: &str| RichText::new(text).small().color(Palette::TEXT_FAINT);
-    if describing {
-        ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(12.0));
-            ui.label(dim(&model.fill("{model} is describing it...")));
-        });
+    if let Some(d) = describing {
+        live_describe(ui, d, model, now);
     } else if p.described() {
         let id = ui.make_persistent_id(("write-description", index));
-        let title = if p.edited { "Description (edited)".to_string() } else { format!("{}'s description", model) };
+        let title = match (&p.made, p.edited) {
+            (_, true) => "Description (edited)".to_string(),
+            (Some(made), false) => format!("Description · {made}"),
+            (None, false) => format!("{}'s description", model),
+        };
         let edited = p.edited;
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
             .show_header(ui, |ui| {
@@ -1267,4 +1389,33 @@ fn check_panel(ui: &mut Ui, w: &Written) -> Option<usize> {
         }
     });
     jump
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A describe's text streams in; each request of it is a paragraph; the speed is estimated from
+    /// the text of the current request.
+    #[test]
+    fn a_describe_streams_like_a_prompt() {
+        let mut d = Describing::new(7, PathBuf::from("her.png"), RefRole::PersonAndPlace, 10.0);
+        let phase_ev = |p: &str| Event::JobPhase { id: 7, phase: p.to_string() };
+        let delta = |c: &str| Event::JobDelta { id: 7, reasoning: String::new(), content: c.to_string() };
+        d.on_event(&phase_ev("Switching models: Qwen3.8 27B Q4 stops, then the next one loads..."), 10.5);
+        assert!(d.phase.starts_with("Switching models") && d.live.is_empty());
+        d.on_event(&phase_ev(phase::PROMPT), 30.0);
+        d.on_event(&phase_ev(phase::WRITING), 40.0);
+        assert_eq!(d.speed(40.0), None, "no text yet");
+        d.on_event(&delta("a 25-year-old woman "), 40.0);
+        d.on_event(&delta("with long black hair"), 42.0);
+        let speed = d.speed(42.0).expect("speed");
+        assert!((speed - 40.0 / 4.0 / 2.0).abs() < 0.01, "{speed}");
+        // The pose question: a new paragraph, the speed counts from its own text.
+        d.on_event(&phase_ev(phase::PROMPT), 43.0);
+        assert_eq!(d.speed(44.0), None);
+        d.on_event(&delta("BODY: standing"), 44.0);
+        assert_eq!(d.live, "a 25-year-old woman with long black hair\n\nBODY: standing");
+        assert_eq!(d.phase, phase::PROMPT);
+    }
 }

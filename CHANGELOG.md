@@ -10,6 +10,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Describing shows its text and speed, like writing** - on the Write page a picture being
+  described shows what the model does now (switching models, processing the prompt, writing),
+  for how long and about how many tokens a second, and the text as it comes (each request of
+  the describe - the looks, the pose, the close-up - a paragraph). The finished description
+  says which model made it and how fast ("Description · Bonsai 2 27B PQ2 · 31.5 tok/s · 28 s",
+  or "from the cache"). Describe text no longer runs into the Prompt card during a run.
+
 - **A model for each task** - writing prompts, describing pictures and refining prompts can each
   use another model: the top bar has **Write**, **Describe** and **Refine** menus ("same as Write"
   by default), and `bh3 models task [write|describe|refine] [NAME|FILE.gguf|same]` sets them.
