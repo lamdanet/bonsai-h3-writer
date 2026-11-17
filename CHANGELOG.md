@@ -15,15 +15,18 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   model's), and it is saved to the describe cache, so the same picture in the same role brings it
   back. **Describe again** asks the model anew and replaces the edit.
 
-- **A close-up of the head** - after the description and the pose, a person's picture gets a
-  closer look: the model gives the box of the face, that part is cut from the picture at its own
-  resolution (down to the shoulders, for the necklace) and enlarged, the model is asked about it
-  on its own in fixed lines (hair, bangs, eyes, lips, what is on the head, earrings, necklace,
-  skin), and the description is written again with those facts. In a blind review of the four
-  test pictures the head details went from 16 to 20 of 28 right (wispy bangs instead of "straight"
-  or "no bangs", grey eyes instead of "dark", the pink headband that was missing); one picture got
-  worse (loose strands read as bangs). Asked in the same conversation, Bonsai only copied its own
-  words, so the close-up is a fresh question. About 12 s more per person picture with Bonsai.
+- **A close-up of the face** - after the description and the pose, a person's picture gets a
+  closer look: the model gives the box of the face, the face with a little room around it (hair,
+  headband, ears, chin) is cut from the picture at its own resolution and enlarged, the model is
+  asked about it on its own in fixed lines (hair, bangs, eyes, lips, what is on the head,
+  earrings, skin; "unclear" when it cannot tell), and the description is written again with those
+  facts. In a blind review of the four test pictures (the same run before and after) the head
+  details went from 18 to 23 of 28 right and the points from 58 to 64 of 100, with fewer wrong
+  and fewer invented details: wispy bangs instead of "straight", grey eyes instead of "dark", the
+  pink headband that was missing. A first version cut down to the shoulders for the necklace: it
+  took in arms and chest and guessed pendant shapes ("key", "teardrop"), so the necklace is left
+  to the whole picture. Asked in the same conversation, Bonsai only copied its own words, so the
+  close-up is a fresh question. About 15 s more per person picture with Bonsai.
 
 - **The pose is asked on its own** - in one long description every model guessed the pose: in
   blind reviews (Bonsai, Qwen 27B and three smaller vision models, 2026-11-17) a woman standing

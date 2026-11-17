@@ -515,19 +515,21 @@ face is visible, answer NONE.";
 /// head: thin see-through bangs ("no bangs"), grey eyes ("dark eyes"), a pink headband
 /// ("white"), lip colour. Looking at the close-up afresh, Bonsai saw the wispy bangs, the
 /// grey-green eyes and the pink headband it had missed.
-pub const HEAD_QUESTION: &str = "Look closely at this close-up of the subject's head. Answer in exactly these lines, \
-a few words each, and nothing else:
+pub const HEAD_QUESTION: &str = "Look closely at this close-up of the subject's face. Answer in exactly these lines, \
+a few words each, and nothing else. Say only what you see clearly; when a detail is too small or hidden to tell, \
+write unclear.
 HAIR: colour, and how it is worn
 BANGS: hair that falls over the forehead - none, or how it looks (full, wispy, see-through); loose strands at the temples or cheeks are not bangs
 EYES: the colour of the irises
 LIPS: colour and finish
 ON THE HEAD: headbands, clips, bows or ribbons with their colours, or none
-EARRINGS: their shape, or none visible
-NECKLACE: each chain and pendant with its shape, or none
+EARRINGS: what they look like, or none visible
 SKIN: tone and finish";
 
-/// The labels of [`HEAD_QUESTION`]'s lines.
-const HEAD_LINES: [&str; 8] = ["hair", "bangs", "eyes", "lips", "on the head", "earrings", "necklace", "skin"];
+/// The labels of [`HEAD_QUESTION`]'s lines. No necklace: the close-up is the face (a part down to
+/// the shoulders for it took in arms and chest, and its pendant shapes were guesses: "key",
+/// "teardrop" for a small drop, 2026-11-17); the necklace comes from the whole picture.
+const HEAD_LINES: [&str; 7] = ["hair", "bangs", "eyes", "lips", "on the head", "earrings", "skin"];
 
 /// The request to write the description again with the close-up's facts (in the description's
 /// talk, after the pose and the box).
@@ -561,7 +563,7 @@ pub fn head_params() -> GenParams {
 }
 
 /// The lines of [`HEAD_QUESTION`]'s answer that it asked for, as "hair: black, ponytail" (in the
-/// question's order, markdown and list marks removed). `None` with fewer than three: the answer
+/// question's order, markdown and list marks removed; "unclear" lines left out). `None` with fewer than three: the answer
 /// is not what was asked, so the description is kept.
 pub fn head_facts(answer: &str) -> Option<String> {
     let mut found: Vec<(usize, String)> = Vec::new();
@@ -572,7 +574,9 @@ pub fn head_facts(answer: &str) -> Option<String> {
         let label = label.trim().to_ascii_lowercase();
         let Some(index) = HEAD_LINES.iter().position(|l| *l == label) else { continue };
         let value = value.trim().trim_end_matches(['.', ' ']);
-        if !value.is_empty() && !found.iter().any(|(i, _)| *i == index) {
+        // "unclear": the close-up could not tell, so the description keeps what it said.
+        let unclear = value.eq_ignore_ascii_case("unclear");
+        if !value.is_empty() && !unclear && !found.iter().any(|(i, _)| *i == index) {
             found.push((index, value.to_string()));
         }
     }
@@ -622,19 +626,19 @@ pub fn parse_box(answer: &str, width: u32, height: u32) -> Option<Region> {
     (region.width() >= 0.03 && region.height() >= 0.03).then_some(region)
 }
 
-/// The part cut for the close-up around the `face` box: wider by a third of it on each side
-/// (hair, ears, earrings), a little above it (a headband) and down by its height (neck, necklace,
-/// shoulders). Bonsai's face boxes were loose (on the test pictures up to 1.7 times the face each
-/// way, but always around it), so it is not widened more: with more, three of four close-ups
-/// were half the picture. `None` when the part is half the picture or more: the picture is a
+/// The part cut for the close-up around the `face` box: the face with the hair around it, the
+/// ears (earrings), a little above (a headband) and a little below (the chin and neck) - no
+/// shoulders, arms or chest, so the enlargement goes to the face. Bonsai's face boxes were loose
+/// (on the test pictures up to 1.7 times the face each way, but always around it), so it is
+/// widened only a little. `None` when the part is half the picture or more: the picture is a
 /// close-up already.
 pub fn close_up_region(face: Region) -> Option<Region> {
     let (w, h) = (face.width(), face.height());
     let part = Region {
-        left: (face.left - 0.3 * w).max(0.0),
-        top: (face.top - 0.15 * h).max(0.0),
-        right: (face.right + 0.3 * w).min(1.0),
-        bottom: (face.bottom + h).min(1.0),
+        left: (face.left - 0.25 * w).max(0.0),
+        top: (face.top - 0.2 * h).max(0.0),
+        right: (face.right + 0.25 * w).min(1.0),
+        bottom: (face.bottom + 0.35 * h).min(1.0),
     };
     (part.width() * part.height() < 0.5).then_some(part)
 }
@@ -1427,10 +1431,13 @@ mod tests {
         assert_eq!((pixels.left, pixels.top, pixels.right, pixels.bottom), (0.5, 0.5, 1.0, 1.0));
         assert_eq!(parse_box("NONE", 1024, 1536), None);
         assert_eq!(parse_box("500 500 510 900", 1024, 1536), None, "under 3% across");
-        // The part: a third wider each side, a little above, one face height below.
+        // The part: the face with a little room around it (hair, ears, chin), no shoulders.
         let part = close_up_region(face).expect("part");
         let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-        assert!(near(part.left, 0.295) && near(part.top, 0.0) && near(part.right, 0.695) && near(part.bottom, 0.61));
+        assert!(
+            near(part.left, 0.3075) && near(part.top, 0.0) && near(part.right, 0.6825) && near(part.bottom, 0.4215),
+            "{part:?}"
+        );
         assert_eq!(
             close_up_region(Region { left: 0.1, top: 0.1, right: 0.9, bottom: 0.6 }),
             None,
@@ -1446,6 +1453,11 @@ mod tests {
             Some("hair: black, ponytail\nbangs: wispy\neyes: grey\nlips: pink, glossy")
         );
         assert_eq!(head_facts("HAIR: black\nEYES: grey"), None, "too few lines");
+        // "unclear" lines are left out: the description keeps what it said.
+        assert_eq!(
+            head_facts("HAIR: black\nBANGS: unclear\nEYES: Unclear.\nLIPS: pink\nSKIN: fair").as_deref(),
+            Some("hair: black\nlips: pink\nskin: fair")
+        );
         assert_eq!(head_facts("a woman with black hair"), None);
         let first = "one two three four five six seven eight nine ten";
         assert!(accept_rewrite(first, "one two three four five six seven eight"));
