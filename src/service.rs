@@ -1667,7 +1667,7 @@ fn describe_request(
 ) -> anyhow::Result<(Vec<ChatMessage>, String)> {
     let props = client.props()?;
     describe::check_vision(&props)?;
-    let picture = ImageAttachment::from_file(image)?;
+    let picture = ImageAttachment::for_description(image)?;
     Ok((describe::messages(picture, role), props.model_name))
 }
 

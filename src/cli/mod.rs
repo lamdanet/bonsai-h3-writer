@@ -2275,7 +2275,7 @@ fn describe_picture(
             return Ok(hit);
         }
     }
-    let image = ImageAttachment::from_file(&path).map_err(|e| CliError::usage(format!("{e:#}")))?;
+    let image = ImageAttachment::for_description(&path).map_err(|e| CliError::usage(format!("{e:#}")))?;
     let session = match session {
         Some(session) => session,
         None => session.insert(ctx.ensure_ready(run)?),

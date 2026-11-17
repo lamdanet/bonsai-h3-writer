@@ -264,12 +264,15 @@ pub struct LaunchProfile {
     pub ctx: u32,
     /// `-np`: one slot, so the whole context and KV memory serve one request.
     pub parallel: u32,
-    /// `-ub` / `-b`: a picture is encoded in one micro-batch, so `ubatch` must hold all its tokens.
+    /// `-ub` / `-b` (Qwen-VL's image tokens need not fit one micro-batch: 3,450 of them ran with
+    /// 512 on Bonsai).
     pub ubatch: u32,
     pub batch: u32,
-    /// `--image-min-tokens` / `--image-max-tokens`: Qwen-VL reads fine detail only from 1,024
-    /// image tokens up (at the server's default it saw an orange bikini top as white).
-    pub image_tokens: u32,
+    /// `--image-max-tokens`: room for a picture described at full detail
+    /// ([`crate::gen::DESCRIBE_MAX_TOKENS`]). No `--image-min-tokens`: it would apply to every
+    /// video frame too (16 frames x 1,024 tokens overflow the context); the app enlarges small
+    /// pictures for a description instead ([`crate::gen::ImageAttachment::for_description`]).
+    pub image_max_tokens: u32,
     /// `--no-mmproj-offload`: the vision projector runs on the CPU, leaving the GPU to the layers.
     pub mmproj_cpu: bool,
 }
@@ -285,7 +288,7 @@ const QWEN38_27B_Q4: LaunchProfile = LaunchProfile {
     parallel: 1,
     ubatch: 1024,
     batch: 2048,
-    image_tokens: 1024,
+    image_max_tokens: crate::gen::DESCRIBE_MAX_TOKENS,
     mmproj_cpu: true,
 };
 const QWEN38_27B_Q3: LaunchProfile =

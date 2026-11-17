@@ -8,7 +8,7 @@
 //!
 //! - [`messages`] builds the request: a fixed system prompt (byte-identical every time, so
 //!   llama-server keeps it cached), the role's instruction and the picture as an `image_url` data
-//!   URI ([`ImageAttachment::from_file`] scales big pictures down to 1024 px).
+//!   URI at full detail ([`ImageAttachment::for_description`]: 1 to 3.5 megapixels).
 //! - [`params`]: thinking off, temperature 0.2, at most [`MAX_TOKENS`] new tokens. A picture (or a
 //!   reference video) may have its own [`Look`]: thinking and temperature, with room for the
 //!   thinking ([`Look::params`]); a look other than the default is cached apart ([`Look::tag`]).
@@ -767,6 +767,10 @@ fn now_text() -> String {
 
 /// 8 hex digits of the texts Bonsai gets for `role`: the system prompt and the instruction, and
 /// for a video shot also the framing questions.
+/// How much of a picture a description sees, part of its cache tag (a change makes old
+/// descriptions be made again).
+const PICTURE_DETAIL: &str = "picture at full detail, 1 to 3.5 megapixels";
+
 pub fn asked_tag(role: RefRole) -> String {
     let mut hasher = Sha256::new();
     hasher.update(SYSTEM_PROMPT);
@@ -774,6 +778,10 @@ pub fn asked_tag(role: RefRole) -> String {
     if RefRole::video_roles().contains(&role) {
         hasher.update(MIDDLE_QUESTION);
         hasher.update(framing_question(3));
+    } else {
+        // A picture is described at full detail (ImageAttachment::for_description) since
+        // 2026-11-17: descriptions made from the 1024 px copy are not reused.
+        hasher.update(PICTURE_DETAIL);
     }
     hasher.finalize().iter().take(4).map(|b| format!("{b:02x}")).collect()
 }

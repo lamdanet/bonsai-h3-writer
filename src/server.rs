@@ -916,8 +916,8 @@ impl ServerManager {
         };
         if let Some(p) = &profile {
             notes.push(format!(
-                "tuned launch: {} - {} GPU layers, {} threads, context {}, {} image tokens, vision on the CPU",
-                p.name, p.gpu_layers, p.threads, p.ctx, p.image_tokens
+                "tuned launch: {} - {} GPU layers, {} threads, context {}, up to {} image tokens, vision on the CPU",
+                p.name, p.gpu_layers, p.threads, p.ctx, p.image_max_tokens
             ));
         }
         Ok(Launch { cmd, shown, direct: true, notes })
@@ -1768,8 +1768,7 @@ fn apply_profile(settings: &mut DirectLaunch<'_>, profile: &crate::runtime::Laun
     settings.kv4 = false;
     settings.kv_bias = None;
     if settings.mmproj.is_some() {
-        settings.image_max_tokens = Some(profile.image_tokens.to_string());
-        settings.tuned.extend(["--image-min-tokens".to_string(), profile.image_tokens.to_string()]);
+        settings.image_max_tokens = Some(profile.image_max_tokens.to_string());
     }
     for (flag, value) in
         [("-t", profile.threads), ("-np", profile.parallel), ("-ub", profile.ubatch), ("-b", profile.batch)]
@@ -2402,8 +2401,7 @@ mod tests {
             "-ngl 27",
             "-c 16384",
             "--no-mmproj-offload",
-            "--image-max-tokens 1024",
-            "--image-min-tokens 1024",
+            "--image-max-tokens 3481",
             "-t 8",
             "-np 1",
             "-ub 1024",
@@ -2411,6 +2409,8 @@ mod tests {
         ] {
             assert!(joined.contains(want), "{want} in {joined}");
         }
+        // A minimum would also apply to every video frame (16 frames x 1,024 tokens).
+        assert!(!joined.contains("--image-min-tokens"), "{joined}");
         assert!(!joined.contains("--cache-type-k"), "no KV4 with the tuned launch: {joined}");
         assert_eq!(args.last().map(String::as_str), Some("--verbose"), "the user's arguments stay last");
         // Q3 fits more layers; Bonsai and other models fit the GPU and keep the general settings.

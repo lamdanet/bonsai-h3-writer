@@ -10,6 +10,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Pictures are described at full detail** - a picture is described once and cached, so it is
+  now sent at its own resolution instead of shrunk to 1024 px: enlarged to at least 1 megapixel
+  (about 1,024 image tokens; Qwen-VL misreads colours below that) and shrunk to at most 3.5
+  megapixels (about 3,400 tokens: a 3,450-token picture took Bonsai 2 min on the 8 GB laptop).
+  On the test picture (1024x1536) both models stopped inventing nail art and a choker and saw
+  the multi-strand necklace, the headband, the ribbon, the thong and the wrist scrunchies;
+  Bonsai takes about 40 s instead of 15 s, Qwen about 3 min. Descriptions made from the 1024 px
+  copy are made again once (new cache tag); video frames and pictures sent with a prompt keep
+  their size. Qwen's tuned launch now allows these pictures (`--image-max-tokens 3481`) and
+  drops `--image-min-tokens`, which also applied to every Watch video frame.
+
 - **Describe a picture when you choose** - each picture on the Write page has **Describe now**
   (before it has a description) and **Describe again** (after). Nothing is described just
   because a picture was added or its role changed, so a wrong picture starts no job; Write

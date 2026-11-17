@@ -241,6 +241,35 @@ impl ImageAttachment {
     /// phone photo would cost ~4,000 of them. Smaller pictures and files that do not decode are
     /// sent as they are.
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
+        let mut image = Self::from_file_unscaled(path)?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(&image.base64)?;
+        if let Some((mime, bytes)) = scaled_down(&bytes) {
+            image.mime = mime.to_string();
+            image.base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        }
+        Ok(image)
+    }
+
+    /// A reference picture for a description, at the most detail this PC handles: its own
+    /// resolution, enlarged to at least [`DESCRIBE_MIN_PIXELS`] (Qwen-VL misreads colours below
+    /// about 1,024 image tokens) and shrunk to at most [`DESCRIBE_MAX_PIXELS`] (a 3,450-token picture
+    /// took Bonsai 123 s on the RTX 4060 laptop, 1,536 tokens 29 s). Unlike [`Self::from_file`]
+    /// (1024 px, for pictures sent with every prompt) a description is made once and cached, so it
+    /// may cost more: at full size Bonsai and Qwen stopped inventing nail art and a choker and saw
+    /// the multi-strand necklace, the thong and the wrist scrunchies (2026-11-17). EXIF rotation is
+    /// applied; a picture already in range and upright is sent as it is.
+    pub fn for_description(path: &Path) -> anyhow::Result<Self> {
+        let mut image = Self::from_file_unscaled(path)?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(&image.base64)?;
+        if let Some((mime, bytes)) = fitted_for_description(&bytes) {
+            image.mime = mime.to_string();
+            image.base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        }
+        Ok(image)
+    }
+
+    /// [`Self::from_file`] without scaling.
+    fn from_file_unscaled(path: &Path) -> anyhow::Result<Self> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let mime = match ext.as_str() {
             "png" => "image/png",
@@ -251,7 +280,6 @@ impl ImageAttachment {
             _ => bail!("unsupported image type '{ext}' ({}): use png, jpg, webp, gif or bmp", path.display()),
         };
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let (mime, bytes) = scaled_down(&bytes).unwrap_or((mime, bytes));
         Ok(Self {
             path: Some(path.to_path_buf()),
             mime: mime.to_string(),
@@ -314,6 +342,64 @@ pub fn image_tokens(path: &Path) -> Option<u32> {
     let tiles = |side: u32| ((side as f32 * scale) / 32.0).ceil().max(1.0) as u32;
     Some(tiles(width) * tiles(height))
 }
+
+/// Fewest pixels of a picture described ([`ImageAttachment::for_description`]): about 1,024
+/// image tokens (one per 32x32 px).
+pub const DESCRIBE_MIN_PIXELS: u64 = 1024 * 32 * 32;
+/// Most pixels of a picture described: about 3,400 image tokens (a 2.3 x 1.5 kpx picture).
+pub const DESCRIBE_MAX_PIXELS: u64 = 3_500_000;
+/// Image tokens a described picture can reach (llama-server's `--image-max-tokens` must allow it).
+pub const DESCRIBE_MAX_TOKENS: u32 = (DESCRIBE_MAX_PIXELS / (32 * 32)) as u32 + 64;
+
+/// The factor that brings `pixels` into the description range (1.0 when it is in range).
+pub fn describe_scale(width: u32, height: u32) -> f64 {
+    let pixels = (width as u64 * height as u64).max(1);
+    if pixels < DESCRIBE_MIN_PIXELS {
+        (DESCRIBE_MIN_PIXELS as f64 / pixels as f64).sqrt()
+    } else if pixels > DESCRIBE_MAX_PIXELS {
+        (DESCRIBE_MAX_PIXELS as f64 / pixels as f64).sqrt()
+    } else {
+        1.0
+    }
+}
+
+/// `bytes` brought into the description range and upright, as (mime, encoded bytes); `None` when
+/// it already is (or cannot be decoded or encoded: then it is sent as it is).
+fn fitted_for_description(bytes: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    let orientation = image::ImageDecoder::orientation(&mut decoder).ok();
+    let upright = matches!(orientation, None | Some(image::metadata::Orientation::NoTransforms));
+    let scale = describe_scale(width, height);
+    if scale == 1.0 && upright {
+        return None;
+    }
+    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        picture.apply_orientation(orientation);
+    }
+    if scale != 1.0 {
+        let (w, h) = (picture.width() as f64 * scale, picture.height() as f64 * scale);
+        picture = picture.resize_exact(
+            w.round().max(1.0) as u32,
+            h.round().max(1.0) as u32,
+            image::imageops::FilterType::Lanczos3,
+        );
+    }
+    let mut out = Vec::new();
+    if picture.color().has_alpha() {
+        picture.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+        Some(("image/png", out))
+    } else {
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, DESCRIBE_JPEG_QUALITY);
+        picture.to_rgb8().write_with_encoder(encoder).ok()?;
+        Some(("image/jpeg", out))
+    }
+}
+
+/// JPEG quality of a picture re-encoded for a description (fine detail matters more than size).
+const DESCRIBE_JPEG_QUALITY: u8 = 95;
 
 /// `bytes` scaled down to [`MAX_IMAGE_SIDE`] as (mime, encoded bytes); `None` when the picture is
 /// small enough (only its header is read) or cannot be decoded or encoded.
@@ -453,6 +539,40 @@ mod tests {
         assert_eq!(content[2]["image_url"]["url"], "data:image/jpeg;base64,AAAA");
         assert_eq!(content[3]["text"], "ask");
         assert_eq!(content.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn pictures_are_described_at_full_detail_within_the_range() {
+        let dir = std::env::temp_dir().join(format!("bh3-gen-describe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let size = |img: &ImageAttachment| {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(&img.base64).expect("base64");
+            image::GenericImageView::dimensions(&image::load_from_memory(&bytes).expect("decodes"))
+        };
+        // A 1024x1536 reference (1,536 tokens) goes at its own resolution, byte for byte.
+        let usual = dir.join("usual.jpg");
+        image::RgbImage::from_pixel(1024, 1536, image::Rgb([200, 120, 40])).save(&usual).expect("save");
+        let img = ImageAttachment::for_description(&usual).expect("usual");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.decode(&img.base64).unwrap(),
+            std::fs::read(&usual).unwrap()
+        );
+        // The prompt-sending copy is still 1024 px.
+        assert_eq!(size(&ImageAttachment::from_file(&usual).unwrap()), (683, MAX_IMAGE_SIDE));
+        // A big photo is shrunk to the pixel budget, keeping its shape.
+        let big = dir.join("big.jpg");
+        image::RgbImage::from_pixel(4000, 3000, image::Rgb([10, 20, 30])).save(&big).expect("save");
+        let (w, h) = size(&ImageAttachment::for_description(&big).expect("big"));
+        assert!((w * h) as u64 <= DESCRIBE_MAX_PIXELS + 4000 && (w * h) as u64 > DESCRIBE_MAX_PIXELS - 8000, "{w}x{h}");
+        assert!((w as f64 / h as f64 - 4.0 / 3.0).abs() < 0.01);
+        // A small picture is enlarged to about 1,024 image tokens.
+        let small = dir.join("small.png");
+        image::RgbImage::from_pixel(400, 600, image::Rgb([1, 2, 3])).save(&small).expect("save");
+        let (w, h) = size(&ImageAttachment::for_description(&small).expect("small"));
+        assert!((w * h) as u64 >= DESCRIBE_MIN_PIXELS - 2000, "{w}x{h}");
+        assert_eq!(describe_scale(1024, 1536), 1.0);
+        assert!(DESCRIBE_MAX_TOKENS >= 3400);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
