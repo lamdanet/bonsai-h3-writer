@@ -3761,7 +3761,7 @@ fn cmd_tokens(ctx: &Ctx, args: &TokensArgs) -> CliResult {
 // ---------------------------------------------------------------------------------------------
 
 /// Settings `config get` / `config set` know, in display order.
-const CONFIG_KEYS: [&str; 42] = [
+const CONFIG_KEYS: [&str; 43] = [
     "bonsai_dir",
     "runtime.model",
     "runtime.mmproj",
@@ -3776,6 +3776,7 @@ const CONFIG_KEYS: [&str; 42] = [
     "vram_busy_mb",
     "ctx_size",
     "mmproj_cpu",
+    "vision",
     "gpu_layers",
     "image_max_tokens",
     "kv_cache_4bit",
@@ -3921,6 +3922,7 @@ fn config_get(cfg: &AppConfig, key: &str) -> Result<(String, ConfigValue), CliEr
         "vram_busy_mb" => ConfigValue::Count(cfg.vram_busy_mb),
         "ctx_size" => ConfigValue::Count(cfg.ctx_size),
         "mmproj_cpu" => ConfigValue::Bool(cfg.mmproj_cpu),
+        "vision" => ConfigValue::Bool(cfg.vision),
         "gpu_layers" => ConfigValue::Auto(cfg.gpu_layers),
         "image_max_tokens" => ConfigValue::Auto(cfg.image_max_tokens),
         "kv_cache_4bit" => ConfigValue::Bool(cfg.kv_cache_4bit),
@@ -4034,6 +4036,7 @@ fn config_set(cfg: &mut AppConfig, key: &str, value: &str) -> Result<String, Cli
         ("vram_busy_mb", ConfigValue::Count(n)) => cfg.vram_busy_mb = n,
         ("ctx_size", ConfigValue::Count(n)) => cfg.ctx_size = n,
         ("mmproj_cpu", ConfigValue::Bool(b)) => cfg.mmproj_cpu = b,
+        ("vision", ConfigValue::Bool(b)) => cfg.vision = b,
         ("gpu_layers", ConfigValue::Auto(n)) => cfg.gpu_layers = n,
         ("image_max_tokens", ConfigValue::Auto(n)) => cfg.image_max_tokens = n,
         ("kv_cache_4bit", ConfigValue::Bool(b)) => cfg.kv_cache_4bit = b,

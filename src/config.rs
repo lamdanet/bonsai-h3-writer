@@ -12,6 +12,9 @@ use crate::gen::{GenParams, ThinkingMode};
 /// Environment variable that overrides the config/data directory (tests, portable use).
 pub const CONFIG_DIR_ENV: &str = "BH3_CONFIG_DIR";
 
+/// `BONSAI_NO_VISION=1` ([`AppConfig::vision`] off): the server starts without its vision projector.
+pub const NO_VISION_ENV: &str = "BONSAI_NO_VISION";
+
 /// One extra environment variable passed to the Bonsai launcher (e.g. `BONSAI_KV4=1`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct EnvVar {
@@ -119,6 +122,10 @@ pub struct AppConfig {
     pub ctx_size: u32,
     /// `BONSAI_MMPROJ_CPU=1`: vision projector in system RAM (frees ~0.9 GB VRAM).
     pub mmproj_cpu: bool,
+    /// Load the vision projector (pictures can be read). Off: `BONSAI_NO_VISION=1`, the server
+    /// starts without it (directly, the launcher always loads it) - its memory goes to the text,
+    /// for writing prompts in Chat once the picture is described.
+    pub vision: bool,
     /// Extra environment variables for the launcher.
     pub extra_env: Vec<EnvVar>,
     /// Seconds to wait for the model to load.
@@ -242,6 +249,7 @@ impl Default for AppConfig {
             vram_busy_mb: 1500,
             ctx_size: 0,
             mmproj_cpu: false,
+            vision: true,
             extra_env: Vec::new(),
             start_timeout_secs: 300,
             runtime: RuntimeConfig::default(),
@@ -389,6 +397,9 @@ impl AppConfig {
         }
         if self.mmproj_cpu {
             env.push(("BONSAI_MMPROJ_CPU".to_string(), "1".to_string()));
+        }
+        if !self.vision {
+            env.push((NO_VISION_ENV.to_string(), "1".to_string()));
         }
         // The launcher's own names, so both the launcher script and a direct start read them.
         if let Some(ngl) = self.gpu_layers {
@@ -563,6 +574,7 @@ mod tests {
         let cfg = AppConfig {
             ctx_size: 16384,
             mmproj_cpu: true,
+            vision: false,
             extra_env: vec![EnvVar { key: "BONSAI_KV4".into(), value: "1".into() }, EnvVar::default()],
             ..AppConfig::default()
         };
@@ -571,6 +583,7 @@ mod tests {
             vec![
                 ("BONSAI_CTX".to_string(), "16384".to_string()),
                 ("BONSAI_MMPROJ_CPU".to_string(), "1".to_string()),
+                ("BONSAI_NO_VISION".to_string(), "1".to_string()),
                 ("BONSAI_KV4".to_string(), "1".to_string()),
             ]
         );

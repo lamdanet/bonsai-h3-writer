@@ -638,6 +638,11 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
         }
         widgets::prop_row(ui, "Vision", |ui| {
+            let r = ui.checkbox(&mut cfg.vision, "Read pictures").on_hover_text(
+                "Load the vision projector. Off (BONSAI_NO_VISION=1): the model starts without it, directly \
+                 rather than through the launcher - its memory goes to the text. The Chat page has the same switch.",
+            );
+            save |= r.changed();
             let r = ui.checkbox(&mut cfg.mmproj_cpu, "Projector on CPU").on_hover_text(
                 "BONSAI_MMPROJ_CPU=1: keeps the vision projector in system RAM.\n\
                      Frees ~0.9 GB of VRAM; reading images gets slower, text is not affected.",

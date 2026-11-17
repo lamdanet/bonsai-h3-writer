@@ -851,7 +851,8 @@ impl ServerManager {
     /// The command that starts the server: the launcher script, else llama-server.exe directly.
     fn launch_command(&self, opts: &StartOptions) -> anyhow::Result<Launch> {
         let root = &self.install.root;
-        if let Some(ps1) = &self.install.launcher_ps1 {
+        let vision_off = vision_off(opts);
+        if let Some(ps1) = self.install.launcher_ps1.as_ref().filter(|_| !vision_off) {
             let program = if cfg!(windows) { "powershell.exe" } else { "pwsh" };
             let mut cmd = Command::new(program);
             cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(ps1).current_dir(root);
@@ -876,7 +877,7 @@ impl ServerManager {
         let kv4 = env_value(opts, "BONSAI_KV4").is_some_and(|v| v.trim() == "1");
         let mut settings = DirectLaunch {
             model,
-            mmproj: self.install.mmproj.as_deref(),
+            mmproj: self.install.mmproj.as_deref().filter(|_| !vision_off),
             port: port_from_url(self.client.base_url()).unwrap_or(DEFAULT_PORT),
             ctx: env_value(opts, "BONSAI_CTX")
                 .map(|v| v.trim().to_string())
@@ -935,6 +936,9 @@ impl ServerManager {
                 "tuned launch: {} - {} GPU layers, {} threads, context {}, up to {} image tokens, vision on the CPU",
                 p.name, p.gpu_layers, p.threads, p.ctx, p.image_max_tokens
             ));
+        }
+        if vision_off && self.install.mmproj.is_some() {
+            notes.push("vision off: started without the vision projector".to_string());
         }
         Ok(Launch { cmd, shown, direct: true, notes })
     }
@@ -1729,8 +1733,21 @@ struct DirectLaunch<'a> {
 /// Image-token cap of a direct start on non-CUDA/HIP builds (the launcher's default).
 const DIRECT_IMAGE_MAX_TOKENS: &str = "1024";
 /// `BONSAI_*` variables a direct start understands (the launcher reads more).
-const DIRECT_ENV: [&str; 5] =
-    ["BONSAI_CTX", "BONSAI_NGL", "BONSAI_MMPROJ_CPU", "BONSAI_KV4", "BONSAI_IMAGE_MAX_TOKENS"];
+const DIRECT_ENV: [&str; 6] = [
+    "BONSAI_CTX",
+    "BONSAI_NGL",
+    "BONSAI_MMPROJ_CPU",
+    "BONSAI_KV4",
+    "BONSAI_IMAGE_MAX_TOKENS",
+    crate::config::NO_VISION_ENV,
+];
+
+/// Vision is off ([`crate::config::NO_VISION_ENV`]): no projector, and a direct start even with
+/// the launcher script (it always loads the projector it finds).
+fn vision_off(opts: &StartOptions) -> bool {
+    env_value(opts, crate::config::NO_VISION_ENV)
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
 
 /// `-m <model> --host 127.0.0.1 --port <port> -ngl <ngl> -fa on -c <ctx> [<sampling>] --jinja
 /// [--mmproj <mmproj> [--no-mmproj-offload]] [--cache-type-k q4_0 --cache-type-v q4_0
@@ -2561,6 +2578,32 @@ mod tests {
             uncapped.shown
         );
         assert!(uncapped.notes.is_empty());
+        // Vision off: no projector and none of its flags.
+        let blind = mgr.launch_command(&opts(&[(crate::config::NO_VISION_ENV, "1")])).unwrap();
+        assert!(!blind.shown.contains("--mmproj") && !blind.shown.contains("--image-max-tokens"), "{}", blind.shown);
+        assert_eq!(blind.notes, vec!["vision off: started without the vision projector".to_string()]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Vision off starts llama-server directly even with the launcher script, which always loads
+    /// the projector it finds.
+    #[test]
+    fn vision_off_skips_the_launcher() {
+        let root = temp_dir("no-vision");
+        touch_file(&root, "scripts/start_llama_server.ps1");
+        touch_file(&root, &format!("bin/cuda/{SERVER_EXE_NAME}"));
+        touch_file(&root, "models/bonsai2-gguf/27B/M-PTQ1_0.gguf");
+        touch_file(&root, "models/bonsai2-gguf/27B/M-mmproj-Q8_0.gguf");
+        let install = BonsaiInstall::detect(&root).unwrap();
+        assert!(install.launcher_ps1.is_some() && install.mmproj.is_some());
+        let mgr = ServerManager::with_log_path(install, "http://127.0.0.1:8080", root.join("x.log"));
+        let env = |pairs: &[(&str, &str)]| StartOptions {
+            env: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..StartOptions::default()
+        };
+        assert!(!mgr.launch_command(&env(&[])).unwrap().direct, "vision on: the launcher");
+        let blind = mgr.launch_command(&env(&[(crate::config::NO_VISION_ENV, "1")])).unwrap();
+        assert!(blind.direct && !blind.shown.contains("--mmproj"), "{}", blind.shown);
         let _ = std::fs::remove_dir_all(root);
     }
 
