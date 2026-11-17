@@ -47,6 +47,9 @@ pub(super) struct Picture {
     /// Bonsai's description of the picture, for the role `described_as`.
     pub(super) description: String,
     pub(super) described_as: Option<RefRole>,
+    /// The user changed the description: it is their text, not the model's (a new description
+    /// from the model replaces it only on "Describe again").
+    pub(super) edited: bool,
 }
 
 impl Picture {
@@ -145,7 +148,8 @@ pub(super) fn request_spec(page: &Page) -> RequestSpec {
             let description = if p.described() { p.description.trim().to_string() } else { String::new() };
             RefImage {
                 role: p.role,
-                auto_description: (!description.is_empty()).then(|| description.clone()),
+                // An edited description is the user's own text.
+                auto_description: (!description.is_empty() && !p.edited).then(|| description.clone()),
                 description,
                 image_path: Some(p.path.clone()),
                 send_image: false,
@@ -189,6 +193,7 @@ pub(super) fn take_description(pictures: &mut [Picture], path: &Path, role: RefR
     for p in pictures.iter_mut().filter(|p| p.path == path && p.role == role) {
         p.description = text.trim().to_string();
         p.described_as = Some(role);
+        p.edited = false;
     }
 }
 
@@ -234,7 +239,9 @@ pub(super) fn page_of_entry(entry: &HistoryEntry) -> Page {
                     let keep = r.role.allowed_in(Mode::R2v) && r.role != RefRole::FirstFrame;
                     let description = if keep { r.description.trim().to_string() } else { String::new() };
                     let described_as = (!description.is_empty()).then_some(r.role);
-                    Some(Picture { path, role: r.role, role_by_hand: keep, description, described_as })
+                    // Text that is not the model's own was edited (or typed) by the user.
+                    let edited = !description.is_empty() && !r.description_is_auto();
+                    Some(Picture { path, role: r.role, role_by_hand: keep, description, described_as, edited })
                 })
                 .take(MAX_R2V_REFS)
                 .collect()
@@ -401,6 +408,15 @@ mod tests {
         assert_eq!(spec.refs.len(), 2);
         assert_eq!((spec.refs[0].role, spec.refs[0].description.as_str()), (RefRole::Person, "a woman in a red coat"));
         assert!(spec.refs[0].description_is_auto() && !spec.refs[0].send_image);
+        // An edited description is the user's text; a new one from the model is not edited.
+        let mut edited = page.clone();
+        edited.pictures[0].description = "a woman in a long red coat".into();
+        edited.pictures[0].edited = true;
+        let spec_edited = request_spec(&edited);
+        assert_eq!(spec_edited.refs[0].description, "a woman in a long red coat");
+        assert!(!spec_edited.refs[0].description_is_auto() && spec_edited.refs[0].auto_description.is_none());
+        take_description(&mut edited.pictures, Path::new("her.png"), RefRole::Person, "a woman in a coat");
+        assert!(!edited.pictures[0].edited);
         assert_eq!((spec.refs[1].role, spec.refs[1].description.as_str()), (RefRole::Place, ""));
         assert!(spec.build_text().contains("a woman in a red coat"));
 

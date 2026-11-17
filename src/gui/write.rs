@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bh3::describe::Look;
+use bh3::describe::{Described, DescriptionCache, Look};
 use bh3::gen::{GenParams, Mode};
 use bh3::history::HistoryEntry;
 use bh3::lengths;
@@ -347,6 +347,26 @@ fn describe_picture(app: &mut AppState, index: usize) {
     app.write.background.push(Describing { id, path, role });
     update_activity(app);
 }
+
+/// Keep the user's edit of picture `index`'s description in the describe cache, so this file in
+/// this role brings it back ("Describe now", the run) until "Describe again" asks the model anew.
+fn keep_edit(app: &mut AppState, index: usize) {
+    let Some(p) = app.write.page.pictures.get(index).filter(|p| p.described() && p.edited) else { return };
+    let described = Described {
+        path: p.path.clone(),
+        role: p.role,
+        description: p.description.trim().to_string(),
+        model: EDITED_BY_HAND.to_string(),
+        created: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        ..Described::default()
+    };
+    if let Err(e) = DescriptionCache::open().store(&described, Look::default()) {
+        app.write.describe_note = Some(format!("The edit is used, but could not be saved for next time: {e:#}"));
+    }
+}
+
+/// The "model" of a description the user edited, in the describe cache.
+const EDITED_BY_HAND: &str = "edited by hand";
 
 /// An event of a picture described outside a run (true when it was one).
 fn background_event(app: &mut AppState, id: JobId, ev: &Event) -> bool {
@@ -688,6 +708,8 @@ struct Actions {
     roles_changed: bool,
     /// "Describe again": this picture, past the cache.
     redescribe: Option<usize>,
+    /// The user finished editing this picture's description (it is saved to the cache).
+    edited: Option<usize>,
     copy: bool,
     save_txt: bool,
     open_fix: bool,
@@ -782,6 +804,9 @@ fn apply(app: &mut AppState, ctx: &egui::Context, mut acts: Actions) {
         for id in stale {
             app.cancel(id);
         }
+    }
+    if let Some(i) = acts.edited {
+        keep_edit(app, i);
     }
     if let Some(i) = acts.redescribe.filter(|_| !running) {
         describe_picture(app, i);
@@ -949,8 +974,16 @@ fn role_chip(ui: &mut Ui, index: usize, p: &mut Picture) -> bool {
     changed
 }
 
-/// Bonsai's description (folded), "Describe again", or what happens to a picture not described.
-fn description_row(ui: &mut Ui, index: usize, p: &Picture, describing: bool, model: &ModelName, acts: &mut Actions) {
+/// The description (folded; open, it can be edited), "Describe again", or what happens to a
+/// picture not described.
+fn description_row(
+    ui: &mut Ui,
+    index: usize,
+    p: &mut Picture,
+    describing: bool,
+    model: &ModelName,
+    acts: &mut Actions,
+) {
     let dim = |text: &str| RichText::new(text).small().color(Palette::TEXT_FAINT);
     if describing {
         ui.horizontal(|ui| {
@@ -958,24 +991,45 @@ fn description_row(ui: &mut Ui, index: usize, p: &Picture, describing: bool, mod
             ui.label(dim(&model.fill("{model} is describing it...")));
         });
     } else if p.described() {
-        ui.horizontal_top(|ui| {
-            let title = format!("{}'s description", model);
-            egui::CollapsingHeader::new(RichText::new(title).small().color(Palette::TEXT_DIM))
-                .id_salt(("write-description", index))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.label(RichText::new(&p.description).small().color(Palette::TEXT_DIM));
+        let id = ui.make_persistent_id(("write-description", index));
+        let title = if p.edited { "Description (edited)".to_string() } else { format!("{}'s description", model) };
+        let edited = p.edited;
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            .show_header(ui, |ui| {
+                ui.label(RichText::new(title).small().color(Palette::TEXT_DIM));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let tip = if edited {
+                        "Ask {model} for a new description of this picture: it replaces your edit"
+                    } else {
+                        "Ask {model} for a new description of this picture (the saved one is kept for this file and \
+                         role until then; after switching models, this gives the new model's)"
+                    };
+                    let again =
+                        ui.small_button(format!("{} Describe again", icons::RESTART)).on_hover_text(model.fill(tip));
+                    if again.clicked() {
+                        acts.redescribe = Some(index);
+                    }
                 });
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                let again = ui.small_button(format!("{} Describe again", icons::RESTART)).on_hover_text(model.fill(
-                    "Ask {model} for a new description of this picture (the saved one is kept for this file and \
-                     role until then; after switching models, this gives the new model's)",
-                ));
-                if again.clicked() {
-                    acts.redescribe = Some(index);
+            })
+            .body(|ui| {
+                let edit = ui.add(
+                    TextEdit::multiline(&mut p.description)
+                        .id_salt(("write-description-text", index))
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Small),
+                );
+                if edit.changed() {
+                    p.edited = true;
                 }
+                if edit.lost_focus() && p.edited {
+                    acts.edited = Some(index);
+                }
+                ui.label(dim(&model.fill(
+                    "Correct anything {model} got wrong: the prompt is written from this text, and your edit comes \
+                     back for this picture in this role",
+                )));
             });
-        });
     } else {
         ui.horizontal(|ui| {
             let text = match p.described_as {

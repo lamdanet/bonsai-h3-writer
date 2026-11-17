@@ -10,6 +10,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Edit a picture's description** - on the Write page, open a picture's description and correct
+  what the model got wrong: the prompt is written from your text (it counts as yours, not the
+  model's), and it is saved to the describe cache, so the same picture in the same role brings it
+  back. **Describe again** asks the model anew and replaces the edit.
+
 - **A close-up of the head** - after the description and the pose, a person's picture gets a
   closer look: the model gives the box of the face, that part is cut from the picture at its own
   resolution (down to the shoulders, for the necklace) and enlarged, the model is asked about it
