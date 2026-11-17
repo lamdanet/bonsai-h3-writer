@@ -74,7 +74,7 @@ pub fn blanks_message(blanks: &[String]) -> String {
     let shown: Vec<&str> = blanks.iter().take(3).map(String::as_str).collect();
     let more = if blanks.len() > 3 { format!(" and {} more", blanks.len() - 3) } else { String::new() };
     format!(
-        "The request still has template blanks: {}{more} - fill them in (Bonsai would make up a scene for them)",
+        "The request still has template blanks: {}{more} - fill them in (the model would make up a scene for them)",
         shown.join(", ")
     )
 }
@@ -540,12 +540,12 @@ impl RequestSpec {
             let name = self.ref_name(i);
             if r.description.trim().is_empty() && !r.send_image {
                 out.push(format!(
-                    "{name} has no description: describe the picture in words or let Bonsai describe it once \
-                     (\"Describe with Bonsai\", `bh3 describe`), or turn on \"send to Bonsai\""
+                    "{name} has no description: describe the picture in words or let the model describe it once \
+                     (Describe now on the Write page, `bh3 describe`), or turn on send_image"
                 ));
             }
             if r.send_image && r.image_path.is_none() {
-                out.push(format!("{name}: \"send to Bonsai\" is on but no image file is chosen"));
+                out.push(format!("{name}: send_image is on but no image file is chosen"));
             }
         }
         for l in &self.loras {
@@ -577,7 +577,7 @@ impl RequestSpec {
         let sent = self.sent_image_count();
         if sent > 0 {
             out.push(format!(
-                "{sent} picture(s) sent to Bonsai: each costs ~{} tokens and ~{IMAGE_SECONDS} s (~{} tokens in total); \
+                "{sent} picture(s) sent to the model: each costs ~{} tokens and ~{IMAGE_SECONDS} s (~{} tokens in total); \
                  describing them in words is cheaper",
                 thousands(IMAGE_TOKENS),
                 thousands(sent * IMAGE_TOKENS)
@@ -729,7 +729,10 @@ impl RequestSpec {
         let within = v.shots_within(real);
         for (i, shot) in within.iter().enumerate() {
             if shot.description.trim().is_empty() {
-                out.push(format!("Video 1 shot {} has no description: describe it with Bonsai or in words", i + 1));
+                out.push(format!(
+                    "Video 1 shot {} has no description: let the model describe it, or describe it in words",
+                    i + 1
+                ));
             }
         }
         let left_out = v.shots.len() - within.len();
@@ -749,7 +752,7 @@ impl RequestSpec {
             }
         }
         if v.role == VideoRole::Recreate && v.person.trim().is_empty() {
-            out.push("Video 1: describe the person to recreate (Describe with Bonsai, or in words)".to_string());
+            out.push("Video 1: describe the person to recreate (Describe now, or in words)".to_string());
         }
         let person_picture = self
             .used_refs()
@@ -1571,7 +1574,7 @@ Keep it gentle.";
 
         let mut no_file = example();
         no_file.refs[0].send_image = true;
-        assert!(has_warning(&no_file, "Ref 1: \"send to Bonsai\" is on but no image file is chosen"));
+        assert!(has_warning(&no_file, "Ref 1: send_image is on but no image file is chosen"));
         assert!(!has_warning(&no_file, "tokens"));
         let mut two = example();
         for (i, rf) in two.refs.iter_mut().enumerate() {
@@ -1581,7 +1584,7 @@ Keep it gentle.";
         assert_eq!(two.sent_image_count(), 2);
         assert!(has_warning(
             &two,
-            "2 picture(s) sent to Bonsai: each costs ~1,100 tokens and ~18 s (~2,200 tokens in total)"
+            "2 picture(s) sent to the model: each costs ~1,100 tokens and ~18 s (~2,200 tokens in total)"
         ));
         assert!(two.build_text().contains("\nAttached pictures, in this order: Ref 1, Ref 2.\n"));
     }

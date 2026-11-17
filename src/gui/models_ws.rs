@@ -1,4 +1,4 @@
-//! Models area of the Bonsai workspace and the downloads / imports shared with the setup dialog.
+//! Models area of the Model workspace and the downloads / imports shared with the setup dialog.
 //!
 //! The area (switched with Log in the bottom area's header) shows what Bonsai starts from (the
 //! app's own runtime or the Bonsai-demo folder), running and finished tasks with progress bars
@@ -257,7 +257,7 @@ pub fn use_files(app: &mut AppState, model: Option<(PathBuf, Option<PathBuf>)>, 
     if running {
         app.models.restart_hint = true;
     }
-    let when = if running { "from the next start (Restart applies it now)" } else { "when Bonsai starts" };
+    let when = if running { "from the next start (Restart applies it now)" } else { "when the model starts" };
     if problems.is_empty() {
         app.toast(ToastKind::Ok, format!("Using {} {when}", what.join(" + ")));
     } else {
@@ -312,7 +312,8 @@ pub fn switch_model(app: &mut AppState, choice: &ModelChoice) {
         None => vec!["nothing to start".to_string()],
     };
     if !problems.is_empty() {
-        let keeps = if running { " Bonsai keeps running the model it has." } else { "" };
+        let keeps =
+            if running { format!(" The server keeps running {}.", app.model_name().mid()) } else { String::new() };
         app.toast(
             ToastKind::Warn,
             format!("{} is chosen but cannot start: {}.{keeps}", choice.label, problems.join("; ")),
@@ -329,7 +330,7 @@ pub fn switch_model(app: &mut AppState, choice: &ModelChoice) {
         };
         app.toast(ToastKind::Info, text);
     } else {
-        app.toast(ToastKind::Ok, format!("Switched to {}: Bonsai uses it from its next start", choice.label));
+        app.toast(ToastKind::Ok, format!("Switched to {}: it is used from the next start", choice.label));
     }
 }
 
@@ -566,7 +567,7 @@ pub fn header_right(app: &mut AppState, ui: &mut Ui) {
     let free = scan.free.map(|f| format!(" · {} free", runtime::fmt_bytes(f))).unwrap_or_default();
     ui.label(RichText::new(format!("{}{free}", short_path(&scan.models_dir, 3))).small().color(Palette::TEXT_DIM))
         .on_hover_text(format!(
-            "Downloads and imports go to {}\n(Settings > Bonsai server > Models folder)",
+            "Downloads and imports go to {}\n(Settings > Model server > Models folder)",
             scan.models_dir.display()
         ));
 }
@@ -605,7 +606,7 @@ pub fn area(app: &mut AppState, ui: &mut Ui) {
             card(ui, |ui| server_section(app, ui, &scan, &mut actions));
             widgets::section_label(ui, "Models on this PC");
             card(ui, |ui| models_table(app, ui, &scan, &mut actions));
-            widgets::section_label(ui, "Download a Bonsai 2 model");
+            widgets::section_label(ui, "Download a model");
             card(ui, |ui| catalog_table(app, ui, &scan, &mut actions));
             widgets::section_label(ui, "Any model on Hugging Face");
             card(ui, |ui| custom_form(app, ui, &mut actions));
@@ -717,11 +718,7 @@ fn switch_row(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             let enabled = !busy && (choice.usable || choice.active);
             let mut tip = format!("{}\n{}", choice.note, choice.path().display());
             if !choice.active {
-                tip.push_str(if running {
-                    "\nBonsai restarts with it now"
-                } else {
-                    "\nUsed from the next start of Bonsai"
-                });
+                tip.push_str(if running { "\nThe server restarts with it now" } else { "\nUsed from the next start" });
                 let load = choice.load_text();
                 if !load.is_empty() {
                     tip.push_str(&format!(" ({load})"));
@@ -780,7 +777,7 @@ fn in_use(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                     "Bonsai starts from the Bonsai-demo folder {}. Set a model active below to run without it.",
                     i.root.display()
                 ),
-                (None, _) => "Nothing chosen yet: download Bonsai below, or use a .gguf on this PC.".to_string(),
+                (None, _) => "Nothing chosen yet: download a model below, or use a .gguf on this PC.".to_string(),
             };
             ui.add(egui::Label::new(RichText::new(text).color(Palette::TEXT_DIM)).wrap());
         }
@@ -793,7 +790,7 @@ fn in_use(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             );
             if ui
                 .button(format!("{} Restart now", icons::RESTART))
-                .on_hover_text("Stop Bonsai and start it with the new files")
+                .on_hover_text("Stop the server and start it with the new files")
                 .clicked()
             {
                 actions.push(Action::Restart);
@@ -889,7 +886,7 @@ fn server_section(app: &mut AppState, ui: &mut Ui, scan: &Scan, actions: &mut Ve
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if active_exe.as_deref().is_some_and(|e| runtime::same_file(e, &build.exe)) {
                     widgets::badge(ui, "in use", Palette::OK);
-                } else if ui.button("Use").on_hover_text("Start Bonsai with this build").clicked() {
+                } else if ui.button("Use").on_hover_text("Start the model with this build").clicked() {
                     actions.push(Action::UseServer(build.exe.clone()));
                 }
                 if widgets::icon_button(ui, icons::FOLDER, &build.dir.display().to_string()).clicked() {
@@ -943,7 +940,7 @@ fn models_table(app: &mut AppState, ui: &mut Ui, scan: &Scan, actions: &mut Vec<
                 let replacing = busy.iter().any(|b| runtime::same_file(b, &m.path));
                 if !is_active {
                     let r = ui.add_enabled(!replacing, egui::Button::new("Set active"));
-                    if r.on_hover_text("Bonsai uses this model from the next start").clicked() {
+                    if r.on_hover_text("The server uses this model from the next start").clicked() {
                         actions.push(Action::UseModel(m.path.clone(), m.mmproj.clone()));
                     }
                 }
@@ -1011,7 +1008,7 @@ fn catalog_table(app: &mut AppState, ui: &mut Ui, scan: &Scan, actions: &mut Vec
                     if ui.button(format!("{} Download", icons::DOWNLOAD)).on_hover_text("Download only").clicked() {
                         actions.push(Action::Start(task.clone(), Then::Keep));
                     }
-                    if ui.button("Download and use").on_hover_text("Bonsai uses it once it is here").clicked() {
+                    if ui.button("Download and use").on_hover_text("Used once it is here").clicked() {
                         actions.push(Action::Start(task, Then::UseModel));
                     }
                 }
@@ -1023,7 +1020,7 @@ fn catalog_table(app: &mut AppState, ui: &mut Ui, scan: &Scan, actions: &mut Vec
 fn custom_form(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     let st = &mut app.models;
     ui.label(
-        RichText::new("Any GGUF that PrismML's llama.cpp loads, e.g. a fine-tuned Bonsai 2. A gated repo needs a token (Settings > Bonsai server).")
+        RichText::new("Any GGUF that PrismML's llama.cpp loads, e.g. a fine-tuned Bonsai 2. A gated repo needs a token (Settings > Model server).")
             .small()
             .color(Palette::TEXT_DIM),
     );

@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Bonsai H3 Writer are documented in this file.
+All notable changes to H3 Writer (called Bonsai H3 Writer before) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -548,6 +548,22 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   runtime: VCRUNTIME140, MSVCP140, VCOMP140) are found and named, with Microsoft's download link.
 
 ### Changed
+
+- **The app is now called H3 Writer, and its texts name the model that runs.** It writes with
+  Bonsai or Qwen3.8 27B Q4, so the window title, the About box, the setup dialog, `bh3 --help`,
+  the MCP server's title and the docs say **H3 Writer** instead of Bonsai H3 Writer. Where a text
+  means the running model - the top bar's status chip and power switch, the status bar, the
+  Write page ("Qwen3.8 27B Q4 is describing it..."), the job phases ("Starting Qwen3.8 27B
+  Q4..."), the start, stop and error toasts, the auto-start and VRAM hints and the `bh3`
+  messages ("Qwen3.8 27B Q4 is not running", `bh3 status`'s first line `Model    Qwen3.8 27B Q4:
+  Ready`) - it now names that model: the running server's model while it is up, else the chosen
+  one, "The model" when none is chosen. The **Bonsai** page in the sidebar is now **Model** (a
+  saved last page "bonsai" still opens it). "Bonsai" stays where it means Bonsai: the Bonsai-demo
+  folder, the Bonsai choice in the model switch, the Bonsai catalog models and their facts. Kept
+  as they were: the `bh3` command, `bonsai-h3-writer.exe`, the settings folder
+  `%APPDATA%\BonsaiH3Writer` (and `BH3_CONFIG_DIR`), the `BONSAI_*` variables, the MCP server and
+  tool names (`bonsai-h3-writer`, `bonsai_status`, `start_bonsai`, `stop_bonsai`) and every JSON
+  field name of `bh3 --json`.
 
 - **A new Write page, job first; the old Write and Motion pages are gone.** Its only inputs are
   the **pictures** (drop or click; each with a thumbnail, a role chip and Remove; the role is

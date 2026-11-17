@@ -140,8 +140,11 @@ fn why_not(st: &WatchState, shots: Option<&[SavedShot]>) -> Option<String> {
             ),
             // Descriptions still to come do not stop it: Make the prompt asks for them first.
             Some(_) => match setup.missing() {
-                Some(m) if !m.starts_with("Bonsai has not") => m.to_string(),
-                _ if !st.prompt_jobs.failed.is_empty() => "Bonsai could not look at a picture: see step 4.".to_string(),
+                // "... has not described the pictures yet" is left to Make the prompt (it asks first).
+                Some(m) if !m.contains("not described") => m.to_string(),
+                _ if !st.prompt_jobs.failed.is_empty() => {
+                    format!("{} could not look at a picture: see step 4.", st.model)
+                }
                 _ if st.run.is_some() || st.combine.is_some() => "Wait until the watching is done.".to_string(),
                 _ => return None,
             },
@@ -343,11 +346,12 @@ fn seen(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
         .collect();
     if !waiting.is_empty() && jobs.describing.is_empty() && !jobs.write_after {
         ui.add_space(4.0);
-        let text = format!("Bonsai has not looked at {} yet.", waiting.join(", "));
+        let text = format!("{} has not looked at {} yet.", st.model, waiting.join(", "));
         ui.add(egui::Label::new(RichText::new(text).small().color(Palette::TEXT_DIM)).wrap());
         ui.horizontal(|ui| {
-            let r = ui.button(format!("{} Let Bonsai look now", icons::IMAGE));
-            if r.on_hover_text("To check or edit what Bonsai sees before the prompt").clicked() {
+            let r = ui.button(format!("{} Let {} look now", icons::IMAGE, st.model.mid()));
+            let tip = format!("To check or edit what {} sees before the prompt", st.model.mid());
+            if r.on_hover_text(tip).clicked() {
                 acts.look = true;
             }
             let hint = "or just Make the prompt: it looks first";
@@ -358,16 +362,18 @@ fn seen(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
         let label = needed.iter().find(|(s, r)| Setup::key(*s, *r) == d.key).map(|(s, r)| what(*s, *r));
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(11.0));
-            let text = format!("Bonsai is looking at {}... {:.0} s", label.unwrap_or_default(), now - d.since);
+            let text = format!("{} is looking at {}... {:.0} s", st.model, label.unwrap_or_default(), now - d.since);
             ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
         });
     }
     for (key, _, e) in &jobs.failed {
         let label = needed.iter().find(|(s, r)| Setup::key(*s, *r) == *key).map(|(s, r)| what(*s, *r));
-        let text = format!("{} Bonsai could not look at {}: {e}", icons::WARN, label.unwrap_or_default());
+        let text = format!("{} {} could not look at {}: {e}", icons::WARN, st.model, label.unwrap_or_default());
         ui.add(egui::Label::new(RichText::new(text).small().color(Palette::ERR)).wrap());
     }
-    let header = RichText::new("What Bonsai sees (edit if wrong)").small().color(Palette::TEXT_DIM);
+    let header =
+        RichText::new(format!("What {} sees (edit if wrong)", st.model.mid())).small().color(Palette::TEXT_DIM);
+    let again = format!("Ask {} again", st.model.mid());
     egui::CollapsingHeader::new(header).id_salt("watch-seen").show(ui, |ui| {
         let setup = &mut st.saved.prompt;
         for (source, role) in needed {
@@ -378,7 +384,7 @@ fn seen(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
                     title = first.to_uppercase() + &title[1..];
                 }
                 ui.label(RichText::new(title).small().strong());
-                if widgets::icon_button(ui, icons::RESTART, "Ask Bonsai again").clicked() {
+                if widgets::icon_button(ui, icons::RESTART, &again).clicked() {
                     acts.again = Some((source, role));
                 }
             });
@@ -428,7 +434,7 @@ pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Prompt
     let waiting = st.prompt_jobs.write_after;
     let line = match (&why, &shots) {
         (Some(w), _) => w.clone(),
-        (None, _) if waiting => "Bonsai looks at the pictures first, then writes the prompt.".to_string(),
+        (None, _) if waiting => format!("{} looks at the pictures first, then writes the prompt.", st.model),
         (None, Some(s)) => {
             let (_, length) = video_prompt::span(s).unwrap_or((0.0, 0.0));
             let d = video_prompt::duration(length);

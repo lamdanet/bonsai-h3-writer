@@ -116,7 +116,7 @@ impl LibraryItem {
     pub fn description(&self) -> &'static str {
         match self {
             LibraryItem::SystemR2v => {
-                "Sent to Bonsai as the system prompt for r2v (reference images). Keep it unchanged \
+                "Sent to the model as the system prompt for r2v (reference images). Keep it unchanged \
                  between requests so llama-server can reuse its prompt cache."
             }
             LibraryItem::SystemR2vVideo => {
@@ -138,10 +138,10 @@ impl LibraryItem {
                  indented lines continue the item above, other lines start a section (an old f2v section is \
                  left out)."
             }
-            LibraryItem::GuideR2v => "Readable short guide for r2v prompts (not sent to Bonsai).",
+            LibraryItem::GuideR2v => "Readable short guide for r2v prompts (not sent to the model).",
             LibraryItem::GuideVideo => {
                 "How to build a motion prompt from a reference video, step by step: the roles, what to check in \
-                 Bonsai's shot texts, LoRAs, the checks and ComfyUI (not sent to Bonsai)."
+                 the model's shot texts, LoRAs, the checks and ComfyUI (not sent to the model)."
             }
         }
     }
@@ -801,7 +801,7 @@ mod tests {
         let dialogue = templates.iter().find(|t| t.id == "with-dialogue").map(|t| t.text.as_str());
         assert_eq!(
             dialogue,
-            Some("... <she> says \"<exact words>\". <he> answers \"<exact words>\". (Bonsai adds the (S1)/(S2) IDs and <d> tags.)")
+            Some("... <she> says \"<exact words>\". <he> answers \"<exact words>\". (the model adds the (S1)/(S2) IDs and <d> tags.)")
         );
         assert_eq!(templates.last().map(|t| t.id.as_str()), Some("with-dialogue"));
     }

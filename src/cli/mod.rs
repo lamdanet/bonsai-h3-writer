@@ -45,6 +45,7 @@ use crate::library::{normalize_text, Library, LibraryItem, Template};
 use crate::lint::{self, LintContext, LintIssue, LintReport, Severity};
 use crate::lora::{self, Lora};
 use crate::request::{self, RefRole, RequestSpec};
+use crate::runtime::{self, ModelName};
 use crate::sections;
 use crate::server::{self, BonsaiInstall, ServerManager, ServerState, StartOptions, WaitCancelled};
 use crate::variants;
@@ -57,9 +58,9 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_FAIL: i32 = 1;
 /// Exit code: bad arguments.
 pub const EXIT_USAGE: i32 = 2;
-/// Exit code: Bonsai not running and could not be started.
+/// Exit code: the model not running and could not be started.
 pub const EXIT_UNAVAILABLE: i32 = 3;
-/// Exit code: Bonsai answered with an error / empty answer.
+/// Exit code: the model answered with an error / empty answer.
 pub const EXIT_GENERATION: i32 = 4;
 /// Exit code: cancelled with Ctrl+C (shell convention 128 + SIGINT).
 pub const EXIT_CANCELLED: i32 = 130;
@@ -102,7 +103,7 @@ where
 // ---------------------------------------------------------------------------------------------
 
 const AFTER_HELP: &str = "\
-Exit codes: 0 ok, 1 failure (lint errors), 2 usage, 3 Bonsai unavailable, 4 generation failed, 130 cancelled.
+Exit codes: 0 ok, 1 failure (lint errors), 2 usage, 3 model unavailable, 4 generation failed, 130 cancelled.
 Typical flow: bh3 status --json -> bh3 write --request-file req.txt --json -> bh3 fix --last --fix \"...\" --json
 Full reference: docs/CLI.md. Guide for LLM agents: bh3 agent-guide";
 
@@ -115,7 +116,7 @@ Examples:
 Prompts are r2v (reference-to-video); --mode r2v is the default (the f2v first-frame mode was removed).
 The checker reads the length (\"6 s\"), the pictures (\"Ref 2\" / \"Picture 2\") and \"Ref 1 is the first frame\" from
 the request; --duration / --refs / --pinned override that. --video adds a reference video (<Video 1>): ffmpeg finds
-its shots, --describe lets Bonsai describe them (see `bh3 video`).";
+its shots, --describe lets the model describe them (see `bh3 video`).";
 
 const VIDEO_EXAMPLES: &str = "\
 Examples:
@@ -123,7 +124,7 @@ Examples:
   bh3 video dance.mp4 --role motion --describe --json > video.json
   bh3 video clip.mp4 --role recreate --cuts \"3.04, 4.61, 6.37\" --describe --stop-after
 ffmpeg decodes the frames and the cuts are found (lower --threshold finds more), each shot becomes one still of three frames, and with
---describe Bonsai describes every shot once (its framing and movement, ~35 s each, cached like pictures). The JSON's \"video\" goes into a
+--describe the model describes every shot once (its framing and movement, ~35 s each, cached like pictures). The JSON's \"video\" goes into a
 request form's \"video\" field (bh3 write --spec-file); bh3 write --video does all of it itself.
 Roles: motion (the person comes from the pictures, the video gives shots, camera, movement and body physics),
 recreate (the person in the video is the subject), camera (only the cut times and camera moves).
@@ -134,8 +135,8 @@ Examples:
   bh3 describe photo.jpg --role person
   bh3 describe cafe.png --role place --json
   bh3 describe frame1.png --role first-frame --no-cache --stop-after
-Bonsai looks at the picture once (~18 s) and writes one paragraph of what it shows for that role. The same picture
-and role comes from the cache next time (descriptions folder in the config folder): no Bonsai needed. Use the text as
+The model looks at the picture once (~18 s) and writes one paragraph of what it shows for that role. The same picture
+and role comes from the cache next time (descriptions folder in the config folder): no model needed. Use the text as
 the Ref's description, or let `bh3 write --spec-file form.json --describe` fill in the form's empty descriptions.
 Roles: person, same-person, face, hair, body, pose, place, person-and-place, outfit, prop, style, first-frame,
 keyframe, storyboard";
@@ -155,16 +156,16 @@ Examples:
   bh3 lint --file prompt.txt --mode r2v --duration 6 --refs 2 --pinned=false
   bh3 history show last --field prompt | bh3 lint --json";
 
-/// Write and check MiniMax H3 video prompts with your local Bonsai 27B.
+/// Write and check MiniMax H3 video prompts with your local model (Bonsai or Qwen3.8 27B Q4).
 #[derive(Debug, Parser)]
 #[command(
     name = "bh3",
     bin_name = "bh3",
     version,
-    about = "Write and check MiniMax H3 video prompts with your local Bonsai 27B",
-    long_about = "Write and check MiniMax H3 video prompts with your local Bonsai 27B (llama-server of the \
-                  Bonsai-demo folder). Uses the settings and the Bonsai folder of the Bonsai H3 Writer app, starts \
-                  Bonsai when a prompt needs it, never asks questions and prints stable JSON with --json.",
+    about = "H3 Writer: write and check MiniMax H3 video prompts with your local model",
+    long_about = "H3 Writer: write and check MiniMax H3 video prompts with your local model (Bonsai or Qwen3.8 27B \
+                  Q4, run by llama-server). Uses the settings and the chosen model of the H3 Writer app, starts the \
+                  model when a prompt needs it, never asks questions and prints stable JSON with --json.",
     arg_required_else_help = true,
     after_help = AFTER_HELP
 )]
@@ -179,7 +180,7 @@ struct Cli {
 #[derive(Debug, Clone, Default, Args)]
 #[command(next_help_heading = "Global options")]
 struct GlobalArgs {
-    /// Bonsai server URL [default: server_url from the config, http://127.0.0.1:8080]
+    /// Model server URL [default: server_url from the config, http://127.0.0.1:8080]
     #[arg(long, global = true, value_name = "URL")]
     url: Option<String>,
     /// Bonsai-demo folder [default: bonsai_dir from the config, else found automatically]
@@ -197,21 +198,21 @@ struct GlobalArgs {
 // Parsed once per run; boxing the argument structs would only add noise.
 #[allow(clippy::large_enum_variant)]
 enum Cmd {
-    /// Server, install and GPU status (exit 0 when Bonsai is ready, 3 otherwise)
+    /// Server, install and GPU status (exit 0 when the model is ready, 3 otherwise)
     Status,
-    /// Start Bonsai in the background (it keeps running after bh3 exits)
+    /// Start the chosen model (Bonsai or Qwen3.8 27B Q4) in the background (it keeps running after bh3 exits)
     Start(StartArgs),
-    /// Stop Bonsai (the llama-server on its port) to free the GPU, e.g. for ComfyUI
+    /// Stop the model (the llama-server on its port) to free the GPU, e.g. for ComfyUI
     Stop,
-    /// Stop Bonsai, then start it again
+    /// Stop the model, then start it again
     Restart(StartArgs),
-    /// Write an H3 prompt from a request (starts Bonsai when needed)
+    /// Write an H3 prompt from a request (starts the model when needed)
     #[command(after_help = WRITE_EXAMPLES)]
     Write(WriteArgs),
-    /// Describe a picture once with Bonsai's vision input (the text for a reference's description)
+    /// Describe a picture once with the model's vision input (the text for a reference's description)
     #[command(after_help = DESCRIBE_EXAMPLES)]
     Describe(DescribeArgs),
-    /// Find the shots of a reference video with ffmpeg (and describe them with Bonsai) for <Video 1>
+    /// Find the shots of a reference video with ffmpeg (and describe them with the model) for <Video 1>
     #[command(after_help = VIDEO_EXAMPLES)]
     Video(VideoArgs),
     /// Send a follow-up fix for a saved prompt, or for any prompt (also a cut-off one) from a file
@@ -220,7 +221,7 @@ enum Cmd {
     /// Check a prompt against the official H3 format (exit 1 when it has errors)
     #[command(after_help = LINT_EXAMPLES)]
     Lint(LintArgs),
-    /// Send one chat message to Bonsai
+    /// Send one chat message to the model
     Chat(ChatArgs),
     /// List the request templates
     Templates(TemplatesArgs),
@@ -228,7 +229,7 @@ enum Cmd {
     Template(TemplateArgs),
     /// List the tested follow-up fixes
     Fixes(FixesArgs),
-    /// Print the system prompt Bonsai gets for a mode
+    /// Print the system prompt the model gets for a mode
     SystemPrompt(SystemPromptArgs),
     /// Print a short H3 prompt guide: r2v, or video (motion prompts from a reference video)
     Guide(GuideArgs),
@@ -243,7 +244,7 @@ enum Cmd {
     Forms(FormsArgs),
     /// H3 clip lengths: frames, real length, cuts and laptop size limit per requested duration
     Lengths(LengthsArgs),
-    /// Count tokens with Bonsai's tokenizer (needs Bonsai running)
+    /// Count tokens with the model's tokenizer (needs the model running)
     Tokens(TokensArgs),
     /// Show or change the settings (shared with the app)
     #[command(subcommand)]
@@ -251,7 +252,7 @@ enum Cmd {
     /// Find, show or set the Bonsai-demo folder
     #[command(subcommand)]
     Install(InstallCmd),
-    /// Model files: list, download, import from a Bonsai-demo folder, use (in place), switch (one step, restarts Bonsai), remove
+    /// Model files: list, download, import from a Bonsai-demo folder, use (in place), switch (one step, restarts the model), remove
     #[command(subcommand)]
     Models(models::ModelsCmd),
     /// The llama-server build the app starts: show, download
@@ -300,10 +301,10 @@ struct WriteArgs {
     /// Read the request from stdin
     #[arg(long)]
     stdin: bool,
-    /// Picture for Bonsai's vision input, repeatable in Ref order (~1,100 tokens and ~18 s each)
+    /// Picture for the model's vision input, repeatable in Ref order (~1,100 tokens and ~18 s each)
     #[arg(long = "image", value_name = "PATH")]
     images: Vec<PathBuf>,
-    /// With --spec-file: Bonsai first describes the form's pictures that have an image_path but no
+    /// With --spec-file: the model first describes the form's pictures that have an image_path but no
     /// description (once each, cached; see `bh3 describe`), so the prompt is written from text; with
     /// --video also the video's shots
     #[arg(long)]
@@ -331,13 +332,13 @@ struct DescribeArgs {
     /// The picture (png, jpg, webp, gif or bmp; big ones are scaled down to 1024 px)
     #[arg(value_name = "IMAGE")]
     image: PathBuf,
-    /// What the picture gives the video; decides what Bonsai describes (see the roles below)
+    /// What the picture gives the video; decides what the model describes (see the roles below)
     #[arg(long, value_name = "ROLE", default_value = "person", value_parser = parse_role)]
     role: RefRole,
-    /// Ask Bonsai again even when this picture and role were described before
+    /// Ask the model again even when this picture and role were described before
     #[arg(long)]
     no_cache: bool,
-    /// Bonsai's thinking while it looks [default: off]; on gives it up to 3,000-8,000 more tokens
+    /// The model's thinking while it looks [default: off]; on gives it up to 3,000-8,000 more tokens
     /// and takes much longer
     #[arg(long, value_enum, value_name = "LEVEL")]
     thinking: Option<ThinkingArg>,
@@ -365,10 +366,10 @@ struct VideoArgs {
     /// How different two frames must be to count as a cut, 0.05-0.95 (lower finds more cuts)
     #[arg(long, value_name = "T", default_value_t = video::DEFAULT_THRESHOLD, value_parser = parse_threshold)]
     threshold: f32,
-    /// Bonsai describes every shot from its still (and, for recreate, the person)
+    /// The model describes every shot from its still (and, for recreate, the person)
     #[arg(long)]
     describe: bool,
-    /// Ask Bonsai again even for stills described before
+    /// Ask the model again even for stills described before
     #[arg(long)]
     no_cache: bool,
     /// ffmpeg.exe [default: the ffmpeg_path setting, BH3_FFMPEG, the PATH]
@@ -405,18 +406,18 @@ struct FixArgs {
     #[arg(long, value_name = "TEXT", conflicts_with = "from_lint")]
     fix: Option<String>,
     /// Take a LoRA out of the prompt, repeatable: a saved LoRA's name (`bh3 loras list`) or one
-    /// trigger phrase. Bonsai rewrites its sentences without the trigger words, and the check no
+    /// trigger phrase. The model rewrites its sentences without the trigger words, and the check no
     /// longer asks for them (`--lora NAME` adds one the same way)
     #[arg(long = "remove-lora", value_name = "NAME")]
     remove_loras: Vec<String>,
-    /// Ask Bonsai to fix what the prompt check finds (its errors and warnings) instead of --fix TEXT
+    /// Ask the model to fix what the prompt check finds (its errors and warnings) instead of --fix TEXT
     #[arg(long)]
     from_lint: bool,
     /// Fix in one request, after the conversation the prompt came from
     /// [default: the fix_method setting, two_steps]
     #[arg(long, conflicts_with = "two_steps")]
     one_step: bool,
-    /// Fix in two requests in fresh contexts: Bonsai first lists every place the fix touches in the
+    /// Fix in two requests in fresh contexts: the model first lists every place the fix touches in the
     /// prompt alone, then writes it with that list [default: the fix_method setting]
     #[arg(long)]
     two_steps: bool,
@@ -483,7 +484,7 @@ struct ChatArgs {
     /// System prompt: none, r2v (the H3 prompt writer) or file:PATH
     #[arg(long, value_name = "none|r2v|file:PATH", default_value = "none", value_parser = parse_system)]
     system: SystemArg,
-    /// Picture for Bonsai's vision input, repeatable (~1,100 tokens and ~18 s each)
+    /// Picture for the model's vision input, repeatable (~1,100 tokens and ~18 s each)
     #[arg(long = "image", value_name = "PATH")]
     images: Vec<PathBuf>,
     #[command(flatten)]
@@ -559,7 +560,7 @@ struct PromptArgs {
     /// Exit 1 when the prompt check finds errors
     #[arg(long)]
     strict: bool,
-    /// Only print what would be sent to Bonsai (request or fix, check facts, settings); Bonsai is not used
+    /// Only print what would be sent to the model (request or fix, check facts, settings); the model is not used
     #[arg(long)]
     dry_run: bool,
 }
@@ -568,16 +569,16 @@ struct PromptArgs {
 #[derive(Debug, Clone, Default, Args)]
 #[command(next_help_heading = "Server and output")]
 struct RunArgs {
-    /// Do not start Bonsai when it is not running (exit 3 instead)
+    /// Do not start the model when it is not running (exit 3 instead)
     #[arg(long)]
     no_auto_start: bool,
-    /// Seconds to wait for Bonsai to start [default: start_timeout_secs from the config, 300]
+    /// Seconds to wait for the model to start [default: start_timeout_secs from the config, 300]
     #[arg(long, value_name = "SECS", value_parser = parse_timeout)]
     timeout: Option<u64>,
-    /// Stop Bonsai afterwards if this command started it (frees the GPU for ComfyUI)
+    /// Stop the model afterwards if this command started it (frees the GPU for ComfyUI)
     #[arg(long)]
     stop_after: bool,
-    /// Print Bonsai's reasoning and answer to stderr while it writes
+    /// Print the model's reasoning and answer to stderr while it writes
     #[arg(long)]
     stream: bool,
     /// Also save the result to FILE (UTF-8 with BOM and CRLF, like Save .txt in the app)
@@ -814,7 +815,7 @@ enum FieldArg {
     Request,
     /// The fix of a follow-up (empty for a plain request)
     Fix,
-    /// Bonsai's reasoning (empty with thinking off)
+    /// The model's reasoning (empty with thinking off)
     Reasoning,
     /// The whole entry as JSON
     Json,
@@ -1158,6 +1159,22 @@ impl Ctx {
         eprint_line(&format!("warning: {}", text.as_ref()));
     }
 
+    /// The name messages use for the model ([`runtime::model_name`]): the model of `running`
+    /// (`/props` of the server at the URL, passed only when it is Ready) when given, else the
+    /// chosen one (`--bonsai-dir` chooses that folder), else "The model".
+    fn model_name(&self, running: Option<&ServerProps>) -> ModelName {
+        let running = running.map(|p| p.model_path.as_str());
+        match &self.bonsai_dir {
+            Some(dir) => {
+                let mut cfg = self.config().clone();
+                cfg.bonsai_dir = Some(absolute(dir));
+                cfg.runtime.model = None;
+                runtime::model_name(&cfg, running)
+            }
+            None => runtime::model_name(self.config(), running),
+        }
+    }
+
     /// Manager for the server URL; the install only matters for starting.
     fn manager(&self, install: Option<BonsaiInstall>) -> ServerManager {
         ServerManager::new(install.unwrap_or_default(), &self.url())
@@ -1185,7 +1202,7 @@ impl Ctx {
         Some(Resolved { source: Source::Detected, dir: pick.root.clone(), detected: Ok(pick) })
     }
 
-    /// A usable install for starting Bonsai, or why there is none (exit 3).
+    /// A usable install for starting the model, or why there is none (exit 3).
     fn startable_install(&self, what: &str) -> Result<BonsaiInstall, CliError> {
         let Some(resolved) = self.resolve_install() else {
             return Err(CliError::unavailable(format!(
@@ -1202,13 +1219,14 @@ impl Ctx {
             let from =
                 if install.runtime { "the app's runtime".to_string() } else { install.root.display().to_string() };
             return Err(CliError::unavailable(format!(
-                "{what}: Bonsai cannot be started from {from}: {}",
+                "{what}: {} cannot be started from {from}: {}",
+                self.model_name(None),
                 problems.join("; ")
             )));
         }
         if resolved.source == Source::Detected {
             self.note(format!(
-                "Using the Bonsai folder {} (found automatically; save it with `bh3 install set`).",
+                "Using the Bonsai-demo folder {} (found automatically; save it with `bh3 install set`).",
                 install.root.display()
             ));
         }
@@ -1224,24 +1242,28 @@ impl Ctx {
         Duration::from_secs(secs)
     }
 
-    /// Bonsai Ready for a generation command: use a running server, wait for one that loads, or
-    /// start one (unless auto-start is off).
+    /// The model Ready for a generation command: use a running server, wait for one that loads,
+    /// or start one (unless auto-start is off).
     fn ensure_ready(&self, run: &RunArgs) -> Result<Session, CliError> {
         let url = self.url();
         let mut mgr = self.manager(None);
         let state = mgr.refresh().clone();
         if state.is_ready() {
-            return Ok(Session { mgr, started: false });
+            // A server started elsewhere may run another model than the chosen one.
+            let model = self.model_name(mgr.client().props().ok().as_ref());
+            return Ok(Session { mgr, started: false, model });
         }
         console::install();
         let timeout = self.start_timeout(run.timeout);
         let begun = Instant::now();
-        let mut progress = |s: &ServerState| self.note(format!("Bonsai: {}", s.label()));
+        let model = self.model_name(None);
+        let mut progress = |s: &ServerState| self.note(format!("{model}: {}", s.label()));
         if matches!(state, ServerState::Loading | ServerState::Starting) {
-            self.note(format!("Bonsai at {url} is loading the model; waiting up to {} s...", timeout.as_secs()));
+            self.note(format!("{model} at {url} is loading; waiting up to {} s...", timeout.as_secs()));
             mgr.wait_ready(timeout, &CANCEL, &mut progress).map_err(|e| start_error(&e))?;
-            self.note(format!("Bonsai is ready ({}).", fmt_elapsed(begun.elapsed())));
-            return Ok(Session { mgr, started: false });
+            let model = self.model_name(mgr.client().props().ok().as_ref());
+            self.note(format!("{model} is ready ({}).", fmt_elapsed(begun.elapsed())));
+            return Ok(Session { mgr, started: false, model });
         }
         let cfg = self.config();
         if run.no_auto_start || !self.auto_start.unwrap_or(cfg.auto_start) {
@@ -1251,33 +1273,37 @@ impl Ctx {
                 _ => "auto_start is off in the settings",
             };
             return Err(CliError::unavailable(format!(
-                "Bonsai is not running at {url} ({why}). Start it with `bh3 start --wait`."
+                "{model} is not running at {url} ({why}). Start it with `bh3 start --wait`."
             )));
         }
-        let install = self.startable_install("Bonsai is not running")?;
+        let install = self.startable_install(&format!("{model} is not running"))?;
         self.note(format!(
-            "Starting Bonsai from {} (loading the model takes about a minute)...",
+            "Starting {} from {} (loading takes about a minute)...",
+            model.mid(),
             install.root.display()
         ));
         let mut mgr = ServerManager::new(install, &url);
         match mgr.ensure_running(&StartOptions::from_config(cfg), timeout, &CANCEL, &mut progress) {
             Ok(started) => {
-                self.note(format!("Bonsai is ready ({}).", fmt_elapsed(begun.elapsed())));
-                Ok(Session { mgr, started })
+                self.note(format!("{model} is ready ({}).", fmt_elapsed(begun.elapsed())));
+                Ok(Session { mgr, started, model })
             }
             // A start that timed out or was cancelled may still be loading: --stop-after ends it.
             Err(e) if run.stop_after && mgr.started_by_us() => {
-                self.note("Stopping the Bonsai this command started (--stop-after)...");
+                self.note(format!("Stopping the {} this command started (--stop-after)...", model.mid()));
                 let stop = mgr.stop();
                 if let Err(stop_err) = &stop {
-                    self.warn(format!("could not stop Bonsai: {stop_err:#}"));
+                    self.warn(format!("could not stop {}: {stop_err:#}", model.mid()));
                 }
                 let mut err = start_error(&e);
                 if stop.is_ok() {
                     err.message = if err.code == EXIT_CANCELLED {
-                        "cancelled (Ctrl+C); the Bonsai this command started was stopped (--stop-after)".to_string()
+                        format!(
+                            "cancelled (Ctrl+C); the {} this command started was stopped (--stop-after)",
+                            model.mid()
+                        )
                     } else {
-                        format!("{} (the Bonsai this command started was stopped: --stop-after)", err.message)
+                        format!("{} (the {} this command started was stopped: --stop-after)", err.message, model.mid())
                     };
                 }
                 Err(err)
@@ -1295,15 +1321,15 @@ impl Ctx {
         stream: bool,
     ) -> Result<ChatResult, CliError> {
         console::install();
-        let mut printer = StreamPrinter::new(self.quiet, stream);
+        let mut printer = StreamPrinter::new(self.quiet, stream, &session.model);
         let result = session.mgr.client().chat_stream(messages, params, &CANCEL, &mut |piece| printer.piece(&piece));
         printer.finish();
         session.mgr.touch();
-        let aborted = "cancelled (Ctrl+C): the request to Bonsai was aborted";
+        let aborted = format!("cancelled (Ctrl+C): the request to {} was aborted", session.model.mid());
         match result {
             Err(_) if cancelled() => Err(CliError::cancelled(aborted)),
             Err(e) => {
-                let message = format!("Request to Bonsai failed: {e:#}");
+                let message = format!("Request to {} failed: {e:#}", session.model.mid());
                 // A fresh check (a manager tolerates one missed health check while Ready).
                 if self.manager(None).refresh().is_ready() {
                     Err(CliError::generation(message))
@@ -1316,20 +1342,21 @@ impl Ctx {
         }
     }
 
-    /// After a generation command: stop Bonsai when this command started it and `--stop-after`
+    /// After a generation command: stop the model when this command started it and `--stop-after`
     /// asks for it. Returns true when it was stopped; a failed stop is printed and added to `warnings`.
     fn end_session(&self, session: &mut Session, stop_after: bool, warnings: &mut Vec<String>) -> bool {
         if !session.started || !session.mgr.started_by_us() || !stop_after {
             return false;
         }
-        self.note("Stopping Bonsai (this command started it)...");
+        let model = &session.model;
+        self.note(format!("Stopping {} (this command started it)...", model.mid()));
         match session.mgr.stop() {
             Ok(()) => {
-                self.note("Bonsai stopped: the GPU is free for ComfyUI.");
+                self.note(format!("{model} stopped: the GPU is free for ComfyUI."));
                 true
             }
             Err(e) => {
-                let text = format!("could not stop Bonsai: {e:#}");
+                let text = format!("could not stop {}: {e:#}", model.mid());
                 self.warn(&text);
                 warnings.push(text);
                 false
@@ -1343,13 +1370,18 @@ struct Session {
     mgr: ServerManager,
     /// This command started it.
     started: bool,
+    /// The name messages use for its model ([`Ctx::model_name`]).
+    model: ModelName,
 }
 
 impl Session {
-    /// The last note of a command that started Bonsai and leaves it running.
+    /// The last note of a command that started the model and leaves it running.
     fn keep_running_note(&self, ctx: &Ctx, stop_after: bool) {
         if self.started && !stop_after {
-            ctx.note("Bonsai keeps running (this command started it): `bh3 stop` frees the GPU for ComfyUI.");
+            ctx.note(format!(
+                "{} keeps running (this command started it): `bh3 stop` frees the GPU for ComfyUI.",
+                self.model
+            ));
         }
     }
 }
@@ -1357,22 +1389,24 @@ impl Session {
 /// Error of a failed or cancelled start / wait (exit 3, or 130 for Ctrl+C).
 fn start_error(err: &anyhow::Error) -> CliError {
     if err.downcast_ref::<WaitCancelled>().is_some() || cancelled() {
-        return CliError::cancelled("cancelled (Ctrl+C): stopped waiting; Bonsai keeps starting in the background");
+        return CliError::cancelled("cancelled (Ctrl+C): stopped waiting; the model keeps starting in the background");
     }
     let message = format!("{err:#}");
-    if message.contains("Not starting Bonsai") {
+    if message.contains("Not starting ") {
         return CliError::unavailable(format!(
-            "{message}\nClose the other program, or start Bonsai anyway with `bh3 start --force --wait` and run \
+            "{message}\nClose the other program, or start the model anyway with `bh3 start --force --wait` and run \
              this command again."
         ));
     }
     CliError::unavailable(message)
 }
 
-/// Streamed pieces: phase notes (`Bonsai is thinking...`), or the raw text with `--stream`.
+/// Streamed pieces: phase notes (`Bonsai is thinking...`, with the model's name), or the raw text with `--stream`.
 struct StreamPrinter {
     quiet: bool,
     stream: bool,
+    /// The model's name for the notes.
+    model: ModelName,
     /// Last phase announced (notes only move forward: thinking -> writing).
     phase: Option<PieceKind>,
     /// Kind of the text being streamed (a header is printed when it changes).
@@ -1387,8 +1421,8 @@ enum PieceKind {
 }
 
 impl StreamPrinter {
-    fn new(quiet: bool, stream: bool) -> Self {
-        Self { quiet, stream, phase: None, printing: None, at_line_start: true }
+    fn new(quiet: bool, stream: bool, model: &ModelName) -> Self {
+        Self { quiet, stream, model: model.clone(), phase: None, printing: None, at_line_start: true }
     }
 
     fn piece(&mut self, piece: &StreamEvent) {
@@ -1429,9 +1463,9 @@ impl StreamPrinter {
         };
         if advance {
             self.phase = Some(kind);
-            eprint_line(match kind {
-                PieceKind::Reasoning => "Bonsai is thinking...",
-                PieceKind::Content => "Bonsai is writing...",
+            eprint_line(&match kind {
+                PieceKind::Reasoning => format!("{} is thinking...", self.model),
+                PieceKind::Content => format!("{} is writing...", self.model),
             });
         }
     }
@@ -1617,7 +1651,7 @@ impl GpuJson {
         match &self.busy {
             Some(message) => lines.push(format!("Busy: {message}")),
             None => lines.push(format!(
-                "Other programs use {} (auto-start limit {}): Bonsai can start",
+                "Other programs use {} (auto-start limit {}): the model can start",
                 gpu::fmt_mb(self.vram_used_by_others_mb),
                 if self.vram_busy_mb == 0 { "off".to_string() } else { format!("{} MB", self.vram_busy_mb) }
             )),
@@ -1644,7 +1678,7 @@ fn cmd_status(ctx: &Ctx) -> CliResult {
     if ctx.json {
         print_json(&status)?;
     } else {
-        print_line(&status_text(&status));
+        print_line(&status_text(&status, &ctx.model_name(status.props.as_ref())));
     }
     Ok(if status.ready { EXIT_OK } else { EXIT_UNAVAILABLE })
 }
@@ -1658,9 +1692,10 @@ fn status_report(ctx: &Ctx) -> StatusJson {
     let url = mgr.client().base_url().to_string();
     let props = if state.is_ready() { mgr.client().props().ok() } else { None };
     let pids = server::llama_server_pids();
+    let model = ctx.model_name(props.as_ref());
     let message = match &state {
         ServerState::Ready => None,
-        ServerState::Loading => Some("Bonsai is loading the model.".to_string()),
+        ServerState::Loading => Some(format!("{model} is loading.")),
         ServerState::Failed(reason) => Some(reason.clone()),
         _ if !pids.is_empty() => Some(format!(
             "llama-server.exe is running (PID {}) but does not answer on {url}: it may still be starting, or it \
@@ -1668,7 +1703,8 @@ fn status_report(ctx: &Ctx) -> StatusJson {
             join_display(&pids, ", ")
         )),
         _ => Some(format!(
-            "Nothing answers on {url}. `bh3 write` starts Bonsai when needed; `bh3 start --wait` starts it now."
+            "Nothing answers on {url}. `bh3 write` starts {} when needed; `bh3 start --wait` starts it now.",
+            model.mid()
         )),
     };
     StatusJson {
@@ -1684,15 +1720,16 @@ fn status_report(ctx: &Ctx) -> StatusJson {
     }
 }
 
-fn status_text(status: &StatusJson) -> String {
-    let mut lines = vec![format!("{:<9}{} - {}", "Bonsai", status.state_label, status.url)];
+/// The `status` text; `model` names the model (the running one, else the chosen one).
+fn status_text(status: &StatusJson, model: &ModelName) -> String {
+    let mut lines = vec![format!("{:<9}{model}: {} - {}", "Model", status.state_label, status.url)];
     if let Some(message) = &status.message {
         lines.push(format!("{:<9}{message}", ""));
     }
     if let Some(props) = &status.props {
         let name = if props.model_name.is_empty() { props.model_path.as_str() } else { props.model_name.as_str() };
         let ftype = if props.model_ftype.is_empty() { String::new() } else { format!(" ({})", props.model_ftype) };
-        lines.push(format!("{:<9}{name}{ftype}", "Model"));
+        lines.push(format!("{:<9}{name}{ftype}", "File"));
         lines.push(format!(
             "{:<9}context {}, {}, vision {}, build {}",
             "Server",
@@ -1712,7 +1749,7 @@ fn status_text(status: &StatusJson) -> String {
     match &status.gpu {
         Some(gpu) => {
             // Whether a start would be refused only matters while no llama-server runs (a running
-            // one holds the memory itself), like the app's Server workspace.
+            // one holds the memory itself), like the app's Model workspace.
             let start_hint = !status.ready && status.llama_server_pids.is_empty();
             for (i, line) in gpu.lines(start_hint).into_iter().enumerate() {
                 lines.push(format!("{:<9}{line}", if i == 0 { "GPU" } else { "" }));
@@ -1773,7 +1810,7 @@ fn cmd_start(ctx: &Ctx, args: &StartArgs, restart: bool) -> CliResult {
     Ok(EXIT_OK)
 }
 
-/// Start (or restart) Bonsai; what happened, or why it failed (`start`, `restart`, MCP `start_bonsai`).
+/// Start (or restart) the model; what happened, or why it failed (`start`, `restart`, MCP `start_bonsai`).
 fn start_server(ctx: &Ctx, args: &StartArgs, restart: bool) -> Result<ServerActionJson, CliError> {
     let name = if restart { "restart" } else { "start" };
     let url = ctx.url();
@@ -1785,44 +1822,45 @@ fn start_server(ctx: &Ctx, args: &StartArgs, restart: bool) -> Result<ServerActi
     let mut stopped = false;
     let mut probe = ctx.manager(None);
     let state = probe.refresh().clone();
+    let running = if state.is_ready() { probe.client().props().ok() } else { None };
+    let model = ctx.model_name(running.as_ref());
     if restart {
         if state.is_ready() || state == ServerState::Loading || !probe.server_pids().is_empty() {
-            ctx.note("Stopping Bonsai...");
-            probe.stop().map_err(|e| CliError::fail(format!("could not stop Bonsai: {e:#}")))?;
+            ctx.note(format!("Stopping {}...", model.mid()));
+            probe.stop().map_err(|e| CliError::fail(format!("could not stop {}: {e:#}", model.mid())))?;
             stopped = true;
         }
     } else if state.is_ready() {
-        return Ok(ServerActionJson::new(name, &state, &url, format!("Bonsai is already running at {url}.")));
+        return Ok(ServerActionJson::new(name, &state, &url, format!("{model} is already running at {url}.")));
     } else if state == ServerState::Loading {
         if !args.wait {
-            let message = format!("Bonsai at {url} is already starting (loading the model). Check with `bh3 status`.");
+            let message = format!("{model} at {url} is already starting (loading). Check with `bh3 status`.");
             return Ok(ServerActionJson::new(name, &state, &url, message));
         }
-        ctx.note(format!("Bonsai at {url} is already loading the model; waiting up to {} s...", timeout.as_secs()));
-        let mut progress = |s: &ServerState| ctx.note(format!("Bonsai: {}", s.label()));
+        ctx.note(format!("{model} at {url} is already loading; waiting up to {} s...", timeout.as_secs()));
+        let mut progress = |s: &ServerState| ctx.note(format!("{model}: {}", s.label()));
         probe.wait_ready(timeout, &CANCEL, &mut progress).map_err(|e| start_error(&e))?;
-        let message = format!("Bonsai is ready at {url} ({}).", fmt_elapsed(begun.elapsed()));
+        let message = format!("{model} is ready at {url} ({}).", fmt_elapsed(begun.elapsed()));
         return Ok(ServerActionJson::new(name, probe.state(), &url, message));
     }
 
-    let install = ctx.startable_install("Cannot start Bonsai")?;
+    // What starts now is the chosen model.
+    let model = ctx.model_name(None);
+    let install = ctx.startable_install(&format!("Cannot start {}", model.mid()))?;
     let root = install.root.clone();
     let mut mgr = ServerManager::new(install, &url);
     let opts = StartOptions { force: args.force, ..StartOptions::from_config(ctx.config()) };
     mgr.start(&opts).map_err(|e| start_error(&e))?;
     let pid = mgr.child_pid();
     let log = mgr.log_path().to_path_buf();
-    ctx.note(format!("Starting Bonsai from {} (log: {})...", root.display(), log.display()));
+    ctx.note(format!("Starting {} from {} (log: {})...", model.mid(), root.display(), log.display()));
 
     let message = if args.wait {
-        let mut progress = |s: &ServerState| ctx.note(format!("Bonsai: {}", s.label()));
+        let mut progress = |s: &ServerState| ctx.note(format!("{model}: {}", s.label()));
         mgr.wait_ready(timeout, &CANCEL, &mut progress).map_err(|e| start_error(&e))?;
-        format!("Bonsai is ready at {url} ({}).", fmt_elapsed(begun.elapsed()))
+        format!("{model} is ready at {url} ({}).", fmt_elapsed(begun.elapsed()))
     } else {
-        format!(
-            "Bonsai is starting at {url}: loading the model takes about a minute. Check with `bh3 status` \
-             (or use --wait)."
-        )
+        format!("{model} is starting at {url}: loading takes about a minute. Check with `bh3 status` (or use --wait).")
     };
     let mut action = ServerActionJson::new(name, mgr.state(), &url, message);
     action.started = true;
@@ -1838,18 +1876,21 @@ fn cmd_stop(ctx: &Ctx) -> CliResult {
     Ok(EXIT_OK)
 }
 
-/// Stop the Bonsai on the server URL's port (`stop`, MCP `stop_bonsai`).
+/// Stop the model server on the server URL's port (`stop`, MCP `stop_bonsai`).
 fn stop_server(ctx: &Ctx) -> Result<ServerActionJson, CliError> {
     let url = ctx.url();
     let mut mgr = ctx.manager(None);
     let state = mgr.refresh().clone();
     let pids = mgr.server_pids();
+    let running = if state.is_ready() { mgr.client().props().ok() } else { None };
+    let model = ctx.model_name(running.as_ref());
     if !state.is_ready() && state != ServerState::Loading && pids.is_empty() {
-        return Ok(ServerActionJson::new("stop", &state, &url, "Bonsai is not running."));
+        return Ok(ServerActionJson::new("stop", &state, &url, format!("{model} is not running.")));
     }
-    ctx.note("Stopping Bonsai...");
-    mgr.stop().map_err(|e| CliError::fail(format!("could not stop Bonsai: {e:#}")))?;
-    let mut action = ServerActionJson::new("stop", mgr.state(), &url, "Bonsai stopped: the GPU is free for ComfyUI.");
+    ctx.note(format!("Stopping {}...", model.mid()));
+    mgr.stop().map_err(|e| CliError::fail(format!("could not stop {}: {e:#}", model.mid())))?;
+    let message = format!("{model} stopped: the GPU is free for ComfyUI.");
+    let mut action = ServerActionJson::new("stop", mgr.state(), &url, message);
     action.stopped = true;
     Ok(action)
 }
@@ -1980,7 +2021,10 @@ fn describe_refs(
             match cache.lookup(&path, r.role, r.describe_look) {
                 Some(hit) => hit,
                 None => {
-                    ctx.note(format!("{name}: not described yet (--dry-run does not ask Bonsai)."));
+                    ctx.note(format!(
+                        "{name}: not described yet (--dry-run does not ask {}).",
+                        ctx.model_name(None).mid()
+                    ));
                     continue;
                 }
             }
@@ -2060,7 +2104,10 @@ fn fill_video(
             match cache.lookup(&still, role, v.describe_look) {
                 Some(hit) => hit,
                 None => {
-                    ctx.note(format!("{name}: not described yet (--dry-run does not ask Bonsai)."));
+                    ctx.note(format!(
+                        "{name}: not described yet (--dry-run does not ask {}).",
+                        ctx.model_name(None).mid()
+                    ));
                     continue;
                 }
             }
@@ -2100,7 +2147,11 @@ fn with_video_lines(
     let real = seconds.map_or(f32::INFINITY, lengths::real_seconds);
     for (i, shot) in v.shots_within(real).iter().enumerate() {
         if shot.description.trim().is_empty() {
-            ctx.note(format!("note: Video 1 shot {} has no description (describing asks Bonsai)", i + 1));
+            ctx.note(format!(
+                "note: Video 1 shot {} has no description (describing asks {})",
+                i + 1,
+                ctx.model_name(None).mid()
+            ));
         }
     }
     Ok(format!("{}\n{}", text.trim_end(), v.request_lines(real).join("\n")))
@@ -2245,14 +2296,14 @@ fn check_picture(path: &Path) -> Result<PathBuf, CliError> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if !["png", "jpg", "jpeg", "webp", "gif", "bmp"].contains(&ext.as_str()) {
         return Err(CliError::usage(format!(
-            "{} is not a picture Bonsai can read: use png, jpg, webp, gif or bmp",
+            "{} is not a picture the model can read: use png, jpg, webp, gif or bmp",
             path.display()
         )));
     }
     Ok(absolute(path))
 }
 
-/// Describe one picture for `role` with `look`: from the cache (with `use_cache`), else by Bonsai
+/// Describe one picture for `role` with `look`: from the cache (with `use_cache`), else by the model
 /// (made ready when needed and kept in `session`); a new description is cached.
 fn describe_picture(
     ctx: &Ctx,
@@ -2268,9 +2319,10 @@ fn describe_picture(
     if use_cache {
         if let Some(hit) = cache.lookup(&path, role, look) {
             ctx.note(format!(
-                "{} ({}) was described before: from the cache (--no-cache asks Bonsai again).",
+                "{} ({}) was described before: from the cache (--no-cache asks {} again).",
                 file_label(&path),
-                role.id()
+                role.id(),
+                ctx.model_name(None).mid()
             ));
             return Ok(hit);
         }
@@ -2284,13 +2336,14 @@ fn describe_picture(
         .mgr
         .client()
         .props()
-        .map_err(|e| CliError::unavailable(format!("cannot read Bonsai's /props: {e:#}")))?;
+        .map_err(|e| CliError::unavailable(format!("cannot read {}'s /props: {e:#}", session.model)))?;
     describe::check_vision(&props).map_err(|e| CliError::fail(format!("{e:#}")))?;
     // A video shot is three requests: its framing twice, then the movement.
     let seconds = if RefRole::video_roles().contains(&role) { 35 } else { request::IMAGE_SECONDS };
     let seconds = if look.thinking == ThinkingMode::Off { seconds.to_string() } else { format!("{seconds}+") };
     ctx.note(format!(
-        "Bonsai looks at {} as {} (about {seconds} s)...",
+        "{} looks at {} as {} (about {seconds} s)...",
+        session.model,
         file_label(&path),
         role.label().to_ascii_lowercase()
     ));
@@ -2394,7 +2447,8 @@ fn run_describe(
         }
     })?;
     if described.finish_reason == "length" {
-        let text = "Bonsai stopped at the token limit: its cut last sentence was left out".to_string();
+        let model = session.as_ref().map_or_else(|| ctx.model_name(None), |s| s.model.clone());
+        let text = format!("{model} stopped at the token limit: its cut last sentence was left out");
         ctx.warn(&text);
         warnings.push(text);
     }
@@ -2647,7 +2701,7 @@ fn find_edits(ctx: &Ctx, session: &mut Session, job: &mut WriteJob, stream: bool
     ctx.note(format!("Step 1 of 2: finding what to change (thinking {})...", job.params.thinking));
     let found = ctx.generate(session, &messages, &job.params, stream)?;
     if !job.set_edits(&found.content) {
-        let mut message = "Bonsai did not list what to change".to_string();
+        let mut message = format!("{} did not list what to change", session.model);
         if found.finish_reason == "length" {
             message.push_str(&format!(" (it used all {} tokens thinking: raise --max-tokens)", job.params.max_tokens));
         }
@@ -2700,8 +2754,9 @@ fn run_job(
     }
     if !job.images.is_empty() {
         ctx.note(format!(
-            "note: {} go to Bonsai's vision input: about {} tokens and {} s more.",
+            "note: {} go to {}'s vision input: about {} tokens and {} s more.",
             plural(job.images.len(), "picture"),
+            session.model,
             job.images.len() * request::IMAGE_TOKENS,
             job.images.len() * request::IMAGE_SECONDS
         ));
@@ -2726,7 +2781,7 @@ fn run_job(
     let finished = generated.and_then(|result| {
         // Checked before `finish` so an empty answer is not saved to the history.
         if writer::clean_output(&result.content).trim().is_empty() {
-            Err(CliError::generation(empty_answer_message(&result.finish_reason, job.prompt_params())))
+            Err(CliError::generation(empty_answer_message(&result.finish_reason, job.prompt_params(), &session.model)))
         } else {
             Ok(writer::finish(&job, result))
         }
@@ -2738,7 +2793,8 @@ fn run_job(
     let mut late = Vec::new();
     if outcome.result.finish_reason == "length" {
         late.push(format!(
-            "Bonsai stopped at the token limit ({} tokens): the prompt may be cut off - raise --max-tokens",
+            "{} stopped at the token limit ({} tokens): the prompt may be cut off - raise --max-tokens",
+            session.model,
             job.prompt_params().max_tokens
         ));
     }
@@ -2791,7 +2847,7 @@ fn print_dry_run(ctx: &Ctx, job: &WriteJob, messages: &[ChatMessage]) -> CliResu
         })?;
     } else {
         print_line(request);
-        ctx.note(format!("Dry run, nothing was sent to Bonsai. {}", job_line(job)));
+        ctx.note(format!("Dry run, nothing was sent to {}. {}", ctx.model_name(None).mid(), job_line(job)));
     }
     Ok(EXIT_OK)
 }
@@ -2906,12 +2962,12 @@ fn job_line(job: &WriteJob) -> String {
 }
 
 /// Error text for an answer that is empty after cleanup.
-fn empty_answer_message(finish_reason: &str, params: &GenParams) -> String {
+fn empty_answer_message(finish_reason: &str, params: &GenParams, model: &ModelName) -> String {
     let reason = match finish_reason.trim() {
         "" => "none",
         other => other,
     };
-    let mut message = format!("Bonsai returned an empty answer (finish_reason {reason})");
+    let mut message = format!("{model} returned an empty answer (finish_reason {reason})");
     if reason == "length" {
         if params.thinking != ThinkingMode::Off {
             message.push_str(&format!(
@@ -3250,7 +3306,7 @@ fn run_chat(ctx: &Ctx, messages: &[ChatMessage], params: &GenParams, run: &RunAr
     let result = generated
         .and_then(|result| {
             if result.content.trim().is_empty() {
-                Err(CliError::generation(empty_answer_message(&result.finish_reason, params)))
+                Err(CliError::generation(empty_answer_message(&result.finish_reason, params, &session.model)))
             } else {
                 Ok(result)
             }
@@ -3258,7 +3314,10 @@ fn run_chat(ctx: &Ctx, messages: &[ChatMessage], params: &GenParams, run: &RunAr
         .inspect_err(|_| session.keep_running_note(ctx, run.stop_after))?;
     let mut late = Vec::new();
     if result.finish_reason == "length" {
-        late.push(format!("Bonsai stopped at the token limit ({} tokens) - raise --max-tokens", params.max_tokens));
+        late.push(format!(
+            "{} stopped at the token limit ({} tokens) - raise --max-tokens",
+            session.model, params.max_tokens
+        ));
     }
     let delivery = deliver(result.content.trim(), run);
     warnings.extend(late.iter().cloned());
@@ -3677,7 +3736,8 @@ fn cmd_tokens(ctx: &Ctx, args: &TokensArgs) -> CliResult {
     let mut mgr = ctx.manager(None);
     if !mgr.refresh().is_ready() {
         return Err(CliError::unavailable(format!(
-            "Bonsai is not running at {url}: counting tokens needs it (start it with `bh3 start --wait`)"
+            "{} is not running at {url}: counting tokens needs it (start it with `bh3 start --wait`)",
+            ctx.model_name(None)
         )));
     }
     let count = mgr.client().tokenize_count(&text).map_err(CliError::from)?;
@@ -4106,7 +4166,7 @@ fn cmd_install(ctx: &Ctx, cmd: &InstallCmd) -> CliResult {
             if ctx.json {
                 print_json(&InstallJson::of(&install, Some(Source::Config)))?;
             } else {
-                print_line(&format!("{}\nSaved as the Bonsai folder.", install.summary()));
+                print_line(&format!("{}\nSaved as the Bonsai-demo folder.", install.summary()));
             }
             if cfg.runtime.is_active() {
                 ctx.warn(
@@ -4132,7 +4192,7 @@ fn cmd_install(ctx: &Ctx, cmd: &InstallCmd) -> CliResult {
                 match &resolved.detected {
                     Ok(install) => print_line(&format!("{}\n({})", install.summary(), resolved.source.label())),
                     Err(problem) => print_line(&format!(
-                        "Bonsai folder: {} ({})\nNot usable: {problem}",
+                        "Bonsai-demo folder: {} ({})\nNot usable: {problem}",
                         resolved.dir.display(),
                         resolved.source.label()
                     )),
@@ -4169,7 +4229,7 @@ fn cmd_logs(ctx: &Ctx, args: &LogsArgs) -> CliResult {
     if ctx.json {
         print_json(&json!({ "path": path, "exists": exists, "lines": lines }))?;
     } else if !exists {
-        ctx.note(format!("No server log yet: {} is written when bh3 or the app starts Bonsai.", path.display()));
+        ctx.note(format!("No server log yet: {} is written when bh3 or the app starts the model.", path.display()));
     } else if !lines.is_empty() {
         print_line(&lines.join("\n"));
     }
@@ -4775,19 +4835,25 @@ mod tests {
     #[test]
     fn empty_answers_explain_the_token_limit() {
         let off = GenParams::prompt_writer();
-        assert_eq!(empty_answer_message("stop", &off), "Bonsai returned an empty answer (finish_reason stop)");
-        assert!(empty_answer_message("length", &off).contains("raise --max-tokens (now 1500)"));
+        let (qwen, none) = (ModelName::new("Qwen3.8 27B Q4"), ModelName::default());
+        assert_eq!(
+            empty_answer_message("stop", &off, &qwen),
+            "Qwen3.8 27B Q4 returned an empty answer (finish_reason stop)"
+        );
+        assert!(empty_answer_message("length", &off, &none).starts_with("The model returned an empty answer"));
+        assert!(empty_answer_message("length", &off, &none).contains("raise --max-tokens (now 1500)"));
         let thinking = GenParams { thinking: ThinkingMode::High, ..off };
-        assert!(empty_answer_message("length", &thinking).contains("--thinking off"));
-        assert!(empty_answer_message("", &thinking).contains("finish_reason none"));
+        assert!(empty_answer_message("length", &thinking, &none).contains("--thinking off"));
+        assert!(empty_answer_message("", &thinking, &none).contains("finish_reason none"));
     }
 
     #[test]
     fn stream_printer_announces_phases_once() {
-        let mut printer = StreamPrinter::new(true, false);
+        let model = ModelName::new("Bonsai");
+        let mut printer = StreamPrinter::new(true, false, &model);
         printer.piece(&StreamEvent::Reasoning("hmm".into()));
         assert_eq!(printer.phase, None, "quiet: no notes");
-        let mut printer = StreamPrinter::new(false, false);
+        let mut printer = StreamPrinter::new(false, false, &model);
         printer.piece(&StreamEvent::Content("  ".into()));
         assert_eq!(printer.phase, None);
         printer.piece(&StreamEvent::Reasoning("think".into()));

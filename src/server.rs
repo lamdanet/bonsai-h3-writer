@@ -225,6 +225,22 @@ impl BonsaiInstall {
         self.problems().is_empty()
     }
 
+    /// The name texts use for the model this install starts, by the rule of
+    /// [`crate::runtime::model_name`] for a chosen model: the runtime's model by its label, a
+    /// Bonsai-demo folder as "Bonsai", nothing set: "The model".
+    pub fn model_name(&self) -> crate::runtime::ModelName {
+        use crate::runtime::{model_file_label, ModelName};
+        if self.runtime {
+            let file = self.models.first().and_then(|m| m.file_name()).map(|n| n.to_string_lossy().into_owned());
+            return file.map(|f| ModelName::new(model_file_label(&f))).unwrap_or_default();
+        }
+        if self.root.as_os_str().is_empty() {
+            ModelName::default()
+        } else {
+            ModelName::new("Bonsai")
+        }
+    }
+
     /// Problems that stop the server from starting (empty when usable): no llama-server.exe (and
     /// then also a missing launcher), no model.
     pub fn problems(&self) -> Vec<String> {
@@ -232,14 +248,14 @@ impl BonsaiInstall {
         if self.runtime {
             match &self.server_exe {
                 None => out.push(
-                    "No llama-server build yet - download one (Bonsai > Models > Server build, or `bh3 runtime download`)"
+                    "No llama-server build yet - download one (Model > Models > Server build, or `bh3 runtime download`)"
                         .to_string(),
                 ),
                 Some(exe) if !exe.is_file() => out.push(format!("llama-server.exe not found: {}", exe.display())),
                 Some(_) => out.extend(crate::runtime::missing_dlls_message(&self.missing_dlls)),
             }
             match self.models.first() {
-                None => out.push("No model chosen (Bonsai > Models, or `bh3 models use <file.gguf>`)".to_string()),
+                None => out.push("No model chosen (Model > Models, or `bh3 models use <file.gguf>`)".to_string()),
                 Some(model) if !model.is_file() => out.push(format!("Model file not found: {}", model.display())),
                 Some(_) => {}
             }
@@ -250,12 +266,12 @@ impl BonsaiInstall {
                 out.push(r"Launcher scripts\start_llama_server.ps1 not found".to_string());
             }
             out.push(
-                r"llama-server.exe not found (bin\cuda, bin\hip, bin\vulkan or bin\cpu) - run setup.ps1 in the Bonsai folder"
+                r"llama-server.exe not found (bin\cuda, bin\hip, bin\vulkan or bin\cpu) - run setup.ps1 in the Bonsai-demo folder"
                     .to_string(),
             );
         }
         if self.models.is_empty() {
-            out.push(r"No model (*.gguf) found under models\ - run setup.ps1 in the Bonsai folder".to_string());
+            out.push(r"No model (*.gguf) found under models\ - run setup.ps1 in the Bonsai-demo folder".to_string());
         }
         out
     }
@@ -331,7 +347,7 @@ impl BonsaiInstall {
         if self.runtime {
             return self.runtime_summary();
         }
-        let mut out = vec![format!("Bonsai folder: {}", self.root.display())];
+        let mut out = vec![format!("Bonsai-demo folder: {}", self.root.display())];
         out.push(match &self.launcher_ps1 {
             Some(p) => format!("{OK} Launcher: {}", self.rel(p)),
             None if self.server_exe.is_some() => {
@@ -403,7 +419,7 @@ impl BonsaiInstall {
         });
         let problems = self.problems();
         if problems.is_empty() {
-            out.push("Ready: Bonsai can be started from these files.".to_string());
+            out.push(format!("Ready: {} can be started from these files.", self.model_name()));
         } else {
             out.push(format!("Not usable: {}", problems.join("; ")));
         }
@@ -571,7 +587,7 @@ pub struct WaitCancelled;
 
 impl std::fmt::Display for WaitCancelled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("cancelled while waiting for Bonsai")
+        f.write_str("cancelled while waiting for the model")
     }
 }
 
@@ -716,7 +732,7 @@ impl ServerManager {
         self.ensure_nothing_answers()?;
         if let Some(child) = self.child.as_mut() {
             if matches!(child.try_wait(), Ok(None)) {
-                bail!("Bonsai is already starting (process {})", child.id());
+                bail!("{} is already starting (process {})", self.install.model_name(), child.id());
             }
             self.child = None;
         }
@@ -732,13 +748,13 @@ impl ServerManager {
         }
         let problems = self.install.problems();
         if !problems.is_empty() {
-            bail!("Bonsai cannot be started from {}: {}", root.display(), problems.join("; "));
+            bail!("{} cannot be started from {}: {}", self.install.model_name(), root.display(), problems.join("; "));
         }
         self.wait_out_stray_servers(opts.force)?;
         if !opts.force && opts.vram_busy_mb > 0 {
             if let Some(info) = gpu::query() {
                 if let Some(msg) = gpu::vram_busy_message(&info, opts.vram_busy_mb) {
-                    bail!("Not starting Bonsai: {msg}");
+                    bail!("Not starting {}: {msg}", self.install.model_name().mid());
                 }
             }
         }
@@ -751,11 +767,11 @@ impl ServerManager {
         match self.probe_health() {
             Health::Ready => {
                 self.state = ServerState::Ready;
-                bail!("Bonsai is already running at {url}");
+                bail!("A model is already running at {url}");
             }
             Health::Loading => {
                 self.state = ServerState::Loading;
-                bail!("Bonsai is already running at {url} (still loading the model)");
+                bail!("A model is already running at {url} (still loading)");
             }
             Health::Down(_) => Ok(()),
         }
@@ -974,17 +990,19 @@ impl ServerManager {
                     return Ok(());
                 }
                 ServerState::Failed(msg) => {
-                    bail!("Bonsai failed to start: {msg}{}", fmt_log_excerpt(&self.run_log_tail(8)));
+                    let name = self.install.model_name();
+                    bail!("{name} failed to start: {msg}{}", fmt_log_excerpt(&self.run_log_tail(8)));
                 }
                 ServerState::Stopped if self.child.is_none() && self.server_pids().is_empty() => {
-                    bail!("Bonsai is not running and nothing is starting it");
+                    bail!("{} is not running and nothing is starting it", self.install.model_name());
                 }
                 _ => {}
             }
             let now = Instant::now();
             if now >= deadline {
                 bail!(
-                    "Bonsai did not become ready within {} s (state: {}){}",
+                    "{} did not become ready within {} s (state: {}){}",
+                    self.install.model_name(),
                     timeout.as_secs(),
                     state.label(),
                     fmt_log_excerpt(&self.run_log_tail(8))
@@ -1070,7 +1088,7 @@ impl ServerManager {
         };
         if !stopped_answering {
             self.refresh_inner(false);
-            bail!("Bonsai still answers on {} after {} s{detail}", self.client.base_url(), STOP_TIMEOUT.as_secs());
+            bail!("The model still answers on {} after {} s{detail}", self.client.base_url(), STOP_TIMEOUT.as_secs());
         }
         self.state = ServerState::Stopped;
         self.started_by_us = false;
@@ -1091,7 +1109,10 @@ impl ServerManager {
         }
         if !pids.is_empty() {
             let list: Vec<String> = pids.iter().map(u32::to_string).collect();
-            bail!("Bonsai stopped answering, but llama-server.exe (PID {}) is still running{detail}", list.join(", "));
+            bail!(
+                "The model stopped answering, but llama-server.exe (PID {}) is still running{detail}",
+                list.join(", ")
+            );
         }
         Ok(())
     }

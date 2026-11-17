@@ -13,5 +13,5 @@ ComfyUI settings
 [ ] Size: tests 0.2 MP; finals 6 s up to 0.5 MP, 10 s up to 0.4 MP, 15 s at 0.2-0.3 MP
 [ ] Jiggle LoRAs group: bypassed unless you want the jiggle (walking: Bouncing 1.0, Slop off)
 [ ] Watermarks cropped off the reference photos
-[ ] Bonsai CLOSED (type exit in its window) - Bonsai and ComfyUI do not fit on the 8 GB GPU together
+[ ] The model STOPPED (Stop in the app, or type exit in its window) - the model and ComfyUI do not fit on the 8 GB GPU together
 [ ] One render at a time, 4-5 min cool-down, fans on Max

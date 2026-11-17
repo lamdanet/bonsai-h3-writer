@@ -904,7 +904,7 @@ pub fn default_name(video: &Path) -> String {
 
 /// The pieces' texts as one text: a heading per shot with its times, a cut line between shots.
 pub fn assemble(name: &str, saved: &Saved, pieces: &[Piece]) -> String {
-    let mut out = format!("{name}: the video in motion, watched by Bonsai\n");
+    let mut out = format!("{name}: the video in motion, watched by the model\n");
     let mut last_shot = None;
     for p in pieces {
         if last_shot != Some(p.shot) {

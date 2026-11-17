@@ -1,4 +1,4 @@
-FOLLOW-UP FIXES - send one of these in the same chat right after Bonsai's answer.
+FOLLOW-UP FIXES - send one of these in the same chat right after the model's answer.
 Each costs only a few hundred tokens because the rules and the last answer are already cached.
 
 ==================== any prompt ====================

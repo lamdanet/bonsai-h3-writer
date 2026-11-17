@@ -1,4 +1,4 @@
-//! Bonsai workspace: install info, start/stop, launcher options, live log, GPU.
+//! Model workspace: install info, start/stop, launcher options, live log, GPU.
 //!
 //! Left: Install (the Bonsai-demo folder and what was found in it, or the app's own runtime) and
 //! Launch options (saved at once; context, projector and env changes apply on the next start).
@@ -242,9 +242,11 @@ fn apply(app: &mut AppState, ctx: &egui::Context, action: Action) {
             app.server_ws.sizes.clear();
             app.server_ws.file_checks.clear();
             match app.set_bonsai_dir(dir) {
-                Ok(install) if install.is_usable() => app.toast(ToastKind::Ok, "Bonsai folder checked: ready to start"),
+                Ok(install) if install.is_usable() => {
+                    app.toast(ToastKind::Ok, "Bonsai-demo folder checked: ready to start")
+                }
                 Ok(install) => {
-                    app.toast(ToastKind::Warn, format!("Bonsai folder checked: {}", install.problems().join("; ")))
+                    app.toast(ToastKind::Warn, format!("Bonsai-demo folder checked: {}", install.problems().join("; ")))
                 }
                 Err(e) => app.toast(ToastKind::Error, format!("{e:#}")),
             }
@@ -256,7 +258,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, action: Action) {
                     app.toast(ToastKind::Error, format!("Could not open {}: {e:#}", path.display()));
                 }
             } else {
-                app.toast(ToastKind::Warn, "No log file yet - it is written when this app starts Bonsai");
+                app.toast(ToastKind::Warn, "No log file yet - it is written when this app starts the model");
             }
         }
         Action::CopyLog(lines) => {
@@ -285,7 +287,7 @@ fn install_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
 
     widgets::panel(ui, "srv-install", "Install", true, |ui| {
-        widgets::section_label(ui, "Bonsai folder");
+        widgets::section_label(ui, "Bonsai-demo folder");
         match &folder {
             Some(dir) => {
                 let text = dir.display().to_string();
@@ -299,7 +301,7 @@ fn install_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             let change = ui
                 .button("Change...")
-                .on_hover_text("Choose the Bonsai-demo folder, model files on this PC, or download Bonsai");
+                .on_hover_text("Choose the Bonsai-demo folder, model files on this PC, or download a model");
             if change.clicked() {
                 actions.push(Action::ChangeFolder);
             }
@@ -530,6 +532,7 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     let weights_mb = app.status.install.clone().map(|i| weights_mb(app, &i));
     let gpu_total_mb = app.status.gpu.as_ref().map(|g| g.mem_total_mb).filter(|&t| t > 0);
     let run_env = app.server_ws.run.as_ref().map(|run| run.env.clone());
+    let model = app.model_name();
 
     widgets::panel(ui, "srv-launch", "Launch options", true, |ui| {
         let cfg = &mut app.config;
@@ -538,22 +541,22 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
         widgets::prop_row(ui, "Auto-start", |ui| {
             save |= ui
                 .checkbox(&mut cfg.auto_start, "When a prompt needs it")
-                .on_hover_text("Start Bonsai by itself when you write a prompt or send a chat message")
+                .on_hover_text(model.fill("Start {model} by itself when you write a prompt or send a chat message"))
                 .changed();
         });
         widgets::prop_row(ui, "Auto-stop", |ui| {
             let r = ui
                 .add(egui::DragValue::new(&mut cfg.auto_stop_idle_minutes).range(0..=240).speed(0.2).suffix(" min"))
-                .on_hover_text(
-                    "Stop Bonsai after this many idle minutes if this app started it - frees the GPU for ComfyUI",
-                );
+                .on_hover_text(model.fill(
+                    "Stop {model} after this many idle minutes if this app started it - frees the GPU for ComfyUI",
+                ));
             save |= committed(&r);
             ui.label(RichText::new("0 = never").small().color(Palette::TEXT_DIM));
         });
         widgets::prop_row(ui, "Stop on exit", |ui| {
             save |= ui
                 .checkbox(&mut cfg.stop_on_exit, "If this app started it")
-                .on_hover_text("Stop Bonsai when this app closes (only a server this app started)")
+                .on_hover_text(model.fill("Stop {model} when this app closes (only a server this app started)"))
                 .changed();
         });
         widgets::prop_row(ui, "VRAM busy", |ui| {
@@ -581,7 +584,9 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                     }
                 })
                 .response
-                .on_hover_text("BONSAI_CTX: how many tokens Bonsai holds (system prompt + request + answer)");
+                .on_hover_text(
+                    model.fill("BONSAI_CTX: how many tokens {model} holds (system prompt + request + answer)"),
+                );
             save |= cfg.ctx_size != before;
         });
         // What the launcher gets decides the estimate (extra env wins over the options above).
@@ -642,7 +647,7 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
         widgets::prop_row(ui, "Start timeout", |ui| {
             let r = ui
                 .add(egui::DragValue::new(&mut cfg.start_timeout_secs).range(30..=1800).speed(1.0).suffix(" s"))
-                .on_hover_text("How long a request waits for Bonsai to start and load the model");
+                .on_hover_text(model.fill("How long a request waits for {model} to start and load"));
             save |= committed(&r);
         });
 
@@ -729,9 +734,9 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
         let changed = run_env.is_some_and(|run_env| run_env != env);
         ui.horizontal(|ui| {
             let (text, color) = if changed {
-                ("Changed - restart Bonsai to apply", Palette::WARN)
+                (model.fill("Changed - restart {model} to apply"), Palette::WARN)
             } else {
-                ("Context, vision and env apply on the next start", Palette::TEXT_DIM)
+                ("Context, vision and env apply on the next start".to_string(), Palette::TEXT_DIM)
             };
             ui.label(RichText::new(icons::INFO).color(color));
             ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
@@ -743,8 +748,8 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                     egui::Button::new(format!("{} Restart now", icons::RESTART))
                         .min_size(egui::vec2(ui.available_width(), 22.0)),
                 )
-                .on_hover_text("Stop and start Bonsai with these options (a running request is cancelled)")
-                .on_disabled_hover_text("Bonsai is still starting");
+                .on_hover_text(model.fill("Stop and start {model} with these options (a running request is cancelled)"))
+                .on_disabled_hover_text(model.fill("{model} is still starting"));
             if restart.clicked() {
                 actions.push(Action::Restart);
             }
@@ -843,7 +848,7 @@ fn kv_mb(ctx: u32) -> u64 {
 fn cards_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     let url = app.config.base_url();
     let top = ui.cursor().top();
-    widgets::area_header(ui, "Bonsai server", |ui| {
+    widgets::area_header(ui, &format!("{} server", app.model_name()), |ui| {
         ui.label(RichText::new(&url).monospace().size(11.5).color(Palette::TEXT_DIM))
             .on_hover_text("Server address (Settings > Server URL)");
     });
@@ -957,7 +962,7 @@ fn state_hint(app: &AppState) -> String {
         ServerState::Stopped if stray_server(app).is_some() => {
             "llama-server.exe still runs but does not answer - Stop ends it and frees the GPU".into()
         }
-        ServerState::Stopped if !s.install_ok => "Bonsai is not set up yet - see Install (or Models)".into(),
+        ServerState::Stopped if !s.install_ok => "No model is set up yet - see Install (or Models)".into(),
         ServerState::Stopped if app.config.auto_start => {
             "Starts by itself when you write a prompt - or press Start".into()
         }
@@ -1056,19 +1061,26 @@ fn status_card(app: &AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
 
     ui.add_space(8.0);
     let can_start = matches!(s.state, ServerState::Stopped | ServerState::Failed(_)) && s.install_ok;
-    let start_reason =
-        if !s.install_ok { "Bonsai is not set up yet - see Install" } else { "Bonsai is running already" };
+    let model = app.model_name();
+    let start_reason = if !s.install_ok {
+        "No model is set up yet - see Install".to_string()
+    } else {
+        model.fill("{model} is running already")
+    };
     // Also a llama-server.exe that does not answer: it holds the GPU until it is stopped.
     let stray = stray_server(app);
     let can_stop = running || stray.is_some();
     let (stop_hover, stop_off) = match (stray, &s.state) {
-        (Some(p), _) => {
-            (format!("End llama-server.exe (PID {}): it runs but does not answer, and holds the GPU", p.pid), "")
+        (Some(p), _) => (
+            format!("End llama-server.exe (PID {}): it runs but does not answer, and holds the GPU", p.pid),
+            String::new(),
+        ),
+        (None, ServerState::Stopping) => {
+            (String::new(), model.fill("{model} is stopping - the GPU is free when it is done"))
         }
-        (None, ServerState::Stopping) => (String::new(), "Bonsai is stopping - the GPU is free when it is done"),
         (None, _) => (
-            "Stop Bonsai (also one started outside this app); running and waiting requests are cancelled".into(),
-            "Bonsai is not running - the GPU is free",
+            model.fill("Stop {model} (also one started outside this app); running and waiting requests are cancelled"),
+            model.fill("{model} is not running - the GPU is free"),
         ),
     };
     let accent = theme::accent(ui.ctx());
@@ -1084,7 +1096,7 @@ fn status_card(app: &AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
         }
         let start = ui
             .add_enabled(can_start, start)
-            .on_hover_text("Start Bonsai now - also while other programs use the GPU")
+            .on_hover_text(model.fill("Start {model} now - also while other programs use the GPU"))
             .on_disabled_hover_text(start_reason);
         if start.clicked() {
             actions.push(Action::Start);
@@ -1092,7 +1104,7 @@ fn status_card(app: &AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
         let stop = ui
             .add_enabled(can_stop, egui::Button::new(format!("{} Stop", icons::STOP)).min_size(egui::vec2(w, 24.0)))
             .on_hover_text(stop_hover.as_str())
-            .on_disabled_hover_text(stop_off);
+            .on_disabled_hover_text(stop_off.as_str());
         if stop.clicked() {
             actions.push(Action::Stop);
         }
@@ -1102,7 +1114,7 @@ fn status_card(app: &AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                 egui::Button::new(format!("{} Restart", icons::RESTART)).min_size(egui::vec2(w, 24.0)),
             )
             .on_hover_text("Stop and start again (applies new launch options); a running request is cancelled")
-            .on_disabled_hover_text("Bonsai is not running");
+            .on_disabled_hover_text(model.fill("{model} is not running"));
         if restart.clicked() {
             actions.push(Action::Restart);
         }
@@ -1114,7 +1126,7 @@ fn status_card(app: &AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                 egui::Button::new(format!("{} Open web UI", icons::GLOBE)).min_size(egui::vec2(w, 24.0)),
             )
             .on_hover_text(format!("Open llama-server's own chat page in the browser ({})", app.config.base_url()))
-            .on_disabled_hover_text("Bonsai is not running");
+            .on_disabled_hover_text(model.fill("{model} is not running"));
         if web.clicked() {
             actions.push(Action::OpenWebUi);
         }
@@ -1123,11 +1135,11 @@ fn status_card(app: &AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                 can_stop,
                 egui::Button::new(format!("{} Free GPU for ComfyUI", icons::POWER)).min_size(egui::vec2(w, 24.0)),
             )
-            .on_hover_text(
-                "Stop Bonsai so ComfyUI gets the GPU (Bonsai holds ~7.7 GB of the 8 GB).\n\
+            .on_hover_text(model.fill(
+                "Stop {model} so ComfyUI gets the GPU (the model holds most of its memory).\n\
                  With auto-start on, it starts again when you write the next prompt.",
-            )
-            .on_disabled_hover_text(stop_off);
+            ))
+            .on_disabled_hover_text(stop_off.as_str());
         if free.clicked() {
             actions.push(Action::Stop);
         }
@@ -1256,10 +1268,10 @@ fn process_table(ui: &mut Ui, gpu: &GpuInfo) {
                     .on_hover_text("Windows does not report VRAM per program");
             }
             if gpu::is_llama_server(&p.name) {
-                widgets::badge(ui, "Bonsai", Palette::OK);
+                widgets::badge(ui, "model", Palette::OK).on_hover_text("The model server (llama-server)");
             } else if let Some(hint) = gpu::process_hint(&p.name) {
                 widgets::badge(ui, &format!("{} {hint}", icons::WARN), Palette::WARN)
-                    .on_hover_text("Uses the GPU next to Bonsai - both may run out of memory");
+                    .on_hover_text("Uses the GPU next to the model - both may run out of memory");
             } else {
                 ui.label("");
             }
@@ -1272,6 +1284,7 @@ fn process_table(ui: &mut Ui, gpu: &GpuInfo) {
 fn gpu_note(app: &AppState, ui: &mut Ui, gpu: &GpuInfo) {
     let others = gpu::other_processes(gpu);
     let running = is_running(&app.status.state);
+    let model = app.model_name();
     ui.add_space(6.0);
     if running && !others.is_empty() {
         let names: Vec<String> = others.iter().map(|p| p.name.clone()).collect();
@@ -1280,16 +1293,21 @@ fn gpu_note(app: &AppState, ui: &mut Ui, gpu: &GpuInfo) {
             Palette::WARN,
             icons::WARN,
             &format!(
-                "{} also use{} the GPU. With Bonsai loaded the memory is full - free the GPU before rendering in ComfyUI.",
+                "{} also use{} the GPU. With {} loaded the memory is full - free the GPU before rendering in ComfyUI.",
                 names.join(", "),
-                if names.len() == 1 { "s" } else { "" }
+                if names.len() == 1 { "s" } else { "" },
+                model.mid()
             ),
         );
     } else if matches!(app.status.state, ServerState::Stopping) {
         // Not "free" yet: llama-server.exe holds the memory until it has exited.
         ui.label(
-            RichText::new(format!("{} Stopping Bonsai - the GPU is free for ComfyUI once it has exited", icons::INFO))
-                .color(Palette::WARN),
+            RichText::new(format!(
+                "{} Stopping {} - the GPU is free for ComfyUI once it has exited",
+                icons::INFO,
+                model.mid()
+            ))
+            .color(Palette::WARN),
         );
     } else if let Some(p) = stray_server(app) {
         callout(
@@ -1309,7 +1327,7 @@ fn gpu_note(app: &AppState, ui: &mut Ui, gpu: &GpuInfo) {
             }
             None => {
                 ui.label(
-                    RichText::new(format!("{} Bonsai is stopped - the GPU is free for ComfyUI", icons::CHECK))
+                    RichText::new(format!("{} {model} is stopped - the GPU is free for ComfyUI", icons::CHECK))
                         .color(Palette::OK),
                 );
             }
@@ -1367,6 +1385,7 @@ fn log_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
         .map(|i| i.root.join("server.log"))
         .filter(|_| app.status.state.is_ready() && !app.status.started_by_us);
     let external_log = external_log.filter(|p| file_exists(app, p));
+    let model = app.model_name();
 
     let filter = app.server_ws.log_filter.trim().to_lowercase();
     let lines = &app.status.log_tail;
@@ -1381,7 +1400,7 @@ fn log_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
         let open = ui
             .add_enabled(log_exists, egui::Button::new(format!("{} Open log file", icons::FOLDER)))
             .on_hover_text(format!("Open {} in the default editor", log_file.display()))
-            .on_disabled_hover_text("No log file yet - it is written when this app starts Bonsai");
+            .on_disabled_hover_text("No log file yet - it is written when this app starts the model");
         if open.clicked() {
             actions.push(Action::OpenLog);
         }
@@ -1436,7 +1455,7 @@ fn log_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icons::INFO).color(Palette::INFO));
                 ui.label(
-                    RichText::new("Bonsai was started outside this app - its output goes to its own log.")
+                    RichText::new(model.fill("{model} was started outside this app - its output goes to its own log."))
                         .small()
                         .color(Palette::TEXT_DIM),
                 );
@@ -1454,9 +1473,9 @@ fn log_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
         if shown.is_empty() {
             ui.centered_and_justified(|ui| {
                 let text = if total == 0 {
-                    "No log yet - Bonsai's output appears here when this app starts it."
+                    model.fill("No log yet - {model}'s output appears here when this app starts it.")
                 } else {
-                    "No line matches the filter."
+                    "No line matches the filter.".to_string()
                 };
                 ui.label(RichText::new(text).color(Palette::TEXT_DIM));
             });
@@ -1485,7 +1504,7 @@ fn bottom_header(ui: &mut Ui, view: &mut BottomView, add_right: impl FnOnce(&mut
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
             for (tab, label, tip) in [
-                (BottomView::Log, format!("{} Log", icons::NOTE), "Bonsai's server log"),
+                (BottomView::Log, format!("{} Log", icons::NOTE), "The model server's log"),
                 (
                     BottomView::Models,
                     format!("{} Models", icons::LIBRARY),

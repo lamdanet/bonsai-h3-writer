@@ -496,7 +496,7 @@ fn look_menu(
     };
     let menu = ui.menu_button(text, |ui| {
         ui.set_width(270.0);
-        ui.label(RichText::new(format!("How Bonsai looks at {what}")).strong());
+        ui.label(RichText::new(format!("How the model looks at {what}")).strong());
         ui.add_space(2.0);
         ui.label(RichText::new("Thinking").color(Palette::TEXT_DIM));
         let options = ThinkingMode::all().map(|m| (m, m.label()));
@@ -507,7 +507,7 @@ fn look_menu(
             }
             mode => (
                 format!(
-                    "{}: Bonsai reasons first (up to {} more tokens). A picture can take 1-3 minutes and the GPU runs \
+                    "{}: the model reasons first (up to {} more tokens). A picture can take 1-3 minutes and the GPU runs \
                      hot.",
                     mode.label(),
                     bh3::describe::thinking_room(mode)
@@ -575,7 +575,7 @@ fn look_menu(
         });
         ui.label(
             RichText::new(
-                "Saved with it. Each setting keeps its own description: one made before comes back at once (Re-describe asks Bonsai again).",
+                "Saved with it. Each setting keeps its own description: one made before comes back at once (Re-describe asks the model again).",
             )
                 .small()
                 .color(Palette::TEXT_FAINT),

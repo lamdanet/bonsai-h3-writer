@@ -16,6 +16,7 @@
 
 use bh3::lora::{self, Lora};
 use bh3::lora_words;
+use bh3::runtime::ModelName;
 use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use eframe::egui::{self, Margin, RichText, ScrollArea, TextEdit, Ui};
@@ -176,7 +177,7 @@ pub fn rules(loras: &[Lora]) -> Option<String> {
 /// What the page asked for this frame.
 #[derive(Default)]
 struct Acts {
-    copy: Option<(String, &'static str)>,
+    copy: Option<(String, String)>,
     open: Option<Lora>,
     new: bool,
     save: bool,
@@ -203,6 +204,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let text = rules(&ticked);
     let now = app.time;
     let mut acts = Acts::default();
+    let model = app.model_name();
 
     let st = &mut app.loras_ws;
     egui::SidePanel::left("loras-list")
@@ -221,13 +223,13 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .default_width(460.0)
         .width_range(320.0..=720.0)
         .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::same(8)))
-        .show(ctx, |ui| rules_panel(ui, text.as_deref(), &mut acts));
+        .show(ctx, |ui| rules_panel(ui, text.as_deref(), &model, &mut acts));
     egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(12))).show(
         ctx,
         |ui| {
             ScrollArea::vertical().id_salt("loras-editor-scroll").auto_shrink([false, false]).show(ui, |ui| {
                 match st.editor.as_mut() {
-                    Some(d) => editor(ui, d, &mut st.delete_armed, &saved, now, &mut acts),
+                    Some(d) => editor(ui, d, &mut st.delete_armed, &saved, now, &model, &mut acts),
                     None => {
                         ui.label(RichText::new("No saved LoRAs yet: click New LoRA.").color(Palette::TEXT_DIM));
                     }
@@ -319,7 +321,15 @@ fn list(ui: &mut Ui, saved: &[Lora], ticked: &mut Vec<String>, editing: Option<&
     }
 }
 
-fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], now: f64, acts: &mut Acts) {
+fn editor(
+    ui: &mut Ui,
+    d: &mut Draft,
+    delete_armed: &mut bool,
+    saved: &[Lora],
+    now: f64,
+    model: &ModelName,
+    acts: &mut Acts,
+) {
     ui.set_max_width(ui.available_width().min(760.0));
     let title = match &d.original {
         Some(name) => format!("Edit \"{name}\""),
@@ -371,9 +381,9 @@ fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], n
     );
     ui.horizontal_wrapped(|ui| {
         let has = !d.description.trim().is_empty();
-        let read = ui
-            .add_enabled(has, egui::Button::new(format!("{} Read the phrases", icons::SEARCH)))
-            .on_hover_text("Find the trigger phrases in the description now (no Bonsai) and add the new ones");
+        let read = ui.add_enabled(has, egui::Button::new(format!("{} Read the phrases", icons::SEARCH))).on_hover_text(
+            format!("Find the trigger phrases in the description now (without {}) and add the new ones", model.mid()),
+        );
         if read.clicked() {
             let found = lora_words::from_description(&d.description);
             let added = d.add_phrases(found);
@@ -381,23 +391,27 @@ fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], n
         }
         let asking = d.asking.is_some();
         let ask = ui
-            .add_enabled(has && !asking, egui::Button::new(format!("{} Ask Bonsai (High thinking)", icons::THINK)))
-            .on_hover_text(
-                "Bonsai reads the description with High thinking: which phrases trigger the LoRA and what each is \
+            .add_enabled(
+                has && !asking,
+                egui::Button::new(format!("{} Ask {} (High thinking)", icons::THINK, model.mid())),
+            )
+            .on_hover_text(model.fill(
+                "{model} reads the description with High thinking: which phrases trigger the LoRA and what each is \
                  for. 1-3 minutes, the GPU runs hot; only phrases from the text are kept.",
-            );
+            ));
         if ask.clicked() {
             acts.ask = true;
         }
         let copy = ui
-            .add_enabled(has, egui::Button::new(format!("{} Copy a question for Bonsai", icons::COPY)))
+            .add_enabled(has, egui::Button::new(format!("{} Copy a question for {}", icons::COPY, model.mid())))
             .on_hover_text(
                 "For Chat instead: paste it there (set Thinking to High in Chat's Generation panel), then paste its \
                  answer below",
             );
         if copy.clicked() {
             let text = lora_words::ask_text(&d.name, &d.description);
-            acts.copy = Some((text, "Copied: paste it into Bonsai's chat, then its answer under Bonsai's answer."));
+            let note = model.fill("Copied: paste it into Chat, then its answer under {model}'s answer.");
+            acts.copy = Some((text, note));
         }
         if let Some(note) = &d.note {
             ui.label(RichText::new(note).small().color(Palette::TEXT_DIM));
@@ -408,7 +422,7 @@ fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], n
             ui.add(egui::Spinner::new().size(14.0));
             let secs = widgets::fmt_secs((now - started).max(0.0) as u64);
             ui.label(
-                RichText::new(format!("Bonsai is thinking it through... {secs}")).small().color(Palette::TEXT_DIM),
+                RichText::new(format!("{model} is thinking it through... {secs}")).small().color(Palette::TEXT_DIM),
             );
             if ui.small_button("Cancel").clicked() {
                 acts.cancel_ask = true;
@@ -416,7 +430,7 @@ fn editor(ui: &mut Ui, d: &mut Draft, delete_armed: &mut bool, saved: &[Lora], n
         });
     }
     ui.add_space(4.0);
-    ui.label(RichText::new("Bonsai's answer").small().color(Palette::TEXT_DIM));
+    ui.label(RichText::new(format!("{model}'s answer")).small().color(Palette::TEXT_DIM));
     ui.add(
         TextEdit::multiline(&mut d.answer)
             .desired_rows(3)
@@ -488,13 +502,14 @@ fn ask(app: &mut AppState) {
 
 /// Bonsai's answer about a description: into the answer box, its phrases and hint read in.
 pub fn on_event(app: &mut AppState, ev: &Event) {
+    let model = app.model_name();
     let Some(d) = app.loras_ws.editor.as_mut() else { return };
     let Some((job, _)) = d.asking else { return };
     match ev {
         Event::ChatDone { id, result } if *id == job => {
             d.asking = None;
             if lora_words::ran_out(&result.content, &result.finish_reason) {
-                d.note = Some("Bonsai's thinking used every token before it answered: ask again.".into());
+                d.note = Some(format!("{model}'s thinking used every token before it answered: ask again."));
                 return;
             }
             d.answer = result.content.trim().to_string();
@@ -504,13 +519,13 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
                 d.hint = hint;
             }
             d.note = Some(match added {
-                0 => "Bonsai found no new phrase.".to_string(),
-                n => format!("Bonsai found {n} new phrase(s): check them, then Save."),
+                0 => format!("{model} found no new phrase."),
+                n => format!("{model} found {n} new phrase(s): check them, then Save."),
             });
         }
         Event::JobFailed { id, error } if *id == job => {
             d.asking = None;
-            d.note = Some(format!("Bonsai could not answer: {error}"));
+            d.note = Some(format!("{model} could not answer: {error}"));
         }
         Event::JobCancelled(id) if *id == job => d.asking = None,
         _ => {}
@@ -580,15 +595,15 @@ fn delete(app: &mut AppState) {
 }
 
 /// The rules and their Copy button.
-fn rules_panel(ui: &mut Ui, text: Option<&str>, acts: &mut Acts) {
-    widgets::section_label(ui, "Rules for Bonsai's chat");
+fn rules_panel(ui: &mut Ui, text: Option<&str>, model: &ModelName, acts: &mut Acts) {
+    widgets::section_label(ui, "Rules for the chat");
     // The button is as wide as the panel: nothing beside it (a label there grew the panel each frame).
     let resp = widgets::primary_button(ui, &format!("{} Copy the rules", icons::COPY), text.is_some())
-        .on_hover_text("Paste them into Bonsai's chat, then your prompt right below, and send")
+        .on_hover_text(model.fill("Paste them into the chat with {model}, then your prompt right below, and send"))
         .on_disabled_hover_text("Tick a LoRA that has trigger phrases");
     if resp.clicked() {
         if let Some(t) = text {
-            acts.copy = Some((t.to_string(), "Copied: paste into Bonsai's chat, then your prompt below it."));
+            acts.copy = Some((t.to_string(), "Copied: paste into the chat, then your prompt below it.".to_string()));
         }
     }
     ui.label(

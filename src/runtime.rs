@@ -1103,10 +1103,7 @@ fn file_choice(model: PathBuf, mmproj: Option<PathBuf>, active: bool, usable: bo
     let name = file_name(&model);
     let catalog = catalog_by_file(&name);
     let tuned = tuned_launch(&model).is_some();
-    let label = match catalog {
-        Some(c) => c.label.to_string(),
-        None => name.strip_suffix(".gguf").or_else(|| name.strip_suffix(".GGUF")).unwrap_or(&name).to_string(),
-    };
+    let label = model_file_label(&name);
     let note = if !usable {
         format!("File not found: {}", model.display())
     } else if let Some(c) = catalog {
@@ -1177,6 +1174,84 @@ pub fn apply_choice(cfg: &mut AppConfig, choice: &ModelChoice) {
             cfg.runtime.mmproj = None;
         }
         ChoiceStart::Model { model, mmproj } => cfg.runtime.use_model(model.clone(), mmproj.clone()),
+    }
+}
+
+/// The short name texts use for the model the app talks to: "Bonsai", "Qwen3.8 27B Q4", a file
+/// stem, or "The model" when none is known. `Display` gives the form that starts a sentence;
+/// [`mid`](Self::mid) the one inside a sentence ("Start the model").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelName(Option<String>);
+
+impl ModelName {
+    /// What texts say when no model is chosen or known.
+    pub const UNKNOWN: &'static str = "The model";
+
+    /// A known name (empty: unknown).
+    pub fn new(name: impl Into<String>) -> Self {
+        let name = name.into();
+        Self(Some(name).filter(|n| !n.trim().is_empty()))
+    }
+
+    /// The name inside a sentence: the name itself, or "the model".
+    pub fn mid(&self) -> &str {
+        self.0.as_deref().unwrap_or("the model")
+    }
+
+    /// The name, `None` when unknown.
+    pub fn known(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// `template` with `{model}` filled in (at its start the sentence form, else [`mid`](Self::mid)).
+    pub fn fill(&self, template: &str) -> String {
+        match template.strip_prefix("{model}") {
+            Some(rest) => format!("{self}{}", rest.replace("{model}", self.mid())),
+            None => template.replace("{model}", self.mid()),
+        }
+    }
+}
+
+impl std::fmt::Display for ModelName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.as_deref().unwrap_or(Self::UNKNOWN))
+    }
+}
+
+/// The short name of a model file: its catalog label ("Qwen3.8 27B Q4") or its file stem.
+pub fn model_file_label(file_name: &str) -> String {
+    match catalog_by_file(file_name) {
+        Some(c) => c.label.to_string(),
+        None => {
+            file_name.strip_suffix(".gguf").or_else(|| file_name.strip_suffix(".GGUF")).unwrap_or(file_name).to_string()
+        }
+    }
+}
+
+/// The name texts use for the model the app talks to (GUI, CLI and service). The running
+/// server's model (`running`: its `/props` `model_path`) is the truth when the server is up: a
+/// Bonsai model inside the Bonsai-demo folder while the folder is chosen is "Bonsai" (a file the
+/// catalog does not know there too), any other is named by [`model_file_label`] (a Qwen file kept
+/// in that folder is still Qwen). Else the chosen one: the app's runtime model (`runtime.model`)
+/// by its label, the Bonsai-demo folder as "Bonsai", none: [`ModelName::UNKNOWN`]. Reads only
+/// the config (no disk), so it is cheap enough for every frame.
+pub fn model_name(cfg: &AppConfig, running: Option<&str>) -> ModelName {
+    let folder = cfg.bonsai_dir.as_deref().filter(|d| !d.as_os_str().is_empty());
+    if let Some(path) = running.map(str::trim).filter(|p| !p.is_empty()) {
+        let path = Path::new(path);
+        let name = file_name(path);
+        let folder_run = folder.is_some_and(|dir| !cfg.runtime.is_active() && is_inside(path, dir));
+        match catalog_by_file(&name) {
+            Some(c) if !(folder_run && c.label.starts_with("Bonsai")) => return ModelName::new(c.label),
+            _ if folder_run => return ModelName::new("Bonsai"),
+            _ if !name.is_empty() => return ModelName::new(model_file_label(&name)),
+            _ => {}
+        }
+    }
+    match cfg.runtime.model.as_deref().filter(|_| cfg.runtime.is_active()) {
+        Some(model) => ModelName::new(model_file_label(&file_name(model))),
+        None if folder.is_some() => ModelName::new("Bonsai"),
+        None => ModelName::default(),
     }
 }
 
@@ -1521,7 +1596,7 @@ pub fn status_message(code: u16, url: &str) -> String {
     match code {
         401 | 403 => format!(
             "access denied ({code}) for {url}: the repo may be gated or private - accept its terms on huggingface.co \
-             and set a Hugging Face token (Settings > Bonsai server, `bh3 config set runtime.hf_token <TOKEN>` or \
+             and set a Hugging Face token (Settings > Model server, `bh3 config set runtime.hf_token <TOKEN>` or \
              HF_TOKEN)"
         ),
         404 => format!("not found (404): {url} - check the repo and the file name"),
@@ -1564,7 +1639,7 @@ pub fn check_free_space(dest: &Path, need: u64) -> anyhow::Result<()> {
         if free < need.saturating_add(DISK_RESERVE) {
             bail!(
                 "not enough disk space for {}: {} needed, {} free on that drive - free some space or choose another \
-                 models folder (Settings > Bonsai server)",
+                 models folder (Settings > Model server)",
                 file_name(dest),
                 fmt_bytes(need),
                 fmt_bytes(free)
@@ -1586,7 +1661,7 @@ fn io_error(e: io::Error, path: &Path) -> anyhow::Error {
 /// Like [`io_error`], naming a file Bonsai may hold open.
 fn in_use_error(e: io::Error, path: &Path) -> anyhow::Error {
     if e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) {
-        anyhow::anyhow!("{} is in use (is Bonsai running from it?) - stop Bonsai first: {e}", path.display())
+        anyhow::anyhow!("{} is in use (is the model running from it?) - stop the model first: {e}", path.display())
     } else {
         io_error(e, path)
     }
@@ -2007,7 +2082,7 @@ fn download_ffmpeg(
     let _ = fs::remove_file(&spec.dest);
     Ok(TaskOutcome {
         message: format!(
-            "ffmpeg is ready for Bonsai's video input ({}); a running Bonsai uses it after a restart",
+            "ffmpeg is ready for the model's video input ({}); a running model uses it after a restart",
             dir.display()
         ),
         server_exe: None,
@@ -3272,5 +3347,42 @@ mod tests {
         let labels: Vec<String> = model_choices(&cfg).into_iter().map(|c| c.label).collect();
         assert_eq!(labels, ["Bonsai-Custom"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Texts name the running model (Bonsai inside the chosen folder, else its label or stem),
+    /// else the chosen one, else "The model"; `mid` and `fill` give the in-sentence form.
+    #[test]
+    fn model_name_for_texts() {
+        let folder = PathBuf::from(r"D:\Bonsai-demo");
+        let qwen = PathBuf::from(r"D:\m\Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf");
+        let none = AppConfig::default();
+        assert_eq!(model_name(&none, None).to_string(), "The model");
+        assert_eq!(model_name(&none, None).mid(), "the model");
+        assert_eq!(
+            model_name(&none, None).fill("{model} is ready - start {model}"),
+            "The model is ready - start the model"
+        );
+        assert_eq!(model_name(&none, Some("/x/Other-7B.gguf")).to_string(), "Other-7B");
+
+        let mut cfg = AppConfig { bonsai_dir: Some(folder.clone()), ..AppConfig::default() };
+        assert_eq!(model_name(&cfg, None).to_string(), "Bonsai");
+        let in_folder = r"D:\Bonsai-demo\models\bonsai2-gguf\27B\Ternary-Bonsai-2-27B-PTQ1_0.gguf";
+        assert_eq!(model_name(&cfg, Some(in_folder)).to_string(), "Bonsai");
+        assert_eq!(
+            model_name(&cfg, Some(qwen.to_str().unwrap())).to_string(),
+            "Qwen3.8 27B Q4",
+            "the server is the truth"
+        );
+        let qwen_in_folder = folder.join("models").join(qwen.file_name().unwrap());
+        assert_eq!(model_name(&cfg, qwen_in_folder.to_str()).to_string(), "Qwen3.8 27B Q4", "Qwen kept in the folder");
+        let other_in_folder = folder.join("models").join("Bonsai-8B-Q1_0.gguf");
+        assert_eq!(model_name(&cfg, other_in_folder.to_str()).to_string(), "Bonsai", "the folder's own model");
+
+        cfg.runtime.use_model(qwen.clone(), None);
+        let name = model_name(&cfg, None);
+        assert_eq!((name.to_string(), name.mid()), ("Qwen3.8 27B Q4".to_string(), "Qwen3.8 27B Q4"));
+        assert_eq!(name.fill("Starting {model}..."), "Starting Qwen3.8 27B Q4...");
+        assert_eq!(model_name(&cfg, Some(in_folder)).to_string(), "Bonsai 2 27B", "the folder is not chosen");
+        assert_eq!(model_name(&cfg, Some("")).to_string(), "Qwen3.8 27B Q4");
     }
 }

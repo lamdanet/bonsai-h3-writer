@@ -233,7 +233,7 @@ impl Setup {
             _ => {}
         }
         if self.needed().into_iter().any(|(s, r)| self.text(s, r).trim().is_empty()) {
-            return Some("Bonsai has not described the pictures yet.");
+            return Some("The model has not described the pictures yet.");
         }
         None
     }
@@ -1615,7 +1615,7 @@ mod tests {
         );
         let mut bare = keep.clone();
         bare.texts.remove(&Setup::key(Source::Video, RefRole::Outfit));
-        assert_eq!(bare.missing(), Some("Bonsai has not described the pictures yet."));
+        assert_eq!(bare.missing(), Some("The model has not described the pictures yet."));
     }
 
     #[test]

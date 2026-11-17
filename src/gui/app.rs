@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use bh3::config::AppConfig;
 use bh3::library::Library;
+use bh3::runtime::ModelName;
 use bh3::server::{self, BonsaiInstall};
 use bh3::service::{self, Command, Event, JobId, JobKind, ServiceHandle, StatusSnapshot};
 use eframe::egui::{self, Align, Color32, Key, Layout, RichText};
@@ -76,7 +77,7 @@ impl Workspace {
             Workspace::Convert => "Convert",
             Workspace::Watch => "Watch",
             Workspace::History => "History",
-            Workspace::Server => "Bonsai",
+            Workspace::Server => "Model",
             Workspace::Settings => "Settings",
         }
     }
@@ -98,25 +99,27 @@ impl Workspace {
             Workspace::Settings => icons::SETTINGS,
         }
     }
-    /// What the workspace is for (shown next to its name in the top bar).
-    pub fn subtitle(&self) -> &'static str {
-        match self {
+    /// What the workspace is for (shown next to its name in the top bar); `model` names the
+    /// model the app talks to.
+    pub fn subtitle(&self, model: &ModelName) -> String {
+        let text = match self {
             Workspace::Write => "Pictures and what happens: one button writes and checks the H3 prompt",
             Workspace::Review => "A render beside its reference video: what each shot got wrong",
             Workspace::Camera => "Each shot's camera in 3D: where it stands, how high, how it moves",
             Workspace::Nodes => "Build a prompt as a graph of pictures, people and a shot",
             Workspace::Fix => "Fix a prompt, also from a render of it: every fix becomes a version",
-            Workspace::Chat => "Talk with Bonsai",
+            Workspace::Chat => "Talk with {model}",
             Workspace::Library => "System prompts, templates, fixes and guides",
-            Workspace::Loras => "Your LoRAs, their trigger phrases, and rules to paste into Bonsai's chat",
+            Workspace::Loras => "Your LoRAs, their trigger phrases, and rules to paste into the chat",
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
-            Workspace::Watch => "A video to its prompt, step by step: Bonsai watches it, you change what you like",
+            Workspace::Watch => "A video to its prompt, step by step: {model} watches it, you change what you like",
             Workspace::History => "Every prompt written, with its check",
-            Workspace::Server => "The Bonsai server, its models and the GPU",
-            Workspace::Settings => "Look, prompt writing and the Bonsai server",
-        }
+            Workspace::Server => "The model server: which model runs, its files and the GPU",
+            Workspace::Settings => "Look, prompt writing and the model server",
+        };
+        model.fill(text)
     }
-    /// From a name like `write`, `chat`, `bonsai` / `server`.
+    /// From a name like `write`, `chat`, `model` / `server` (`bonsai`: the page's old name).
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             // The Motion page is gone: a saved `motion` opens Write.
@@ -132,7 +135,7 @@ impl Workspace {
             "watch" => Some(Workspace::Watch),
             "improve" => Some(Workspace::Fix),
             "history" => Some(Workspace::History),
-            "server" | "bonsai" | "models" => Some(Workspace::Server),
+            "server" | "model" | "bonsai" | "models" => Some(Workspace::Server),
             "settings" => Some(Workspace::Settings),
             _ => None,
         }
@@ -298,6 +301,13 @@ impl AppState {
         let install = server::install_from_config(&self.config);
         self.service.send(Command::SetInstall(install.clone()));
         install
+    }
+
+    /// The short name texts use for the model the app talks to ([`bh3::runtime::model_name`]):
+    /// the running server's model while it is up, else the chosen one, else "The model".
+    pub fn model_name(&self) -> ModelName {
+        let running = self.status.props.as_ref().filter(|_| self.status.state.is_ready());
+        bh3::runtime::model_name(&self.config, running.map(|p| p.model_path.as_str()))
     }
 
     pub fn bonsai_ready(&self) -> bool {

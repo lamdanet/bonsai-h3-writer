@@ -29,6 +29,7 @@ use bh3::library::Library;
 use bh3::lint::{self, LintContext, LintIssue, LintReport};
 use bh3::lora::{self, Lora, LoraList};
 use bh3::request::{self, IMAGE_SECONDS, IMAGE_TOKENS};
+use bh3::runtime::ModelName;
 use bh3::service::{phase, Command, Event, JobId, JobKind};
 use bh3::video::{self, VideoRole};
 use bh3::writer::{self, Shown, WriteJob, WriteOutcome};
@@ -160,6 +161,8 @@ pub struct FixState {
     render: render::RenderCheck,
     /// The centre shows the render instead of the version.
     render_view: bool,
+    /// The name texts use for the model ([`AppState::model_name`], set every frame).
+    model: ModelName,
 }
 
 /// What can be shown to Bonsai with a fix: the pictures and the video of the request the prompt
@@ -367,7 +370,7 @@ impl FixState {
             return vec![(ToastKind::Info, "Fix cancelled".to_string())];
         }
         if outcome.prompt.trim().is_empty() {
-            let mut text = "Bonsai answered without a prompt".to_string();
+            let mut text = format!("{} answered without a prompt", self.model);
             if result.finish_reason == "length" {
                 text.push_str(&format!(
                     " (it used all {max_tokens} tokens: raise Max tokens in Settings > Prompt writing > Fixes)"
@@ -389,7 +392,10 @@ impl FixState {
         if at_limit {
             toasts.push((
                 ToastKind::Warn,
-                format!("Bonsai stopped at the {max_tokens} token limit: the prompt may be cut off (raise Max tokens)"),
+                format!(
+                    "{} stopped at the {max_tokens} token limit: the prompt may be cut off (raise Max tokens)",
+                    self.model
+                ),
             ));
         }
         toasts
@@ -530,10 +536,11 @@ fn start_fix(app: &mut AppState, from: usize, fix: String, triggers: Option<Vec<
         }
     }
     if !job.shown.is_empty() && app.status.props.as_ref().is_some_and(|p| !p.vision) {
-        app.toast(
-            ToastKind::Warn,
-            "Bonsai runs without its vision projector (mmproj) and cannot see pictures: untick them",
+        let text = format!(
+            "{} runs without its vision projector (mmproj) and cannot see pictures: untick them",
+            app.model_name()
         );
+        app.toast(ToastKind::Warn, text);
         return;
     }
     let shown = job.shown.len();
@@ -775,6 +782,12 @@ struct Actions {
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
+    let model = app.model_name();
+    app.fix.render.model = model.clone();
+    if let Some(p) = app.fix.planning.as_mut() {
+        p.model = model.clone();
+    }
+    app.fix.model = model;
     if widgets::demo_mode() && !app.fix.demo_loaded {
         load_demo(&mut app.fix);
         planning::demo(&mut app.fix);
@@ -1034,9 +1047,11 @@ fn welcome(ui: &mut Ui, fs: &mut FixState, from_write: bool, acts: &mut Actions)
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 let title = RichText::new("From a ComfyUI render").font(theme::semibold(14.0)).color(Palette::TEXT);
                 ui.label(title);
-                let text = "A render of a prompt: its prompt becomes v1 and is checked for what renders go wrong \
-                            on, and Bonsai watches the render beside the video it copies and lists what differs - \
-                            they become a fix. Or drop the render here.";
+                let text = fs.model.fill(
+                    "A render of a prompt: its prompt becomes v1 and is checked for what renders go wrong \
+                     on, and {model} watches the render beside the video it copies and lists what differs - \
+                     they become a fix. Or drop the render here.",
+                );
                 ui.label(RichText::new(text).color(Palette::TEXT_DIM));
                 ui.add_space(6.0);
                 let button =
@@ -1268,7 +1283,7 @@ fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, blocked: Op
             fix_quote(ui, &job.fix, Some(job.from));
             ui.add_space(8.0);
             if let Some(plan) = &job.plan {
-                plan_view(ui, plan, true);
+                plan_view(ui, plan, true, &fs.model);
                 ui.add_space(6.0);
             }
             if job.streamed.trim().is_empty() && !job.reasoning.trim().is_empty() {
@@ -1277,11 +1292,12 @@ fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, blocked: Op
                 ui.label(
                     RichText::new("Step 1 of 2: what to change").font(theme::semibold(13.0)).color(Palette::TEXT_DIM),
                 );
-                let text = if job.streamed.trim().is_empty() { "Waiting for Bonsai's list..." } else { &job.streamed };
+                let waiting = format!("Waiting for {}'s list...", fs.model.mid());
+                let text = if job.streamed.trim().is_empty() { &waiting } else { &job.streamed };
                 prompt_view(ui, "fix-plan-streamed", text, false);
             } else {
-                let text =
-                    if job.streamed.trim().is_empty() { "Waiting for Bonsai's answer..." } else { &job.streamed };
+                let waiting = format!("Waiting for {}'s answer...", fs.model.mid());
+                let text = if job.streamed.trim().is_empty() { &waiting } else { &job.streamed };
                 prompt_view(ui, "fix-streamed", text, monospace);
             }
         });
@@ -1333,7 +1349,7 @@ fn centre(ui: &mut Ui, fs: &mut FixState, monospace: bool, now: f64, blocked: Op
                 fix_quote(ui, fix, v.parent);
                 if let Some(edits) = &v.edits {
                     ui.add_space(6.0);
-                    plan_view(ui, edits, false);
+                    plan_view(ui, edits, false, &fs.model);
                 }
             }
             None => {
@@ -1446,10 +1462,10 @@ fn thinking_view(ui: &mut Ui, reasoning: &str) {
 }
 
 /// A two-step fix's list of what to change, folded unless `open`.
-fn plan_view(ui: &mut Ui, plan: &str, open: bool) {
+fn plan_view(ui: &mut Ui, plan: &str, open: bool, model: &ModelName) {
     let count = plan.lines().filter(|l| !l.trim().is_empty()).count();
     egui::CollapsingHeader::new(
-        RichText::new(format!("What Bonsai changed ({count} places)")).color(Palette::TEXT_DIM),
+        RichText::new(format!("What {} changed ({count} places)", model.mid())).color(Palette::TEXT_DIM),
     )
     .id_salt(("fix-plan", open))
     .default_open(open)
@@ -1557,26 +1573,27 @@ fn tools(
         return;
     };
     let running = fs.job.is_some();
+    let model = fs.model.clone();
     ScrollArea::vertical().id_salt("fix-tools-scroll").auto_shrink([false, false]).show(ui, |ui| {
         let viewing = fs.render_view;
         widgets::panel(ui, "fix-render", "From a render", true, |ui| {
             render::card(ui, &mut fs.render, &v.prompt, viewing, now, &mut acts.render);
         });
         widgets::panel(ui, "fix-check", &format!("Check of v{}", index + 1), true, |ui| {
-            check_card(ui, index, &v, running, acts);
+            check_card(ui, index, &v, running, &model, acts);
         });
         let why = if running { Some("Wait until the fix that runs has finished") } else { blocked };
         let saved = fs.saved_loras.get_or_insert_with(LoraList::load);
         widgets::panel(ui, "fix-loras", &format!("LoRAs of v{}", index + 1), true, |ui| {
-            lora_card(ui, index, &v, saved, &mut fs.lora_pick, why, acts);
+            lora_card(ui, (index, &v), saved, &mut fs.lora_pick, why, &model, acts);
         });
         widgets::panel(ui, "fix-fixes", "Fixes", true, |ui| {
             ui.label(RichText::new("Click one to put it into the field below.").small().color(Palette::TEXT_FAINT));
             fix_chips(ui, &library.fixes_for(v.ctx.mode), fs);
         });
         let title = match fs.show.ticked().0 {
-            0 => "Show Bonsai".to_string(),
-            n => format!("Show Bonsai  ·  {}", prompt_common::plural(n, "picture", "pictures")),
+            0 => format!("Show {}", model.mid()),
+            n => format!("Show {}  ·  {}", model.mid(), prompt_common::plural(n, "picture", "pictures")),
         };
         // What a fix sends besides the pictures: the instructions and the prompt (twice for one
         // step: the conversation has the system prompt and the request too), and the answer.
@@ -1601,10 +1618,11 @@ fn tools(
             }
             let has_fix = !fs.fix_text.trim().is_empty();
             let planning = fs.planning.as_ref().is_some_and(|p| p.job_id().is_some());
+            let planning_text = format!("{} is planning a fix", model);
             let why = if running {
                 Some("Wait until the fix that runs has finished")
             } else if planning {
-                Some("Bonsai is planning a fix")
+                Some(planning_text.as_str())
             } else if !has_fix {
                 Some("Pick a fix above or type your own")
             } else if waiting.is_some() {
@@ -1614,15 +1632,21 @@ fn tools(
             };
             ui.add_space(4.0);
             let plan_first = *settings.plan_first;
-            thinking_settings(ui, settings, acts);
+            thinking_settings(ui, settings, &model, acts);
             ui.add_space(4.0);
             let (label, tip) = if plan_first {
                 (
                     format!("{} Plan this fix", icons::FIX),
-                    "Bonsai plans it step by step with the words it changes, and asks when something conflicts (Ctrl+Enter in the field)",
+                    model.fill(
+                        "{model} plans it step by step with the words it changes, and asks when something \
+                         conflicts (Ctrl+Enter in the field)",
+                    ),
                 )
             } else {
-                (format!("{} Fix v{}", icons::FIX, index + 1), "Makes a new version at once (Ctrl+Enter in the field)")
+                (
+                    format!("{} Fix v{}", icons::FIX, index + 1),
+                    "Makes a new version at once (Ctrl+Enter in the field)".to_string(),
+                )
             };
             let send = widgets::primary_button(ui, &label, why.is_none())
                 .on_hover_text(tip)
@@ -1657,14 +1681,15 @@ fn show_card(
 ) {
     if bonsai.is_some_and(|(vision, _)| !vision) {
         let text =
-            format!("{} Bonsai runs without its vision projector (mmproj): it cannot see pictures.", icons::WARN);
+            format!("{} {} runs without its vision projector (mmproj): it cannot see pictures.", icons::WARN, fs.model);
         ui.label(RichText::new(text).small().color(Palette::WARN));
     }
     ui.label(
-        RichText::new("Tick what Bonsai should look at: it goes with every fix while ticked.")
+        RichText::new(format!("Tick what {} should look at: it goes with every fix while ticked.", fs.model.mid()))
             .small()
             .color(Palette::TEXT_FAINT),
     );
+    let model = fs.model.clone();
     let show = &mut fs.show;
     for p in &mut show.pictures {
         ui.horizontal(|ui| {
@@ -1731,9 +1756,9 @@ fn show_card(
         }
     }
     ui.horizontal_wrapped(|ui| {
-        let tip = "Show Bonsai another picture with the fixes (say in the fix what it is)";
+        let tip = format!("Show {} another picture with the fixes (say in the fix what it is)", model.mid());
         if ui.small_button(format!("{} Picture...", icons::ADD)).on_hover_text(tip).clicked() {
-            for path in util::pick_images("Pictures to show Bonsai with the fixes") {
+            for path in util::pick_images(&format!("Pictures to show {} with the fixes", model.mid())) {
                 if !show.pictures.iter().any(|p| p.path == path) {
                     let label = format!("A picture added for this fix ({})", file_name(&path));
                     show.pictures.push(ShowPicture { on: true, ..ShowPicture::new(path, label) });
@@ -1741,8 +1766,8 @@ fn show_card(
             }
         }
         let tip = match show.video {
-            Some(_) => "Show another video instead: ffmpeg finds its cuts, one still per shot",
-            None => "Show Bonsai a video: ffmpeg finds its cuts, one still per shot",
+            Some(_) => "Show another video instead: ffmpeg finds its cuts, one still per shot".to_string(),
+            None => format!("Show {} a video: ffmpeg finds its cuts, one still per shot", model.mid()),
         };
         if ui.small_button(format!("{} Video...", icons::ADD)).on_hover_text(tip).clicked() {
             if let Some(path) = video_panel::pick_video(show.video.as_ref().map(|v| v.path.as_path())) {
@@ -1765,7 +1790,8 @@ fn show_card(
         let fits = n_ctx == 0 || tokens + base <= n_ctx;
         if !fits {
             text.push_str(&format!(
-                " With this Max tokens a fix may not fit Bonsai's context ({} tokens): tick fewer or lower Max tokens.",
+                " With this Max tokens a fix may not fit {}'s context ({} tokens): tick fewer or lower Max tokens.",
+                model.mid(),
                 prompt_common::thousands(u64::from(n_ctx))
             ));
         }
@@ -1796,11 +1822,11 @@ fn file_name(path: &Path) -> String {
 /// Add: either sends a fix ([`lora::change_lines`]) and the new version is checked for the new set.
 fn lora_card(
     ui: &mut Ui,
-    index: usize,
-    v: &Version,
+    (index, v): (usize, &Version),
     saved: &LoraList,
     pick: &mut String,
     why: Option<&str>,
+    model: &ModelName,
     acts: &mut Actions,
 ) {
     let (named, rest) = lora::split_by_saved(&v.ctx.lora_triggers, saved);
@@ -1818,7 +1844,7 @@ fn lora_card(
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let remove = ui.add_enabled(why.is_none(), egui::Button::new("Remove").small());
                 let tip = format!(
-                    "Bonsai rewrites only the sentences with {name}'s trigger words, the others stay word for word; \
+                    "{model} rewrites only the sentences with {name}'s trigger words, the others stay word for word; \
                      v{} is no longer checked for them",
                     index + 2
                 );
@@ -1858,8 +1884,10 @@ fn lora_card(
                 }
             });
         let add = ui.add_enabled(why.is_none(), egui::Button::new(format!("{} Add", icons::ADD)));
-        let tip =
-            "Bonsai puts its trigger words into the shots, tied to their movement; the new version is checked for them";
+        let tip = model.fill(
+            "{model} puts its trigger words into the shots, tied to their movement; the new version is checked for \
+             them",
+        );
         if add.on_hover_text(tip).on_disabled_hover_text(why.unwrap_or_default()).clicked() {
             if let Some(l) = offered.iter().find(|l| l.is_named(pick)) {
                 acts.lora_change = Some((index, vec![(*l).clone()], Vec::new()));
@@ -1869,10 +1897,11 @@ fn lora_card(
 }
 
 /// How a fix is sent, how much Bonsai thinks for it, and its token budget.
-fn thinking_settings(ui: &mut Ui, settings: FixSettings<'_>, acts: &mut Actions) {
-    let options = ui
-        .checkbox(settings.plan_first, "Plan first")
-        .on_hover_text("Bonsai plans the fix step by step, with the words it changes, and asks when something conflicts, before anything changes");
+fn thinking_settings(ui: &mut Ui, settings: FixSettings<'_>, model: &ModelName, acts: &mut Actions) {
+    let options = ui.checkbox(settings.plan_first, "Plan first").on_hover_text(model.fill(
+        "{model} plans the fix step by step, with the words it changes, and asks when something conflicts, before \
+         anything changes",
+    ));
     if options.changed() {
         acts.save_config = true;
     }
@@ -1882,11 +1911,15 @@ fn thinking_settings(ui: &mut Ui, settings: FixSettings<'_>, acts: &mut Actions)
     }
     let (about, thinking) = match settings.method {
         FixMethod::TwoSteps => (
-            "Bonsai first lists every place the fix touches - in the prompt alone, without the request it \
-             came from - then writes the prompt with that list.",
+            model.fill(
+                "{model} first lists every place the fix touches - in the prompt alone, without the request it \
+                 came from - then writes the prompt with that list.",
+            ),
             settings.steps_thinking,
         ),
-        FixMethod::OneStep => ("One request after the conversation the prompt came from.", settings.thinking),
+        FixMethod::OneStep => {
+            ("One request after the conversation the prompt came from.".to_string(), settings.thinking)
+        }
     };
     ui.label(RichText::new(about).small().color(Palette::TEXT_FAINT));
     ui.add_space(2.0);
@@ -1930,7 +1963,7 @@ fn thinking_hint(method: FixMethod, thinking: ThinkingMode) -> (&'static str, Co
 }
 
 /// Score ring, verdict, counts, what it is checked against, the issues and Fix from check.
-fn check_card(ui: &mut Ui, index: usize, v: &Version, running: bool, acts: &mut Actions) {
+fn check_card(ui: &mut Ui, index: usize, v: &Version, running: bool, model: &ModelName, acts: &mut Actions) {
     let report = &v.lint;
     let color = score_tint(report);
     ui.horizontal(|ui| {
@@ -1965,8 +1998,9 @@ fn check_card(ui: &mut Ui, index: usize, v: &Version, running: bool, acts: &mut 
         let resp = ui
             .add_enabled(!running, button)
             .on_hover_text(format!(
-                "Plan a fix of these problems with Bonsai, then make a new version from v{} (a cut-off prompt is \
+                "Plan a fix of these problems with {}, then make a new version from v{} (a cut-off prompt is \
                  written again whole)",
+                model.mid(),
                 index + 1
             ))
             .on_disabled_hover_text("Wait until the fix that runs has finished");

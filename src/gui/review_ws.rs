@@ -463,6 +463,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     }
     poll_decodes(app);
     let now = app.time;
+    let model = app.model_name();
     let mut acts = Actions::default();
     // Playing: the frame follows the clock.
     let clock = app.review.render_frames().map(|f| (f.fps, f.count));
@@ -494,7 +495,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .default_width(330.0)
         .width_range(260.0..=480.0)
         .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::same(10)))
-        .show(ctx, |ui| shots_panel(ui, &mut app.review, &mut acts));
+        .show(ctx, |ui| shots_panel(ui, &mut app.review, &mut acts, &model));
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(10)))
         .show(ctx, |ui| player(ui, &mut app.review, &mut acts));
@@ -897,7 +898,7 @@ fn timeline(ui: &mut Ui, frames: &PlayFrames, frame: usize, shots: &[variants::S
 }
 
 /// The prompt's shots: the camera each asks for, Bonsai's check of the render, what differs.
-fn shots_panel(ui: &mut Ui, rs: &mut ReviewState, acts: &mut Actions) {
+fn shots_panel(ui: &mut Ui, rs: &mut ReviewState, acts: &mut Actions, model: &bh3::runtime::ModelName) {
     let (shots, specs) = rs.shots();
     let checking = rs.scan.is_some() || rs.checks.iter().any(|c| c.job.is_some());
     ScrollArea::vertical().id_salt("review-right-scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -908,9 +909,12 @@ fn shots_panel(ui: &mut Ui, rs: &mut ReviewState, acts: &mut Actions) {
             }
             ui.horizontal(|ui| {
                 let can = rs.render_frames().is_some() && !checking;
-                let tip = "Bonsai reads each shot's framing in the render (shot size, facing, camera height; about 15 s a \
-                           shot, cached) and says what differs from the prompt. Bonsai needs the GPU: close ComfyUI first.";
-                if ui.add_enabled(can, egui::Button::new(format!("{} Check shots with Bonsai", icons::SEARCH))).on_hover_text(tip).clicked() {
+                let tip = model.fill(
+                    "{model} reads each shot's framing in the render (shot size, facing, camera height; about 15 s a \
+                     shot, cached) and says what differs from the prompt. It needs the GPU: close ComfyUI first.",
+                );
+                let check = egui::Button::new(format!("{} Check shots with {}", icons::SEARCH, model.mid()));
+                if ui.add_enabled(can, check).on_hover_text(tip).clicked() {
                     acts.check = true;
                 }
                 if checking && ui.small_button("Cancel").clicked() {
@@ -936,7 +940,9 @@ fn shots_panel(ui: &mut Ui, rs: &mut ReviewState, acts: &mut Actions) {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("Shot {}", i + 1)).strong());
-                        ui.label(RichText::new(lengths::shot_timestamp(shot.start_s)).small().color(Palette::TEXT_FAINT));
+                        ui.label(
+                            RichText::new(lengths::shot_timestamp(shot.start_s)).small().color(Palette::TEXT_FAINT),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Go").on_hover_text("Show the middle of the shot").clicked() {
                                 if let Some(frames) = rs.render_frames() {
@@ -953,7 +959,7 @@ fn shots_panel(ui: &mut Ui, rs: &mut ReviewState, acts: &mut Actions) {
                         Some(c) if c.job.is_some() => {
                             ui.horizontal(|ui| {
                                 ui.add(egui::Spinner::new().size(11.0));
-                                ui.label(RichText::new("Bonsai is looking...").small());
+                                ui.label(RichText::new(model.fill("{model} is looking...")).small());
                             });
                         }
                         Some(ShotCheck { error: Some(e), .. }) => {
@@ -961,7 +967,8 @@ fn shots_panel(ui: &mut Ui, rs: &mut ReviewState, acts: &mut Actions) {
                         }
                         Some(ShotCheck { found: Some(found), .. }) => {
                             let found_spec = camera::spec_of(found);
-                            ui.label(RichText::new(format!("Found: {}", found_spec.summary())).small()).on_hover_text(found.as_str());
+                            ui.label(RichText::new(format!("Found: {}", found_spec.summary())).small())
+                                .on_hover_text(found.as_str());
                             let gaps = camera::compare(&asked, &found_spec);
                             if gaps.is_empty() {
                                 widgets_line(ui, icons::CHECK, Palette::OK, "matches");

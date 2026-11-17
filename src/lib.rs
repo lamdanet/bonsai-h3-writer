@@ -41,7 +41,7 @@ pub mod writer;
 pub use gen::{ChatMessage, GenParams, ImageAttachment, Mode, Role, ThinkingMode};
 
 /// Display name of the application.
-pub const APP_NAME: &str = "Bonsai H3 Writer";
+pub const APP_NAME: &str = "H3 Writer";
 /// Folder name used under the user's config directory.
 pub const APP_ID: &str = "BonsaiH3Writer";
 /// Crate version.

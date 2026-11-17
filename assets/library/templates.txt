@@ -1,4 +1,4 @@
-REQUEST TEMPLATES - copy one, fill the < >, send it to Bonsai.
+REQUEST TEMPLATES - copy one, fill the < >, send it to the model.
 Describe each picture in words (look, clothes, place). Uploading the image itself costs ~1,100 tokens and ~18 s per picture.
 Ref order in ComfyUI = Picture order here.
 
@@ -43,7 +43,7 @@ Ref 1 is the first frame: <what it shows exactly: who, pose, where, framing>.
 <6> s, one take: <what happens next>. Style: <...>.
 
 --- with dialogue ---
-... <she> says "<exact words>". <he> answers "<exact words>". (Bonsai adds the (S1)/(S2) IDs and <d> tags.)
+... <she> says "<exact words>". <he> answers "<exact words>". (the model adds the (S1)/(S2) IDs and <d> tags.)
 
 ==================== length words ====================
 3 s quick test | 6 s one take or 1-2 cuts | 10 s up to 3 cuts | 15 s up to 4 cuts (heavy on the laptop: 0.2-0.3 MP)

@@ -19,6 +19,7 @@ use anyhow::Context as _;
 use bh3::client::Timings;
 use bh3::gen::{ChatMessage, GenParams, ImageAttachment, Mode, Role, ThinkingMode};
 use bh3::library::Library;
+use bh3::runtime::ModelName;
 use bh3::service::{Event, JobId, JobKind};
 use chrono::Datelike;
 use eframe::egui::{
@@ -38,7 +39,7 @@ pub use attach::{ChatFile, ChatVideo};
 
 /// Title of a conversation that has not been named yet (replaced by the first message).
 const DEFAULT_TITLE: &str = "New chat";
-const INPUT_HINT: &str = "Message Bonsai... (Enter to send, Shift+Enter for a new line)";
+const INPUT_HINT: &str = "Message {model}... (Enter to send, Shift+Enter for a new line)";
 const ATTACH_TOOLTIP: &str = "Add pictures (~1,100 tokens each), videos (one picture per shot) or text files.\n\
                               You can also drop files on the window; a long paste becomes a text file.";
 const INPUT_ID: &str = "bh3-chat-input";
@@ -281,15 +282,15 @@ impl Conversation {
         self.messages.iter().rev().find_map(|m| m.timings.as_ref())
     }
 
-    /// The whole conversation as plain text ("Copy all").
-    fn transcript(&self) -> String {
+    /// The whole conversation as plain text ("Copy all"); `assistant` names the answers.
+    fn transcript(&self, assistant: &str) -> String {
         let mut out = format!("{}\n", self.title);
         if let Some(badge) = self.system.badge() {
             out.push_str(&format!("System prompt: {badge}\n"));
         }
         for entry in &self.messages {
             out.push('\n');
-            out.push_str(role_name(entry.role));
+            out.push_str(role_name(entry.role, assistant));
             out.push_str(":\n");
             if !entry.content.trim().is_empty() {
                 out.push_str(entry.content.trim());
@@ -1327,16 +1328,17 @@ fn n_panel(app: &mut AppState, ui: &mut Ui) {
     let pending = attachments_note(&app.chat);
     let defaults = app.config.chat_params.clone();
     let mut actions = PanelActions::default();
+    let model = app.model_name();
 
     egui::ScrollArea::vertical().id_salt("chat-npanel-scroll").auto_shrink([false, false]).show(ui, |ui| {
         widgets::panel(ui, "chat-system", "System prompt", true, |ui| {
-            system_panel(ui, &mut system, &mut app.chat.custom_draft, &app.library, &mut actions);
+            system_panel(ui, &mut system, &mut app.chat.custom_draft, &app.library, &model, &mut actions);
         });
         widgets::panel(ui, "chat-generation", "Generation", true, |ui| {
             generation_panel(ui, &mut params, &defaults, &mut actions);
         });
         widgets::panel(ui, "chat-context", "Context", true, |ui| {
-            context_panel(ui, timings.as_ref(), n_ctx, &pending);
+            context_panel(ui, timings.as_ref(), n_ctx, &pending, &model);
         });
     });
 
@@ -1370,6 +1372,7 @@ fn system_panel(
     system: &mut SystemChoice,
     custom_draft: &mut String,
     library: &Library,
+    model: &ModelName,
     actions: &mut PanelActions,
 ) {
     let mut kind = system.kind();
@@ -1404,7 +1407,7 @@ fn system_panel(
     }
     ui.add_space(2.0);
     match system {
-        SystemChoice::None => hint(ui, "No system message: Bonsai answers as a general assistant."),
+        SystemChoice::None => hint(ui, &model.fill("No system message: {model} answers as a general assistant.")),
         SystemChoice::H3R2v => {
             let mode = Mode::R2v;
             let words = word_count(library.system_prompt(mode));
@@ -1511,7 +1514,7 @@ fn seed_field(ui: &mut Ui, seed: &mut Option<i64>) -> Response {
     resp
 }
 
-fn context_panel(ui: &mut Ui, timings: Option<&Timings>, n_ctx: Option<u32>, pending: &str) {
+fn context_panel(ui: &mut Ui, timings: Option<&Timings>, n_ctx: Option<u32>, pending: &str, model: &ModelName) {
     let used = timings.map(|t| u64::from(t.prompt_n) + u64::from(t.cache_n) + u64::from(t.predicted_n)).unwrap_or(0);
     match n_ctx {
         Some(n) => {
@@ -1548,7 +1551,7 @@ fn context_panel(ui: &mut Ui, timings: Option<&Timings>, n_ctx: Option<u32>, pen
                     .corner_radius(CornerRadius::same(3))
                     .text(RichText::new(text).small().color(Palette::TEXT_DIM)),
             );
-            hint(ui, "The context size shows while Bonsai is running.");
+            hint(ui, &model.fill("The context size shows while {model} is running."));
         }
     }
     match timings {
@@ -1604,6 +1607,8 @@ struct CardCtx<'a> {
     can_retry: bool,
     /// The chat has pictures: a failed answer also offers "Retry without pictures".
     pictures: bool,
+    /// The model's name (the answers' speaker).
+    model: &'a ModelName,
 }
 
 fn main_area(app: &mut AppState, ui: &mut Ui) {
@@ -1626,7 +1631,7 @@ fn main_area(app: &mut AppState, ui: &mut Ui) {
         Some(HeaderAction::CopyAll) => {
             if let Some(conv) = app.chat.conv(&id) {
                 let count = conv.messages.len();
-                ui.ctx().copy_text(conv.transcript());
+                ui.ctx().copy_text(conv.transcript(&app.model_name().to_string()));
                 app.toast(ToastKind::Ok, format!("Copied the conversation ({count} message{}).", plural(count)));
             }
         }
@@ -1677,8 +1682,12 @@ fn header(app: &AppState, ui: &mut Ui, id: &str) -> Option<HeaderAction> {
                 can_regen,
                 egui::Button::new(label(icons::RESTART, "Regenerate")).min_size(egui::vec2(24.0, 22.0)),
             )
-            .on_hover_text("Drop the last answer and ask Bonsai again")
-            .on_disabled_hover_text(if busy { "Bonsai is answering" } else { "Nothing to regenerate yet" });
+            .on_hover_text(format!("Drop the last answer and ask {} again", app.model_name().mid()))
+            .on_disabled_hover_text(if busy {
+                format!("{} is answering", app.model_name())
+            } else {
+                "Nothing to regenerate yet".to_string()
+            });
         if regen.clicked() {
             action = Some(HeaderAction::Regenerate);
         }
@@ -1710,6 +1719,7 @@ fn messages_area(app: &mut AppState, ui: &mut Ui, id: &str) {
     let show_reasoning = app.config.show_reasoning;
     let ready = app.bonsai_ready();
     let auto_start = app.config.auto_start;
+    let model = app.model_name();
     let Some(conv) = app.chat.conv(id) else {
         return;
     };
@@ -1726,7 +1736,7 @@ fn messages_area(app: &mut AppState, ui: &mut Ui, id: &str) {
                     ui.add_space(8.0);
                 }
                 if conv.messages.is_empty() {
-                    empty_state(ui, ready, auto_start);
+                    empty_state(ui, ready, auto_start, &model);
                 }
                 let last = conv.messages.len().saturating_sub(1);
                 for (index, entry) in conv.messages.iter().enumerate() {
@@ -1738,6 +1748,7 @@ fn messages_area(app: &mut AppState, ui: &mut Ui, id: &str) {
                         show_reasoning,
                         can_retry: index == last && !busy,
                         pictures,
+                        model: &model,
                     };
                     actions.extend(message_card(ui, entry, &card));
                     ui.add_space(8.0);
@@ -1782,12 +1793,12 @@ fn centered_column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> 
     .inner
 }
 
-fn empty_state(ui: &mut Ui, ready: bool, auto_start: bool) {
+fn empty_state(ui: &mut Ui, ready: bool, auto_start: bool, model: &ModelName) {
     ui.add_space(56.0);
     ui.vertical_centered(|ui| {
         ui.label(RichText::new(icons::CHAT).size(30.0).color(Palette::TEXT_FAINT));
         ui.add_space(6.0);
-        ui.label(RichText::new("Chat with Bonsai").size(17.0).color(Palette::TEXT));
+        ui.label(RichText::new(format!("Chat with {}", model.mid())).size(17.0).color(Palette::TEXT));
         ui.add_space(2.0);
         ui.label(
             RichText::new(
@@ -1803,11 +1814,11 @@ fn empty_state(ui: &mut Ui, ready: bool, auto_start: bool) {
         if !ready {
             ui.add_space(10.0);
             let (text, color) = if auto_start {
-                ("Bonsai is not running: it starts by itself with the first message.", Palette::TEXT_DIM)
+                ("{model} is not running: it starts by itself with the first message.", Palette::TEXT_DIM)
             } else {
-                ("Bonsai is not running and auto-start is off: start it in the Bonsai workspace.", Palette::WARN)
+                ("{model} is not running and auto-start is off: start it in the Model workspace.", Palette::WARN)
             };
-            ui.label(RichText::new(text).small().color(color));
+            ui.label(RichText::new(model.fill(text)).small().color(color));
         }
     });
 }
@@ -1845,10 +1856,11 @@ fn system_card(ui: &mut Ui, conv_id: &str, label: &str, text: &str) {
 
 fn message_card(ui: &mut Ui, entry: &ChatEntry, card: &CardCtx<'_>) -> Option<CardAction> {
     let failed = entry.error.is_some();
+    let assistant = card.model.to_string();
     let (strip, name, name_color, fill) = match entry.role {
-        _ if failed => (Palette::ERR, "Bonsai", Palette::ERR, CARD_ERROR),
+        _ if failed => (Palette::ERR, assistant.as_str(), Palette::ERR, CARD_ERROR),
         Role::User => (Palette::BLUE, "You", Palette::INFO, CARD_USER),
-        Role::Assistant => (card.accent, "Bonsai", card.accent, CARD_ASSISTANT),
+        Role::Assistant => (card.accent, assistant.as_str(), card.accent, CARD_ASSISTANT),
         Role::System => (Palette::TEXT_FAINT, "System", Palette::TEXT_DIM, CARD_SYSTEM),
     };
     let mut action = None;
@@ -1884,7 +1896,8 @@ fn message_card(ui: &mut Ui, entry: &ChatEntry, card: &CardCtx<'_>) -> Option<Ca
                 ui.label(RichText::new("Waiting for the first words...").italics().color(Palette::TEXT_DIM));
             }
         } else if entry.stopped {
-            ui.label(RichText::new("Stopped before Bonsai answered.").italics().color(Palette::TEXT_DIM));
+            let text = format!("Stopped before {} answered.", card.model.mid());
+            ui.label(RichText::new(text).italics().color(Palette::TEXT_DIM));
         } else if !failed && entry.role == Role::Assistant {
             let text = if entry.finish_reason == "length" {
                 "No answer text: the thinking used every token. Raise Max tokens or lower Thinking, then Regenerate."
@@ -2077,10 +2090,11 @@ fn footer(ui: &mut Ui, entry: &ChatEntry, card: &CardCtx<'_>, action: &mut Optio
                 *action = Some(CardAction::Copy(entry.content.trim().to_string()));
             }
             if entry.error.is_some() && card.can_retry {
-                if ui.small_button(format!("{} Retry", icons::RESTART)).on_hover_text("Ask Bonsai again").clicked() {
+                let again = format!("Ask {} again", card.model.mid());
+                if ui.small_button(format!("{} Retry", icons::RESTART)).on_hover_text(again).clicked() {
                     *action = Some(CardAction::Retry);
                 }
-                let tip = "Take the pictures out of this chat (the files stay) and ask again: for a Bonsai \
+                let tip = "Take the pictures out of this chat (the files stay) and ask again: for a model \
                            without vision, or pictures that do not fit in its context";
                 if card.pictures && ui.small_button("Retry without pictures").on_hover_text(tip).clicked() {
                     *action = Some(CardAction::RetryWithoutPictures);
@@ -2141,6 +2155,8 @@ fn footer_text(entry: &ChatEntry) -> (String, Option<String>) {
 }
 
 fn input_area(app: &mut AppState, ui: &mut Ui) {
+    let model = app.model_name();
+    let input_hint = model.fill(INPUT_HINT);
     if has_attachments(&app.chat) {
         let mut remove_file = None;
         let mut remove_video = None;
@@ -2172,7 +2188,7 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
         let no_vision = pictures > 0 && app.status.props.as_ref().is_some_and(|p| !p.vision);
         let mut note = note;
         if no_vision {
-            note.push_str("  ·  the running Bonsai has no vision projector: pictures will fail");
+            note.push_str(&format!("  ·  {} has no vision projector: pictures will fail", app.model_name()));
         }
         if !note.is_empty() {
             ui.label(RichText::new(note).small().color(if no_vision { Palette::WARN } else { Palette::TEXT_DIM }));
@@ -2199,7 +2215,7 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
                 .id(input_id)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
-                .hint_text(INPUT_HINT)
+                .hint_text(input_hint)
                 .background_color(Palette::INPUT)
                 .margin(Margin::symmetric(6, 5));
             let resp = ui.add(edit);
@@ -2269,8 +2285,9 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "{} Bonsai is not running and auto-start is off (Bonsai workspace)",
-                                    icons::WARN
+                                    "{} {} is not running and auto-start is off (Model workspace)",
+                                    icons::WARN,
+                                    model
                                 ))
                                 .small()
                                 .color(Palette::WARN),
@@ -2286,7 +2303,7 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
                             fmt_int(u64::from(params.max_tokens))
                         );
                         if !ready {
-                            text.push_str("  ·  Bonsai starts when you send");
+                            text.push_str(&format!("  ·  {model} starts when you send"));
                         }
                         ui.add(Label::new(RichText::new(text).small().color(Palette::TEXT_FAINT)).truncate());
                     }
@@ -2548,10 +2565,11 @@ fn ellipsize(text: &str, max: usize) -> String {
     }
 }
 
-fn role_name(role: Role) -> &'static str {
+/// The speaker of a message in a transcript (`assistant`: the model's name).
+fn role_name(role: Role, assistant: &str) -> &str {
     match role {
         Role::User => "You",
-        Role::Assistant => "Bonsai",
+        Role::Assistant => assistant,
         Role::System => "System",
     }
 }

@@ -33,6 +33,7 @@ use bh3::nodes::{
     self, Compiled, Graph, GraphNode, NodeKind, PictureNode, Pin, PromptNode, ShotNode, SubjectNode, VideoNode, Wire,
 };
 use bh3::request::{CameraPreset, RefRole, StylePreset};
+use bh3::runtime::ModelName;
 use bh3::service::{phase, Command, Event, JobId, JobKind};
 use bh3::writer::WriteJob;
 use eframe::egui::{
@@ -126,6 +127,8 @@ pub struct NodesState {
     lora_choices: Vec<Lora>,
     /// The jobs behind each Video node's card.
     video_work: HashMap<NodeId, VideoWork>,
+    /// The name texts use for the model ([`AppState::model_name`], set every frame).
+    model: ModelName,
 }
 
 impl NodesState {
@@ -454,6 +457,8 @@ struct Viewer<'a> {
     lora_choices: &'a [Lora],
     /// The aspects of each picture one whole-person description covers.
     whole: &'a HashMap<NodeId, Vec<RefRole>>,
+    /// The name texts use for the model.
+    model: &'a ModelName,
     now: f64,
     acts: Vec<Act>,
     /// Each node's rect this frame: on screen and in the graph.
@@ -479,7 +484,7 @@ impl Viewer<'_> {
         let asked = |d: &&NodeDescribe| d.node == node && (d.role == role || (covered && d.role == RefRole::Person));
         if let Some(d) = self.describes.iter().find(asked) {
             let secs = (self.now - d.started).max(0.0) as u64;
-            return Some(("…", RUNNING, format!("Bonsai is describing it... {}", widgets::fmt_secs(secs))));
+            return Some(("…", RUNNING, format!("{} is describing it... {}", self.model, widgets::fmt_secs(secs))));
         }
         if covered && !p.text(RefRole::Person).is_empty() {
             let tip = format!("From the whole person: {}", p.text(RefRole::Person));
@@ -492,7 +497,11 @@ impl Viewer<'_> {
         match self.notes.get(&(node, role)) {
             Some(Note::Failed(error)) => return Some((icons::WARN, Palette::ERR, error.clone())),
             Some(Note::Offer(_)) => {
-                return Some((icons::INFO, Palette::INFO, "Bonsai's description is offered in Properties".to_string()))
+                return Some((
+                    icons::INFO,
+                    Palette::INFO,
+                    format!("{}'s description is offered in Properties", self.model),
+                ))
             }
             None => {}
         }
@@ -1123,6 +1132,7 @@ fn short(text: &str, max: usize) -> String {
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     ensure_loaded(app);
+    app.nodes.model = app.model_name();
     // The LoRA nodes pick from the LoRAs card's list (ComfyUI's files and the saved LoRAs).
     let hints: Vec<PathBuf> = app
         .nodes
@@ -1165,7 +1175,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             ScrollArea::vertical()
                 .id_salt("nodes-left-scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| left_panel(ui, &mut acts));
+                .show(ui, |ui| left_panel(ui, &app.nodes.model, &mut acts));
         });
 
     egui::SidePanel::right("nodes-right")
@@ -1204,6 +1214,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             writing,
             lora_choices: &ns.lora_choices,
             whole: &whole,
+            model: &ns.model,
             now: app.time,
             acts: Vec::new(),
             rects: Vec::new(),
@@ -1392,7 +1403,7 @@ fn zoom_wheel_events(events: &mut [egui::Event]) {
     }
 }
 
-fn left_panel(ui: &mut Ui, acts: &mut Vec<Act>) {
+fn left_panel(ui: &mut Ui, model: &ModelName, acts: &mut Vec<Act>) {
     widgets::section_label(ui, "Add node");
     for (index, (name, tip)) in ADD_KINDS.iter().enumerate() {
         let button =
@@ -1407,7 +1418,7 @@ fn left_panel(ui: &mut Ui, acts: &mut Vec<Act>) {
         "Pick a photo in a Picture node.",
         "Drag from an output (Face, Outfit, Pose ...) to the node that uses it.",
         "Wire people and places into the Shot and the Shot into a Prompt node.",
-        "Run (Ctrl+Enter): Bonsai describes what the wires need, then writes the prompt.",
+        &model.fill("Run (Ctrl+Enter): {model} describes what the wires need, then writes the prompt."),
         "Double-click the canvas to search nodes; right-click it for the add menu; drop a wire on empty space to add a matching one.",
         "Mouse wheel zooms; middle-drag (or drag the empty canvas) moves around; Shift+drag selects.",
         "Ctrl+Z / Ctrl+Y undo and redo; Ctrl+C / Ctrl+V copy and paste nodes; Workflow: templates, open, save.",
@@ -1434,7 +1445,7 @@ fn run_bar(ui: &mut Ui, ns: &mut NodesState, now: f64, start_first: bool, acts: 
                 acts.push(Act::Cancel);
             }
         } else {
-            let label = if start_first { "Start Bonsai and run" } else { "Run" };
+            let label = if start_first { format!("Start {} and run", ns.model.mid()) } else { "Run".to_string() };
             let run = egui::Button::new(
                 RichText::new(format!("{} {label}", icons::PLAY)).font(theme::semibold(13.5)).color(Color32::WHITE),
             )
@@ -1527,9 +1538,10 @@ fn properties(
         NodeKind::Picture(p) => {
             let wired: Vec<RefRole> = wired.iter().filter(|(id, _)| *id == node.0).map(|(_, r)| *r).collect();
             let covered = whole.get(&node).map_or(&[][..], Vec::as_slice);
-            picture_properties(ui, node, p, &wired, covered, &ns.describes, &mut ns.notes, now, acts);
+            let lists = (ns.describes.as_slice(), &mut ns.notes);
+            picture_properties(ui, node, p, &wired, covered, lists, &ns.model, now, acts);
         }
-        NodeKind::Lora(l) => lora_properties(ui, l, &ns.lora_choices),
+        NodeKind::Lora(l) => lora_properties(ui, l, &ns.lora_choices, &ns.model),
         NodeKind::Video(_) => {}
         NodeKind::Shot(s) => {
             ui.label(
@@ -1541,8 +1553,8 @@ fn properties(
             s.spec.video = video.clone();
             shot_form::shot_panel(ui, &mut s.spec, true);
             s.spec.video = None;
-            shot_form::look_panel(ui, &mut s.spec);
-            shot_form::dialogue_panel(ui, &mut s.spec);
+            shot_form::look_panel(ui, &mut s.spec, &ns.model);
+            shot_form::dialogue_panel(ui, &mut s.spec, &ns.model);
         }
         NodeKind::Prompt(p) => {
             if p.prompt.trim().is_empty() {
@@ -1596,7 +1608,7 @@ fn video_properties(ui: &mut Ui, ns: &mut NodesState, node: NodeId, now: f64, ac
     let before = duration;
     let work = ns.video_work.entry(node).or_default();
     let Some(NodeKind::Video(v)) = ns.snarl.get_node_mut(node) else { return };
-    let events = video_panel::video_panel(ui, &mut v.video, &mut duration, &work.view(now), false);
+    let events = video_panel::video_panel(ui, &mut v.video, &mut duration, &work.view(now, ns.model.clone()), false);
     if !events.is_empty() {
         acts.push(Act::Video(node, events));
     }
@@ -1623,8 +1635,8 @@ fn picture_properties(
     p: &mut PictureNode,
     wired: &[RefRole],
     covered: &[RefRole],
-    describes: &[NodeDescribe],
-    notes: &mut HashMap<(NodeId, RefRole), Note>,
+    (describes, notes): (&[NodeDescribe], &mut HashMap<(NodeId, RefRole), Note>),
+    model: &ModelName,
     now: f64,
     acts: &mut Vec<Act>,
 ) {
@@ -1658,10 +1670,10 @@ fn picture_properties(
         .collect();
     if shown.is_empty() {
         ui.label(
-            RichText::new(
+            RichText::new(model.fill(
                 "Wire an output (Face, Outfit, Pose ...) into a Person, Place, Object or Style node: Run then has \
-                 Bonsai describe that aspect.",
-            )
+                 {model} describe that aspect.",
+            ))
             .small()
             .color(Palette::TEXT_DIM),
         );
@@ -1686,13 +1698,13 @@ fn picture_properties(
             } else if !p.text(role).is_empty() {
                 let again = ui
                     .add_enabled(p.path.is_some(), egui::Button::new("Re-describe").small())
-                    .on_hover_text("Ask Bonsai to look at this aspect of the picture again");
+                    .on_hover_text(format!("Ask {} to look at this aspect of the picture again", model.mid()));
                 if again.clicked() {
                     acts.push(Act::Redescribe(node, role));
                 }
             }
             let source = match p.aspect(role) {
-                Some(a) if a.is_auto() => Some("by Bonsai"),
+                Some(a) if a.is_auto() => Some("by the model"),
                 Some(a) if !a.text.trim().is_empty() => Some("yours"),
                 _ => used.then_some("described on Run"),
             };
@@ -1707,7 +1719,8 @@ fn picture_properties(
             Some(Note::Offer(text)) => {
                 let text = text.clone();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Bonsai's description is ready:").small().color(Palette::INFO));
+                    let ready = format!("{}'s description is ready:", model);
+                    ui.label(RichText::new(ready).small().color(Palette::INFO));
                     if ui.small_button("Use it").on_hover_text(text.as_str()).clicked() {
                         let aspect = p.aspect_mut(role);
                         aspect.text = text.clone();
@@ -1720,13 +1733,13 @@ fn picture_properties(
             }
             None => {}
         }
-        let hint = if is_whole {
-            "Face, hair, build and outfit in one: Bonsai looks at the picture once on Run, or type it yourself"
+        let hint = model.fill(if is_whole {
+            "Face, hair, build and outfit in one: {model} looks at the picture once on Run, or type it yourself"
         } else if covered.contains(&role) {
             "Comes from the whole person above; type here to say it yourself"
         } else {
-            "Bonsai describes it on Run, or type it yourself"
-        };
+            "{model} describes it on Run, or type it yourself"
+        });
         let aspect = p.aspect_mut(role);
         ui.add(
             TextEdit::multiline(&mut aspect.text)
@@ -1737,7 +1750,7 @@ fn picture_properties(
     }
 }
 
-fn lora_properties(ui: &mut Ui, l: &mut Lora, choices: &[Lora]) {
+fn lora_properties(ui: &mut Ui, l: &mut Lora, choices: &[Lora], model: &ModelName) {
     egui::ComboBox::from_id_salt("nodes-lora-saved")
         .selected_text(if l.name.trim().is_empty() { "Choose a LoRA..." } else { l.label() })
         .width(ui.available_width())
@@ -1770,7 +1783,7 @@ fn lora_properties(ui: &mut Ui, l: &mut Lora, choices: &[Lora]) {
     if ui.button(format!("{} Trigger", icons::ADD)).clicked() {
         l.triggers.push(String::new());
     }
-    ui.label(RichText::new("Hint for Bonsai (optional)").small().color(Palette::TEXT_DIM));
+    ui.label(RichText::new(format!("Hint for {} (optional)", model.mid())).small().color(Palette::TEXT_DIM));
     ui.add(TextEdit::singleline(&mut l.hint).desired_width(f32::INFINITY).hint_text("e.g. tie it to her steps"));
 }
 

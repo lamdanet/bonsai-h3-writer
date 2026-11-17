@@ -1,4 +1,4 @@
-//! Bonsai H3 Writer - desktop app.
+//! H3 Writer - desktop app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod gui;

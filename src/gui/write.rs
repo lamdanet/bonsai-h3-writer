@@ -27,6 +27,7 @@ use bh3::history::HistoryEntry;
 use bh3::lengths;
 use bh3::lint::{self, LintContext, LintIssue, Severity};
 use bh3::request::{RefRole, MAX_R2V_REFS};
+use bh3::runtime::ModelName;
 use bh3::service::{phase, Command, Event, JobId, JobKind};
 use bh3::writer::{self, WriteJob, WriteOutcome};
 use eframe::egui::{
@@ -112,9 +113,8 @@ impl Run {
     /// The status line: what happens now and for how long.
     fn status_text(&self, now: f64) -> String {
         let secs = widgets::fmt_secs((now - self.started).max(0.0) as u64);
-        let waiting = [phase::QUEUED, phase::STARTING, phase::LOADING, phase::WAIT_STOP, phase::CANCELLING];
         let text = match self.stage {
-            _ if waiting.contains(&self.phase.as_str()) => self.phase.clone(),
+            _ if phase::is_waiting(&self.phase) => self.phase.clone(),
             Stage::Describe => match self.describes.len() {
                 0 => "Getting ready...".to_string(),
                 n => format!("Describing {}...", common::plural(n, "picture", "pictures")),
@@ -157,6 +157,8 @@ pub struct WriteState {
     /// The text this page last put into `app.activity`.
     activity: Option<String>,
     saver: Saver,
+    /// The name texts use for the model ([`AppState::model_name`], set every frame).
+    model: ModelName,
 }
 
 /// Char range of a 1-based line (to select it in the prompt).
@@ -417,10 +419,11 @@ fn advance(app: &mut AppState) {
     let todo = undescribed(&app.write.page.pictures);
     if !todo.is_empty() {
         if run.described_once {
-            return stop(app, "Bonsai gave no description for a picture: write again".to_string());
+            return stop(app, format!("{} gave no description for a picture: write again", app.model_name()));
         }
         if app.status.props.as_ref().is_some_and(|p| !p.vision) {
-            return stop(app, "This Bonsai model cannot see pictures (no vision projector): load one that can".into());
+            let text = format!("{} cannot see pictures (no vision projector): load a model that can", app.model_name());
+            return stop(app, text);
         }
         if let Some((path, _)) = todo.iter().find(|(path, _)| !path.is_file()) {
             return stop(app, format!("The picture is not found: {}", path.display()));
@@ -508,7 +511,7 @@ fn finished(app: &mut AppState, outcome: &WriteOutcome) {
     if outcome.prompt.trim().is_empty() {
         let mut text = match stage {
             Stage::Fix => "The automatic fix came back empty: the first prompt is kept".to_string(),
-            _ => "Bonsai answered without a prompt".to_string(),
+            _ => format!("{} answered without a prompt", app.model_name()),
         };
         if result.finish_reason == "length" {
             text.push_str(&format!(" (it used all {max_tokens} tokens)"));
@@ -537,7 +540,7 @@ fn finished(app: &mut AppState, outcome: &WriteOutcome) {
     };
     app.write.stream.clear();
     let cut_off = (result.finish_reason == "length")
-        .then(|| format!("Bonsai stopped at the {max_tokens} token limit: the prompt may be cut off"));
+        .then(|| format!("{} stopped at the {max_tokens} token limit: the prompt may be cut off", app.model_name()));
     if let Some(fix) = auto_fix(&outcome.lint, stage == Stage::Fix) {
         let w = &app.write.page.written;
         let mut fix_job = common::followup_job(
@@ -693,6 +696,7 @@ struct Actions {
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     init(app);
+    app.write.model = app.model_name();
     let mut acts = Actions::default();
     if !app.show_setup {
         read_keys(app, ctx, &mut acts);
@@ -808,16 +812,18 @@ fn inputs(ui: &mut Ui, ws: &mut WriteState, bonsai: &BonsaiView, now: f64, acts:
     ui.add_enabled_ui(!running, |ui| {
         pictures_panel(ui, ws, acts);
         let page = &mut ws.page;
+        let model = &ws.model;
         widgets::panel(ui, "write-what", "What happens", true, |ui| {
             ui.add(
                 TextEdit::multiline(&mut page.action)
                     .id_salt("write-what-text")
                     .desired_rows(5)
                     .desired_width(f32::INFINITY)
-                    .hint_text(
+                    .hint_text(format!(
                         "What happens, in your own words - e.g. \"She walks to the window, turns and smiles.\" \
-                         Name shots or camera moves if you want them; otherwise Bonsai chooses.",
-                    ),
+                         Name shots or camera moves if you want them; otherwise {} chooses.",
+                        model.mid()
+                    )),
             );
         });
         widgets::panel(ui, "write-length", "Length", true, |ui| {
@@ -853,22 +859,23 @@ fn pictures_panel(ui: &mut Ui, ws: &mut WriteState, acts: &mut Actions) {
         .map(|d| (d.path.clone(), d.role))
         .collect();
     let note = ws.describe_note.clone();
+    let model = ws.model.clone();
     widgets::panel(ui, "write-pictures", &title, true, |ui| {
         for (i, p) in ws.page.pictures.iter_mut().enumerate() {
             let busy = describing.iter().any(|(path, role)| *path == p.path && *role == p.role);
-            picture_card(ui, i, p, busy, acts);
+            picture_card(ui, i, p, busy, &model, acts);
             ui.add_space(6.0);
         }
         if let Some(note) = &note {
             ui.label(RichText::new(format!("{} {note}", icons::WARN)).small().color(Palette::WARN));
             ui.add_space(4.0);
         }
-        add_tile(ui, count < MAX_R2V_REFS, acts);
+        add_tile(ui, count < MAX_R2V_REFS, &model, acts);
     });
 }
 
 /// One picture: thumbnail, name, role chip, remove; Bonsai's description under it.
-fn picture_card(ui: &mut Ui, index: usize, p: &mut Picture, describing: bool, acts: &mut Actions) {
+fn picture_card(ui: &mut Ui, index: usize, p: &mut Picture, describing: bool, model: &ModelName, acts: &mut Actions) {
     egui::Frame::new()
         .fill(CARD_FILL)
         .stroke(Stroke::new(1.0_f32, CARD_LINE))
@@ -895,7 +902,7 @@ fn picture_card(ui: &mut Ui, index: usize, p: &mut Picture, describing: bool, ac
                     ui.add(egui::Label::new(name).truncate()).on_hover_text(p.path.display().to_string());
                 });
             });
-            description_row(ui, index, p, describing, acts);
+            description_row(ui, index, p, describing, model, acts);
         });
 }
 
@@ -943,26 +950,27 @@ fn role_chip(ui: &mut Ui, index: usize, p: &mut Picture) -> bool {
 }
 
 /// Bonsai's description (folded), "Describe again", or what happens to a picture not described.
-fn description_row(ui: &mut Ui, index: usize, p: &Picture, describing: bool, acts: &mut Actions) {
+fn description_row(ui: &mut Ui, index: usize, p: &Picture, describing: bool, model: &ModelName, acts: &mut Actions) {
     let dim = |text: &str| RichText::new(text).small().color(Palette::TEXT_FAINT);
     if describing {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(12.0));
-            ui.label(dim("Bonsai is describing it..."));
+            ui.label(dim(&model.fill("{model} is describing it...")));
         });
     } else if p.described() {
         ui.horizontal_top(|ui| {
-            egui::CollapsingHeader::new(RichText::new("Bonsai's description").small().color(Palette::TEXT_DIM))
+            let title = format!("{}'s description", model);
+            egui::CollapsingHeader::new(RichText::new(title).small().color(Palette::TEXT_DIM))
                 .id_salt(("write-description", index))
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.label(RichText::new(&p.description).small().color(Palette::TEXT_DIM));
                 });
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                let again = ui.small_button(format!("{} Describe again", icons::RESTART)).on_hover_text(
-                    "Ask Bonsai for a new description of this picture (the saved one is kept for this file and \
+                let again = ui.small_button(format!("{} Describe again", icons::RESTART)).on_hover_text(model.fill(
+                    "Ask {model} for a new description of this picture (the saved one is kept for this file and \
                      role until then; after switching models, this gives the new model's)",
-                );
+                ));
                 if again.clicked() {
                     acts.redescribe = Some(index);
                 }
@@ -977,8 +985,10 @@ fn description_row(ui: &mut Ui, index: usize, p: &Picture, describing: bool, act
                 _ => "Not described yet".to_string(),
             };
             ui.label(dim(&text));
-            let tip = "Bonsai describes it now - instantly when this file was described for this role before \
-                       (Write prompt also describes it first)";
+            let tip = model.fill(
+                "{model} describes it now - instantly when this file was described for this role before \
+                 (Write prompt also describes it first)",
+            );
             if ui.small_button("Describe now").on_hover_text(tip).clicked() {
                 acts.redescribe = Some(index);
             }
@@ -987,7 +997,7 @@ fn description_row(ui: &mut Ui, index: usize, p: &Picture, describing: bool, act
 }
 
 /// "Add pictures" (click to pick; pictures dropped anywhere on the page land here too).
-fn add_tile(ui: &mut Ui, room: bool, acts: &mut Actions) {
+fn add_tile(ui: &mut Ui, room: bool, model: &ModelName, acts: &mut Actions) {
     let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), Sense::click());
     let accent = theme::accent(ui.ctx());
@@ -1002,7 +1012,8 @@ fn add_tile(ui: &mut Ui, room: bool, acts: &mut Actions) {
         format!("H3 takes at most {MAX_R2V_REFS} pictures")
     };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), color);
-    let tip = "A person, a place, an outfit... Bonsai describes each picture once; the role says what it gives";
+    let tip =
+        model.fill("A person, a place, an outfit... {model} describes each picture once; the role says what it gives");
     if room && resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
         acts.pick = true;
     }
@@ -1080,7 +1091,7 @@ fn result(ui: &mut Ui, ws: &mut WriteState, monospace: bool, acts: &mut Actions)
                     ui.label(RichText::new(format!("{words} words")).small().color(Palette::TEXT_DIM));
                     if let Some(shots) = shots_text(report) {
                         ui.label(RichText::new(format!("· {shots}")).small().color(Palette::TEXT_DIM))
-                            .on_hover_text("The shots Bonsai chose for what happens");
+                            .on_hover_text(format!("The shots {} chose for what happens", ws.model.mid()));
                     }
                 }
                 _ => {}
@@ -1097,7 +1108,7 @@ fn result(ui: &mut Ui, ws: &mut WriteState, monospace: bool, acts: &mut Actions)
             return;
         }
         let jump = ws.jump_to_line.take().filter(|_| idle);
-        prompt_view(ui, shown, monospace, running.is_some(), jump);
+        prompt_view(ui, shown, monospace, running.is_some(), jump, &ws.model);
         ui.add_space(6.0);
         ui.add_enabled_ui(idle && has_prompt, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1127,7 +1138,7 @@ fn result(ui: &mut Ui, ws: &mut WriteState, monospace: bool, acts: &mut Actions)
 }
 
 /// The prompt, read-only and selectable (sections and tags coloured); `jump` selects a line.
-fn prompt_view(ui: &mut Ui, text: &str, monospace: bool, running: bool, jump: Option<usize>) {
+fn prompt_view(ui: &mut Ui, text: &str, monospace: bool, running: bool, jump: Option<usize>, model: &ModelName) {
     let id = egui::Id::new("write-prompt-view");
     if let Some((start, end)) = jump.and_then(|line| line_char_range(text, line)) {
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -1161,7 +1172,7 @@ fn prompt_view(ui: &mut Ui, text: &str, monospace: bool, running: bool, jump: Op
                 .desired_rows(12)
                 .desired_width(f32::INFINITY)
                 .background_color(Palette::INPUT)
-                .hint_text("Waiting for Bonsai...")
+                .hint_text(model.fill("Waiting for {model}..."))
                 .show(ui);
         });
 }

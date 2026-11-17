@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use bh3::describe;
 use bh3::lengths;
 use bh3::request::RefRole;
+use bh3::runtime::ModelName;
 use bh3::service::{Command, Event, JobId, JobKind};
 use bh3::video::{self, RefVideo, VideoRole, VideoShot};
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, TextEdit, Ui};
@@ -91,6 +92,8 @@ pub struct VideoView<'a> {
     pub stills: &'a [(u64, PathBuf)],
     /// Shots (and the person) being described, with the time they started.
     pub describing: Vec<(VideoTarget, f64)>,
+    /// The name texts use for the model.
+    pub model: ModelName,
 }
 
 impl VideoView<'_> {
@@ -170,10 +173,11 @@ pub struct VideoWork {
 }
 
 impl VideoWork {
-    /// What the card shows.
-    pub fn view(&self, now: f64) -> VideoView<'_> {
+    /// What the card shows (`model`: the name texts use for the model).
+    pub fn view(&self, now: f64, model: ModelName) -> VideoView<'_> {
         VideoView {
             now,
+            model,
             // Stills of known shots are made quietly: the card keeps its shots meanwhile.
             scanning: self.scan.as_ref().filter(|s| !s.stills_only).map(|s| s.started),
             error: self.error.as_deref(),
@@ -524,14 +528,14 @@ pub fn video_panel(
             events.push(VideoEvent::Picked(path));
         }
         match video.as_mut() {
-            None => empty_card(ui, &mut events),
+            None => empty_card(ui, &view.model, &mut events),
             Some(v) => video_card(ui, v, duration_s, view, wide, &mut events),
         }
     });
     events
 }
 
-fn empty_card(ui: &mut Ui, events: &mut Vec<VideoEvent>) {
+fn empty_card(ui: &mut Ui, model: &ModelName, events: &mut Vec<VideoEvent>) {
     ui.horizontal_wrapped(|ui| {
         let tip = "A video whose shots, cuts, camera and movement the clip follows (<Video 1>)";
         if ui.button(format!("{} Add a video", icons::ADD)).on_hover_text(tip).clicked() {
@@ -540,7 +544,7 @@ fn empty_card(ui: &mut Ui, events: &mut Vec<VideoEvent>) {
             }
         }
         ui.label(
-            RichText::new("ffmpeg finds its cuts, Bonsai describes each shot · drop a video here")
+            RichText::new(format!("ffmpeg finds its cuts, {} describes each shot · drop a video here", model.mid()))
                 .small()
                 .color(Palette::TEXT_DIM),
         );
@@ -672,8 +676,9 @@ fn video_card(
             !scanning && undescribed && !v.shots.is_empty(),
             egui::Button::new(format!("{} Describe shots", icons::IMAGE)).small(),
         );
-        let tip =
-            "Bonsai looks at each shot without text once: its framing on big frames, then the movement (~35 s each)";
+        let tip = view.model.fill(
+            "{model} looks at each shot without text once: its framing on big frames, then the movement (~35 s each)",
+        );
         if describe.on_hover_text(tip).clicked() {
             events.push(VideoEvent::DescribeAll);
         }
@@ -681,9 +686,11 @@ fn video_card(
             events.push(VideoEvent::CancelDescribes);
         }
         let can_redo = !scanning && view.describing.is_empty() && !v.shots.is_empty();
-        let tip = "Bonsai describes the shots with these settings (those made with them before come from the cache); \
-                   shot texts you wrote yourself are kept";
-        if widgets::describe_look_menu(ui, "video-look", &mut v.describe_look, "the video's shots", can_redo, tip)
+        let tip = view.model.fill(
+            "{model} describes the shots with these settings (those made with them before come from the cache); \
+             shot texts you wrote yourself are kept",
+        );
+        if widgets::describe_look_menu(ui, "video-look", &mut v.describe_look, "the video's shots", can_redo, &tip)
             .redescribe
         {
             events.push(VideoEvent::Redescribe);
@@ -763,7 +770,7 @@ fn shot_row(
                                 .max_width(270.0)
                                 .corner_radius(CornerRadius::same(4)),
                         )
-                        .on_hover_text("The frames Bonsai looks at, in time order");
+                        .on_hover_text(format!("The frames {} looks at, in time order", view.model.mid()));
                     }
                     ui.vertical(|ui| {
                         ui.add(
@@ -784,7 +791,7 @@ fn shot_row(
                             .max_width(ui.available_width())
                             .corner_radius(CornerRadius::same(4)),
                     )
-                    .on_hover_text("The frames Bonsai looks at, in time order");
+                    .on_hover_text(format!("The frames {} looks at, in time order", view.model.mid()));
                 }
                 ui.add(
                     TextEdit::multiline(&mut shot.description)
@@ -817,13 +824,17 @@ fn state_row(
             let secs = widgets::fmt_secs((view.now - started).max(0.0) as u64);
             ui.label(small(&format!("Describing... {secs}"), Palette::TEXT));
         } else if auto {
-            let tip = "Re-describe: Bonsai looks at it again (the saved description is skipped)";
-            if widgets::icon_button(ui, icons::RESTART, tip).clicked() {
+            let tip = view.model.fill("Re-describe: {model} looks at it again (the saved description is skipped)");
+            if widgets::icon_button(ui, icons::RESTART, &tip).clicked() {
                 events.push(VideoEvent::Describe { target, fresh: true });
             }
-            ui.label(small(&format!("{} written by Bonsai - edit freely", icons::CHECK), Palette::TEXT_DIM));
+            ui.label(small(&format!("{} written by the model - edit freely", icons::CHECK), Palette::TEXT_DIM));
         } else {
-            let label = if empty { "Describe with Bonsai" } else { "Replace with Bonsai's description" };
+            let label = if empty {
+                format!("Describe with {}", view.model.mid())
+            } else {
+                format!("Replace with {}'s description", view.model)
+            };
             if ui.add(egui::Button::new(format!("{} {label}", icons::IMAGE)).small()).clicked() {
                 events.push(VideoEvent::Describe { target, fresh: false });
             }

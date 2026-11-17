@@ -140,24 +140,27 @@ pub(super) struct BonsaiView {
 pub(super) fn bonsai_view(app: &AppState) -> BonsaiView {
     let status = &app.status;
     let known = *status != StatusSnapshot::default();
-    let dim = |text: &str| Some(Hint { text: text.to_string(), color: Palette::TEXT_DIM, open: None });
+    let model = app.model_name();
+    let dim = |text: &str| Some(Hint { text: model.fill(text), color: Palette::TEXT_DIM, open: None });
     let (can_run, hint) = match &status.state {
         _ if !known => (true, None),
         ServerState::Ready => (true, None),
         ServerState::Starting | ServerState::Loading => {
-            (true, dim("Bonsai is starting: the prompt is written as soon as it is ready"))
+            (true, dim("{model} is starting: the prompt is written as soon as it is ready"))
         }
         _ if !status.install_ok => (
             false,
             Some(Hint {
-                text: "Choose the Bonsai folder first".to_string(),
+                text: "Choose a model first (Model workspace)".to_string(),
                 color: Palette::WARN,
                 open: Some(Workspace::Server),
             }),
         ),
-        _ if app.config.auto_start => (true, dim("Bonsai starts automatically (~7.7 GB VRAM: close ComfyUI first)")),
+        _ if app.config.auto_start => {
+            (true, dim("{model} starts automatically (it takes the graphics memory: close ComfyUI first)"))
+        }
         // The button starts it (`start_first`).
-        _ => (true, dim("Bonsai is off: the button starts it (~7.7 GB of graphics memory: close ComfyUI first)")),
+        _ => (true, dim("{model} is off: the button starts it (it takes the graphics memory: close ComfyUI first)")),
     };
     let start_first = status.install_ok
         && !app.config.auto_start
@@ -175,7 +178,7 @@ pub fn needs_start(app: &AppState) -> bool {
 /// Why Bonsai cannot take a job now (`None`: it can, maybe after an auto-start).
 pub fn bonsai_blocked(app: &AppState) -> Option<String> {
     let view = bonsai_view(app);
-    (!view.can_run).then(|| view.hint.map_or_else(|| "Bonsai cannot take a job now".to_string(), |h| h.text))
+    (!view.can_run).then(|| view.hint.map_or_else(|| format!("{} cannot take a job now", app.model_name()), |h| h.text))
 }
 
 // ---------------------------------------------------------------------------------------------

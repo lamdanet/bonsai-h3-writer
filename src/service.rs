@@ -163,7 +163,8 @@ pub enum Event {
     Status(Box<StatusSnapshot>),
     /// Job accepted (queued or running).
     JobQueued(JobId),
-    /// e.g. "Starting Bonsai...", "Loading model...", "Thinking...", "Writing..." (see [`phase`]).
+    /// e.g. "Starting Bonsai...", "Loading model...", "Thinking...", "Writing..." (see [`phase`]:
+    /// `{model}` is sent filled in with the model's name).
     JobPhase { id: JobId, phase: String },
     /// New text since the last delta.
     JobDelta { id: JobId, reasoning: String, content: String },
@@ -199,14 +200,16 @@ pub enum Event {
     ShutdownComplete,
 }
 
-/// Texts sent in [`Event::JobPhase`] (public so the UI can recognise them).
+/// Texts sent in [`Event::JobPhase`] (public so the UI can recognise them). `{model}` is sent
+/// filled in with the model's name ([`crate::runtime::ModelName::fill`]); [`same`] and
+/// [`is_waiting`] recognise the filled-in texts.
 pub mod phase {
     /// Queued behind the running job.
     pub const QUEUED: &str = "Waiting for the previous job...";
     /// A stop (manual, restart or idle) is in progress; the job continues after it.
-    pub const WAIT_STOP: &str = "Waiting for Bonsai to stop...";
+    pub const WAIT_STOP: &str = "Waiting for {model} to stop...";
     /// The launcher runs; nothing answers yet.
-    pub const STARTING: &str = "Starting Bonsai...";
+    pub const STARTING: &str = "Starting {model}...";
     /// llama-server answers 503 while it loads the model.
     pub const LOADING: &str = "Loading model...";
     /// Request sent; Bonsai reads the prompt (and images) before the first token.
@@ -221,6 +224,21 @@ pub mod phase {
     pub const FIND_EDITS: &str = "Step 1 of 2: finding what to change...";
     /// A focused fix's second request starts: Bonsai writes the prompt with the edits.
     pub const APPLY_EDITS: &str = "Step 2 of 2: writing the fixed prompt...";
+
+    /// `text` is the phase `key` with any model name filled in.
+    pub fn same(key: &str, text: &str) -> bool {
+        match key.split_once("{model}") {
+            Some((head, tail)) => {
+                text.len() > head.len() + tail.len() && text.starts_with(head) && text.ends_with(tail)
+            }
+            None => text == key,
+        }
+    }
+
+    /// `text` is a phase jobs wait in: queued, starting, loading, stopping or cancelling.
+    pub fn is_waiting(text: &str) -> bool {
+        [QUEUED, STARTING, LOADING, WAIT_STOP, CANCELLING].iter().any(|key| same(key, text))
+    }
 }
 
 /// UI side of the service.
@@ -346,10 +364,10 @@ const SLOTS_EVERY: Duration = Duration::from_secs(20);
 /// Whole-request timeout of one `/slots` check (a busy server answers between two batches).
 const SLOTS_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Job error when no usable Bonsai folder is configured.
-const NO_INSTALL: &str = "Choose the Bonsai folder first (Bonsai workspace)";
-/// Job error when the server is down and auto-start is off.
-const NOT_RUNNING: &str = "Bonsai is not running - press Start or enable auto-start";
+/// Job error when no usable model (the app's runtime model or a Bonsai-demo folder) is configured.
+const NO_INSTALL: &str = "Choose a model or the Bonsai-demo folder first (Model workspace)";
+/// Job error when the server is down and auto-start is off (`{model}`: the model's name).
+const NOT_RUNNING: &str = "{model} is not running - press Start or enable auto-start";
 
 // ---------------------------------------------------------------------------------------------
 // Plumbing shared by the threads
@@ -627,7 +645,7 @@ fn empty_answer_message(finish_reason: &str, params: &GenParams) -> String {
         "" => "none",
         other => other,
     };
-    let mut msg = format!("Bonsai returned an empty answer (finish_reason {reason})");
+    let mut msg = format!("{{model}} returned an empty answer (finish_reason {reason})");
     if reason == "length" {
         if params.thinking != ThinkingMode::Off {
             msg.push_str(&format!(
@@ -644,7 +662,7 @@ fn empty_answer_message(finish_reason: &str, params: &GenParams) -> String {
 /// Toast after the idle auto-stop.
 fn idle_stop_notice(minutes: u32) -> String {
     let unit = if minutes == 1 { "minute" } else { "minutes" };
-    format!("Bonsai stopped after {minutes} idle {unit} - GPU free for ComfyUI")
+    format!("{{model}} stopped after {minutes} idle {unit} - GPU free for ComfyUI")
 }
 
 /// Job error without a usable install; lists the install's problems when there is one.
@@ -660,16 +678,16 @@ fn no_install_message(problems: &[String]) -> String {
 fn start_failed_message(state: &ServerState) -> String {
     match state {
         ServerState::Failed(reason) if !reason.trim().is_empty() => {
-            format!("Bonsai failed to start: {}", reason.trim())
+            format!("{{model}} failed to start: {}", reason.trim())
         }
-        _ => "Bonsai stopped while starting - see the log in the Bonsai workspace".to_string(),
+        _ => "{model} stopped while starting - see the log in the Model workspace".to_string(),
     }
 }
 
 /// Job error when the server did not get ready in time.
 fn start_timeout_message(timeout: Duration, state: &ServerState) -> String {
     format!(
-        "Bonsai did not get ready within {} s (still {}) - see the log in the Bonsai workspace",
+        "{{model}} did not get ready within {} s (still {}) - see the log in the Model workspace",
         timeout.as_secs(),
         state.label()
     )
@@ -1030,6 +1048,12 @@ impl Service {
         true
     }
 
+    /// The name texts use for the model ([`runtime::model_name`]): the running one, else the chosen one.
+    fn model(&self) -> runtime::ModelName {
+        let running = self.props.as_ref().filter(|_| self.last_state.is_ready());
+        runtime::model_name(&self.config, running.map(|p| p.model_path.as_str()))
+    }
+
     fn no_install_error(&self) -> String {
         let problems = self.desired_install.as_ref().map(BonsaiInstall::problems).unwrap_or_default();
         no_install_message(&problems)
@@ -1086,19 +1110,22 @@ impl Service {
         self.dirty = true;
     }
 
+    /// Fail every queued job with `error` (`{model}` filled in).
     fn fail_queue(&mut self, error: &str) {
+        let error = self.model().fill(error);
         for job in std::mem::take(&mut self.queue) {
-            self.out.send(Event::JobFailed { id: job.id, error: error.to_string() });
+            self.out.send(Event::JobFailed { id: job.id, error: error.clone() });
         }
         self.start_wait = None;
         self.dirty = true;
     }
 
     fn set_queue_phase(&mut self, text: &'static str) {
+        let model = self.model();
         for job in &mut self.queue {
             if job.phase != Some(text) {
                 job.phase = Some(text);
-                self.out.send(Event::JobPhase { id: job.id, phase: text.to_string() });
+                self.out.send(Event::JobPhase { id: job.id, phase: model.fill(text) });
             }
         }
     }
@@ -1179,6 +1206,7 @@ impl Service {
             client: mgr.client().clone(),
             cancel: Arc::clone(&cancel),
             out: self.out.clone(),
+            model: self.model(),
         };
         let done = self.internal_tx.clone();
         match thread::Builder::new().name(format!("bh3-job-{id}")).spawn(move || job_thread(ctx, done)) {
@@ -1269,12 +1297,13 @@ impl Service {
     fn launch(&mut self, force: bool) -> Result<(), String> {
         if let Some(task) = self.task_replacing_install() {
             return Err(format!(
-                "Not starting Bonsai: its files are being replaced ({}) - wait until it is done or cancel it",
+                "Not starting {}: its files are being replaced ({}) - wait until it is done or cancel it",
+                self.model().mid(),
                 task.title
             ));
         }
         let Some(usable) = self.manager.as_ref().map(|m| m.install().is_usable()) else {
-            return Err("Bonsai is still stopping - try again in a moment".to_string());
+            return Err(self.model().fill("{model} is still stopping - try again in a moment"));
         };
         if !usable {
             return Err(self.no_install_error());
@@ -1282,12 +1311,12 @@ impl Service {
         let opts = StartOptions { force, ..StartOptions::from_config(&self.config) };
         let started = match self.manager.as_mut() {
             Some(mgr) => mgr.start(&opts).map(|()| mgr.touch()),
-            None => return Err("Bonsai is still stopping - try again in a moment".to_string()),
+            None => return Err(self.model().fill("{model} is still stopping - try again in a moment")),
         };
         if let Err(e) = started {
             // `start` may have found a server that already answers (and set the state to it).
             self.observe_state();
-            return Err(format!("Could not start Bonsai: {e:#}"));
+            return Err(format!("Could not start {}: {e:#}", self.model().mid()));
         }
         self.refresh_state();
         self.next_log = Instant::now();
@@ -1298,14 +1327,16 @@ impl Service {
     fn manual_start(&mut self) {
         if self.stopping.is_some() {
             self.start_after_stop = true;
-            self.out.notice("Bonsai is stopping - it starts again right after");
+            self.out.notice(self.model().fill("{model} is stopping - it starts again right after"));
             return;
         }
         self.reconcile_manager();
         self.refresh_state();
         match self.last_state.clone() {
-            ServerState::Ready => self.out.notice("Bonsai is already running"),
-            ServerState::Starting | ServerState::Loading => self.out.notice("Bonsai is already starting"),
+            ServerState::Ready => self.out.notice(self.model().fill("{model} is already running")),
+            ServerState::Starting | ServerState::Loading => {
+                self.out.notice(self.model().fill("{model} is already starting"))
+            }
             _ => {
                 if let Err(error) = self.launch(true) {
                     self.out.error(error);
@@ -1324,7 +1355,7 @@ impl Service {
         }
         self.refresh_state();
         if self.last_state == ServerState::Stopped && !self.server_process_runs() {
-            self.out.notice("Bonsai is not running");
+            self.out.notice(self.model().fill("{model} is not running"));
             return;
         }
         self.begin_stop(StopReason::Manual);
@@ -1340,7 +1371,11 @@ impl Service {
     /// Without a usable install nothing is stopped: Bonsai could not be started again.
     fn restart(&mut self) {
         if !self.install_ok {
-            self.out.error(format!("Bonsai was not restarted (it could not start again): {}", self.no_install_error()));
+            self.out.error(format!(
+                "{} was not restarted (it could not start again): {}",
+                self.model(),
+                self.no_install_error()
+            ));
             return;
         }
         self.cancel_running();
@@ -1375,7 +1410,7 @@ impl Service {
             Ok(_) => self.stopping = Some(StopInProgress { started_by_us }),
             Err(e) => {
                 // The manager went down with the closure: carry on with a fresh one.
-                self.out.error(format!("Could not stop Bonsai: {e}"));
+                self.out.error(format!("Could not stop {}: {e}", self.model().mid()));
                 let install = self.built_install.clone().unwrap_or_default();
                 self.manager = Some(ServerManager::new(install, &self.built_url));
                 self.refresh_state();
@@ -1392,12 +1427,12 @@ impl Service {
         let stopped = result.is_ok();
         match result {
             Ok(()) => match reason {
-                StopReason::Manual => self.out.notice("Bonsai stopped"),
-                StopReason::Idle(minutes) => self.out.notice(idle_stop_notice(minutes)),
+                StopReason::Manual => self.out.notice(self.model().fill("{model} stopped")),
+                StopReason::Idle(minutes) => self.out.notice(self.model().fill(&idle_stop_notice(minutes))),
                 StopReason::Restart => {}
             },
             Err(e) => {
-                self.out.error(format!("Could not stop Bonsai: {e}"));
+                self.out.error(format!("Could not stop {}: {e}", self.model().mid()));
                 if let (StopReason::Idle(_), Some(mgr)) = (reason, self.manager.as_mut()) {
                     mgr.touch(); // try again after another idle period, not on every round
                 }
@@ -1509,7 +1544,7 @@ impl Service {
                 mgr.refresh();
                 if mgr.started_by_us() {
                     if let Err(e) = mgr.stop() {
-                        self.out.error(format!("Could not stop Bonsai: {e:#}"));
+                        self.out.error(format!("Could not stop {}: {e:#}", self.model().mid()));
                     }
                 }
             }
@@ -1529,12 +1564,16 @@ struct JobContext {
     client: BonsaiClient,
     cancel: Arc<AtomicBool>,
     out: Outbox,
+    /// The model's name for the job's errors (they say `{model}`).
+    model: runtime::ModelName,
 }
 
-/// Job thread body: run the job, send its final event, tell the control thread.
+/// Job thread body: run the job, send its final event (`{model}` in an error filled in), tell
+/// the control thread.
 fn job_thread(ctx: JobContext, done: Sender<Internal>) {
     let id = ctx.id;
     let terminal = match panic::catch_unwind(AssertUnwindSafe(|| run_job(&ctx))) {
+        Ok(Event::JobFailed { id, error }) => Event::JobFailed { id, error: ctx.model.fill(&error) },
         Ok(event) => event,
         Err(payload) => Event::JobFailed { id, error: format!("internal error: {}", panic_message(payload)) },
     };
@@ -1581,7 +1620,7 @@ fn run_job(ctx: &JobContext) -> Event {
                 } else {
                     String::new()
                 };
-                return Event::JobFailed { id, error: format!("Bonsai did not list what to change{reason}") };
+                return Event::JobFailed { id, error: format!("{{model}} did not list what to change{reason}") };
             }
             out.send(Event::JobPhase { id, phase: phase::APPLY_EDITS.to_string() });
         } else {
@@ -1652,7 +1691,7 @@ fn stream_request(ctx: &JobContext, messages: &[ChatMessage], params: &GenParams
     let cancelled = ctx.cancel.load(Ordering::SeqCst);
     match streamed {
         Err(_) if cancelled => Err(Event::JobCancelled(id)),
-        Err(e) => Err(Event::JobFailed { id, error: format!("Request to Bonsai failed: {e:#}") }),
+        Err(e) => Err(Event::JobFailed { id, error: format!("Request to {{model}} failed: {e:#}") }),
         Ok(result) if result.cancelled => Err(Event::JobCancelled(id)),
         Ok(result) => Ok(result),
     }
@@ -1680,7 +1719,7 @@ fn write_by_sections(ctx: &JobContext, job: &WriteJob, input: &crate::sections::
         ctx.out.send(Event::JobPhase { id, phase: step.label() });
         match ctx.client.chat_stream(messages, params, &ctx.cancel, &mut |_| {}) {
             Err(_) if ctx.cancel.load(Ordering::SeqCst) => Err(Event::JobCancelled(id)),
-            Err(e) => Err(Event::JobFailed { id, error: format!("Request to Bonsai failed: {e:#}") }),
+            Err(e) => Err(Event::JobFailed { id, error: format!("Request to {{model}} failed: {e:#}") }),
             Ok(result) if result.cancelled => Err(Event::JobCancelled(id)),
             Ok(result) => Ok(result),
         }
@@ -1921,7 +1960,7 @@ mod tests {
             QueueAction::Fail(msg) => assert!(msg.contains("within 300 s") && msg.contains("Loading"), "{msg}"),
             other => panic!("expected a timeout, got {other:?}"),
         }
-        let reason = QueueAction::Fail("Bonsai failed to start: CUDA out of memory".into());
+        let reason = QueueAction::Fail("{model} failed to start: CUDA out of memory".into());
         assert_eq!(queue_action(&failed, ours, t0, limit), reason);
         assert_eq!(queue_action(&failed, theirs, t0, limit), reason, "a start begun elsewhere failed");
         assert_eq!(queue_action(&failed, None, t0, limit), QueueAction::NeedStart, "old failure: try again");
@@ -1940,7 +1979,7 @@ mod tests {
 
     #[test]
     fn waiting_phases_per_state() {
-        assert_eq!(waiting_phase(&ServerState::Starting), Some("Starting Bonsai..."));
+        assert_eq!(waiting_phase(&ServerState::Starting), Some("Starting {model}..."));
         assert_eq!(waiting_phase(&ServerState::Loading), Some("Loading model..."));
         assert_eq!(waiting_phase(&ServerState::Stopping), Some(phase::WAIT_STOP));
         assert_eq!(waiting_phase(&ServerState::Ready), None);
@@ -1951,25 +1990,37 @@ mod tests {
     fn job_error_messages() {
         let off = GenParams::prompt_writer();
         let high = GenParams { thinking: ThinkingMode::High, max_tokens: 1500, ..GenParams::prompt_writer() };
-        assert_eq!(empty_answer_message("stop", &off), "Bonsai returned an empty answer (finish_reason stop)");
-        assert_eq!(empty_answer_message(" ", &off), "Bonsai returned an empty answer (finish_reason none)");
+        assert_eq!(empty_answer_message("stop", &off), "{model} returned an empty answer (finish_reason stop)");
+        assert_eq!(empty_answer_message(" ", &off), "{model} returned an empty answer (finish_reason none)");
         let thinking = empty_answer_message("length", &high);
-        assert!(thinking.starts_with("Bonsai returned an empty answer (finish_reason length)"));
+        assert!(thinking.starts_with("{model} returned an empty answer (finish_reason length)"));
         assert!(thinking.contains("turn thinking off or raise max tokens"), "{thinking}");
         assert!(thinking.contains("1500"), "{thinking}");
         let plain = empty_answer_message("length", &off);
         assert!(plain.contains("raise max tokens") && !plain.contains("thinking"), "{plain}");
 
-        assert_eq!(idle_stop_notice(10), "Bonsai stopped after 10 idle minutes - GPU free for ComfyUI");
-        assert_eq!(idle_stop_notice(1), "Bonsai stopped after 1 idle minute - GPU free for ComfyUI");
+        assert_eq!(idle_stop_notice(10), "{model} stopped after 10 idle minutes - GPU free for ComfyUI");
+        assert_eq!(idle_stop_notice(1), "{model} stopped after 1 idle minute - GPU free for ComfyUI");
+        let qwen = runtime::ModelName::new("Qwen3.8 27B Q4");
+        assert_eq!(
+            qwen.fill(&idle_stop_notice(1)),
+            "Qwen3.8 27B Q4 stopped after 1 idle minute - GPU free for ComfyUI"
+        );
+        assert_eq!(qwen.fill(phase::STARTING), "Starting Qwen3.8 27B Q4...");
+        assert!(phase::same(phase::STARTING, "Starting Qwen3.8 27B Q4..."));
+        assert!(phase::same(phase::LOADING, phase::LOADING) && !phase::same(phase::STARTING, "Starting ..."));
+        assert!(phase::is_waiting("Waiting for the model to stop...") && !phase::is_waiting(phase::THINKING));
 
-        assert_eq!(no_install_message(&[]), "Choose the Bonsai folder first (Bonsai workspace)");
+        assert_eq!(no_install_message(&[]), "Choose a model or the Bonsai-demo folder first (Model workspace)");
         let listed = no_install_message(&["no launcher script".into(), "no model".into()]);
-        assert_eq!(listed, "Choose the Bonsai folder first (Bonsai workspace): no launcher script; no model");
+        assert_eq!(
+            listed,
+            "Choose a model or the Bonsai-demo folder first (Model workspace): no launcher script; no model"
+        );
 
-        assert_eq!(start_failed_message(&ServerState::Failed(" boom ".into())), "Bonsai failed to start: boom");
+        assert_eq!(start_failed_message(&ServerState::Failed(" boom ".into())), "{model} failed to start: boom");
         assert!(start_failed_message(&ServerState::Stopped).contains("see the log"));
-        assert_eq!(NOT_RUNNING, "Bonsai is not running - press Start or enable auto-start");
+        assert_eq!(NOT_RUNNING, "{model} is not running - press Start or enable auto-start");
     }
 
     #[test]
@@ -2145,7 +2196,12 @@ mod tests {
         svc.send(Command::Cancel(42)); // unknown id: ignored
         svc.send(Command::Submit { id: 2, kind: chat_job("hi", 8) });
         let failed = ev.wait_for(Duration::from_secs(15), |e| matches!(e, Event::JobFailed { id: 2, .. }));
-        assert_eq!(failed, Some(Event::JobFailed { id: 2, error: NOT_RUNNING.to_string() }), "{:#?}", ev.job_events());
+        assert_eq!(
+            failed,
+            Some(Event::JobFailed { id: 2, error: runtime::ModelName::default().fill(NOT_RUNNING) }),
+            "{:#?}",
+            ev.job_events()
+        );
         let status = ev.wait_for(Duration::from_secs(5), |e| matches!(e, Event::Status(s) if s.queued == 0));
         let Some(Event::Status(status)) = status else { panic!("no status after the failure") };
         assert_eq!(status.install.as_ref(), Some(&install));
@@ -2166,7 +2222,7 @@ mod tests {
         svc.send(Command::RestartServer);
         let error = ev.wait_for(Duration::from_secs(15), |e| matches!(e, Event::Error(_)));
         let Some(Event::Error(text)) = error else { panic!("no error: {:#?}", ev.job_events()) };
-        assert!(text.starts_with("Bonsai was not restarted") && text.contains(NO_INSTALL), "{text}");
+        assert!(text.starts_with("The model was not restarted") && text.contains(NO_INSTALL), "{text}");
         assert!(!ev.saw(|e| matches!(e, Event::Status(s) if s.state == ServerState::Stopping)));
         svc.send(Command::Shutdown);
         assert!(svc.wait_shutdown(Duration::from_secs(15)));
@@ -2405,7 +2461,7 @@ mod tests {
                 problems.check(!outcome.prompt.trim().is_empty(), || format!("empty prompt: {outcome:?}"));
                 problems.check(outcome.history_id.is_none(), || "saved to history with save_history off".into());
             }
-            Some(Event::JobFailed { error, .. }) if error.starts_with("Bonsai returned an empty answer") => {}
+            Some(Event::JobFailed { error, .. }) if error.contains(" returned an empty answer (") => {}
             other => problems.0.push(format!("write job: {other:?}")),
         }
     }

@@ -3,6 +3,7 @@
 
 use bh3::lengths;
 use bh3::request::{CameraPreset, DialogueLine, RequestSpec, StylePreset};
+use bh3::runtime::ModelName;
 use bh3::video as vid;
 use eframe::egui::{self, RichText, TextEdit, Ui};
 
@@ -73,7 +74,7 @@ pub(super) fn shot_panel(ui: &mut Ui, spec: &mut RequestSpec, with_video: bool) 
     });
 }
 
-pub(super) fn look_panel(ui: &mut Ui, spec: &mut RequestSpec) {
+pub(super) fn look_panel(ui: &mut Ui, spec: &mut RequestSpec, model: &ModelName) {
     widgets::panel(ui, "write-look", "Look", true, |ui| {
         widgets::prop_row(ui, "Style", |ui| {
             egui::ComboBox::from_id_salt("write-style").width(170.0).selected_text(spec.style.label()).show_ui(
@@ -120,7 +121,7 @@ pub(super) fn look_panel(ui: &mut Ui, spec: &mut RequestSpec) {
                     );
                 }
                 CameraPreset::Auto => {
-                    ui.label(RichText::new("Bonsai chooses").color(Palette::TEXT_DIM));
+                    ui.label(RichText::new(format!("{model} chooses")).color(Palette::TEXT_DIM));
                 }
                 preset => {
                     ui.add(egui::Label::new(RichText::new(preset.words()).color(Palette::TEXT_DIM)).truncate());
@@ -152,7 +153,7 @@ pub(super) fn look_panel(ui: &mut Ui, spec: &mut RequestSpec) {
     });
 }
 
-pub(super) fn dialogue_panel(ui: &mut Ui, spec: &mut RequestSpec) {
+pub(super) fn dialogue_panel(ui: &mut Ui, spec: &mut RequestSpec, model: &ModelName) {
     let title = match spec.dialogue.len() {
         0 => "Dialogue".to_string(),
         n => format!("Dialogue  ·  {n}"),
@@ -188,7 +189,7 @@ pub(super) fn dialogue_panel(ui: &mut Ui, spec: &mut RequestSpec) {
                 spec.dialogue.push(DialogueLine::default());
             }
             ui.label(
-                RichText::new("Exact words are kept; Bonsai adds the speaker ids and <d> tags")
+                RichText::new(format!("Exact words are kept; {} adds the speaker ids and <d> tags", model.mid()))
                     .small()
                     .color(Palette::TEXT_DIM),
             );

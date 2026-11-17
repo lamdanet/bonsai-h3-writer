@@ -252,7 +252,7 @@ impl BonsaiClient {
     pub fn slots_busy(&self) -> anyhow::Result<bool> {
         let value = self.get_json("/slots", INFO_TIMEOUT)?;
         let slots =
-            value.as_array().context("Bonsai's /slots answer is not a list (is the slots endpoint disabled?)")?;
+            value.as_array().context("The server's /slots answer is not a list (is the slots endpoint disabled?)")?;
         Ok(slots.iter().any(slot_is_processing))
     }
 
@@ -264,14 +264,14 @@ impl BonsaiClient {
     pub fn slots_activity(&self, timeout: Duration) -> anyhow::Result<Option<SlotsActivity>> {
         match self.agent.get(&self.url("/slots")).timeout(timeout).call() {
             Ok(response) => {
-                let text = response.into_string().context("reading Bonsai's answer to /slots")?;
+                let text = response.into_string().context("reading The server's answer to /slots")?;
                 let value: Value =
-                    serde_json::from_str(&text).context("Bonsai's answer to /slots is not valid JSON")?;
+                    serde_json::from_str(&text).context("The server's answer to /slots is not valid JSON")?;
                 Ok(slots_activity_from_json(&value))
             }
             Err(ureq::Error::Status(..)) => Ok(None),
             Err(ureq::Error::Transport(transport)) => {
-                Err(anyhow!("cannot reach Bonsai at {}: {}", self.base, transport_message(&transport)))
+                Err(anyhow!("cannot reach the model server at {}: {}", self.base, transport_message(&transport)))
             }
         }
     }
@@ -280,7 +280,7 @@ impl BonsaiClient {
     pub fn tokenize_count(&self, text: &str) -> anyhow::Result<usize> {
         let value = self.post_json("/tokenize", &json!({ "content": text }), Some(INFO_TIMEOUT))?;
         let tokens =
-            value.get("tokens").and_then(Value::as_array).context("Bonsai's /tokenize answer has no token list")?;
+            value.get("tokens").and_then(Value::as_array).context("The server's /tokenize answer has no token list")?;
         Ok(tokens.len())
     }
 
@@ -353,12 +353,12 @@ impl BonsaiClient {
     fn read_json(&self, path: &str, response: Result<ureq::Response, ureq::Error>) -> anyhow::Result<Value> {
         match response {
             Ok(response) => {
-                let text = response.into_string().with_context(|| format!("reading Bonsai's answer to {path}"))?;
-                serde_json::from_str(&text).with_context(|| format!("Bonsai's answer to {path} is not valid JSON"))
+                let text = response.into_string().with_context(|| format!("reading the server's answer to {path}"))?;
+                serde_json::from_str(&text).with_context(|| format!("The server's answer to {path} is not valid JSON"))
             }
             Err(ureq::Error::Status(code, response)) => Err(status_error_from_response(code, response)),
             Err(ureq::Error::Transport(transport)) => {
-                Err(anyhow!("cannot reach Bonsai at {}: {}", self.base, transport_message(&transport)))
+                Err(anyhow!("cannot reach the model server at {}: {}", self.base, transport_message(&transport)))
             }
         }
     }
@@ -424,13 +424,13 @@ fn chunk_from_json(json: &Value) -> SseChunk {
 /// A complete (non-streamed) chat completion.
 fn completion_from_json(json: &Value) -> anyhow::Result<ChatResult> {
     if let Some(error) = json.get("error").filter(|e| !e.is_null()) {
-        bail!("Bonsai error: {}", non_empty_error(error_message(error)));
+        bail!("Server error: {}", non_empty_error(error_message(error)));
     }
     let choice = json
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|choices| choices.first())
-        .context("Bonsai's answer contains no choices")?;
+        .context("The model's answer contains no choices")?;
     let message_text = |key: &str| {
         choice
             .get("message")
@@ -590,7 +590,7 @@ fn status_error_from_response(code: u16, response: ureq::Response) -> anyhow::Er
 /// `Bonsai error <code>: <message>`: the message comes from llama-server's
 /// `{"error":{"message":..}}` body, else the body text, else the HTTP reason phrase.
 fn status_error(code: u16, reason: &str, body: &str) -> anyhow::Error {
-    anyhow!("Bonsai error {code}: {}", status_message(reason, body))
+    anyhow!("Server error {code}: {}", status_message(reason, body))
 }
 
 fn status_message(reason: &str, body: &str) -> String {
@@ -705,10 +705,10 @@ impl Endpoint {
         let rest = match base.split_once("://") {
             Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
             Some((scheme, _)) if scheme.eq_ignore_ascii_case("https") => bail!(
-                "https is not supported for the Bonsai server URL '{base}': llama-server listens on plain http (e.g. http://127.0.0.1:8080)"
+                "https is not supported for the model server URL '{base}': llama-server listens on plain http (e.g. http://127.0.0.1:8080)"
             ),
             Some((scheme, _)) => {
-                bail!("unsupported scheme '{scheme}' in the Bonsai server URL '{base}' (use http://host:port)")
+                bail!("unsupported scheme '{scheme}' in the model server URL '{base}' (use http://host:port)")
             }
             None => base,
         };
@@ -720,9 +720,9 @@ impl Endpoint {
         let path = path.split(['?', '#']).next().unwrap_or_default();
         // Drop `user:password@`.
         let authority = authority.rsplit('@').next().unwrap_or(authority);
-        let (host, port) = split_host_port(authority).with_context(|| format!("invalid Bonsai server URL '{base}'"))?;
+        let (host, port) = split_host_port(authority).with_context(|| format!("invalid model server URL '{base}'"))?;
         if host.is_empty() {
-            bail!("no host in the Bonsai server URL '{base}'");
+            bail!("no host in the model server URL '{base}'");
         }
         Ok(Self { host, port, prefix: path.trim_end_matches('/').to_string() })
     }
@@ -740,7 +740,7 @@ impl Endpoint {
     fn connect(&self) -> anyhow::Result<TcpStream> {
         let mut addrs: Vec<SocketAddr> = (self.host.as_str(), self.port)
             .to_socket_addrs()
-            .with_context(|| format!("cannot resolve the Bonsai host '{}'", self.host))?
+            .with_context(|| format!("cannot resolve the server host '{}'", self.host))?
             .collect();
         // llama-server listens on IPv4 by default; `localhost` may resolve to ::1 first, and a
         // refused connect costs about 2 s on Windows.
@@ -753,8 +753,8 @@ impl Endpoint {
             }
         }
         match last_error {
-            Some(err) => Err(anyhow!("cannot reach Bonsai at http://{}: {err}", self.host_header())),
-            None => bail!("the Bonsai host '{}' resolved to no address", self.host),
+            Some(err) => Err(anyhow!("cannot reach the model server at http://{}: {err}", self.host_header())),
+            None => bail!("the server host '{}' resolved to no address", self.host),
         }
     }
 
@@ -813,7 +813,7 @@ fn stream_exchange(
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(StreamEvent),
 ) -> anyhow::Result<ChatResult> {
-    stream.set_nonblocking(true).context("setting up the connection to Bonsai")?;
+    stream.set_nonblocking(true).context("setting up the connection to the server")?;
     let _ = stream.set_nodelay(true);
     match send_all(stream, request, cancel) {
         Ok(()) => {}
@@ -832,19 +832,19 @@ fn send_all<W: Write>(writer: &mut W, data: &[u8], cancel: &AtomicBool) -> anyho
             return Err(Cancelled.into());
         }
         match writer.write(&data[sent..]) {
-            Ok(0) => bail!("Bonsai closed the connection while the request was being sent"),
+            Ok(0) => bail!("The server closed the connection while the request was being sent"),
             Ok(n) => {
                 sent += n;
                 last_progress = Instant::now();
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                 if last_progress.elapsed() >= SEND_STALL_TIMEOUT {
-                    bail!("Bonsai accepted no request data for {} s", SEND_STALL_TIMEOUT.as_secs());
+                    bail!("The server accepted no request data for {} s", SEND_STALL_TIMEOUT.as_secs());
                 }
                 std::thread::sleep(SEND_RETRY_PAUSE);
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => bail!("sending the request to Bonsai failed: {err}"),
+            Err(err) => bail!("sending the request to the server failed: {err}"),
         }
     }
     let _ = writer.flush();
@@ -870,7 +870,7 @@ fn read_step<R: Read>(reader: &mut R, buf: &mut [u8], cancel: &AtomicBool) -> an
             Err(err) => match err.kind() {
                 io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => std::thread::sleep(STREAM_IDLE_PAUSE),
                 io::ErrorKind::Interrupted => {}
-                _ => bail!("lost the connection to Bonsai: {err}"),
+                _ => bail!("lost the connection to the server: {err}"),
             },
         }
     }
@@ -918,9 +918,9 @@ fn drive_response<R: Read>(
         // Not streamed (e.g. a proxy or server that ignores `stream`): one complete answer.
         let bytes = read_body(reader, &mut buf, &pending, &mut body, cancel, MAX_BODY_BYTES)?;
         if bytes.len() >= MAX_BODY_BYTES && !body.is_complete() {
-            bail!("Bonsai's answer is larger than {} MB", MAX_BODY_BYTES >> 20);
+            bail!("The server's answer is larger than {} MB", MAX_BODY_BYTES >> 20);
         }
-        let json: Value = serde_json::from_slice(&bytes).context("Bonsai's answer is not valid JSON")?;
+        let json: Value = serde_json::from_slice(&bytes).context("The server's answer is not valid JSON")?;
         collector.set_complete(completion_from_json(&json)?, on_event);
         return Ok(());
     }
@@ -963,14 +963,14 @@ fn read_head<R: Read>(
             return Ok(head);
         }
         if pending.len() > MAX_HEAD_BYTES {
-            bail!("Bonsai sent response headers larger than {} KB", MAX_HEAD_BYTES >> 10);
+            bail!("The server sent response headers larger than {} KB", MAX_HEAD_BYTES >> 10);
         }
         match read_step(reader, buf, cancel)? {
             Step::Data(n) => pending.extend_from_slice(&buf[..n]),
             Step::Eof if pending.is_empty() => {
-                bail!("Bonsai closed the connection without answering (was the server stopped?)")
+                bail!("The server closed the connection without answering (was the server stopped?)")
             }
-            Step::Eof => bail!("Bonsai closed the connection in the middle of the response headers"),
+            Step::Eof => bail!("The server closed the connection in the middle of the response headers"),
         }
     }
 }
@@ -1066,13 +1066,13 @@ fn parse_response_head(raw: &[u8]) -> anyhow::Result<ResponseHead> {
     let mut parts = status_line.splitn(3, ' ');
     let version = parts.next().unwrap_or_default();
     if !version.starts_with("HTTP/") {
-        bail!("Bonsai did not answer with HTTP (got {:?})", shorten(status_line, 80));
+        bail!("The server did not answer with HTTP (got {:?})", shorten(status_line, 80));
     }
     let status = parts
         .next()
         .unwrap_or_default()
         .parse::<u16>()
-        .with_context(|| format!("Bonsai sent an invalid HTTP status line {:?}", shorten(status_line, 80)))?;
+        .with_context(|| format!("The server sent an invalid HTTP status line {:?}", shorten(status_line, 80)))?;
     let reason = parts.next().unwrap_or_default().trim().to_string();
     let headers = lines
         .filter_map(|line| line.split_once(':'))
@@ -1180,7 +1180,7 @@ impl ChunkedDecoder {
                     let newline = input.iter().position(|&b| b == b'\n');
                     let part = newline.map_or(input, |at| &input[..at]);
                     if self.line.len() + part.len() > Self::MAX_LINE {
-                        bail!("malformed chunked answer from Bonsai (control line too long)");
+                        bail!("malformed chunked answer from the server (control line too long)");
                     }
                     self.line.extend_from_slice(part);
                     match newline {
@@ -1205,13 +1205,13 @@ impl ChunkedDecoder {
                 let text = String::from_utf8_lossy(line);
                 let size_text = text.split(';').next().unwrap_or_default().trim();
                 let size = u64::from_str_radix(size_text, 16).map_err(|_| {
-                    anyhow!("malformed chunked answer from Bonsai (bad chunk size {:?})", shorten(&text, 40))
+                    anyhow!("malformed chunked answer from the server (bad chunk size {:?})", shorten(&text, 40))
                 })?;
                 self.state = if size == 0 { ChunkState::Trailer } else { ChunkState::Data(size) };
             }
             ChunkState::DataEnd => {
                 if !line.is_empty() {
-                    bail!("malformed chunked answer from Bonsai (chunk longer than announced)");
+                    bail!("malformed chunked answer from the server (chunk longer than announced)");
                 }
                 self.state = ChunkState::Size;
             }
@@ -1254,7 +1254,7 @@ impl SseCollector {
         }
         if !self.done {
             if self.line.len() + rest.len() > MAX_BODY_BYTES {
-                bail!("Bonsai sent a stream line longer than {} MB", MAX_BODY_BYTES >> 20);
+                bail!("The server sent a stream line longer than {} MB", MAX_BODY_BYTES >> 20);
             }
             self.line.extend_from_slice(rest);
         }
@@ -1276,7 +1276,7 @@ impl SseCollector {
             return Ok(());
         };
         if let Some(message) = chunk.error {
-            bail!("Bonsai error: {message}");
+            bail!("Server error: {message}");
         }
         if let Some(reasoning) = chunk.reasoning.filter(|piece| !piece.is_empty()) {
             self.result.reasoning.push_str(&reasoning);
@@ -1323,9 +1323,9 @@ impl SseCollector {
         }
         let received = result.content.chars().count() + result.reasoning.chars().count();
         if received == 0 {
-            bail!("Bonsai closed the connection without sending an answer (was the server stopped?)");
+            bail!("The server closed the connection without sending an answer (was the server stopped?)");
         }
-        bail!("Bonsai stopped in the middle of the answer after {received} characters (was the server stopped?)")
+        bail!("The model stopped in the middle of the answer after {received} characters (was the server stopped?)")
     }
 }
 
@@ -1660,17 +1660,17 @@ mod tests {
     #[test]
     fn status_error_messages() {
         let loading = r#"{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#;
-        assert_eq!(status_error(503, "Service Unavailable", loading).to_string(), "Bonsai error 503: Loading model");
+        assert_eq!(status_error(503, "Service Unavailable", loading).to_string(), "Server error 503: Loading model");
         assert_eq!(
             status_error(500, "Internal Server Error", "").to_string(),
-            "Bonsai error 500: Internal Server Error"
+            "Server error 500: Internal Server Error"
         );
         assert_eq!(
             status_error(502, "Bad Gateway", " <html>oops</html> ").to_string(),
-            "Bonsai error 502: <html>oops</html>"
+            "Server error 502: <html>oops</html>"
         );
-        assert_eq!(status_error(500, "", r#"{"message":"top level"}"#).to_string(), "Bonsai error 500: top level");
-        assert_eq!(status_error(500, "", "").to_string(), "Bonsai error 500: no details");
+        assert_eq!(status_error(500, "", r#"{"message":"top level"}"#).to_string(), "Server error 500: top level");
+        assert_eq!(status_error(500, "", "").to_string(), "Server error 500: no details");
         let long = "x".repeat(MAX_ERROR_CHARS + 50);
         assert!(status_error(500, "", &long).to_string().ends_with("x..."));
     }
@@ -1694,7 +1694,7 @@ mod tests {
         assert!(!result.cancelled);
 
         let error = completion_from_json(&json!({ "error": { "message": "nope" } })).expect_err("error");
-        assert_eq!(error.to_string(), "Bonsai error: nope");
+        assert_eq!(error.to_string(), "Server error: nope");
         assert!(completion_from_json(&json!({ "choices": [] })).is_err());
         let sparse = completion_from_json(&json!({ "choices": [{ "message": { "content": null } }] })).expect("sparse");
         assert_eq!(sparse, ChatResult::default());
@@ -1907,7 +1907,7 @@ mod tests {
         );
         let (result, events) = run(&mut Script::split(raw.as_bytes(), 40));
         let error = result.expect_err("400");
-        assert_eq!(error.to_string(), "Bonsai error 400: Expected 'messages' to be an array");
+        assert_eq!(error.to_string(), "Server error 400: Expected 'messages' to be an array");
         assert!(events.is_empty());
     }
 
@@ -1922,7 +1922,7 @@ mod tests {
         bytes.extend(chunked_body(&pieces));
         let (result, events) = run(&mut Script::default().bytes(&bytes));
         let error = result.expect_err("stream error");
-        assert_eq!(error.to_string(), "Bonsai error: Context size has been exceeded.");
+        assert_eq!(error.to_string(), "Server error: Context size has been exceeded.");
         assert_eq!(events, content_events(&["Hi"]));
     }
 
@@ -1949,7 +1949,7 @@ mod tests {
         let script = Script::default().bytes(&bytes[..STREAM_HEAD.len() + 20]).fail(io::ErrorKind::ConnectionReset);
         let (result, _) = run(&mut { script });
         let error = result.expect_err("reset").to_string();
-        assert!(error.starts_with("lost the connection to Bonsai"), "{error}");
+        assert!(error.starts_with("lost the connection to the server"), "{error}");
     }
 
     #[test]
@@ -2131,7 +2131,7 @@ mod tests {
         let client = BonsaiClient::new(&url);
         assert_eq!(client.health(), Health::Ready);
         assert_eq!(client.health(), Health::Loading);
-        assert_eq!(client.health(), Health::Down("Bonsai error 500: boom".into()));
+        assert_eq!(client.health(), Health::Down("Server error 500: boom".into()));
         let requests = server.join().expect("server");
         assert!(String::from_utf8_lossy(&requests[0]).starts_with("GET /health HTTP/1.1\r\n"));
     }
@@ -2156,7 +2156,7 @@ mod tests {
         assert!(client.slots_busy().expect("slots"));
         assert_eq!(client.tokenize_count("Hello world, my friend.").expect("tokens"), 6);
         let error = client.props().expect_err("404");
-        assert_eq!(error.to_string(), "Bonsai error 404: File Not Found");
+        assert_eq!(error.to_string(), "Server error 404: File Not Found");
         let error = client.props().expect_err("bad json");
         assert!(error.to_string().contains("not valid JSON"), "{error}");
 
@@ -2204,7 +2204,7 @@ mod tests {
         assert_eq!(result.usage.map(|u| u.cached_tokens), Some(8));
         assert_eq!(result.timings.map(|t| t.prompt_n), Some(2));
         let error = client.chat(&[ChatMessage::user("hi")], &tiny_params()).expect_err("400");
-        assert_eq!(error.to_string(), "Bonsai error 400: Expected 'messages' to be an array");
+        assert_eq!(error.to_string(), "Server error 400: Expected 'messages' to be an array");
 
         let requests = server.join().expect("server");
         let body = request_json(&requests[0]);
@@ -2261,7 +2261,7 @@ mod tests {
         let error = BonsaiClient::new(&url)
             .chat_stream(&[ChatMessage::user("hi")], &tiny_params(), &cancel, &mut |_| {})
             .expect_err("400");
-        assert_eq!(error.to_string(), "Bonsai error 400: Failed to load image or audio file");
+        assert_eq!(error.to_string(), "Server error 400: Failed to load image or audio file");
         server.join().expect("server");
     }
 
@@ -2311,7 +2311,7 @@ mod tests {
         let error = client
             .chat_stream(&[ChatMessage::user("hi")], &tiny_params(), &cancel, &mut |_| {})
             .expect_err("no server");
-        assert!(error.to_string().starts_with("cannot reach Bonsai at http://127.0.0.1:"), "{error}");
+        assert!(error.to_string().starts_with("cannot reach the model server at http://127.0.0.1:"), "{error}");
     }
 
     #[test]

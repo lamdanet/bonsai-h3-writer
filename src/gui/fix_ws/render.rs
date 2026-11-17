@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use bh3::gen::{ChatMessage, ImageAttachment, Mode};
 use bh3::improve::{self, Kind, Pair};
 use bh3::lint::LintContext;
-use bh3::runtime;
+use bh3::runtime::{self, ModelName};
 use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use bh3::video::{self, PlayFrames, RenderInfo};
@@ -83,6 +83,8 @@ struct Ask {
 
 #[derive(Default)]
 pub(crate) struct RenderCheck {
+    /// The name texts use for the model (set every frame by the Fix page).
+    pub(crate) model: ModelName,
     key: String,
     saved: improve::Saved,
     render: Option<Media>,
@@ -456,8 +458,10 @@ pub(super) fn card(ui: &mut Ui, rc: &mut RenderCheck, current: &str, viewing: bo
         }
     });
     if !rc.is_open() {
-        let text = "Its prompt is checked for what renders go wrong on, and Bonsai watches the render as Watch \
-                    watched the video and lists what differs; they become a fix.";
+        let text = rc.model.fill(
+            "Its prompt is checked for what renders go wrong on, and {model} watches the render as Watch \
+             watched the video and lists what differs; they become a fix.",
+        );
         ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
         return;
     }
@@ -521,7 +525,8 @@ pub(super) fn card(ui: &mut Ui, rc: &mut RenderCheck, current: &str, viewing: bo
         }
         None => {
             let can = rc.ref_notes.is_some() && !rc.pairs.is_empty();
-            let label = if watched { "Compare again" } else { "Let Bonsai watch the render" };
+            let label =
+                if watched { "Compare again".to_string() } else { format!("Let {} watch the render", rc.model.mid()) };
             let b = ui.add_enabled(can, egui::Button::new(format!("{} {label}", icons::WATCH)));
             let tip = "Each piece of the render: the people from the clip, the camera from frames; then compared \
                        with Watch's notes of the video";
@@ -570,7 +575,8 @@ pub(super) fn centre(ui: &mut Ui, rc: &mut RenderCheck, now: f64, acts: &mut Act
     });
     egui::Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            for (tab, label) in [(Tab::Side, "Side by side"), (Tab::Notes, "What Bonsai saw"), (Tab::Diffs, "To fix")] {
+            let saw = format!("What {} saw", rc.model.mid());
+            for (tab, label) in [(Tab::Side, "Side by side"), (Tab::Notes, saw.as_str()), (Tab::Diffs, "To fix")] {
                 if ui.selectable_label(rc.tab == tab, label).clicked() {
                     acts.tab = Some(tab);
                 }
@@ -705,7 +711,8 @@ fn notes_tab(ui: &mut Ui, rc: &mut RenderCheck, now: f64, acts: &mut Acts) {
                         .map(|r| improve::notes(r, p.start_s))
                         .unwrap_or_default();
                     let render = rc.saved.get(p).map(|r| improve::notes(r, p.start_s)).unwrap_or_default();
-                    for (title, text) in [("The video (Watch)", reference), ("The render (Bonsai)", render)] {
+                    let render_title = format!("The render ({})", rc.model);
+                    for (title, text) in [("The video (Watch)", reference), (render_title.as_str(), render)] {
                         let layout = egui::Layout::top_down(egui::Align::Min);
                         ui.allocate_ui_with_layout(egui::vec2(col, 0.0), layout, |ui| {
                             ui.set_width(col);
@@ -727,14 +734,17 @@ fn diffs_tab(ui: &mut Ui, rc: &mut RenderCheck, acts: &mut Acts) {
     if rc.compare.is_some() {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(13.0));
-            ui.label(RichText::new("Bonsai is comparing the render with the video...").color(Palette::TEXT_DIM));
+            let text = format!("{} is comparing the render with the video...", rc.model);
+            ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         });
     }
     let all = rc.saved.all();
     if all.is_empty() {
         if rc.compare.is_none() {
-            let text = "Nothing wrong found in its prompt. Let Bonsai watch the render (From a render, right) to see \
-                        what it does otherwise than the video.";
+            let text = rc.model.fill(
+                "Nothing wrong found in its prompt. Let {model} watch the render (From a render, right) to see \
+                 what it does otherwise than the video.",
+            );
             ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         }
         return;
@@ -745,8 +755,10 @@ fn diffs_tab(ui: &mut Ui, rc: &mut RenderCheck, acts: &mut Acts) {
         acts.use_as_fix = true;
     }
     if rc.saved.diffs.is_empty() && rc.compare.is_none() {
-        let text = "Found in its prompt by the app. Let Bonsai watch the render to see what the render itself does \
-                    otherwise than the video.";
+        let text = rc.model.fill(
+            "Found in its prompt by the app. Let {model} watch the render to see what the render itself does \
+             otherwise than the video.",
+        );
         ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
     }
     ui.add_space(6.0);
@@ -968,8 +980,8 @@ fn start_run(app: &mut AppState) {
         return;
     }
     if runtime::video_tools_dir(&app.config).is_none() {
-        let text = "Bonsai needs ffmpeg for video input: download it on the Watch page first.";
-        app.fix.render.run_error = Some(text.into());
+        let text = format!("{} needs ffmpeg for video input: download it on the Watch page first.", app.model_name());
+        app.fix.render.run_error = Some(text);
         return;
     }
     wake_bonsai(app);
@@ -1136,7 +1148,8 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) -> bool {
                 let Some(piece) = pieces.get(k) else { return true };
                 if text.is_empty() {
                     rc.run = None;
-                    rc.run_error = Some(format!("{}: Bonsai gave an empty answer; watch again.", piece.label()));
+                    rc.run_error =
+                        Some(format!("{}: {} gave an empty answer; watch again.", piece.label(), rc.model.mid()));
                     return true;
                 }
                 let entry = rc.saved.entry(piece);
@@ -1174,7 +1187,7 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) -> bool {
             rc.compare = None;
             let (diffs, same) = improve::parse_diffs(&result.content);
             if diffs.is_empty() && same.is_empty() {
-                rc.compare_error = Some("Bonsai's answer had no DIFF or SAME line: compare again.".into());
+                rc.compare_error = Some(format!("{}'s answer had no DIFF or SAME line: compare again.", rc.model));
                 return true;
             }
             rc.saved.diffs = diffs;

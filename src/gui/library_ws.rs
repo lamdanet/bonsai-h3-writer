@@ -591,7 +591,7 @@ fn item_list(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
             let mut badges: Vec<(&'static str, Color32)> = Vec::new();
             if item.is_system_prompt() {
-                badges.push(("sent to Bonsai", Palette::INFO));
+                badges.push(("sent to the model", Palette::INFO));
             }
             if app.library.is_overridden(item) {
                 badges.push(("edited", EDITED));
@@ -693,6 +693,7 @@ fn editor_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     let can_save = dirty && !conflict;
     let overridden = app.library.is_overridden(item);
     let ready = app.bonsai_ready();
+    let model = app.model_name();
     let counting = app.library_ws.token_job.as_ref().is_some_and(|job| job.item == item);
     let any_counting = app.library_ws.token_job.is_some();
     let has_text = app.library_ws.buffers.get(&item).is_some_and(|t| !t.trim().is_empty());
@@ -712,15 +713,15 @@ fn editor_area(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
 
         // Right to left: the rightmost button comes first.
         let count_reason = if !ready {
-            "Start Bonsai to count tokens (Bonsai workspace or the power switch)"
+            model.fill("Start {model} to count tokens (Model workspace or the power switch)")
         } else if !has_text {
-            "The text is empty"
+            "The text is empty".to_string()
         } else {
-            "A count is running"
+            "A count is running".to_string()
         };
         let count = ui
             .add_enabled(ready && has_text && !any_counting, egui::Button::new(text("Count tokens".into(), "Tokens")))
-            .on_hover_text("Count the tokens of this text with Bonsai's tokenizer")
+            .on_hover_text(model.fill("Count the tokens of this text with {model}'s tokenizer"))
             .on_disabled_hover_text(count_reason);
         if count.clicked() {
             actions.push(Action::Count(item));
@@ -952,7 +953,7 @@ fn about_panel(app: &AppState, ui: &mut Ui, item: LibraryItem, file: &Path, acti
             ui,
             Palette::WARN,
             icons::WARN,
-            "Changing it changes what Bonsai writes. The tested version is built in - Reset to built-in \
+            "Changing it changes what the model writes. The tested version is built in - Reset to built-in \
              restores it. Keep it identical between requests so llama-server can reuse its prompt cache.",
         );
     }
@@ -1002,7 +1003,7 @@ fn used_by(item: LibraryItem) -> &'static str {
         LibraryItem::Templates => "bh3 templates / bh3 template, MCP (not shown in Write)",
         LibraryItem::Fixes => "Fix (the fix buttons), bh3 fixes",
         LibraryItem::Checklist => "Kept for reference (not shown in Write)",
-        LibraryItem::GuideR2v | LibraryItem::GuideVideo => "Reading only - not sent to Bonsai",
+        LibraryItem::GuideR2v | LibraryItem::GuideVideo => "Reading only - not sent to the model",
     }
 }
 
@@ -1054,7 +1055,7 @@ fn prompt_preview(app: &AppState, ui: &mut Ui, item: LibraryItem, preview: &Prev
         } else if app.bonsai_ready() {
             ui.label(RichText::new("not counted").color(Palette::TEXT_DIM));
         } else {
-            ui.label(RichText::new("start Bonsai to count").color(Palette::TEXT_DIM));
+            ui.label(RichText::new(app.model_name().fill("start {model} to count")).color(Palette::TEXT_DIM));
         }
     });
     let n_ctx = app.status.props.as_ref().map(|p| p.n_ctx).filter(|&n| n > 0);
@@ -1189,7 +1190,7 @@ fn tips_panel(ui: &mut Ui, item: LibraryItem) {
         ],
         LibraryItem::GuideR2v | LibraryItem::GuideVideo => &[
             "Markdown: lines starting with # are headings (see the outline above).",
-            "Guides are for you to read - Bonsai never sees them.",
+            "Guides are for you to read - the model never sees them.",
         ],
     };
     let general = [

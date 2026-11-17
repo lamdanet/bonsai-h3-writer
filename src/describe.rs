@@ -81,7 +81,7 @@ pub const TEMPERATURE: f32 = 0.2;
 pub const CACHE_DIR: &str = "descriptions";
 /// The error when the server has no vision projector (mmproj).
 pub const NO_VISION: &str =
-    "this Bonsai has no vision projector (mmproj), so it cannot see pictures - describe the picture in words";
+    "this model has no vision projector (mmproj), so it cannot see pictures - describe the picture in words";
 
 /// The system prompt of every describe request (kept byte-identical for llama-server's cache).
 pub const SYSTEM_PROMPT: &str = "You describe one reference picture for a video prompt writer. Answer with ONE \
@@ -737,13 +737,13 @@ pub fn finish(path: &Path, role: RefRole, result: &ChatResult, model: &str) -> a
     }
     if description.is_empty() && result.finish_reason == "length" && !result.reasoning.trim().is_empty() {
         bail!(
-            "Bonsai's thinking used every token before it described {}: lower its Thinking or raise its Max tokens, then try again",
+            "The model's thinking used every token before it described {}: lower its Thinking or raise its Max tokens, then try again",
             path.display()
         );
     }
     if description.is_empty() {
         bail!(
-            "Bonsai gave no description of {} (finish reason: {}) - try again or describe it in words",
+            "The model gave no description of {} (finish reason: {}) - try again or describe it in words",
             path.display(),
             if result.finish_reason.is_empty() { "unknown" } else { result.finish_reason.as_str() }
         );

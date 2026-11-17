@@ -57,6 +57,8 @@ pub(crate) struct Planning {
     steps: Vec<Choice>,
     /// The ideas of the last plan, ticked to add them, with their changes ticked.
     ideas: Vec<(bool, Choice)>,
+    /// The name texts use for the model (set every frame by the Fix page).
+    pub(crate) model: ModelName,
 }
 
 impl Planning {
@@ -77,6 +79,7 @@ impl Planning {
             thinking: String::new(),
             ideas: Vec::new(),
             steps: Vec::new(),
+            model: ModelName::default(),
         }
     }
 
@@ -331,7 +334,8 @@ pub(crate) fn plan_event(p: &mut Planning, ev: &Event) -> bool {
             match fix_plan::parse(&result.content) {
                 Some(plan) => p.take_plan(plan, &result.content),
                 None => {
-                    p.error = Some("Bonsai's answer had no option to pick: plan again, or fix as you wrote it".into());
+                    p.error =
+                        Some(format!("{}'s answer had no option to pick: plan again, or fix as you wrote it", p.model));
                 }
             }
             true
@@ -371,7 +375,7 @@ pub(crate) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str
         }
         if let Some((_, started)) = p.job {
             let secs = widgets::fmt_secs((now - started).max(0.0) as u64);
-            ui.label(RichText::new(format!("Bonsai is planning... {secs}")).color(Palette::TEXT_DIM));
+            ui.label(RichText::new(format!("{} is planning... {secs}", p.model)).color(Palette::TEXT_DIM));
             ui.add(egui::Spinner::new().size(14.0).color(theme::accent(ui.ctx())));
         }
     });
@@ -385,10 +389,10 @@ pub(crate) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str
                 }
                 if p.job.is_some() {
                     ui.add_space(10.0);
-                    thinking_live(ui, &p.thinking);
+                    thinking_live(ui, &p.thinking, &p.model);
                 } else if let Some(plan) = p.plan.clone() {
                     ui.add_space(10.0);
-                    reading(ui, &p.fix, &plan, &p.thinking);
+                    reading(ui, &p.fix, &plan, &p.thinking, &p.model);
                     if p.steps_mode() {
                         steps(ui, p);
                     } else {
@@ -405,13 +409,13 @@ pub(crate) fn view(ui: &mut Ui, p: &mut Planning, now: f64, blocked: Option<&str
 }
 
 /// While Bonsai plans: what it does, and the end of its thinking as it comes.
-fn thinking_live(ui: &mut Ui, thinking: &str) {
+fn thinking_live(ui: &mut Ui, thinking: &str, model: &ModelName) {
     callout(ui, Palette::INFO, |ui| {
         ui.label(
-            RichText::new(
-                "Bonsai reads the whole prompt, sees what the scene does now and plans the fix step by step, with \
+            RichText::new(model.fill(
+                "{model} reads the whole prompt, sees what the scene does now and plans the fix step by step, with \
                  the words it would change; it asks when something in the fix goes against something else.",
-            )
+            ))
             .color(Palette::TEXT_DIM),
         );
         let text = thinking.trim();
@@ -428,7 +432,7 @@ fn thinking_live(ui: &mut Ui, thinking: &str) {
 
 /// What Bonsai read: the fix spelled right, the scene now, what you most likely mean; its
 /// thinking folded under it.
-fn reading(ui: &mut Ui, fix: &str, plan: &FixPlan, thinking: &str) {
+fn reading(ui: &mut Ui, fix: &str, plan: &FixPlan, thinking: &str, model: &ModelName) {
     callout(ui, Palette::INFO, |ui| {
         let row = |ui: &mut Ui, label: &str, text: &str| {
             if text.trim().is_empty() {
@@ -451,7 +455,7 @@ fn reading(ui: &mut Ui, fix: &str, plan: &FixPlan, thinking: &str) {
         let thought = thinking.trim();
         if !thought.is_empty() {
             egui::CollapsingHeader::new(
-                RichText::new("How Bonsai thought it through").small().color(Palette::TEXT_DIM),
+                RichText::new(format!("How {} thought it through", model.mid())).small().color(Palette::TEXT_DIM),
             )
             .id_salt("fix-plan-thinking")
             .default_open(false)
@@ -539,7 +543,7 @@ fn steps(ui: &mut Ui, p: &mut Planning) {
         callout(ui, Palette::WARN, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(icons::INFO).color(Palette::WARN));
-                ui.label(RichText::new("Bonsai asks").strong().color(Palette::TEXT));
+                ui.label(RichText::new(format!("{} asks", p.model)).strong().color(Palette::TEXT));
             });
             ui.add(egui::Label::new(RichText::new(&plan.question).color(Palette::TEXT)).wrap());
             ui.add_space(4.0);
@@ -548,7 +552,7 @@ fn steps(ui: &mut Ui, p: &mut Planning) {
                     .id_salt("fix-plan-answer")
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
-                    .hint_text("Your answer: Bonsai goes on with the plan"),
+                    .hint_text(format!("Your answer: {} goes on with the plan", p.model.mid())),
             );
         });
     }
@@ -618,7 +622,8 @@ fn options(ui: &mut Ui, p: &mut Planning) {
         &mut picked,
         |ui| {
             ui.label(RichText::new("None of these - in my words").strong().color(Palette::TEXT));
-            ui.label(RichText::new("Bonsai makes options for what you write.").small().color(Palette::TEXT_DIM));
+            let text = format!("{} makes options for what you write.", p.model);
+            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
         },
         |ui| {
             let edit = ui.add(
@@ -777,7 +782,8 @@ fn change_row(ui: &mut Ui, id: (usize, usize), change: &mut FixChange, on: &mut 
 fn steps_footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<PlanAct> {
     let mut act = None;
     let busy = p.job.is_some();
-    let why = if busy { Some("Wait for Bonsai's plan") } else { blocked };
+    let wait = format!("Wait for {}'s plan", p.model.mid());
+    let why = if busy { Some(wait.as_str()) } else { blocked };
     let asks = p.plan.as_ref().is_some_and(|pl| !pl.question.is_empty());
     if p.plan.is_some() {
         if !asks {
@@ -793,9 +799,10 @@ fn steps_footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<
         let ready = why.is_none() && !p.change.trim().is_empty();
         let again = ui
             .add_enabled(ready, egui::Button::new(format!("{} {label}", icons::RESTART)))
-            .on_hover_text(
-                "Bonsai goes on with the plan with what you wrote, and asks again if something still conflicts",
-            )
+            .on_hover_text(format!(
+                "{} goes on with the plan with what you wrote, and asks again if something still conflicts",
+                p.model
+            ))
             .on_disabled_hover_text(why.unwrap_or("Write your answer (or what to change) first"));
         if again.clicked() {
             act = Some(PlanAct::Again);
@@ -810,16 +817,20 @@ fn steps_footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<
             .stroke(Stroke::NONE)
             .min_size(egui::vec2(0.0, 30.0));
         let tip = if asks {
-            "Makes the plan's changes as Bonsai planned them meanwhile, without answering: one step at a time, each \
-             step a new version made from the one before; every other word stays"
+            p.model.fill(
+                "Makes the plan's changes as {model} planned them meanwhile, without answering: one step at a time, \
+                 each step a new version made from the one before; every other word stays",
+            )
         } else {
             "Makes the plan's ticked changes one step at a time, each step a new version made from the one before; \
              every other word stays"
+                .to_string()
         };
+        let no_change = format!("No change in the plan yet: answer {}'s question", p.model.mid());
         let resp = ui
             .add_enabled(why.is_none() && ticked > 0, primary)
             .on_hover_text(tip)
-            .on_disabled_hover_text(why.unwrap_or("No change in the plan yet: answer Bonsai's question"));
+            .on_disabled_hover_text(why.unwrap_or(&no_change));
         if resp.clicked() {
             act = Some(PlanAct::Apply);
         }
@@ -844,7 +855,8 @@ fn footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<PlanAc
     }
     let mut act = None;
     let busy = p.job.is_some();
-    let why = if busy { Some("Wait for Bonsai's options") } else { blocked };
+    let wait = format!("Wait for {}'s options", p.model.mid());
+    let why = if busy { Some(wait.as_str()) } else { blocked };
     let own = p.own_chosen() && p.plan.is_some();
     if p.plan.is_some() && !own {
         // Change the picked option a little and get new options.
@@ -863,7 +875,7 @@ fn footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<PlanAc
             );
             let again = ui
                 .add_enabled(why.is_none(), egui::Button::new(format!("{} Plan again", icons::RESTART)))
-                .on_hover_text("Bonsai makes new options from the one you picked and what you wrote")
+                .on_hover_text(format!("{} makes new options from the one you picked and what you wrote", p.model))
                 .on_disabled_hover_text(why.unwrap_or_default());
             if again.clicked() {
                 act = Some(PlanAct::Again);
@@ -877,13 +889,13 @@ fn footer(ui: &mut Ui, p: &mut Planning, blocked: Option<&str>) -> Option<PlanAc
             (
                 format!("{} Make options for my words", icons::RESTART),
                 why.is_none() && !p.own.trim().is_empty(),
-                "Bonsai makes options for what you wrote",
+                format!("{} makes options for what you wrote", p.model),
             )
         } else {
             (
                 format!("{} Fix with this", icons::FIX),
                 why.is_none() && ticked > 0,
-                "Writes in the picked option's changes; every other word stays",
+                "Writes in the picked option's changes; every other word stays".to_string(),
             )
         };
         let primary = egui::Button::new(RichText::new(label).font(theme::semibold(13.5)).color(Color32::WHITE))

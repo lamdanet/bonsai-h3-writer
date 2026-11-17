@@ -1,4 +1,4 @@
-# Releasing Bonsai H3 Writer
+# Releasing H3 Writer
 
 Releases are built and published by GitHub Actions. You bump the version, push a tag such as
 `v0.2.0`, and `.github/workflows/release.yml` builds the Windows executables and publishes them on

@@ -168,8 +168,10 @@ fn mcp_protocol() {
     assert_eq!(result["protocolVersion"], "2025-03-26", "{init}");
     assert_eq!(result["serverInfo"]["name"], "bonsai-h3-writer");
     assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(result["serverInfo"]["title"], "H3 Writer");
     assert!(result["capabilities"]["tools"].is_object());
-    assert!(result["instructions"].as_str().unwrap().contains("stop_bonsai"));
+    let instructions = result["instructions"].as_str().unwrap();
+    assert!(instructions.contains("stop_bonsai") && instructions.starts_with("H3 Writer writes"), "{instructions}");
 
     // A notification gets no answer: the next line is the answer to the ping after it.
     server.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));

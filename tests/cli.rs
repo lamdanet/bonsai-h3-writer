@@ -465,6 +465,8 @@ fn version_and_agent_guide() {
     let help = dir.run(&["--help"]);
     help.expect(0);
     assert!(help.stdout.contains("Usage: bh3"), "{}", help.stdout);
+    assert!(help.stdout.contains("H3 Writer") && !help.stdout.contains("Bonsai H3 Writer"), "{}", help.stdout);
+    assert!(run.stdout.contains("(H3 Writer)"), "{}", run.stdout);
     dir.run(&["write", "--help"]).expect(0);
 }
 
@@ -1233,12 +1235,22 @@ fn models_switch_lists_matches_and_applies() {
     assert_eq!(switched["choice"]["label"], "Bonsai");
     assert!(switched["message"].as_str().unwrap().contains("next start"), "{switched}");
     assert_eq!(dir.run(&["config", "get", "runtime.model"]).expect(0).stdout.trim(), "none");
+    let status = dir.run(&["--url", DEAD_URL, "status"]);
+    assert!(status.stdout.starts_with("Model    Bonsai: Stopped"), "{}", status.stdout);
     // Back by a unique start of its name, with its projector.
     let back = dir.run(&["--url", DEAD_URL, "models", "switch", "qwen"]);
     back.expect(0);
     assert!(back.stdout.contains("Switched to Qwen3.8 27B Q4"), "{}", back.stdout);
     assert_eq!(PathBuf::from(dir.run(&["config", "get", "runtime.model"]).stdout.trim()), qwen);
     assert_eq!(PathBuf::from(dir.run(&["config", "get", "runtime.mmproj"]).stdout.trim()), mmproj);
+    // Messages name the chosen model, not always Bonsai.
+    let status = dir.run(&["--url", DEAD_URL, "status"]);
+    status.expect(3);
+    assert!(status.stdout.starts_with("Model    Qwen3.8 27B Q4: Stopped"), "{}", status.stdout);
+    assert!(status.stdout.contains("`bh3 write` starts Qwen3.8 27B Q4 when needed"), "{}", status.stdout);
+    let chat = dir.run(&["--url", DEAD_URL, "chat", "--message", "hi", "--no-auto-start"]);
+    chat.expect(3);
+    assert!(chat.stderr.contains("Qwen3.8 27B Q4 is not running at"), "{}", chat.stderr);
     let again = dir.run(&["--url", DEAD_URL, "models", "switch", "qwen3.8-27b-q4", "--json"]).expect(0).json();
     assert_eq!((again["changed"].clone(), again["restarted"].clone()), (json!(false), json!(false)));
     assert!(again["message"].as_str().unwrap().contains("already in use"), "{again}");

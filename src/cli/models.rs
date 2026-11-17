@@ -88,7 +88,7 @@ Examples:
   bh3 models switch qwen3.8-27b-q4 --wait
 The choices are \"Bonsai\" (the Bonsai-demo folder, when it is set and usable) and every model chosen
 before with `bh3 models use`, the app's Models area or the top bar (remembered in the config; one whose
-file is gone is not offered). A running Bonsai is restarted with the new model (like `bh3 restart`);
+file is gone is not offered). A running model server is restarted with the new model (like `bh3 restart`);
 a stopped one uses it on its next start.";
 
 #[derive(Debug, Args)]
@@ -96,7 +96,7 @@ pub(super) struct SwitchArgs {
     /// "bonsai", a name or catalog id from the list, a model file name, or a unique start of one ("qwen")
     #[arg(value_name = "NAME")]
     name: Option<String>,
-    /// When Bonsai is restarted: wait until the new model is loaded (exit 3 when the start fails)
+    /// When the running model is restarted: wait until the new model is loaded (exit 3 when the start fails)
     #[arg(long)]
     wait: bool,
 }
@@ -117,7 +117,7 @@ pub(super) enum RuntimeCmd {
     Show,
     /// Download the llama-server build (PrismML's llama.cpp fork) and use it
     Download(RuntimeDownloadArgs),
-    /// Download ffmpeg + ffprobe for Bonsai's video input (the app puts them on Bonsai's PATH)
+    /// Download ffmpeg + ffprobe for the model's video input (the app puts them on the server's PATH)
     Ffmpeg(RuntimeFfmpegArgs),
 }
 
@@ -507,7 +507,7 @@ fn models_use(ctx: &Ctx, args: &UseArgs) -> CliResult {
         print_json(&report)?;
     } else {
         let note = if model.managed { "" } else { "\n(The files stay where they are; only their paths are saved.)" };
-        print_line(&format!("{}{note}\nApplies on the next start of Bonsai.", install.summary()));
+        print_line(&format!("{}{note}\nApplies on the next start of the model server.", install.summary()));
     }
     Ok(EXIT_OK)
 }
@@ -525,9 +525,9 @@ struct SwitchJson {
     choice: ModelChoice,
     /// The setting changed (false: it was already in use).
     changed: bool,
-    /// Bonsai was running and was restarted with it.
+    /// The model server was running and was restarted with it.
     restarted: bool,
-    /// The restart (`None` when Bonsai was not restarted).
+    /// The restart (`None` when the server was not restarted).
     server: Option<ServerActionJson>,
     install: Option<InstallJson>,
     message: String,
@@ -567,11 +567,11 @@ fn models_switch(ctx: &Ctx, args: &SwitchArgs) -> CliResult {
         message
     } else if running {
         format!(
-            "Switched to {what}, but it cannot start yet ({}); Bonsai keeps running the model it has.",
+            "Switched to {what}, but it cannot start yet ({}); the server keeps running the model it has.",
             problems.join("; ")
         )
     } else {
-        format!("Switched to {what}: it is used on the next start of Bonsai.")
+        format!("Switched to {what}: it is used on the next start of the model server.")
     };
     if !running {
         for problem in &problems {
@@ -678,7 +678,7 @@ struct RuntimeJson {
     model: Option<PathBuf>,
     mmproj: Option<PathBuf>,
     builds: Vec<InstalledBuild>,
-    /// ffmpeg + ffprobe for Bonsai's video input (`bh3 runtime ffmpeg`), when there.
+    /// ffmpeg + ffprobe for the model's video input (`bh3 runtime ffmpeg`), when there.
     video_tools: Option<PathBuf>,
     problems: Vec<String>,
     warnings: Vec<String>,
@@ -737,7 +737,7 @@ fn runtime_show(ctx: &Ctx) -> CliResult {
     }
     lines.push(match &report.video_tools {
         Some(dir) => format!("Video input: ffmpeg + ffprobe in {}", dir.display()),
-        None => "Video input: no ffmpeg + ffprobe for Bonsai (`bh3 runtime ffmpeg`)".to_string(),
+        None => "Video input: no ffmpeg + ffprobe for the model (`bh3 runtime ffmpeg`)".to_string(),
     });
     print_line(&lines.join("\n"));
     Ok(EXIT_OK)

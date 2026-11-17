@@ -1,9 +1,16 @@
-# Bonsai H3 Writer - design
+# H3 Writer - design
 
 Desktop app (Rust, eframe/egui 0.31) + CLI (`bh3`, also an MCP server) that drives the user's local
-**Bonsai 27B** (llama.cpp `llama-server` from the Bonsai-demo repo) to write **MiniMax H3** video
-prompts that follow the official guides. It replaces Bonsai's web UI for this job and manages the
-server.
+model - **Bonsai 27B** (llama.cpp `llama-server` from the Bonsai-demo repo) or **Qwen3.8 27B Q4**
+(the app's own runtime) - to write **MiniMax H3** video prompts that follow the official guides. It
+replaces the model's web UI for this job and manages the server. The app was called Bonsai H3 Writer
+before; the crate, the binaries, `bh3`, `%APPDATA%\BonsaiH3Writer`, the `BONSAI_*` variables and
+the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
+- Texts name the model the app talks to with `runtime::model_name` (a `ModelName`: the running
+  server's `/props` model while it is up, else the chosen one - "Bonsai" for the Bonsai-demo folder,
+  a catalog label such as "Qwen3.8 27B Q4" or a file stem - else "The model"; `mid()` is the form
+  inside a sentence, `fill("{model} ...")` fills templates). The GUI asks `AppState::model_name`, the
+  service fills `{model}` in its phases and errors, the CLI asks `Ctx::model_name`.
 
 ## Environment it is built for
 - Windows 11, RTX 4060 Laptop **8 GB**, 16 GB RAM. Bonsai-demo at `D:\Bonsai-demo`.
@@ -67,8 +74,8 @@ server.
   `SetInstall`. The CLI runs the same `runtime::run_task` in the foreground (Ctrl+C = cancel).
 - Downloads: `<file>.part`, `Range` resume, redirects followed by hand (token only to its host),
   sha256 from the catalog / Hugging Face tree API / GitHub release digests, free-space check first.
-- GUI: Setup dialog ways (Files / Download / Folder), Bonsai workspace bottom area tabs Log /
-  Models (`gui/models_ws.rs`), Settings > Bonsai server > Model and Server Files + launch options.
+- GUI: Setup dialog ways (Files / Download / Folder), Model workspace bottom area tabs Log /
+  Models (`gui/models_ws.rs`), Settings > Model server > Model and Server Files + launch options.
   Screenshot helpers: `BH3_WORKSPACE=models`, `BH3_SETUP_WAY=files|download|folder`,
   `BH3_MODELS_SCROLL=<px>`.
 
@@ -285,14 +292,14 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
 (2 s), GPU (3 s), log (2 s), runs one job at a time on a worker thread with a cancel flag, and sends
 `Event`s; it calls `repaint` after sending. Workspaces react in `on_event` (match their own job ids).
 
-## Bonsai server lifecycle (who stops what)
-- There is one Bonsai: the launcher always serves on 127.0.0.1:8080 (the configured server URL).
+## Model server lifecycle (who stops what)
+- There is one model server: the launcher always serves on 127.0.0.1:8080 (the configured server URL).
   `ServerManager` uses a server that already answers there, otherwise starts the launcher hidden and
   waits for `/health`; it remembers whether it started the server (`started_by_us`).
 - Automatic stops - idle (`auto_stop_idle_minutes`), exit (`stop_on_exit`, on `Command::Shutdown`
   from `on_exit`) and `bh3 ... --stop-after` - only happen when `started_by_us`, and end only our
   launcher's own process tree (`taskkill /F /T /PID <launcher>`).
-- Manual Stop / Restart / Free GPU also stop a Bonsai the user started, but only the `llama-server`
+- Manual Stop / Restart / Free GPU also stop a model server the user started, but only the `llama-server`
   that owns our port. Another program's `llama-server` (another port) is never stopped or killed.
 - The idle stop respects other clients: our jobs reset the idle clock, and before stopping, the
   control thread asks llama-server (`/slots`) whether a request is still being processed - the web
@@ -316,8 +323,8 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   `badge`, `section_label`, `copy_button`, `code_view`, `thin_separator`, `fmt_secs`,
   `icons`).
 - Window = sidebar (`gui/topbar.rs`: the app menu behind the logo, one icon + name per workspace,
-  Settings at the bottom) | top bar (workspace icon, name and `Workspace::subtitle`; Bonsai
-  power switch) / workspace / status bar.
+  Settings at the bottom) | top bar (workspace icon, name and `Workspace::subtitle`; the model's
+  power switch and Model menu) / workspace / status bar.
 - A workspace = **left tool region** (`SidePanel::left`, fill `Palette::SIDE`), **main editor
   area(s)** (`CentralPanel`, fill `Palette::REGION`, each area starts with an `area_header`),
   **right panel** (`SidePanel::right`, fill `Palette::SIDE`) holding `panel` cards of `prop_row`s.
@@ -367,7 +374,7 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   (templates list, fixes count, checklist items).
 - **History** - left: search, mode filter, starred only. Centre: table (star, date, mode, title,
   score, tokens/s). Bottom/right: request + prompt preview, Copy, Open in Write, Export .txt, Delete, Star.
-- **Bonsai** (server) - left: Install (folder, change, detected parts with check marks), Launch
+- **Model** (server; `Workspace::Server`, called Bonsai before - `from_name` still takes `bonsai`) - left: Install (folder, change, detected parts with check marks), Launch
   options (auto-start, auto-stop minutes, stop on exit, VRAM busy threshold, context size, mmproj on
   CPU, extra env). Centre: status card (state, model, ftype, ctx, slots, vision, build, uptime, idle /
   auto-stop countdown) with Start / Stop / Restart / Open web UI / Free GPU for ComfyUI; GPU card
@@ -375,6 +382,6 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   open file).
 - **Settings** - UI scale, accent colour, monospace prompts, show reasoning, save history, default
   duration, server URL, default writer/chat generation settings, config folder, reset, About.
-- **Setup dialog** (first run / Bonsai > Change folder): three ways - model files on this PC (in place;
+- **Setup dialog** (first run / Model > Change folder): three ways - model files on this PC (in place;
   server download when none is known), Download Bonsai (sizes, free space), Bonsai-demo folder
   (detected installs, Browse..., validation list, Use this folder, Import into the app); Skip.

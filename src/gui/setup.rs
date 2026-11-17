@@ -1,4 +1,4 @@
-//! First-run dialog (also Bonsai > Change Bonsai folder...): three ways to get Bonsai running.
+//! First-run dialog (also Model > Change Bonsai-demo folder...): three ways to get Bonsai running.
 //!
 //! - **Use model files on this PC** (the default without a Bonsai-demo folder): pick a `.gguf`;
 //!   a `*mmproj*.gguf` next to it is found by itself (else an optional second picker). The files
@@ -323,7 +323,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             Ok(install) => {
                 app.show_setup = false;
                 st.last_pass = None;
-                app.toast(ToastKind::Ok, format!("Bonsai folder: {}", install.root.display()));
+                app.toast(ToastKind::Ok, format!("Bonsai-demo folder: {}", install.root.display()));
             }
             Err(e) => st.use_error = Some(format!("{e:#}")),
         },
@@ -351,7 +351,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
             if server::install_from_config(&app.config).is_none() && !app.models.any_running() {
                 app.toast(
                     ToastKind::Info,
-                    "Bonsai is not set up yet - do it any time in Bonsai > Change Bonsai folder...",
+                    "No model is set up yet - do it any time in Model > Change Bonsai-demo folder...",
                 );
             }
         }
@@ -414,10 +414,11 @@ fn header(ui: &mut Ui) {
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.add_space(1.0);
-                    ui.label(RichText::new("Welcome to Bonsai H3 Writer").size(18.0).strong().color(Palette::TEXT));
+                    let welcome = format!("Welcome to {}", bh3::APP_NAME);
+                    ui.label(RichText::new(welcome).size(18.0).strong().color(Palette::TEXT));
                     ui.label(
                         RichText::new(
-                            "Writes prompts for MiniMax H3 videos in ComfyUI with Bonsai, an AI that runs on this PC",
+                            "Writes prompts for MiniMax H3 videos in ComfyUI with an AI model that runs on this PC",
                         )
                         .color(Palette::TEXT_DIM),
                     );
@@ -433,16 +434,16 @@ fn intro(ui: &mut Ui, idle_minutes: u32) {
     let normal = TextFormat { font_id: FontId::proportional(13.5), color: Palette::TEXT, ..Default::default() };
     let strong = TextFormat { color: Color32::WHITE, ..normal.clone() };
     let stop = match idle_minutes {
-        0 => "can stop Bonsai after idle minutes (Settings) to free it".to_string(),
-        1 => "stops Bonsai after 1 idle minute to free it".to_string(),
-        m => format!("stops Bonsai after {m} idle minutes to free it"),
+        0 => "can stop the model after idle minutes (Settings) to free it".to_string(),
+        1 => "stops the model after 1 idle minute to free it".to_string(),
+        m => format!("stops the model after {m} idle minutes to free it"),
     };
     let mut job = LayoutJob::default();
     job.append("The app runs ", 0.0, normal.clone());
-    job.append("Bonsai", 0.0, strong.clone());
+    job.append("a local AI model", 0.0, strong.clone());
     job.append(
-        ", the AI that writes the prompts, by itself: a model file (.gguf, ~6 GB) and the small server \
-         program that runs it (llama-server). New here? Pick Download Bonsai. Bonsai and ComfyUI ",
+        " that writes the prompts, by itself: a model file (.gguf, ~6 GB) and the small server \
+         program that runs it (llama-server). New here? Pick Download Bonsai. The model and ComfyUI ",
         0.0,
         normal.clone(),
     );
@@ -662,7 +663,7 @@ fn files_page(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
     }
     match (&st.files.model, &st.files.mmproj) {
         (Some(_), Some(_)) if st.files.mmproj_found => {
-            small_note(ui, icons::CHECK, "Found next to the model: pictures can be sent to Bonsai", Palette::OK)
+            small_note(ui, icons::CHECK, "Found next to the model: pictures can be sent to the model", Palette::OK)
         }
         (Some(_), None) => small_note(
             ui,
@@ -1209,15 +1210,15 @@ fn footer(ui: &mut Ui, st: &mut SetupState, app: &mut AppState, outcome: &mut Op
             } else if action.is_none() {
                 ("Install the Visual C++ runtime first".to_string(), Palette::ERR)
             } else {
-                ("Bonsai starts from these files when a prompt needs it".to_string(), Palette::TEXT_DIM)
+                ("The model starts from these files when a prompt needs it".to_string(), Palette::TEXT_DIM)
             };
             (status, color, "Use this model", "Save these paths and use them (Enter)")
         }
         Way::Download => {
             let status = if downloading {
-                "Downloading - you can close this; it goes on in Bonsai > Models".to_string()
+                "Downloading - you can close this; it goes on in Model > Models".to_string()
             } else {
-                "Change it later in Bonsai > Models".to_string()
+                "Change it later in Model > Models".to_string()
             };
             (status, Palette::TEXT_DIM, "Download and use", "Download what is missing, then use it (Enter)")
         }
@@ -1230,7 +1231,7 @@ fn footer(ui: &mut Ui, st: &mut SetupState, app: &mut AppState, outcome: &mut Op
                 }
                 (None, None) => ("Select a folder or Browse...".to_string(), Palette::TEXT_DIM),
                 (None, Some(_)) => {
-                    ("Change it later in Bonsai > Change Bonsai folder...".to_string(), Palette::TEXT_DIM)
+                    ("Change it later in Model > Change Bonsai-demo folder...".to_string(), Palette::TEXT_DIM)
                 }
             };
             (status, color, "Use this folder", "Start Bonsai from the selected folder's launcher (Enter)")

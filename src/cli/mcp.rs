@@ -8,10 +8,10 @@
 //!   server (exit 0) once the running call and the queued messages are done.
 //! - Only protocol messages go to stdout. The tools reuse the CLI's functions, which write their
 //!   progress and notes to stderr (MCP clients log it).
-//! - Tool failures (Bonsai not running, a bad argument value, an unknown history id) are tool
+//! - Tool failures (the model not running, a bad argument value, an unknown history id) are tool
 //!   results with `isError: true`; an unknown tool or arguments that are not an object are
 //!   JSON-RPC errors (-32602).
-//! - No tool stops Bonsai except `stop_bonsai`; a Bonsai that a tool started keeps running.
+//! - No tool stops the model except `stop_bonsai`; a model that a tool started keeps running.
 
 use std::collections::VecDeque;
 use std::io::BufRead;
@@ -39,15 +39,16 @@ const MAX_EARLY_CANCELS: usize = 32;
 const MAX_LIST_LIMIT: u64 = 200;
 
 /// `initialize` instructions for the agent.
-const INSTRUCTIONS: &str = "Bonsai H3 Writer writes MiniMax H3 video prompts with the user's local Bonsai 27B LLM \
-(llama-server on this PC). write_prompt starts Bonsai when it is needed (loading the model takes about a minute) and \
+const INSTRUCTIONS: &str = "H3 Writer writes MiniMax H3 video prompts with the user's local model (Bonsai or \
+Qwen3.8 27B Q4, run by llama-server on this PC; bonsai_status names the one in use). write_prompt starts the model \
+when it is needed (loading takes about a minute) and \
 returns the prompt plus a check report against the official H3 format. For a picture the user gives, call \
-describe_image once (Bonsai looks at it, about 18 s, cached afterwards) and put its text into the request as the \
+describe_image once (the model looks at it, about 18 s, cached afterwards) and put its text into the request as the \
 picture's description instead of sending the picture with every prompt. Fix problems with fix_prompt (from_lint: true, \
 or your own words in fix) instead of editing the prompt yourself; a prompt the user pastes, also a cut-off one, goes \
 into fix_prompt's prompt. Give the user the final prompt unchanged: it is \
-pasted into MiniMax H3 as is. Leave thinking \"off\", the tested default. Bonsai keeps running after a call; \
-stop_bonsai frees the 8 GB GPU for ComfyUI, and it also stops a Bonsai the user started.";
+pasted into MiniMax H3 as is. Leave thinking \"off\", the tested default. The model keeps running after a call; \
+stop_bonsai frees the 8 GB GPU for ComfyUI, and it also stops a model server the user started.";
 
 /// Run the MCP server until stdin ends; returns the exit code (0, or 1 when stdin cannot be read).
 pub(super) fn serve(ctx: &Ctx) -> i32 {
@@ -64,8 +65,9 @@ pub(super) fn serve(ctx: &Ctx) -> i32 {
         return EXIT_FAIL;
     }
     ctx.note(format!(
-        "bh3 mcp {}: MCP server on stdin/stdout for Bonsai at {} (notes on stderr).",
+        "bh3 mcp {}: MCP server on stdin/stdout for {} at {} (notes on stderr).",
         crate::VERSION,
+        ctx.model_name(None).mid(),
         ctx.url()
     ));
     if interactive {
@@ -629,7 +631,7 @@ fn tools() -> Vec<Tool> {
     let thinking = || {
         choice(
             &["off", "low", "medium", "high"],
-            "Bonsai's reasoning [default: the app's setting, off]. Off is tested best (valid prompts in 10-25 s); \
+            "The model's reasoning [default: the app's setting, off]. Off is tested best (valid prompts in 10-25 s); \
              thinking used thousands of tokens without answering on the 8 GB GPU",
         )
     };
@@ -640,7 +642,7 @@ fn tools() -> Vec<Tool> {
     };
     let auto_start = || {
         boolean(
-            "Start Bonsai when it is not running (loading the model takes about a minute) [default: the app's \
+            "Start the model when it is not running (loading takes about a minute) [default: the app's \
              auto_start setting]",
         )
     };
@@ -701,10 +703,11 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "bonsai_status",
-            title: "Bonsai status",
+            title: "Model status",
             description:
-                "Is the user's local Bonsai 27B (llama-server) ready? State (ready, loading, starting, stopped, \
-                          failed), URL, model, context size, vision, the Bonsai-demo folder, auto-start and the GPU \
+                "Is the user's local model (Bonsai or Qwen3.8 27B Q4, run by llama-server) ready? State (ready, \
+                          loading, starting, stopped, failed), URL, model, context size, vision, the model files or \
+                          Bonsai-demo folder, auto-start and the GPU \
                           (memory, temperature, other programs such as ComfyUI). Changes nothing.",
             properties: json!({}),
             required: &[],
@@ -717,8 +720,8 @@ fn tools() -> Vec<Tool> {
             name: "write_prompt",
             title: "Write an H3 prompt",
             description:
-                "Write a MiniMax H3 video prompt with Bonsai from a request in plain words, clean it, check it \
-                          against the official H3 format and save it to the history. Starts Bonsai when it is not \
+                "Write a MiniMax H3 video prompt with the local model from a request in plain words, clean it, \
+                          check it against the official H3 format and save it to the history. Starts the model when it is not \
                           running (loading takes about a minute) and leaves it running. Describe the pictures in \
                           words (\"Ref 1: ...\"), the length (\"6 s\"), the cuts, the action, camera, style and \
                           dialogue in quotes. The check reads the length and picture facts from the request; pass \
@@ -726,7 +729,7 @@ fn tools() -> Vec<Tool> {
                           the text is ambiguous (e.g. ages such as \"in her 20s\"). LoRAs: pass the names of saved \
                           ones in loras (list_loras) or their trigger phrases in triggers; the prompt must hold them \
                           word for word. A reference video (<Video 1>): pass its file in video and its role in \
-                          video_role; ffmpeg finds its shots and Bonsai describes them (describe_video), and they go \
+                          video_role; ffmpeg finds its shots and the model describes them (describe_video), and they go \
                           into the request with their cut times. Returns the prompt (give it to the user unchanged) \
                           and the check report; fix problems with fix_prompt.",
             properties: json!({
@@ -743,14 +746,14 @@ fn tools() -> Vec<Tool> {
                 "images": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Picture files (absolute paths) for Bonsai's vision input, in Ref order; about \
+                    "description": "Picture files (absolute paths) for the model's vision input, in Ref order; about \
                                     1,100 tokens and 18 s each with every prompt - describe_image once and the \
                                     description in the request is usually enough"
                 },
                 "video": string("A reference video file (absolute path) for <Video 1>; its shots are added to \
                                  the request (see scan_video)"),
                 "video_role": video_role("motion"),
-                "describe_video": boolean("With video: Bonsai describes each shot (its framing and movement, \
+                "describe_video": boolean("With video: the model describes each shot (its framing and movement, \
                                            about 35 s each, cached) [default: true]"),
                 "one_call": boolean("A motion request with a video is written section by section (the subjects, \
                                      then each shot alone; setting video_sections); true writes it in one request \
@@ -770,13 +773,13 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "describe_image",
             title: "Describe a picture",
-            description: "Bonsai looks at one picture with its vision input and writes one compact paragraph of \
+            description: "The model looks at one picture with its vision input and writes one compact paragraph of \
                           what it shows for the picture's role (a person: age range, hair, clothing...; a place: \
                           setting, light, objects; style: grade, light, lens; first-frame: framing, pose, camera \
                           angle). Use the text as the picture's description in write_prompt's request (\"Ref 1: \
                           <description>\"), so prompts are written from text: faster and cheaper than sending the \
-                          picture each time. The same picture and role comes from the cache (no Bonsai needed). \
-                          Takes about 18 s; starts Bonsai when needed. Fails when Bonsai has no vision projector.",
+                          picture each time. The same picture and role comes from the cache (no model needed). \
+                          Takes about 18 s; starts the model when needed. Fails when the model has no vision projector.",
             properties: json!({
                 "path": string("The picture file (absolute path; png, jpg, webp, gif or bmp)"),
                 "role": choice(
@@ -787,7 +790,7 @@ fn tools() -> Vec<Tool> {
                     ],
                     "What the picture gives the video; decides what is described [default: person]"
                 ),
-                "no_cache": boolean("Ask Bonsai again even when this picture and role were described before [default: false]"),
+                "no_cache": boolean("Ask the model again even when this picture and role were described before [default: false]"),
                 "auto_start": auto_start(),
             }),
             required: &["path"],
@@ -800,20 +803,20 @@ fn tools() -> Vec<Tool> {
             name: "scan_video",
             title: "Find a video's shots",
             description: "For an r2v reference video (<Video 1>): ffmpeg finds its cuts and length, each shot \
-                          becomes one still of three frames, and Bonsai describes each still for the role (motion: \
+                          becomes one still of three frames, and the model describes each still for the role (motion: \
                           framing, camera and movement, not the person's looks; recreate: also the place and, once, \
                           the person; camera: the camera only). Returns the shots with their start times and texts, \
                           the suggested clip length (the longest whose real H3 length fits the video), and the \
                           'video' object for a request form. write_prompt's video does the same itself. Needs ffmpeg \
-                          (the ffmpeg_path setting, BH3_FFMPEG or the PATH); describing starts Bonsai when needed.",
+                          (the ffmpeg_path setting, BH3_FFMPEG or the PATH); describing starts the model when needed.",
             properties: json!({
                 "path": string("The video file (absolute path; anything ffmpeg reads)"),
                 "role": video_role("motion"),
                 "cuts": video_cuts("found by ffmpeg"),
                 "threshold": number(0.05, 0.95, "How different two frames must be to count as a cut (lower finds \
                                                    more) [default: 0.3]"),
-                "describe": boolean("Bonsai describes each shot [default: true]"),
-                "no_cache": boolean("Ask Bonsai again even for stills described before [default: false]"),
+                "describe": boolean("The model describes each shot [default: true]"),
+                "no_cache": boolean("Ask the model again even for stills described before [default: false]"),
                 "auto_start": auto_start(),
             }),
             required: &["path"],
@@ -828,11 +831,11 @@ fn tools() -> Vec<Tool> {
             description: "Send a follow-up fix for a saved prompt (default: the newest) and get the new prompt with \
                           its check report; it is saved as a new history entry whose parent_id is the fixed one. Pass \
                           fix (what to change, e.g. \"Make the detailed_description longer (about 350 words).\") or \
-                          from_lint: true (Bonsai fixes the errors and warnings the check finds). A prompt that is \
+                          from_lint: true (the model fixes the errors and warnings the check finds). A prompt that is \
                           not saved (the user pasted it, maybe cut off mid-sentence) goes in prompt instead of \
                           history_id, with the facts you know (duration_s, refs, ...); from_lint then also asks for \
                           the missing end and sections. One round is usually enough; write a badly wrong prompt \
-                          again instead. Starts Bonsai when needed.",
+                          again instead. Starts the model when needed.",
             properties: json!({
                 "fix": string("What to change, in plain words (tested texts: see the CLI's `bh3 fixes`)"),
                 "history_id": string("The entry to fix, from list_history or write_prompt's history_id [default: last]"),
@@ -840,7 +843,7 @@ fn tools() -> Vec<Tool> {
                 "mode": mode("Kind of prompt: r2v, the only one [default: r2v]"),
                 "from_lint": boolean("Send the check's errors and warnings as the fix (instead of fix)"),
                 "two_steps": boolean(
-                    "true: two requests in fresh contexts - Bonsai first lists every place the fix touches, then \
+                    "true: two requests in fresh contexts - the model first lists every place the fix touches, then \
                      writes the prompt with that list; false: one request after the conversation the prompt came \
                      from [default: the user's fix_method setting, two steps]"
                 ),
@@ -853,7 +856,7 @@ fn tools() -> Vec<Tool> {
                 "remove_loras": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "LoRAs to take out of the prompt: saved names (list_loras) or trigger phrases; Bonsai rewrites their sentences without the trigger words and the check no longer asks for them (alone or with fix)"
+                    "description": "LoRAs to take out of the prompt: saved names (list_loras) or trigger phrases; the model rewrites their sentences without the trigger words and the check no longer asks for them (alone or with fix)"
                 },
                 "triggers": triggers(" (with fix: also asked for in it)"),
                 "thinking": thinking(),
@@ -871,7 +874,7 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "lint_prompt",
             title: "Check an H3 prompt",
-            description: "Check an H3 prompt against the official format without Bonsai: errors break the format, \
+            description: "Check an H3 prompt against the official format without the model: errors break the format, \
                           warnings hurt the video, info are hints (stable codes). Give the facts you know \
                           (duration_s, refs, first_frame_pinned, and for a reference video video_role and \
                           video_cuts); unknown facts skip their checks. Prompts are r2v (the f2v first-frame mode \
@@ -976,11 +979,13 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "start_bonsai",
-            title: "Start Bonsai",
-            description: "Start Bonsai (llama-server of the Bonsai-demo folder) hidden in the background; it keeps \
+            title: "Start the model",
+            description: "Start the chosen model (Bonsai from the Bonsai-demo folder, or the app's own model such as \
+                          Qwen3.8 27B Q4; llama-server) hidden in the background; it keeps \
                           running. write_prompt, fix_prompt and chat start it by themselves, so this only loads it \
                           ahead. A start is refused while other programs (ComfyUI?) hold the GPU memory; force: true \
-                          starts anyway - only when the user agrees, Bonsai needs about 7.7 GB of the 8 GB GPU.",
+                          starts anyway - only when the user agrees, the model needs most of the 8 GB GPU (Bonsai \
+                          about 7.7 GB).",
             properties: json!({
                 "wait": boolean("Return when the model is loaded, about a minute [default: true]"),
                 "force": boolean("Start even while other programs hold the GPU memory [default: false]"),
@@ -994,9 +999,10 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "stop_bonsai",
-            title: "Stop Bonsai",
-            description: "Stop Bonsai to free the GPU (about 7.7 GB), e.g. before the user renders in ComfyUI. It \
-                          ends the llama-server on Bonsai's port, also one the user started: only call it when the \
+            title: "Stop the model",
+            description: "Stop the model to free the GPU (Bonsai: about 7.7 GB), e.g. before the user renders in \
+                          ComfyUI. It ends the llama-server on the model server's port, also one the user started: \
+                          only call it when the \
                           user wants the GPU back.",
             properties: json!({}),
             required: &[],
@@ -1007,8 +1013,9 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "chat",
-            title: "Ask Bonsai",
-            description: "Send one message to Bonsai and get its answer (nothing is saved). Starts Bonsai when needed.",
+            title: "Ask the model",
+            description: "Send one message to the local model and get its answer (nothing is saved). Starts the model \
+                          when needed.",
             properties: json!({
                 "message": string("The message"),
                 "system": string(
@@ -1037,10 +1044,11 @@ fn tool_status(ctx: &mut Ctx, _args: &ToolArgs<'_>) -> Result<ToolOutput, CliErr
     let status = status_report(ctx);
     let auto_start = ctx.config().auto_start;
     let props = status.props.as_ref();
+    let model = ctx.model_name(props);
     let no_server = status.llama_server_pids.is_empty();
     let message = match status.state {
         "stopped" if no_server && auto_start => {
-            Some("Nothing answers there; write_prompt, fix_prompt and chat start Bonsai when needed.".to_string())
+            Some(format!("Nothing answers there; write_prompt, fix_prompt and chat start {} when needed.", model.mid()))
         }
         "stopped" if no_server => Some(
             "Nothing answers there, and auto-start is off: call start_bonsai first (or pass auto_start: true)."
@@ -1079,7 +1087,7 @@ fn tool_status(ctx: &mut Ctx, _args: &ToolArgs<'_>) -> Result<ToolOutput, CliErr
         })),
     });
 
-    let mut parts = vec![format!("Bonsai: {} at {}.", status.state_label, status.url)];
+    let mut parts = vec![format!("{model}: {} at {}.", status.state_label, status.url)];
     if let Some(p) = props {
         let name = if p.model_name.is_empty() { &p.model_path } else { &p.model_name };
         parts.push(format!(
@@ -1091,9 +1099,11 @@ fn tool_status(ctx: &mut Ctx, _args: &ToolArgs<'_>) -> Result<ToolOutput, CliErr
     }
     parts.extend(message);
     parts.push(match &status.install {
-        Some(i) if i.usable => format!("Bonsai folder: {} (usable).", i.root.display()),
-        Some(i) => format!("Bonsai folder: {} (not usable: {}).", i.root.display(), i.problems.join("; ")),
-        None => "No Bonsai-demo folder is set or found (the user sets it with `bh3 install set <DIR>`).".to_string(),
+        Some(i) if i.usable => format!("Install: {} (usable).", i.root.display()),
+        Some(i) => format!("Install: {} (not usable: {}).", i.root.display(), i.problems.join("; ")),
+        None => "No model and no Bonsai-demo folder is set or found (the user chooses one with `bh3 models use \
+                 <file.gguf>` or `bh3 install set <DIR>`)."
+            .to_string(),
     });
     match &status.gpu {
         Some(g) => {
@@ -1470,11 +1480,11 @@ fn tool_start(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError
 
 fn tool_stop(ctx: &mut Ctx, _args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
     let action = stop_server(ctx)?;
+    // The messages name the model ("Qwen3.8 27B Q4 stopped: ...").
     let text = if action.stopped {
-        "Bonsai stopped: the GPU memory is free for ComfyUI. \
-         write_prompt starts Bonsai again when it is needed."
+        format!("{} write_prompt starts it again when it is needed.", action.message)
     } else {
-        "Bonsai is not running: nothing was stopped."
+        format!("{} Nothing was stopped.", action.message)
     };
     Ok(ToolOutput::ok(text, value_of(&action)))
 }
@@ -1746,8 +1756,8 @@ mod tests {
     #[test]
     fn cli_hints_become_tool_names() {
         assert_eq!(
-            tool_text("Bonsai is not running at http://x (auto_start is off in the settings). Start it with `bh3 start --wait`."),
-            "Bonsai is not running at http://x (auto_start is off in the settings). Start it with start_bonsai."
+            tool_text("Qwen3.8 27B Q4 is not running at http://x (auto_start is off in the settings). Start it with `bh3 start --wait`."),
+            "Qwen3.8 27B Q4 is not running at http://x (auto_start is off in the settings). Start it with start_bonsai."
         );
         assert!(tool_text("thinking used all 1500 tokens: use --thinking off or raise --max-tokens")
             .ends_with("use thinking \"off\" or raise max_tokens"));
@@ -1759,7 +1769,7 @@ mod tests {
             tool_text("--refs 10: r2v prompts use at most 9 pictures"),
             "refs 10: r2v prompts use at most 9 pictures"
         );
-        assert!(tool_text("Not starting Bonsai: x.\nClose the other program, or start Bonsai anyway with `bh3 start --force --wait` and run this command again.")
+        assert!(tool_text("Not starting Bonsai: x.\nClose the other program, or start the model anyway with `bh3 start --force --wait` and run this command again.")
             .ends_with("with the start_bonsai tool (force: true) and call this tool again."));
     }
 

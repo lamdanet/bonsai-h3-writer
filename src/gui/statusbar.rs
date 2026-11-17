@@ -141,33 +141,34 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
 fn right_segments(app: &AppState) -> Vec<Segment> {
     let st = &app.status;
     let running = matches!(st.state, ServerState::Ready | ServerState::Starting | ServerState::Loading);
+    let model = app.model_name();
     let mut segs = Vec::new();
 
     // Server state.
     let (dot, text) = match &st.state {
-        ServerState::Ready => (Palette::OK, "Bonsai ready"),
-        ServerState::Starting => (Palette::WARN, "Starting..."),
-        ServerState::Loading => (Palette::WARN, "Loading model..."),
-        ServerState::Stopping => (Palette::WARN, "Stopping..."),
-        ServerState::Failed(_) => (Palette::ERR, "Start failed"),
-        ServerState::Stopped if !st.install_ok => (Palette::ERR, "Bonsai not set up"),
-        ServerState::Stopped => (Color32::from_gray(110), "Bonsai off"),
+        ServerState::Ready => (Palette::OK, model.fill("{model} ready")),
+        ServerState::Starting => (Palette::WARN, "Starting...".to_string()),
+        ServerState::Loading => (Palette::WARN, "Loading model...".to_string()),
+        ServerState::Stopping => (Palette::WARN, "Stopping...".to_string()),
+        ServerState::Failed(_) => (Palette::ERR, "Start failed".to_string()),
+        ServerState::Stopped if !st.install_ok => (Palette::ERR, "No model set up".to_string()),
+        ServerState::Stopped => (Color32::from_gray(110), model.fill("{model} off")),
     };
     let mut tip = match &st.state {
         ServerState::Failed(e) => format!("The last start failed: {e}"),
-        other => format!("Bonsai: {}", other.label()),
+        other => format!("{model}: {}", other.label()),
     };
     match &st.install {
         Some(install) => tip.push_str(&format!("\nFolder: {}", install.root.display())),
-        None => tip.push_str("\nNo Bonsai folder chosen: Bonsai > Change Bonsai folder..."),
+        None => tip.push_str("\nNo model chosen: Model > Change Bonsai-demo folder..., or the Model workspace"),
     }
     if let Some(up) = st.uptime_secs.filter(|_| running) {
         tip.push_str(&format!("\nUp for {}", widgets::fmt_secs(up)));
     }
-    tip.push_str("\nClick to open the Bonsai workspace.");
+    tip.push_str("\nClick to open the Model workspace.");
     segs.push(Segment {
         key: "state",
-        parts: vec![Part::Dot(dot), Part::Text(text.to_string(), Palette::TEXT)],
+        parts: vec![Part::Dot(dot), Part::Text(text, Palette::TEXT)],
         tip,
         priority: 10,
         opens: Some(Workspace::Server),
@@ -214,18 +215,23 @@ fn right_segments(app: &AppState) -> Vec<Segment> {
         let (text, tip) = if st.started_by_us {
             (
                 "started by app",
-                "This app started Bonsai: it stops it after the idle minutes and when the app closes (see Settings).",
+                model.fill(
+                    "This app started {model}: it stops it after the idle minutes and when the app closes (see Settings).",
+                ),
             )
         } else {
             (
                 "external",
-                "Bonsai was started outside this app (e.g. start_bonsai.bat): the app uses it but never stops it by itself.",
+                model.fill(
+                    "{model} was started outside this app (e.g. start_bonsai.bat): the app uses it but never stops it \
+                     by itself.",
+                ),
             )
         };
         segs.push(Segment {
             key: "origin",
             parts: vec![Part::Text(text.to_string(), Palette::TEXT_DIM)],
-            tip: tip.to_string(),
+            tip,
             priority: 5,
             opens: None,
         });
@@ -238,7 +244,7 @@ fn right_segments(app: &AppState) -> Vec<Segment> {
             key: "autostop",
             parts: vec![Part::Text(format!("auto-stop {}", widgets::fmt_secs(secs)), color)],
             tip: format!(
-                "Bonsai stops after {} idle minutes to free the GPU for ComfyUI.\nIdle for {}. Change it in Settings > Bonsai server.",
+                "{model} stops after {} idle minutes to free the GPU for ComfyUI.\nIdle for {}. Change it in Settings > Model server.",
                 app.config.auto_stop_idle_minutes,
                 widgets::fmt_secs(st.idle_secs)
             ),
@@ -265,7 +271,7 @@ fn right_segments(app: &AppState) -> Vec<Segment> {
                 Part::Bar(fraction, widgets::usage_color(fraction)),
                 Part::Text(format!("{}°C", gpu.temp_c), temp_color),
             ],
-            tip: gpu_tip(gpu),
+            tip: gpu_tip(gpu, &model),
             priority: 9,
             opens: Some(Workspace::Server),
         });
@@ -311,30 +317,34 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
     if let Some(activity) = app.activity.as_deref().filter(|a| !a.trim().is_empty()) {
         return (vec![Part::Spinner, Part::Text(format!("{activity}{queued}"), Palette::TEXT)], None);
     }
+    let model = app.model_name();
     let busy_text = match &st.state {
-        ServerState::Starting => Some("Starting Bonsai..."),
-        ServerState::Loading => Some("Loading the model..."),
-        ServerState::Stopping => Some("Stopping Bonsai..."),
-        _ if st.busy => Some("Bonsai is working..."),
+        ServerState::Starting => Some(model.fill("Starting {model}...")),
+        ServerState::Loading => Some(model.fill("Loading {model}...")),
+        ServerState::Stopping => Some(model.fill("Stopping {model}...")),
+        _ if st.busy => Some(model.fill("{model} is working...")),
         _ => None,
     };
     if let Some(text) = busy_text {
         return (vec![Part::Spinner, Part::Text(format!("{text}{queued}"), Palette::TEXT)], None);
     }
     if let ServerState::Failed(e) = &st.state {
-        let text = format!("{} Bonsai could not start: {e}", widgets::icons::WARN);
+        let text = format!("{} {model} could not start: {e}", widgets::icons::WARN);
         return (vec![Part::Text(text, Palette::ERR)], Some(format!("The last start failed: {e}")));
     }
     if !st.install_ok {
         let text = match &st.install {
             Some(install) if install.runtime => format!(
-                "{} Bonsai is not ready: {}",
+                "{} {model} is not ready: {}",
                 widgets::icons::WARN,
                 install.problems().first().cloned().unwrap_or_default()
             ),
-            _ => format!("{} Set up Bonsai: Bonsai > Change Bonsai folder...", widgets::icons::WARN),
+            _ => format!(
+                "{} Set up a model: the Model workspace, or Model > Change Bonsai-demo folder...",
+                widgets::icons::WARN
+            ),
         };
-        let tip = "The app needs a model file and llama-server (or a Bonsai-demo folder) to start Bonsai.";
+        let tip = "The app needs a model file and llama-server (or a Bonsai-demo folder) to start a model.";
         return (vec![Part::Text(text, Palette::WARN)], Some(tip.to_string()));
     }
     let mut parts = vec![Part::Text("Ready".to_string(), Palette::TEXT_DIM)];
@@ -366,7 +376,7 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
     (parts, None)
 }
 
-fn gpu_tip(gpu: &bh3::gpu::GpuInfo) -> String {
+fn gpu_tip(gpu: &bh3::gpu::GpuInfo, model: &bh3::runtime::ModelName) -> String {
     let mut lines = vec![
         gpu.name.clone(),
         format!(
@@ -380,15 +390,16 @@ fn gpu_tip(gpu: &bh3::gpu::GpuInfo) -> String {
     if !gpu.processes.is_empty() {
         lines.push("Programs on the GPU:".to_string());
         for p in &gpu.processes {
-            let who = if bh3::gpu::is_llama_server(&p.name) { " - Bonsai".to_string() } else { String::new() };
+            let who = if bh3::gpu::is_llama_server(&p.name) { format!(" - {model}") } else { String::new() };
             lines.push(format!("  {}{who}", bh3::gpu::describe_process(p)));
         }
     }
     let others = bh3::gpu::other_processes(gpu);
     if others.iter().any(|p| bh3::gpu::process_hint(&p.name).is_some_and(|h| h.starts_with("ComfyUI"))) {
         lines.push(format!(
-            "{} ComfyUI holds GPU memory: Bonsai (about 7.7 GB) may not fit until it is closed.",
-            widgets::icons::WARN
+            "{} ComfyUI holds GPU memory: {} may not fit until it is closed.",
+            widgets::icons::WARN,
+            model
         ));
     }
     lines.join("\n")

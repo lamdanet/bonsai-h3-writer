@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use bh3::frames::{self, Cuts};
 use bh3::gen::{ChatMessage, ImageAttachment};
 use bh3::motion_text;
-use bh3::runtime::{self, RuntimeTask};
+use bh3::runtime::{self, ModelName, RuntimeTask};
 use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use bh3::video::{self, PlayFrames};
@@ -128,6 +128,8 @@ pub struct WatchState {
     prompt_jobs: prompt::PromptJobs,
     /// Watch all again was clicked: it waits for the second click.
     confirm_again: bool,
+    /// The name texts use for the model ([`AppState::model_name`], set every frame).
+    model: ModelName,
 }
 
 impl Default for WatchState {
@@ -165,6 +167,7 @@ impl Default for WatchState {
             env_start: false,
             prompt_jobs: Default::default(),
             confirm_again: false,
+            model: ModelName::default(),
         }
     }
 }
@@ -559,6 +562,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         app.watch.env_start = false;
         start_run(app, None, Vec::new());
     }
+    app.watch.model = app.model_name();
     drive(app, ffmpeg.as_deref());
     drive_combine(app);
     prompt::drive(app);
@@ -652,7 +656,7 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     // ② Shots
     let (look, note) = match stage {
         Stage::Video => (Look::Later, "After the video.".to_string()),
-        Stage::Watch => (Look::Open, "Tick the shots Bonsai should watch, in the middle.".to_string()),
+        Stage::Watch => (Look::Open, format!("Tick the shots {} should watch, in the middle.", st.model.mid())),
         Stage::Prompt => (Look::Done, st.ticked()),
     };
     let card = Card { n: 2, title: "Shots", look, note: &note, opened: st.opened[2] };
@@ -661,15 +665,19 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     }
     // ③ Watch
     let (look, note) = match stage {
-        Stage::Video => (Look::Later, "After the shots."),
+        Stage::Video => (Look::Later, "After the shots.".to_string()),
         Stage::Watch => (
             Look::Open,
-            "Bonsai watches each ticked shot and writes down what happens in it: the look, every movement \
-             with its time, the camera and the place. The prompt is made from that.",
+            st.model.fill(
+                "{model} watches each ticked shot and writes down what happens in it: the look, every movement \
+                 with its time, the camera and the place. The prompt is made from that.",
+            ),
         ),
-        Stage::Prompt => (Look::Done, "Bonsai wrote down what happens in each shot: What Bonsai saw (middle)."),
+        Stage::Prompt => {
+            (Look::Done, st.model.fill("{model} wrote down what happens in each shot: What {model} saw (middle)."))
+        }
     };
-    let card = Card { n: 3, title: "Watch", look, note, opened: st.opened[3] };
+    let card = Card { n: 3, title: "Watch", look, note: &note, opened: st.opened[3] };
     if let Some(open) = steps::card(ui, card, |ui| watch_body(ui, st, env, acts)) {
         acts.open_step = Some((3, open));
     }
@@ -699,8 +707,9 @@ fn video_body(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
     ui.horizontal(|ui| {
         let label = if st.src.is_some() { "Another video..." } else { "Choose a video..." };
         let choose = ui.add_enabled(!fixed, egui::Button::new(format!("{} {label}", icons::FOLDER)));
-        let tip = if fixed { "Wait until Bonsai is done" } else { "Or drop a video on the window" };
-        if choose.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+        let tip =
+            if fixed { st.model.fill("Wait until {model} is done") } else { "Or drop a video on the window".into() };
+        if choose.on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
             acts.choose = true;
         }
     });
@@ -778,7 +787,7 @@ fn watch_body(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
             ui.add(egui::Spinner::new().size(12.0));
             let what = c.ask.as_ref().map_or_else(|| "starting".to_string(), |a| a.kind.label(&c.round));
             let secs = widgets::fmt_secs((env.now - c.started).max(0.0) as u64);
-            ui.label(RichText::new(format!("Bonsai is {what}... {secs}")).small().color(Palette::TEXT_DIM));
+            ui.label(RichText::new(format!("{} is {what}... {secs}", st.model)).small().color(Palette::TEXT_DIM));
         });
         if ui.button(format!("{} Stop", icons::STOP)).clicked() {
             acts.stop_combine = true;
@@ -806,8 +815,9 @@ fn watch_body(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
             (0, _) => "Tick at least one shot (middle).".to_string(),
             (_, 0) => String::new(),
             _ => format!(
-                "About {} with Bonsai; it starts by itself. What is watched is kept, so Stop any time.",
-                widgets::fmt_secs((left as f64 * 40.0) as u64)
+                "About {} with {}; it starts by itself. What is watched is kept, so Stop any time.",
+                widgets::fmt_secs((left as f64 * 40.0) as u64),
+                st.model.mid()
             ),
         };
         if !text.is_empty() {
@@ -819,8 +829,9 @@ fn watch_body(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
             if st.confirm_again {
                 let time = widgets::fmt_secs((st.pieces.len() as f64 * 3.0 * 40.0) as u64);
                 let text = format!(
-                    "Bonsai watches the {shots} anew, about {time}; what it saw of them before is replaced, your edits \
-                     too."
+                    "{} watches the {shots} anew, about {time}; what it saw of them before is replaced, your edits \
+                     too.",
+                    st.model
                 );
                 ui.label(RichText::new(text).small().color(Palette::WARN));
                 ui.horizontal(|ui| {
@@ -835,7 +846,8 @@ fn watch_body(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
             } else {
                 let label = format!("{} Watch {} again", icons::RESTART, if n == 1 { "it" } else { "all" });
                 let tip = format!(
-                    "Bonsai watches the {shots} anew (the movement, the camera and the text), replacing what it saw"
+                    "{} watches the {shots} anew (the movement, the camera and the text), replacing what it saw",
+                    st.model
                 );
                 if ui.add_enabled(st.finding.is_none(), egui::Button::new(label)).on_hover_text(tip).clicked() {
                     st.confirm_again = true;
@@ -884,7 +896,7 @@ fn more_options(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
         ui.add_enabled(!busy, egui::Slider::new(&mut st.sensitivity, 0.05..=0.8).fixed_decimals(2).text("cut score"))
             .on_hover_text("How sharp a change must be to count as a cut: lower finds more (soft) cuts");
         ui.add_space(6.0);
-        ui.label(RichText::new("How Bonsai watches").strong());
+        ui.label(RichText::new(format!("How {} watches", st.model.mid())).strong());
         ui.add_enabled_ui(!busy, |ui| {
             widgets::prop_row(ui, "Part length (s)", |ui| {
                 let range = watch::PIECE_S_RANGE;
@@ -906,9 +918,11 @@ fn more_options(ui: &mut Ui, st: &mut WatchState, acts: &mut Acts) {
             });
             ui.checkbox(&mut st.pause_hot, format!("Pause when hot ({HOT_C} °C, go on at {COOL_C} °C)"));
         });
-        let text = "Each part: its clip as video (the movement), its frames with their times (the camera), then \
-                    both written as one text. Bonsai takes only a few frames a second from a clip: at a slower \
-                    clip speed it sees more of them (Watch again > Only the movement to use a new speed).";
+        let text = st.model.fill(
+            "Each part: its clip as video (the movement), its frames with their times (the camera), then \
+             both written as one text. {model} takes only a few frames a second from a clip: at a slower \
+             clip speed it sees more of them (Watch again > Only the movement to use a new speed).",
+        );
         ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
     });
 }
@@ -921,7 +935,7 @@ fn video_input(ui: &mut Ui, st: &WatchState, env: &Env, acts: &mut Acts) {
         return;
     }
     ui.add_space(4.0);
-    ui.label(RichText::new("Bonsai's video input").strong());
+    ui.label(RichText::new(format!("{}'s video input", st.model)).strong());
     {
         if let Some(t) = env.ffmpeg_task.as_ref().filter(|t| t.running()) {
             let (done, total) = t.progress.as_ref().map_or((0, 0), |p| (p.done, p.total));
@@ -935,21 +949,24 @@ fn video_input(ui: &mut Ui, st: &WatchState, env: &Env, acts: &mut Acts) {
         }
         match &env.tools {
             None => {
-                let text = "Bonsai reads a clip with ffmpeg and ffprobe, which it finds on its PATH. Download them \
-                            (110 MB, gyan.dev's build, checksum checked); the app gives them to Bonsai when it starts.";
+                let text = st.model.fill(
+                    "{model} reads a clip with ffmpeg and ffprobe, which it finds on its PATH. Download them \
+                     (110 MB, gyan.dev's build, checksum checked); the app gives them to {model} when it starts.",
+                );
                 ui.label(RichText::new(text).small().color(Palette::WARN));
                 if ui.button(format!("{} Download ffmpeg", icons::DOWNLOAD)).clicked() {
                     acts.download_ffmpeg = true;
                 }
             }
             Some(dir) => {
-                let text = format!(
-                    "Bonsai could not read the clip. ffmpeg is in {}: Bonsai started before it was there, or was \
-                     started outside the app. Restart it.",
+                let text = st.model.fill(&format!(
+                    "{{model}} could not read the clip. ffmpeg is in {}: {{model}} started before it was there, or \
+                     was started outside the app. Restart it.",
                     dir.display()
-                );
+                ));
                 ui.label(RichText::new(text).small().color(Palette::WARN));
-                let b = ui.add_enabled(env.bonsai_up, egui::Button::new(format!("{} Restart Bonsai", icons::RESTART)));
+                let restart = format!("{} Restart {}", icons::RESTART, st.model.mid());
+                let b = ui.add_enabled(env.bonsai_up, egui::Button::new(restart));
                 if b.clicked() {
                     acts.restart = true;
                 }
@@ -994,7 +1011,7 @@ fn complete_card(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
                 ui.add(egui::Spinner::new().size(12.0));
                 let what = c.ask.as_ref().map_or_else(|| "starting".to_string(), |a| a.kind.label(&c.round));
                 let secs = widgets::fmt_secs((now - c.started).max(0.0) as u64);
-                ui.label(RichText::new(format!("Bonsai is {what}... {secs}")).small());
+                ui.label(RichText::new(format!("{} is {what}... {secs}", st.model)).small());
             });
             if let Some(a) = c.ask.as_ref().filter(|a| !a.live.is_empty()) {
                 ui.label(RichText::new(a.live.trim()).small().color(Palette::TEXT_DIM));
@@ -1017,17 +1034,18 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
             let text = match st.decoding {
                 Some(_) => "Reading the video's frames...",
                 None => {
-                    "Choose (or drop) a video. Bonsai watches it shot by shot and writes everything that happens; \
+                    "Choose (or drop) a video. {model} watches it shot by shot and writes everything that happens; \
                      from that you make the prompt, with another subject or place if you like."
                 }
             };
-            ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+            ui.label(RichText::new(st.model.fill(text)).color(Palette::TEXT_DIM));
         });
         return;
     }
     ui.horizontal(|ui| {
         ui.selectable_value(&mut st.tab, Tab::Shots, format!("{} Shots", icons::FRAMES));
-        ui.selectable_value(&mut st.tab, Tab::Text, format!("{} What Bonsai saw", icons::FILE_TEXT));
+        let saw = format!("{} What {} saw", icons::FILE_TEXT, st.model.mid());
+        ui.selectable_value(&mut st.tab, Tab::Text, saw);
         ui.selectable_value(&mut st.tab, Tab::Prompt, format!("{} Prompt", icons::WRITE));
     });
     ui.add_space(6.0);
@@ -1048,8 +1066,10 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
 fn shots_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     let Some(f) = st.frames.clone() else { return };
     let busy = st.run.is_some() || st.combine.is_some();
-    let text = "Click a picture to play its shot. Tick the shots Bonsai should watch; shots next to each other \
-                make one prompt.";
+    let text = st.model.fill(
+        "Click a picture to play its shot. Tick the shots {model} should watch; shots next to each other \
+         make one prompt.",
+    );
     ui.label(RichText::new(text).color(Palette::TEXT_DIM));
     ui.add_space(6.0);
     let shots: Vec<(usize, (usize, usize))> = st.cuts.shots().into_iter().enumerate().collect();
@@ -1126,9 +1146,11 @@ fn text_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     let whole = several && (!st.complete.trim().is_empty() || st.combine.as_ref().is_some_and(|c| c.whole));
     let can_whole = st.stage() == Stage::Prompt && !running && several;
     ScrollArea::vertical().id_salt("watch-pieces").auto_shrink([false, false]).show(ui, |ui| {
-        let text = "What Bonsai wrote down for each shot: the look, every movement with its time, the camera and \
-                    the place. Play the shot (click its picture) to check it, and fix anything wrong in the text: \
-                    the prompt is made from these texts.";
+        let text = st.model.fill(
+            "What {model} wrote down for each shot: the look, every movement with its time, the camera and \
+             the place. Play the shot (click its picture) to check it, and fix anything wrong in the text: \
+             the prompt is made from these texts.",
+        );
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -1143,8 +1165,10 @@ fn text_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
                     acts.copy_pieces = true;
                 }
                 if !whole && can_whole {
-                    let tip = "Bonsai writes the shots as one smooth text of the whole video (the prompt does not \
-                               need it)";
+                    let tip = st.model.fill(
+                        "{model} writes the shots as one smooth text of the whole video (the prompt does not \
+                         need it)",
+                    );
                     let b = egui::Button::new(format!("{} One text for the whole video", icons::NOTE));
                     if ui.add(b).on_hover_text(tip).clicked() {
                         acts.combine = true;
@@ -1264,7 +1288,7 @@ fn piece_text(
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(12.0));
             let secs = widgets::fmt_secs((now - since).max(0.0) as u64);
-            ui.label(RichText::new(format!("Bonsai is {}... {secs}", step_words(*step))).small());
+            ui.label(RichText::new(format!("{} is {}... {secs}", st.model, step_words(*step))).small());
         });
         if !live.is_empty() {
             ui.label(RichText::new(live.trim()).small().color(Palette::TEXT_DIM));
@@ -1279,7 +1303,7 @@ fn piece_text(
         ui.label(RichText::new("No text yet: Watch the rest (left).").small().color(Palette::TEXT_FAINT));
     } else {
         if !s.merged() {
-            let text = "What Bonsai saw changed since: Watch again > Only the shot's text.";
+            let text = st.model.fill("What {model} saw changed since: Watch again > Only the shot's text.");
             ui.label(RichText::new(text).small().color(Palette::WARN));
         }
         if ui.add(TextEdit::multiline(&mut s.text).desired_rows(6).desired_width(f32::INFINITY)).changed() {
@@ -1291,7 +1315,7 @@ fn piece_text(
     if !answers {
         return;
     }
-    let header = RichText::new("How Bonsai saw it").small().color(Palette::TEXT_DIM);
+    let header = RichText::new(format!("How {} saw it", st.model.mid())).small().color(Palette::TEXT_DIM);
     egui::CollapsingHeader::new(header).id_salt(("watch-answers", k)).show(ui, |ui| {
         for (title, which) in
             [("The movement (from the clip)", Step::Body), ("The camera (from the frames)", Step::Camera)]
@@ -1509,7 +1533,8 @@ fn start_run(app: &mut AppState, only: Option<usize>, forced: Vec<Step>) {
     let needs_video = forced.contains(&Step::Body)
         || (0..st.pieces.len()).any(|k| st.saved.next_of(&st.pieces[k]) == Some(Step::Body));
     if needs_video && runtime::video_tools_dir(&app.config).is_none() {
-        app.watch.run_error = Some("Bonsai needs ffmpeg for video input: Download ffmpeg (left) first.".into());
+        let error = format!("{} needs ffmpeg for video input: Download ffmpeg (left) first.", app.watch.model);
+        app.watch.run_error = Some(error);
         return;
     }
     let total = match only {
@@ -1723,7 +1748,8 @@ fn drive_combine(app: &mut AppState) {
             }
             if st.combine.as_ref().is_some_and(|c| !c.whole) {
                 st.combine = None;
-                app.toast(ToastKind::Ok, "Watched: read What Bonsai saw, then make the prompt (step 5)");
+                let text = format!("Watched: read What {} saw, then make the prompt (step 5)", st.model.mid());
+                app.toast(ToastKind::Ok, text);
                 return;
             }
             if st.saved.combined(0).is_some_and(|c| c.from == from) {
@@ -1782,7 +1808,7 @@ fn on_combine_event(app: &mut AppState, ev: &Event) {
             c.ask = None;
             if text.is_empty() {
                 st.combine = None;
-                st.combine_error = Some("Bonsai gave an empty answer: Combine again.".into());
+                st.combine_error = Some(format!("{} gave an empty answer: Combine again.", st.model));
                 return;
             }
             if result.finish_reason == "length" {
@@ -1807,7 +1833,7 @@ fn on_combine_event(app: &mut AppState, ev: &Event) {
         }
         Event::JobFailed { id, error } if *id == ask_id => {
             st.combine = None;
-            st.combine_error = Some(format!("Bonsai could not answer: {error}"));
+            st.combine_error = Some(format!("{} could not answer: {error}", st.model));
         }
         Event::JobCancelled(id) if *id == ask_id => st.combine = None,
         _ => {}
@@ -1843,7 +1869,7 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
             let text = motion_text::clean_answer(&result.content);
             if text.is_empty() {
                 st.run = None;
-                st.run_error = Some(format!("{}: Bonsai gave an empty answer; Redo it.", piece.label()));
+                st.run_error = Some(format!("{}: {} gave an empty answer; Redo it.", piece.label(), st.model.mid()));
                 return;
             }
             if result.finish_reason == "length" {
@@ -1875,10 +1901,12 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
             // llama-server's answer when it cannot decode the clip (no ffmpeg / ffprobe on its PATH).
             if step == Step::Body && (error.contains("Failed to load image") || error.contains("ffprobe")) {
                 st.video_error = true;
-                st.run_error =
-                    Some("Bonsai could not read the clip (no ffmpeg on its PATH): see Bonsai's video input.".into());
+                st.run_error = Some(
+                    st.model
+                        .fill("{model} could not read the clip (no ffmpeg on its PATH): see {model}'s video input."),
+                );
             } else {
-                st.run_error = Some(format!("Bonsai could not answer: {error}"));
+                st.run_error = Some(format!("{} could not answer: {error}", st.model));
             }
         }
         Event::JobCancelled(id) if *id == ask_id => st.run = None,

@@ -1,16 +1,17 @@
 # bh3 - command line reference
 
-`bh3.exe` is the command line tool of Bonsai H3 Writer. It writes MiniMax H3 video prompts with
-your local Bonsai 27B, checks them against the official H3 format and manages the Bonsai server,
+`bh3.exe` is the command line tool of H3 Writer. It writes MiniMax H3 video prompts with
+your local model (Bonsai 27B or Qwen3.8 27B Q4), checks them against the official H3 format and manages the
+model server,
 like the desktop app, for scripts and LLM agents (Claude Code and others).
 
-- It uses the app's settings, Bonsai folder, library texts and history
+- It uses the app's settings, chosen model (or Bonsai-demo folder), library texts and history
   (`%APPDATA%\BonsaiH3Writer`, or the folder in `BH3_CONFIG_DIR`).
 - It never asks questions and never waits for typing.
 - Results go to **stdout**, progress and notes to **stderr**. With `--json`, stdout is exactly
   one JSON document, also when the command fails.
 - Exit codes say what happened (see [Exit codes](#exit-codes)).
-- `write`, `fix` and `chat` start Bonsai when it is not running and leave it running; `--stop-after`
+- `write`, `fix` and `chat` start the model when it is not running and leave it running; `--stop-after`
   stops it again if that command started it. `bh3 stop` frees the GPU at any time.
 
 A compact guide for LLM agents is in [AGENT_GUIDE.md](AGENT_GUIDE.md) (also `bh3 agent-guide`).
@@ -47,9 +48,9 @@ A compact guide for LLM agents is in [AGENT_GUIDE.md](AGENT_GUIDE.md) (also `bh3
 ## Quick start
 
 ```powershell
-bh3 status                                   # is Bonsai ready? (exit 0 = yes, 3 = no)
+bh3 status                                   # is the model ready? (exit 0 = yes, 3 = no)
 bh3 write --mode r2v --request "Ref 1: a young woman with short black hair in a denim jacket. Ref 2: a rainy neon street at night (place). 6 s, one take: she turns to the camera and smiles."
-bh3 fix --last --from-lint                   # let Bonsai fix what the check found
+bh3 fix --last --from-lint                   # let the model fix what the check found
 bh3 history show last --field prompt         # the newest prompt again
 bh3 stop                                     # free the GPU for ComfyUI
 ```
@@ -62,8 +63,8 @@ These work with every command, before or after its name.
 
 | Option | Meaning |
 |---|---|
-| `--url <URL>` | Bonsai server address. Default: `server_url` from the config (`http://127.0.0.1:8080`). The Bonsai launcher always serves on port 8080, so another URL is only useful for a server you run yourself. |
-| `--bonsai-dir <DIR>` | Bonsai-demo folder for starting Bonsai. Default: `bonsai_dir` from the config; when none is set, the first usable folder `bh3 install detect` finds. |
+| `--url <URL>` | The model server address. Default: `server_url` from the config (`http://127.0.0.1:8080`). The launcher always serves on port 8080, so another URL is only useful for a server you run yourself. |
+| `--bonsai-dir <DIR>` | Bonsai-demo folder for starting the model. Default: `bonsai_dir` from the config; when none is set, the first usable folder `bh3 install detect` finds. |
 | `--json` | Print the result as one JSON document on stdout. A failure prints `{"error": "...", "exit_code": N, "kind": "..."}` instead (and the message on stderr), except for the exits listed under [Exit codes](#exit-codes) that print the normal result. |
 | `-q`, `--quiet` | No progress messages on stderr. Warnings and errors are still printed. |
 
@@ -76,11 +77,11 @@ Help and version: `-h` (short help), `--help` (long help with all possible value
 | 0 | `ok` | success |
 | 1 | `failure` | something failed (file not found, entry not found, nothing to fix, ...). `lint` and `write --strict`: the prompt has check errors |
 | 2 | `usage` | wrong arguments or unusable input (unknown option, missing value, empty request, bad spec JSON, unknown setting) |
-| 3 | `unavailable` | Bonsai is not running and could not be started (no Bonsai folder, auto-start off, GPU busy, start failed or timed out) |
-| 4 | `generation` | Bonsai answered with an error or an empty answer |
+| 3 | `unavailable` | The model is not running and could not be started (no model or Bonsai-demo folder, auto-start off, GPU busy, start failed or timed out) |
+| 4 | `generation` | The model answered with an error or an empty answer |
 | 130 | `cancelled` | cancelled with Ctrl+C (the request is aborted on the server; a start keeps going) |
 
-The first Ctrl+C while Bonsai starts or writes cancels cleanly; a second Ctrl+C ends `bh3` at once.
+The first Ctrl+C while the model starts or writes cancels cleanly; a second Ctrl+C ends `bh3` at once.
 
 With `--json` these non-zero exits print the normal result, not the error object: `status`
 (exit 3, `message` says why), `lint` and `write` / `fix --strict` (exit 1, the report shows the
@@ -106,11 +107,11 @@ JSON error example (`bh3 --url http://127.0.0.1:9 write ... --no-auto-start --js
 bh3 status [--json]
 ```
 
-Server state, the model, the Bonsai folder and the GPU. Exit 0 when Bonsai is ready, 3 otherwise.
+Server state, the model, the Bonsai-demo folder and the GPU. Exit 0 when the model is ready, 3 otherwise.
 
 ```text
-Bonsai   Ready - http://127.0.0.1:8080
-Model    Ternary-Bonsai-2-27B-PTQ1_0.gguf (PTQ1_0 - 1.75 bpw ternary (group 128))
+Model    Bonsai: Ready - http://127.0.0.1:8080
+File     Ternary-Bonsai-2-27B-PTQ1_0.gguf (PTQ1_0 - 1.75 bpw ternary (group 128))
 Server   context 16384, 4 slots, vision on, build b10787-73bfe6cc4
 Install  D:\Bonsai-demo (CUDA, usable, from the config)
 GPU      NVIDIA GeForce RTX 4060 Laptop GPU: 7.6 GB of 8.0 GB used (95%), 49 °C, load 0%
@@ -166,7 +167,7 @@ JSON:
 ```
 
 - `state`: `stopped`, `starting`, `loading` (the model loads), `ready`, `stopping` or `failed`.
-- `message`: why Bonsai is not ready, e.g. "Nothing answers on ..." or "llama-server.exe is
+- `message`: why the model is not ready, e.g. "Nothing answers on ..." or "llama-server.exe is
   running (PID ...) but does not answer ...". `null` when ready.
 - `install`: `null` when no model, no folder is set and none was found. `source` is `option`
   (`--bonsai-dir`), `config`, `detected` or `runtime` (the app's own runtime, `runtime.model` set:
@@ -183,7 +184,8 @@ JSON:
 bh3 start [--wait] [--timeout SECS] [--force]
 ```
 
-Starts Bonsai through `scripts\start_llama_server.ps1` of the Bonsai folder, hidden, with the
+Starts the chosen model (the app's own `runtime.model` directly, else Bonsai through
+`scripts\start_llama_server.ps1` of the Bonsai-demo folder), hidden, with the
 launch options from the config (`ctx_size` as `BONSAI_CTX`, `mmproj_cpu` as
 `BONSAI_MMPROJ_CPU=1`). The server keeps running after `bh3` exits; its console output goes to
 `server.log` (`bh3 logs`).
@@ -194,7 +196,7 @@ launch options from the config (`ctx_size` as `BONSAI_CTX`, `mmproj_cpu` as
 | `--timeout SECS` | How long `--wait` waits. Default: `start_timeout_secs` (300). |
 | `--force` | Start even while other programs (ComfyUI's `python.exe`?) use more than `vram_busy_mb` of VRAM. Without it such a start is refused with exit 3 and the programs are named. |
 
-Already running: exit 0 and "Bonsai is already running". Already loading: exit 0 (with `--wait`:
+Already running: exit 0 and "Bonsai is already running" (the messages name the model in use). Already loading: exit 0 (with `--wait`:
 waits for it).
 
 ### stop
@@ -203,7 +205,7 @@ waits for it).
 bh3 stop
 ```
 
-Stops Bonsai: the `llama-server.exe` that listens on the server URL's port (also one started by
+Stops the model: the `llama-server.exe` that listens on the server URL's port (also one started by
 `start_bonsai.bat` or by the app) and a launcher this command started, then waits until the GPU memory
 is free. Other llama-server processes (another port, another app) keep running. Exit 0 also when nothing was running.
 
@@ -242,7 +244,7 @@ nothing was started.
 bh3 write [--mode r2v] (--request TEXT | --request-file FILE | --spec-file FILE | --stdin) [options]
 ```
 
-Sends the request to Bonsai with the r2v system prompt, cleans the answer (code fences,
+Sends the request to the model with the r2v system prompt, cleans the answer (code fences,
 lead-ins, markdown headings, trailing notes), checks it and saves it to the history.
 
 **Input** (exactly one):
@@ -254,10 +256,10 @@ lead-ins, markdown headings, trailing notes), checks it and saves it to the hist
 | `--spec-file FILE` | a request form as JSON, see [Request spec files](#request-spec-files); it also gives the mode and the check facts |
 | `--stdin` | the request from stdin |
 | `--mode r2v` | the prompt kind: r2v (reference-to-video), the only one and the default. The first-frame mode was removed on 2026-11-16: `--mode f2v` (also `i2va`, `fl2va`) is a usage error (exit 2), and so is a spec file with `"mode": "f2v"` or a `last_frame` picture |
-| `--image PATH` | a picture for Bonsai's vision input, repeatable, in Ref order. Costs ~1,100 tokens and ~18 s per picture with every prompt on the laptop; describing it once with [`bh3 describe`](#describe) and putting the text into the request is cheaper |
-| `--describe` | with `--spec-file`: Bonsai first describes the form's pictures that have no description (see [describe](#describe)); with `--video` also the video's shots |
+| `--image PATH` | a picture for the model's vision input, repeatable, in Ref order. Costs ~1,100 tokens and ~18 s per picture with every prompt on the laptop; describing it once with [`bh3 describe`](#describe) and putting the text into the request is cheaper |
+| `--describe` | with `--spec-file`: the model first describes the form's pictures that have no description (see [describe](#describe)); with `--video` also the video's shots |
 | `--video FILE` | a reference video (`<Video 1>`): ffmpeg finds its shots and their cut times, which go into the request (a typed one gets the lines of [video](#video) at its end; a spec file's `video` is set); the role comes from `--video-role` [default: `motion`] |
-| `--one-call` | a motion request with a reference video is written **section by section** (setting `video_sections`, on by default): Bonsai writes subject_definitions, then each `[Shot N]` alone with its notes, cut and LoRA phrase, then the soundscape; the app writes the summary, the retention lines, the style sentence, `non_diegetic_music: N/A`, the cut times and the labels' brackets. `--one-call` writes the whole prompt in one request instead. Other roles, dialogue and fixes always use one request |
+| `--one-call` | a motion request with a reference video is written **section by section** (setting `video_sections`, on by default): the model writes subject_definitions, then each `[Shot N]` alone with its notes, cut and LoRA phrase, then the soundscape; the app writes the summary, the retention lines, the style sentence, `non_diegetic_music: N/A`, the cut times and the labels' brackets. `--one-call` writes the whole prompt in one request instead. Other roles, dialogue and fixes always use one request |
 
 Write the request like the templates (`bh3 templates`): one line per picture (`Ref 1: ...`), the
 length and cuts (`6 s, one take: ...`), the action, camera and
@@ -292,7 +294,7 @@ and `--pinned` explicitly when a request text is ambiguous, and check
 
 | Option | Meaning |
 |---|---|
-| `--thinking off\|low\|medium\|high` | Bonsai's reasoning. **Off** is tested best (valid prompts in 10-25 s); low/high burned 1-3k tokens without answering on the 8 GB laptop. Aliases: `none`, `xhigh`, `max`. |
+| `--thinking off\|low\|medium\|high` | The model's reasoning. **Off** is tested best (valid prompts in 10-25 s); low/high burned 1-3k tokens without answering on the 8 GB laptop. Aliases: `none`, `xhigh`, `max`. |
 | `--temperature T` | 0-2 |
 | `--max-tokens N` | new tokens, reasoning included |
 | `--top-p P`, `--top-k K`, `--min-p P` | sampling |
@@ -304,20 +306,20 @@ and `--pinned` explicitly when a request text is ambiguous, and check
 |---|---|
 | `--no-history` | do not save the prompt (then `bh3 fix --last` fixes an older prompt, not this one) |
 | `--strict` | exit 1 when the check finds errors (the prompt is printed anyway) |
-| `--dry-run` | print what would be sent (request, check facts, settings) and exit 0; Bonsai is not used |
+| `--dry-run` | print what would be sent (request, check facts, settings) and exit 0; the model is not used |
 
 **Server and output:**
 
 | Option | Meaning |
 |---|---|
-| `--no-auto-start` | exit 3 instead of starting Bonsai. Also off when `auto_start` is false in the config |
+| `--no-auto-start` | exit 3 instead of starting the model. Also off when `auto_start` is false in the config |
 | `--timeout SECS` | how long to wait for a start (default `start_timeout_secs`, 300) |
-| `--stop-after` | stop Bonsai afterwards **if this command started it**, also after a failure (frees the GPU for ComfyUI). A Bonsai that was already running is left alone |
-| `--stream` | print the reasoning and the raw answer to stderr while Bonsai writes |
+| `--stop-after` | stop the model afterwards **if this command started it**, also after a failure (frees the GPU for ComfyUI). A the model that was already running is left alone |
+| `--stream` | print the reasoning and the raw answer to stderr while the model writes |
 | `--out FILE` | also save the prompt to FILE: UTF-8 with BOM and CRLF, like Save .txt in the app (exit 1 when it cannot be written) |
 | `--copy` | also copy the prompt to the clipboard (a failure is only a warning) |
 
-When Bonsai is not ready, `write` waits for a server that is loading, or starts one (not forced:
+When the model is not ready, `write` waits for a server that is loading, or starts one (not forced:
 it refuses while other programs hold the GPU memory and tells you about `bh3 start --force`).
 
 **Output.** Plain: the prompt on stdout; progress, speed and the check summary on stderr:
@@ -390,12 +392,12 @@ JSON (`--json`): the fields of the written result, the mode and what the run did
 }
 ```
 
-- `prompt`: the cleaned prompt, ready for ComfyUI. `result.content` is Bonsai's raw answer.
+- `prompt`: the cleaned prompt, ready for ComfyUI. `result.content` is the model's raw answer.
 - `lint`: the check report (`ok` = no errors; score = 100 - 25 per error - 8 per warning - 2 per
   info). See [Check codes](#check-codes).
 - `history_id`: `null` with `--no-history` (or when saving failed: then `warnings` says so).
 - `parent_id`: the fixed entry (`fix` only).
-- `started_server` / `stopped_server`: this command started / stopped Bonsai.
+- `started_server` / `stopped_server`: this command started / stopped the model.
 - `warnings`: problems that did not stop the command (token limit reached, clipboard, a failed
   stop, `--out` failed).
 
@@ -420,7 +422,7 @@ JSON (`--json`): the fields of the written result, the mode and what the run did
 bh3 describe <IMAGE> [--role ROLE] [--no-cache] [--thinking LEVEL] [--temperature T] [--max-tokens N] [options]
 ```
 
-Bonsai looks at one picture with its vision input (the server needs its `*mmproj*.gguf`) and
+The model looks at one picture with its vision input (the server needs its `*mmproj*.gguf`) and
 writes **one compact paragraph** of what it shows for the picture's role, in the plain visual words
 the requests use. Use it as the Ref's description: the prompt is then written from text, which is
 faster and cache-friendly (a picture sent with every prompt costs ~1,100 tokens and ~18 s each
@@ -430,8 +432,8 @@ time). It is what the app does when you pick a picture for a reference.
 |---|---|
 | `IMAGE` | the picture: png, jpg, webp, gif or bmp (bigger than 1024 px: scaled down before sending) |
 | `--role ROLE` | what the picture gives the video, and so what is described [default: `person`]: `person` / `same-person` (age range, face, hair, skin, build, clothing with colours and materials, accessories, pose), `face` (only the face: age range, eyes, lips, skin, makeup, expression), `hair` (only the hairstyle), `body` (only the build), `pose` (only the body position, limbs, head and gaze; not who it is), `place` (setting, light, time of day, key objects, colours, mood; no people), `person-and-place`, `outfit` (the garments only), `prop` (the object only), `style` (colour grade, light, lens and film look; not the content), `first-frame` / `keyframe` (exactly what the frame shows: who, pose, framing, camera angle, setting), `storyboard`. Also accepted: `background`, `object`, `look`, `identity`, `figure`, `first`, `last` (a keyframe), and `_` instead of `-` |
-| `--no-cache` | ask Bonsai again even when this picture and role were described before |
-| `--thinking LEVEL` | `off` (default), `low`, `medium` or `high`: Bonsai reasons before it describes, with 3,000 / 5,000 / 8,000 more tokens for it; much slower and the GPU runs hot |
+| `--no-cache` | ask the model again even when this picture and role were described before |
+| `--thinking LEVEL` | `off` (default), `low`, `medium` or `high`: the model reasons before it describes, with 3,000 / 5,000 / 8,000 more tokens for it; much slower and the GPU runs hot |
 | `--temperature T` | 0-2 [default: 0.2] |
 | `--max-tokens N` | most new tokens, thinking included, 64-16384 [default: 340, plus the thinking room] |
 | `--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy` | as for `write` |
@@ -444,11 +446,11 @@ time). It is what the app does when you pick a picture for a reference.
   removed, so it starts with the subject ("a young woman in her twenties with ..."). A paragraph
   cut at the token limit loses its unfinished last sentence (a warning says so).
 - **Cache:** `<config folder>\descriptions\<sha256 of the file>-<role>-<asked>.json`
-  (`{"description", "model", "created"}`; `asked`: 8 hex digits of the texts Bonsai gets for the
+  (`{"description", "model", "created"}`; `asked`: 8 hex digits of the texts the model gets for the
   role). The same picture (same bytes, any file name) and role is answered from it at once,
-  without Bonsai; another role, or a changed instruction after an update, is described again.
-- A server without a vision projector is exit 1: "this Bonsai has no vision projector (mmproj),
-  so it cannot see pictures - describe the picture in words". Bonsai not running and not started:
+  without the model; another role, or a changed instruction after an update, is described again.
+- A server without a vision projector is exit 1: "this model has no vision projector (mmproj),
+  so it cannot see pictures - describe the picture in words". The model not running and not started:
   exit 3. A missing file or one that is not a picture: exit 2.
 
 The description goes to stdout. With `--json`:
@@ -475,7 +477,7 @@ The description goes to stdout. With `--json`:
 `cached: true` has `elapsed_ms: 0`, no `timings` and `finish_reason: "cache"`.
 
 **In a request form:** `bh3 write --spec-file form.json --describe` first describes every used ref
-that has an `image_path`, an empty `description` and `send_image` off (cache first, one Bonsai
+that has an `image_path`, an empty `description` and `send_image` off (cache first, one model
 request per new picture), then writes the prompt from the filled-in form. With `--dry-run` only
 cached descriptions are filled in. `--describe` needs `--spec-file`.
 
@@ -493,10 +495,10 @@ cuts), by far more than the shot's own motion; `--threshold` [default 0.3] scale
 finds more), and of two cuts under 0.5 s apart the stronger stays. Each shot becomes **one still of three frames** in time
 order (side by side for a portrait video, stacked for a landscape one) in
 `<config folder>\video_frames\<key>\`, next to three single frames (start, middle, end, 768 px)
-and the middle frame at 1024 px. With `--describe` Bonsai describes every shot once for the role
+and the middle frame at 1024 px. With `--describe` the model describes every shot once for the role
 (cached like pictures, ~35 s each): it picks the framing from fixed choices for the middle frame
 (shot size, facing, camera height) and for the three frames (a size change is a pull-back or
-push-in), and the app puts it in words in front of the movement Bonsai writes from the still -
+push-in), and the app puts it in words in front of the movement the model writes from the still -
 *"Medium shot from the thighs up, facing the camera, eye level; the camera pulls back to a wide
 full-body shot. The woman ..."*. For `recreate` it also describes the person once.
 
@@ -506,8 +508,8 @@ full-body shot. The woman ..."*. For `recreate` it also describes the person onc
 | `--role ROLE` | what the video gives [default: `motion`]: `motion` - another person's video gives the shots, cuts, camera, movement and body physics, the person comes from the pictures and never appears (stills described as framing, camera and movement, not her looks); `recreate` - the person in the video is the subject (stills: framing, camera, action, place; the person once); `camera` - only the cut times and camera moves (stills: the camera only). Also `same-person`, `camera-only` |
 | `--cuts TIMES` | use these shot starts instead of finding the cuts: seconds or `MM:SS.mmm` (`"3.04, 4.61"`; 0 is added) |
 | `--threshold T` | 0.05-0.95; lower finds more cuts (two shots of similar brightness may need 0.2) |
-| `--describe` | Bonsai describes every shot without text |
-| `--no-cache` | ask Bonsai again even for stills described before |
+| `--describe` | The model describes every shot without text |
+| `--no-cache` | ask the model again even for stills described before |
 | `--ffmpeg FILE` | ffmpeg.exe [default: the `ffmpeg_path` setting, `BH3_FFMPEG`, the PATH, WinGet's links, `C:\ffmpeg\bin`] |
 | `--no-auto-start`, `--timeout`, `--stop-after`, `--stream` | as for `write` (only with `--describe`) |
 
@@ -548,7 +550,7 @@ ComfyUI: H3 reads every frame of the video as 1/24 s - give it a 24 fps copy, si
 bh3 fix (--id ID | --last | --file FILE | --stdin [--mode r2v]) (--fix TEXT | --from-lint | --lora NAME | --remove-lora NAME) [options]
 ```
 
-Sends a follow-up fix for a saved prompt: Bonsai gets the same system prompt, the entry's request,
+Sends a follow-up fix for a saved prompt: the model gets the same system prompt, the entry's request,
 its prompt and then the fix (with the earlier fixes of its chain, and the instruction to carry
 the fix through the whole prompt), so the cached system prompt is reused. The result is saved as
 a new history entry whose `parent_id` is the fixed one.
@@ -556,8 +558,8 @@ a new history entry whose `parent_id` is the fixed one.
 A fix goes **in two steps** by default (`fix_method`): two requests, each in a fresh context
 without the request the prompt came from (which would pull the answer back: a man made into a
 boy kept the man's beard). Step 1 sends only the prompt, the fix, the fixes before it and the
-problems the check finds, and Bonsai lists every place to change; step 2 sends the prompt and
-that list under the H3 system prompt, and Bonsai writes it. stderr shows the list; `--json`
+problems the check finds, and the model lists every place to change; step 2 sends the prompt and
+that list under the H3 system prompt, and the model writes it. stderr shows the list; `--json`
 has it as `edits`. **One step** (`--one-step`) sends the fix after the entry's request and
 prompt in one conversation. Thinking: `fix_steps_thinking` (default `off`: the list is the
 reasoning) for two steps, `fix_thinking` (default `low`) for one; `fix_max_tokens` (8000, per
@@ -582,7 +584,7 @@ request) for both. `--thinking` and `--max-tokens` override them for one fix. Me
 | `--from-lint` | check the saved prompt again and send its errors and warnings as the fix ("Fix these problems and keep everything else the same: - ..."). Exit 1 when the check finds nothing to fix |
 | `--two-steps` / `--one-step` | how to send the fix [default: the `fix_method` setting, two steps] |
 | `--lora NAME` | add a saved LoRA, repeatable (alone, or with `--fix` / `--from-lint`): its `LoRA ... trigger words ...` line goes into the fix and the new prompt is checked for its triggers |
-| `--remove-lora NAME` | take a LoRA out, repeatable (alone or with the others): a saved LoRA's name or one trigger phrase. The fix asks Bonsai to find the exact phrase and rewrite only the sentence that holds it, and names the triggers of the LoRAs that stay word for word; the new prompt is no longer checked for the removed ones |
+| `--remove-lora NAME` | take a LoRA out, repeatable (alone or with the others): a saved LoRA's name or one trigger phrase. The fix asks the model to find the exact phrase and rewrite only the sentence that holds it, and names the triggers of the LoRAs that stay word for word; the new prompt is no longer checked for the removed ones |
 
 LoRAs: `bh3 fix --last --lora "Slop bounce"` adds one, `bh3 fix --last --remove-lora "Slop bounce"`
 takes it out again. Tested on a 6-shot motion prompt (two steps, thinking off, ~60 s each):
@@ -597,7 +599,7 @@ whole phrase and lists what stays.
 The check facts are the ones the entry was checked with (saved with it; for older entries its
 form, or its request read as in `write`; an entry saved with the removed f2v mode is read as
 r2v); `--duration`, `--refs` and `--pinned` override them, and after "Make it 10 s ..." the new length is taken from the fix. The pictures a
-form sent to Bonsai's vision input are sent again; one that cannot be read any more is a
+form sent to the model's vision input are sent again; one that cannot be read any more is a
 warning, and the fix goes without the pictures. All generation, result and server options of
 `write` work the same, `--dry-run` included (it prints the fix text that would be sent). The JSON
 is the same as for `write`, with `parent_id` set. The entry's LoRA triggers stay checked;
@@ -615,7 +617,7 @@ previous prompt to the conversation.
 
 `--file FILE` or `--stdin` fixes a prompt that is not in History: one from another chat, an
 edited one, or one that is cut off (copied in part, or an answer that hit `--max-tokens`).
-Bonsai gets the r2v system prompt, the prompt as its earlier answer and the fix; there are no
+The model gets the r2v system prompt, the prompt as its earlier answer and the fix; there are no
 pictures and no `parent_id`. The check knows only the facts you give (`--duration`, `--refs`,
 `--pinned`, `--lora`, `--trigger`); unknown facts skip their checks.
 
@@ -749,7 +751,7 @@ the config folder), then name it on `write`, `fix` or `lint` with `--lora NAME` 
 
 - the request gets one line per LoRA, before the notes:
   `LoRA "Wind" trigger words, write each one word for word in the description: "hair blowing in the wind"; "dress fluttering". Tie it to the gusts.`
-  (the hint, if any, ends the line). The system prompts tell Bonsai to copy such phrases exactly
+  (the hint, if any, ends the line). The system prompts tell the model to copy such phrases exactly
   into the description.
 - the check reports a trigger that is not in the prompt word for word as `lora-trigger-missing`
   (error) and one written with other case or apostrophes as `lora-trigger-altered` (warning). The
@@ -776,7 +778,7 @@ JSON (`list`): `{ "path": "...", "loras": [{ "name", "triggers", "hint", "reques
 bh3 chat (--message TEXT | --message-file FILE | --stdin) [--system none|r2v|file:PATH] [--image PATH]... [options]
 ```
 
-One message to Bonsai, like its web UI. `--system r2v` uses the H3 prompt writer's system prompt,
+One message to the model, like its web UI. `--system r2v` uses the H3 prompt writer's system prompt,
 `file:PATH` your own. Generation defaults are `chat.*` in the config (thinking off,
 temperature 0.7, max tokens 2048). The server and output options of `write` work the same
 (`--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy`). Chats are not
@@ -812,7 +814,7 @@ The texts behind the writer, including your edits from the app's Library workspa
 | `bh3 templates [--mode r2v]` | the request templates: number, id, mode, title | `[{"number", "id", "title", "mode", "text"}]` |
 | `bh3 template <ID>` | one template's text (id or number) | `{"id", "title", "mode", "text"}` |
 | `bh3 fixes [--mode r2v]` | the tested follow-up fixes, numbered | `["Make the detailed_description longer ...", ...]` |
-| `bh3 system-prompt [r2v]` | the system prompt Bonsai gets | `{"mode", "item", "overridden", "official_guide": null, "text"}` |
+| `bh3 system-prompt [r2v]` | the system prompt the model gets | `{"mode", "item", "overridden", "official_guide": null, "text"}` |
 | `bh3 system-prompt r2v --video` | the r2v system prompt with the video rules at its end, as a request with a reference video gets it (without `--video`: as every other r2v request) | `{"mode", "item", "overridden", "official_guide", "text"}` |
 | `bh3 guide <r2v\|video>` | the short readable H3 guide; `video` (also `motion`): motion prompts from a reference video, step by step | `{"mode", "item", "overridden", "official_guide", "text"}` |
 
@@ -938,7 +940,7 @@ largest output size that rendered reliably on the 8 GB laptop.
 bh3 tokens (--text TEXT | --file FILE | < stdin)
 ```
 
-Counts tokens with Bonsai's tokenizer. Needs Bonsai running (exit 3 otherwise; it is not started
+Counts tokens with the model's tokenizer. Needs the model running (exit 3 otherwise; it is not started
 for this). Plain: the number. JSON: `{"tokens": 131, "chars": 516}`.
 
 ## config
@@ -963,9 +965,9 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | `runtime.models_dir` | folder, or `none` | `<runtime.dir>\models` | where models are downloaded / imported to |
 | `runtime.hf_token` | token, or `none` | not set (`HF_TOKEN` is used) | Hugging Face token for gated / private repos; shown as `***` |
 | `server_url` | URL | `http://127.0.0.1:8080` | llama-server address |
-| `auto_start` | true/false | true | start Bonsai when `write` / `fix` / `chat` need it |
-| `auto_stop_idle_minutes` | number | 10 | the app stops Bonsai after this many idle minutes if it started it (0 = never) |
-| `stop_on_exit` | true/false | true | the app stops Bonsai when it closes, if it started it |
+| `auto_start` | true/false | true | start the model when `write` / `fix` / `chat` need it |
+| `auto_stop_idle_minutes` | number | 10 | the app stops the model after this many idle minutes if it started it (0 = never) |
+| `stop_on_exit` | true/false | true | the app stops the model when it closes, if it started it |
 | `vram_busy_mb` | number | 1500 | refuse a start (not forced) while other programs use more VRAM (0 = never refuse) |
 | `ctx_size` | number | 0 | context size for the launcher (`BONSAI_CTX`, 0 = launcher default) |
 | `mmproj_cpu` | true/false | false | vision projector in system RAM (`BONSAI_MMPROJ_CPU=1`, frees ~0.9 GB VRAM) |
@@ -976,7 +978,7 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | `start_timeout_secs` | number | 300 | how long to wait for the model to load |
 | `default_duration` | 1-120 | 6 | the app's default clip length |
 | `save_history` | true/false | true | save written prompts |
-| `auto_describe` | true/false | true | the app describes a picture picked for a reference once with Bonsai (see [describe](#describe)) |
+| `auto_describe` | true/false | true | the app describes a picture picked for a reference once with the model (see [describe](#describe)) |
 | `video_sections` | true/false | true | a motion request with a reference video is written section by section (see `write --one-call`) |
 | `ffmpeg_path` | a path or `none` | none | ffmpeg.exe that finds a reference video's shots ([video](#video)); none: `BH3_FFMPEG`, the PATH or a usual install folder |
 | `writer.thinking` | off/low/medium/high | off | prompt writing: thinking |
@@ -1030,7 +1032,7 @@ bh3 models remove <ID> [--force]
   `<ID>` is a model id from `list` (file name without `.gguf`, or a catalog id); any existing
   `.gguf` path works too and is used in place. `use none` switches back to `bonsai_dir`. Without a
   known llama-server it warns and names the build `bh3 runtime download` would get. Applies on the
-  next start of Bonsai. JSON: `{"model", "mmproj", "server_exe", "bonsai_dir", "install"}`.
+  next start of the model. JSON: `{"model", "mmproj", "server_exe", "bonsai_dir", "install"}`.
 - `switch` goes between the models used before in one step. Every model chosen (`use`,
   `download --use`, `import`, the app's Models area and its top bar) is remembered in the config
   (`runtime.remembered`, one entry per model file with the projector it was used with; the model in
@@ -1048,13 +1050,13 @@ bh3 models remove <ID> [--force]
   `NAME` is matched in any case against `bonsai`, a label, a catalog id (`qwen3.8-27b-q4`), a
   model's file name (with or without `.gguf`) or path, else a unique start of one of them (`qwen`);
   an unknown or ambiguous name is exit 2 (the message lists the choices). The choice is saved like
-  `use` / `use none`; when Bonsai runs (or loads) on the server URL it is restarted with it at once
+  `use` / `use none`; when the model runs (or loads) on the server URL it is restarted with it at once
   (as `bh3 restart`; `--wait` waits until the new model is loaded, exit 3 when it fails), else it is
   used on the next start. A choice that is already in use changes nothing. JSON of the list:
   `{"active", "choices": [{"label", "note", "kind": "folder"|"model", "dir" | "model", "mmproj",
   "catalog_id", "active", "usable", "load_secs"}]}`; of a switch: `{"choice", "changed",
   "restarted", "server", "install", "message"}` (`server`: the restart as `bh3 restart --json`
-  reports it, `null` when Bonsai was not restarted).
+  reports it, `null` when the model was not restarted).
 - `download` takes a catalog id - `27b-ptq1` (default for 8 GB GPUs, 5.5 GB + 600 MB projector),
   `27b-pq2`, `9b-ptq1`, `4b-ptq1`, `2b-ptq1` - or any Hugging Face file as `hf:owner/repo/file.gguf`
   (also a pasted `https://huggingface.co/.../resolve/main/...` link), with an optional projector of
@@ -1081,13 +1083,13 @@ Range). Errors are clear: `not found (404)`, `access denied (401/403) ... set a 
 ```text
 bh3 runtime show                                          # server build in use, builds in the app, the build for this PC, storage
 bh3 runtime download [--backend cuda-13.3|cuda-12.4|vulkan|cpu] [--no-use]
-bh3 runtime ffmpeg [--force]                              # ffmpeg + ffprobe for Bonsai's video input
+bh3 runtime ffmpeg [--force]                              # ffmpeg + ffprobe for the model's video input
 ```
 
 `bh3 runtime ffmpeg` downloads gyan.dev's ffmpeg 9.0.2 essentials build (the fixed GitHub link,
 sha256 checked) and keeps `ffmpeg.exe`, `ffprobe.exe` and its license in `<runtime>\ffmpeg\bin`.
 llama-server decodes video input (the Watch page's clips) with them, found on its PATH: the app
-puts that folder first on Bonsai's PATH at every start, so a Bonsai that runs already needs a
+puts that folder first on the model's PATH at every start, so a model server that runs already needs a
 restart. `runtime show` says whether they are there; the app's other ffmpeg uses find them too.
 
 The server builds come from PrismML's llama.cpp fork, release `prism-b10787-73bfe6c` on GitHub
@@ -1114,9 +1116,9 @@ bh3 status            # exit 3 and install.problems while something is missing
 | Command | Prints |
 |---|---|
 | `bh3 gpu` | GPU memory, temperature, load, the processes on the GPU and, while no llama-server runs, whether a start would be refused. JSON: the `gpu` object of `status`. Exit 1 without `nvidia-smi` |
-| `bh3 logs [--lines N]` | the last N lines (default 50) of `server.log`, written when `bh3` or the app starts Bonsai. JSON: `{"path", "exists", "lines": [...]}` |
+| `bh3 logs [--lines N]` | the last N lines (default 50) of `server.log`, written when `bh3` or the app starts the model. JSON: `{"path", "exists", "lines": [...]}` |
 | `bh3 agent-guide` | the guide for LLM agents ([AGENT_GUIDE.md](AGENT_GUIDE.md)). JSON: `{"guide": "..."}` |
-| `bh3 version` | `bh3 0.1.0 (Bonsai H3 Writer)`. JSON: `{"name", "app", "version"}` |
+| `bh3 version` | `bh3 0.1.0 (H3 Writer)`. JSON: `{"name", "app", "version"}` |
 
 ## mcp
 
@@ -1128,7 +1130,7 @@ Runs a Model Context Protocol server on stdin/stdout for AI agents: newline-deli
 2.0, stdout carries only protocol messages, notes go to stderr. MCP clients start it themselves,
 e.g. `claude mcp add bonsai-h3 -- "C:\path\to\bh3.exe" mcp`. Its tools (`write_prompt`,
 `fix_prompt`, `lint_prompt`, `bonsai_status`, `start_bonsai`, `stop_bonsai`, ...) do what the
-commands do; only `stop_bonsai` stops Bonsai. It runs until stdin closes (exit 0). The settings
+commands do; only `stop_bonsai` stops the model. It runs until stdin closes (exit 0). The settings
 are read again for every call. Setup, tools and arguments: [MCP.md](MCP.md).
 
 ## Request spec files
@@ -1165,10 +1167,10 @@ fields get these defaults:
 |---|---|
 | `mode` | `r2v` (the default; `f2v` is a usage error) |
 | `refs[].role` | `person`, `same_person`, `place`, `person_and_place`, `outfit`, `prop`, `style`, `first_frame`, `keyframe`, `storyboard` (`last_frame` is a usage error) |
-| `refs[].image_path`, `refs[].send_image` | a picture file and whether to send its pixels to Bonsai with the prompt (relative paths are relative to the spec file and saved to the history as absolute paths); `write --describe` fills an empty `description` from the picture instead |
-| `refs[].auto_description` | set by the app / `--describe`: the description Bonsai wrote (while `description` equals it, it counts as Bonsai's text and may be replaced by a new description) |
+| `refs[].image_path`, `refs[].send_image` | a picture file and whether to send its pixels to the model with the prompt (relative paths are relative to the spec file and saved to the history as absolute paths); `write --describe` fills an empty `description` from the picture instead |
+| `refs[].auto_description` | set by the app / `--describe`: the description the model wrote (while `description` equals it, it counts as the model's text and may be replaced by a new description) |
 | `duration_s`, `cuts` | requested seconds; 0 cuts = one take |
-| `cuts_auto` | `true`: Bonsai decides the shots from `action` (the shots and camera moves it names, one take if it asks for one, else at most about one cut per 3 s) and `cuts` is not sent; the word budget then lists words per shot for each shot count. Default `false`. The Write page always sets it |
+| `cuts_auto` | `true`: the model decides the shots from `action` (the shots and camera moves it names, one take if it asks for one, else at most about one cut per 3 s) and `cuts` is not sent; the word budget then lists words per shot for each shot count. Default `false`. The Write page always sets it |
 | `style` | `film35mm`, `natural`, `documentary`, `commercial`, `noir`, `anime`, `custom` (then `style_custom`) |
 | `camera` | `auto`, `static`, `push_in`, `pull_out`, `tracking`, `arc`, `handheld`, `close_side_view`, `custom` (then `camera_custom`) |
 | `first_frame_pinned` | Ref 1 is the exact first frame (First-frame pin on) |

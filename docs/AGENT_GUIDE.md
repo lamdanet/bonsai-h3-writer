@@ -1,7 +1,8 @@
 # bh3 - guide for LLM agents
 
-`bh3` writes **MiniMax H3** video prompts with the user's local **Bonsai 27B** (llama-server) and
-checks them against the official H3 format. Let Bonsai write the prompt and `bh3` check it; do not
+`bh3` writes **MiniMax H3** video prompts with the user's local model - **Bonsai 27B** or **Qwen3.8 27B Q4**
+(llama-server; `bh3 status` names the one in use) - and
+checks them against the official H3 format. Let the model write the prompt and `bh3` check it; do not
 hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <command> --help`.
 
 ## Rules
@@ -14,7 +15,7 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   `.warnings`: do not write it again).
 - Leave thinking at its defaults: **off** for `write` (thinking burned 1,000-3,000 tokens of the
   1,500 without answering; off writes a valid prompt in 10-25 s). `fix` goes in two steps by
-  default (Bonsai lists what to change in the prompt alone, then writes it; ~50 s, thinking off)
+  default (the model lists what to change in the prompt alone, then writes it; ~50 s, thinking off)
   and returns the list as `edits`. Do not pass `--thinking` unless the user asks; never
   `--thinking high` (it ran out of tokens in every test).
 - Describe the pictures **in words** in the request. When the user gives a picture file, run
@@ -23,13 +24,13 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   picture with every prompt (~1,100 tokens and ~18 s each time) and is rarely better.
 - A **video** whose shots, cuts, camera and movement the clip should follow (r2v, `<Video 1>`):
   `bh3 write --mode r2v --video <file> --video-role motion|recreate|camera --describe ...` - ffmpeg
-  finds its shots and Bonsai describes them (framing and movement, ~35 s each, cached); the request gets them with
+  finds its shots and the model describes them (framing and movement, ~35 s each, cached); the request gets them with
   their cut times. `motion`: the person comes from the pictures (give a `Ref 1 ... (person)` line)
   and the one in the video never appears; `recreate`: the person in the video is the subject;
   `camera`: only cut times and camera moves. Ask for the clip length `bh3 video <file> --json`
   gives as `.suggested_duration`.
-- Use `--stop-after` when the user renders in ComfyUI next: it stops Bonsai (frees ~7.7 GB of VRAM)
-  if your command started it. A Bonsai that was already running is left alone.
+- Use `--stop-after` when the user renders in ComfyUI next: it stops the model (frees the VRAM, ~7.7 GB
+  for Bonsai) if your command started it. A model that was already running is left alone.
 - Do not run `bh3 stop`, `bh3 restart` or `bh3 start --force` unless the user asks: `stop` ends every
   `llama-server.exe` on the PC, and a forced start runs out of GPU memory while ComfyUI is open.
 - Fix with follow-ups (`bh3 fix`), not by editing the prompt. If an answer is badly wrong (wrong
@@ -60,7 +61,7 @@ bh3 history show last --field prompt               # the final prompt as plain t
 - `.lint.issues[]` has `severity` (`error` / `warning` / `info`), a stable `code` and a `message`.
   Errors break the format; warnings hurt the video; info are hints. One fix round is usually enough.
 - `--dry-run` shows what would be sent (the request or the fix, the check facts, the settings)
-  without using Bonsai: use it to check a request or a `--from-lint` fix first.
+  without using the model: use it to check a request or a `--from-lint` fix first.
 - `bh3 fixes` lists tested fix texts (fill their `<...>` parts).
 
 ## Writing the request (req.txt, UTF-8)
@@ -109,15 +110,15 @@ She says "Good morning."
 | 0 | ok | use the result |
 | 1 | failure; `lint` / `--strict`: the prompt has errors; `--out` failed | read `.error`; `lint` / `--strict` / `--out` print the normal result (see Rules): fix the prompt with `bh3 fix`, or read `.warnings` |
 | 2 | wrong arguments or empty input | fix the command (see `.error` and `--help`) |
-| 3 | Bonsai unavailable | read `.error`: no Bonsai folder (`bh3 install detect`, `bh3 install set <DIR>`), GPU busy (ask the user to close ComfyUI), start failed (`bh3 logs`) |
-| 4 | Bonsai answered with an error or nothing | retry once; raise `--max-tokens` if `.error` says so |
+| 3 | The model unavailable | read `.error`: no model or Bonsai-demo folder (`bh3 models use FILE.gguf`, `bh3 install detect`, `bh3 install set <DIR>`), GPU busy (ask the user to close ComfyUI), start failed (`bh3 logs`) |
+| 4 | The model answered with an error or nothing | retry once; raise `--max-tokens` if `.error` says so |
 | 130 | cancelled with Ctrl+C | - |
 
 ## Commands at a glance
 
 | Command | Use |
 |---|---|
-| `status` | is Bonsai ready? install, model, GPU |
+| `status` | is the model ready? install, model, GPU |
 | `write --request-file F` | request -> prompt (r2v), checked and saved |
 | `describe IMAGE --role ROLE` | a picture file -> one paragraph for its Ref line (cached; needs the vision projector) |
 | `video FILE [--role ROLE] [--describe]` | a reference video -> its shots with cut times and descriptions (ffmpeg; `write --video` does it itself) |
@@ -127,12 +128,12 @@ She says "Good morning."
 | `templates`, `template ID`, `fixes` | request templates and tested fix texts |
 | `history list \| show ID\|last \| export ID FILE` | saved prompts |
 | `lengths` | requested seconds -> frames, real length, max cuts, laptop size |
-| `chat --message TEXT [--system r2v]` | a free question to Bonsai |
+| `chat --message TEXT [--system r2v]` | a free question to the model |
 | `tokens`, `gpu`, `logs`, `config`, `install` | diagnostics and settings |
 | `models list \| use FILE.gguf \| download ID`, `runtime show \| download` | Bonsai without the Bonsai-demo folder: model files in place, server build, downloads |
 | `mcp` | the same functions as MCP tools (see below) |
 
-## When Bonsai is not set up
+## When the model is not set up
 
 `bh3 status --json` names what is missing in `install.problems` (exit 3). Without a Bonsai-demo
 folder: `bh3 models use <file.gguf>` (the file stays where it is; a `*mmproj*.gguf` next to it is

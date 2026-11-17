@@ -129,7 +129,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
                     .layout(Layout::left_to_right(Align::Center)),
             );
             left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-            workspace_title(&mut left, app.workspace);
+            workspace_title(&mut left, app.workspace, &app.model_name());
         });
     if let Some(a) = action {
         apply(app, ctx, a);
@@ -138,12 +138,12 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
 }
 
 /// The workspace's icon in the accent colour, its name and what it is for.
-fn workspace_title(ui: &mut Ui, ws: Workspace) {
+fn workspace_title(ui: &mut Ui, ws: Workspace, model: &bh3::runtime::ModelName) {
     let accent = theme::accent(ui.ctx());
     ui.spacing_mut().item_spacing.x = 10.0;
     ui.label(RichText::new(ws.icon()).font(theme::icon_fill(18.0)).color(accent));
     ui.label(RichText::new(ws.label()).font(theme::semibold(16.0)).color(Palette::TEXT));
-    ui.add(egui::Label::new(RichText::new(ws.subtitle()).color(Palette::TEXT_FAINT)).truncate());
+    ui.add(egui::Label::new(RichText::new(ws.subtitle(model)).color(Palette::TEXT_FAINT)).truncate());
 }
 
 // --- shortcuts -------------------------------------------------------------------------------
@@ -243,7 +243,7 @@ fn app_menu(ui: &mut Ui, app: &AppState) -> Option<Action> {
                 menu_body(ui);
                 file_menu(ui, &mut action);
             });
-            ui.menu_button("Bonsai", |ui| {
+            ui.menu_button("Model", |ui| {
                 menu_body(ui);
                 bonsai_menu(ui, app, &mut action);
             });
@@ -258,7 +258,7 @@ fn app_menu(ui: &mut Ui, app: &AppState) -> Option<Action> {
             widgets::menu_separator(ui);
             item(ui, &mut action, Action::About, icons::INFO, &format!("About {}...", bh3::APP_NAME), "");
         });
-        menu.response.on_hover_text("Menu: File, Bonsai, View, Help");
+        menu.response.on_hover_text("Menu: File, Model, View, Help");
         // egui stores the open menu of a bar under the id of the Ui the menu button is in.
         let open = egui::menu::BarState::load(ui.ctx(), ui.id()).is_some();
         ui.ctx().data_mut(|d| d.insert_temp(Id::new(MENU_OPEN_KEY), open));
@@ -296,57 +296,60 @@ fn file_menu(ui: &mut Ui, action: &mut Option<Action>) {
         .on_hover_text("One .json file per written prompt");
     widgets::menu_separator(ui);
     item(ui, action, Action::Quit, icons::QUIT, "Quit", "Alt+F4")
-        .on_hover_text("Close the app (stops Bonsai if the app started it and \"Stop on exit\" is on)");
+        .on_hover_text("Close the app (stops the model if the app started it and \"Stop on exit\" is on)");
 }
 
 fn bonsai_menu(ui: &mut Ui, app: &AppState, action: &mut Option<Action>) {
     let state = &app.status.state;
     let running = matches!(state, ServerState::Ready | ServerState::Starting | ServerState::Loading);
     let install_ok = app.status.install_ok;
-    let no_folder = "Choose the Bonsai folder first (Bonsai > Change Bonsai folder...)";
+    let model = app.model_name();
+    let no_folder = "Choose a model first (Model workspace, or Model > Change Bonsai-demo folder...)".to_string();
 
     let start_tip = if !install_ok {
-        no_folder
+        no_folder.clone()
     } else if running {
-        "Bonsai is already running"
+        model.fill("{model} is already running")
     } else {
-        "Start Bonsai now, even when other programs use the GPU"
+        model.fill("Start {model} now, even when other programs use the GPU")
     };
-    item_if(ui, action, Action::Start, icons::PLAY, "Start", install_ok && !running, start_tip);
-    let stop_tip = if running { "Stop Bonsai (cancels running jobs)" } else { "Bonsai is not running" };
-    item_if(ui, action, Action::Stop, icons::STOP, "Stop", running, stop_tip);
-    let restart_tip = if install_ok { "Stop and start Bonsai again (new launch options apply)" } else { no_folder };
+    item_if(ui, action, Action::Start, icons::PLAY, "Start", install_ok && !running, &start_tip);
+    let stop_tip =
+        if running { model.fill("Stop {model} (cancels running jobs)") } else { model.fill("{model} is not running") };
+    item_if(ui, action, Action::Stop, icons::STOP, "Stop", running, &stop_tip);
+    let restart_tip =
+        if install_ok { model.fill("Stop and start {model} again (new launch options apply)") } else { no_folder };
     let restart_ok = install_ok && !matches!(state, ServerState::Stopping);
-    item_if(ui, action, Action::Restart, icons::RESTART, "Restart", restart_ok, restart_tip);
+    item_if(ui, action, Action::Restart, icons::RESTART, "Restart", restart_ok, &restart_tip);
     let again = if app.config.auto_start {
         "It starts again by itself when a prompt or chat message needs it."
     } else {
         "Turn it on again with the switch in the top bar."
     };
-    let free_tip =
-        format!("Stop Bonsai so ComfyUI gets the whole GPU: Bonsai 27B holds about 7.7 GB of the 8 GB. {again}");
+    let free_tip = format!("Stop {} so ComfyUI gets the whole GPU (the model holds most of it). {again}", model.mid());
     item_if(ui, action, Action::FreeGpu, icons::EJECT, "Free GPU for ComfyUI", running, &free_tip);
     widgets::menu_separator(ui);
-    item(ui, action, Action::ChangeFolder, icons::FOLDER, "Change Bonsai folder...", "")
+    item(ui, action, Action::ChangeFolder, icons::FOLDER, "Change Bonsai-demo folder...", "")
         .on_hover_text("Pick the Bonsai-demo folder (the one with start_bonsai.bat)");
     let folder = app.config.bonsai_dir.as_ref();
-    let folder_tip = folder.map_or("No Bonsai folder chosen yet".to_string(), |d| d.display().to_string());
-    item_if(ui, action, Action::OpenBonsaiFolder, icons::FOLDER, "Open Bonsai folder", folder.is_some(), &folder_tip);
+    let folder_tip = folder.map_or("No Bonsai-demo folder chosen yet".to_string(), |d| d.display().to_string());
+    let open_folder = "Open Bonsai-demo folder";
+    item_if(ui, action, Action::OpenBonsaiFolder, icons::FOLDER, open_folder, folder.is_some(), &folder_tip);
     let log = bh3::server::default_log_path();
     let has_log = log.is_file();
     let log_tip = if has_log {
         log.display().to_string()
     } else {
-        "No log yet: it is written when the app starts Bonsai".to_string()
+        "No log yet: it is written when the app starts the model".to_string()
     };
     item_if(ui, action, Action::OpenServerLog, icons::NOTE, "Open server log", has_log, &log_tip);
     let ready = state.is_ready();
     let web_tip = if ready {
         format!("Open {} in the browser", app.config.base_url())
     } else {
-        "Bonsai is not running".to_string()
+        model.fill("{model} is not running")
     };
-    item_if(ui, action, Action::OpenWebUi, icons::GLOBE, "Open Bonsai web UI", ready, &web_tip);
+    item_if(ui, action, Action::OpenWebUi, icons::GLOBE, "Open the server's web UI", ready, &web_tip);
 }
 
 fn view_menu(ui: &mut Ui, app: &AppState, action: &mut Option<Action>) {
@@ -393,7 +396,8 @@ fn apply(app: &mut AppState, ctx: &egui::Context, action: Action) {
         Action::Restart => app.send(Command::RestartServer),
         Action::FreeGpu => {
             app.send(Command::StopServer);
-            app.toast(ToastKind::Info, "Stopping Bonsai to free the GPU for ComfyUI...");
+            let text = format!("Stopping {} to free the GPU for ComfyUI...", app.model_name().mid());
+            app.toast(ToastKind::Info, text);
         }
         Action::ChangeFolder => app.show_setup = true,
         Action::OpenBonsaiFolder => {
@@ -478,7 +482,7 @@ fn nav_item(ui: &mut Ui, app: &mut AppState, ws: Workspace, height: f32) {
     }
 }
 
-// --- Bonsai power switch ---------------------------------------------------------------------
+// --- Model power switch ----------------------------------------------------------------------
 
 /// Right end of the bar (laid out right to left): the switch, the model menu, then the AUTO and
 /// busy badges.
@@ -491,8 +495,9 @@ fn power_area(ui: &mut Ui, app: &mut AppState) {
             .map(|t| format!("\nAuto-stop: {t}, when this app started it."))
             .unwrap_or_default();
         let tip = format!(
-            "Auto-start is on: Bonsai starts by itself when a prompt or chat message needs it.{auto_stop}\n\
-             Click to change it in Settings > Bonsai server."
+            "Auto-start is on: {} starts by itself when a prompt or chat message needs it.{auto_stop}\n\
+             Click to change it in Settings > Model server.",
+            app.model_name()
         );
         if small_badge(ui, "AUTO", Palette::INFO).on_hover_text(tip).clicked() {
             app.workspace = Workspace::Settings;
@@ -501,17 +506,18 @@ fn power_area(ui: &mut Ui, app: &mut AppState) {
     }
     if app.status.busy {
         let queued = app.status.queued;
+        let model = app.model_name();
         let (text, tip) = if queued > 0 {
-            (format!("busy +{queued}"), format!("Bonsai is working on a job; {queued} more waiting"))
+            (format!("busy +{queued}"), format!("{model} is working on a job; {queued} more waiting"))
         } else {
-            ("busy".to_string(), "Bonsai is working on a job".to_string())
+            ("busy".to_string(), format!("{model} is working on a job"))
         };
         small_badge(ui, &text, Palette::WARN).on_hover_text(tip);
     }
 }
 
-/// "Model: <label>": the model Bonsai runs, switched in one click ([`models_ws::switch_model`]:
-/// a running Bonsai restarts with the new one). Disabled while a job runs or Bonsai stops.
+/// "Model: <label>": the model the server runs, switched in one click ([`models_ws::switch_model`]:
+/// a running server restarts with the new one). Disabled while a job runs or the server stops.
 fn model_menu(ui: &mut Ui, app: &mut AppState) {
     let choices = models_ws::choices(app);
     if choices.is_empty() {
@@ -548,15 +554,16 @@ fn model_menu(ui: &mut Ui, app: &mut AppState) {
             .response
     });
     let mut tip = match active {
-        Some(c) => format!("Bonsai runs {}: {}", c.label, c.note),
+        Some(c) => format!("The server runs {}: {}", c.label, c.note),
         None => "No model is chosen".to_string(),
     };
     tip.push_str(if running {
-        "\nPick another model to switch: Bonsai restarts with it."
+        "\nPick another model to switch: the server restarts with it."
     } else {
         "\nPick another model to switch: it is used on the next start."
     });
-    let disabled = if busy { models_ws::SWITCH_BUSY } else { "Bonsai is stopping..." };
+    let disabled =
+        if busy { models_ws::SWITCH_BUSY.to_string() } else { app.model_name().fill("{model} is stopping...") };
     combo.inner.on_hover_text(tip).on_disabled_hover_text(disabled);
     if let Some(choice) = picked {
         models_ws::switch_model(app, &choice);
@@ -588,16 +595,17 @@ fn auto_stop_text(minutes: u32) -> Option<String> {
 fn power_switch(ui: &mut Ui, app: &mut AppState) {
     let state = app.status.state.clone();
     let can_start = app.status.install_ok;
-    let (label, label_color, on, pulsing) = match &state {
-        ServerState::Ready => ("Bonsai: Ready", Palette::TEXT, true, false),
-        ServerState::Starting => ("Bonsai: Starting...", Palette::WARN, true, true),
-        ServerState::Loading => ("Bonsai: Loading...", Palette::WARN, true, true),
-        ServerState::Stopping => ("Bonsai: Stopping...", Palette::WARN, false, true),
-        ServerState::Failed(_) => ("Bonsai: Failed", Palette::ERR, false, false),
-        ServerState::Stopped => ("Bonsai: Off", Palette::TEXT_DIM, false, false),
+    let (word, label_color, on, pulsing) = match &state {
+        ServerState::Ready => ("Ready", Palette::TEXT, true, false),
+        ServerState::Starting => ("Starting...", Palette::WARN, true, true),
+        ServerState::Loading => ("Loading...", Palette::WARN, true, true),
+        ServerState::Stopping => ("Stopping...", Palette::WARN, false, true),
+        ServerState::Failed(_) => ("Failed", Palette::ERR, false, false),
+        ServerState::Stopped => ("Off", Palette::TEXT_DIM, false, false),
     };
+    let label = format!("{}: {word}", app.model_name());
     let ctx = ui.ctx().clone();
-    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), label_color);
+    let galley = ui.painter().layout_no_wrap(label, FontId::proportional(13.0), label_color);
     let pad = 12.0;
     let size = egui::vec2(pad + galley.size().x + 10.0 + SWITCH_W + 6.0, 30.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -667,14 +675,15 @@ fn switch_click_counts(last: Option<f64>, now: f64) -> bool {
 
 fn power_tooltip(app: &AppState, can_start: bool) -> String {
     let st = &app.status;
+    let model = app.model_name();
     let mut lines = vec![match &st.state {
-        ServerState::Ready if st.started_by_us => "Bonsai is running (started by this app)".to_string(),
-        ServerState::Ready => "Bonsai is running (started outside this app)".to_string(),
-        ServerState::Starting => "Bonsai is starting...".to_string(),
-        ServerState::Loading => "Bonsai is loading the model...".to_string(),
-        ServerState::Stopping => "Bonsai is stopping...".to_string(),
+        ServerState::Ready if st.started_by_us => model.fill("{model} is running (started by this app)"),
+        ServerState::Ready => model.fill("{model} is running (started outside this app)"),
+        ServerState::Starting => model.fill("{model} is starting..."),
+        ServerState::Loading => model.fill("{model} is loading..."),
+        ServerState::Stopping => model.fill("{model} is stopping..."),
         ServerState::Failed(e) => format!("The last start failed: {e}"),
-        ServerState::Stopped => "Bonsai is off".to_string(),
+        ServerState::Stopped => model.fill("{model} is off"),
     }];
     if let Some(props) = &st.props {
         lines.push(format!("Model: {} · context {} tokens", props.model_name, props.n_ctx));
@@ -684,17 +693,17 @@ fn power_tooltip(app: &AppState, can_start: bool) -> String {
     }
     lines.push(String::new());
     let click = match &st.state {
-        ServerState::Ready => "Click to stop Bonsai and free the GPU.",
-        ServerState::Starting | ServerState::Loading => "Click to cancel the start.",
-        ServerState::Stopping => "Click to start it again once it has stopped.",
-        _ if !can_start => "No usable Bonsai folder yet: click to choose it.",
-        _ => "Click to start Bonsai.",
+        ServerState::Ready => model.fill("Click to stop {model} and free the GPU."),
+        ServerState::Starting | ServerState::Loading => "Click to cancel the start.".to_string(),
+        ServerState::Stopping => "Click to start it again once it has stopped.".to_string(),
+        _ if !can_start => "No usable model or Bonsai-demo folder yet: click to choose one.".to_string(),
+        _ => model.fill("Click to start {model}."),
     };
-    lines.push(click.to_string());
+    lines.push(click);
     lines.push(if app.config.auto_start {
         "Auto-start: on - starts by itself when a prompt or chat message needs it.".to_string()
     } else {
-        "Auto-start: off - turn Bonsai on here before writing.".to_string()
+        model.fill("Auto-start: off - turn {model} on here before writing.")
     });
     lines.push(match auto_stop_text(app.config.auto_stop_idle_minutes) {
         Some(t) => {
@@ -730,20 +739,20 @@ fn show_about(ctx: &egui::Context) {
                 ui.add_space(4.0);
                 ui.label(RichText::new(bh3::APP_NAME).size(19.0).strong().color(Palette::TEXT));
                 ui.label(RichText::new(format!("Version {}", bh3::VERSION)).color(Palette::TEXT_DIM));
-                let license = "MIT License · © 2026 Bonsai H3 Writer contributors";
+                let license = format!("MIT License · © 2026 {} contributors", bh3::APP_NAME);
                 ui.label(RichText::new(license).small().color(Palette::TEXT_FAINT));
             });
         });
         ui.add_space(12.0);
         ui.label(
-            "Writes MiniMax H3 reference-to-video (r2v) prompts with your local Bonsai 27B and checks \
-             them against the official H3 prompt guide.",
+            "Writes MiniMax H3 reference-to-video (r2v) prompts with a local model (Bonsai 2 27B or \
+             Qwen3.8 27B Q4) and checks them against the official H3 prompt guide.",
         );
         ui.add_space(4.0);
         ui.label(
             RichText::new(
-                "It starts Bonsai when a prompt needs it and stops it after idle minutes, so ComfyUI \
-                 gets the 8 GB GPU back.",
+                "It starts the model when a prompt needs it and stops it after idle minutes, so ComfyUI \
+                 gets the GPU back.",
             )
             .color(Palette::TEXT_DIM),
         );

@@ -30,7 +30,7 @@ const VALUE_W: f32 = 58.0;
 const HINT_SIZE: f32 = 12.0;
 /// Re-read folder sizes and counts of the Data page this often (seconds).
 const DATA_REFRESH_SECS: f64 = 3.0;
-/// Range of the VRAM busy limit (MB), the same as the Bonsai workspace's field.
+/// Range of the VRAM busy limit (MB), the same as the Model workspace's field.
 const VRAM_BUSY_RANGE: RangeInclusive<u32> = 0..=16_384;
 
 /// Value ranges of a generation-settings editor (top-p and min-p are always 0..=1).
@@ -68,7 +68,7 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Category::Interface => "Interface",
-            Category::Server => "Bonsai server",
+            Category::Server => "Model server",
             Category::Writing => "Prompt writing",
             Category::Chat => "Chat",
             Category::Data => "Data",
@@ -87,12 +87,12 @@ impl Category {
         }
     }
 
-    /// From a name like `interface`, `server` / `bonsai`, `writing` / `prompt`, `chat`, `data`, `about`
+    /// From a name like `interface`, `server` / `model` / `bonsai`, `writing` / `prompt`, `chat`, `data`, `about`
     /// (`BH3_SETTINGS_CATEGORY`, for screenshots).
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "interface" | "ui" => Some(Category::Interface),
-            "server" | "bonsai" => Some(Category::Server),
+            "server" | "model" | "bonsai" => Some(Category::Server),
             "writing" | "prompt" | "prompts" | "writer" => Some(Category::Writing),
             "chat" => Some(Category::Chat),
             "data" => Some(Category::Data),
@@ -411,7 +411,7 @@ fn interface_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
                 .on_hover_text("Show prompts in a fixed-width font: tags, spacing and timestamps are easier to check");
         });
         widgets::prop_row(ui, "Reasoning", |ui| {
-            ui.checkbox(&mut app.config.show_reasoning, "Show Bonsai's reasoning")
+            ui.checkbox(&mut app.config.show_reasoning, "Show the model's reasoning")
                 .on_hover_text("With thinking on, show the reasoning text (collapsible) above the answer");
         });
     });
@@ -482,11 +482,11 @@ fn swatch(ui: &mut Ui, rgb: [u8; 3], selected: bool) -> egui::Response {
     response
 }
 
-// --- Bonsai server ---------------------------------------------------------------------------
+// --- Model server ----------------------------------------------------------------------------
 
 fn server_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
     runtime_panel(ui, app);
-    widgets::panel(ui, "settings-folder", "Bonsai Folder", true, |ui| {
+    widgets::panel(ui, "settings-folder", "Bonsai-demo Folder", true, |ui| {
         widgets::prop_row(ui, "Folder", |ui| {
             let text = app.config.bonsai_dir.as_ref().map_or("Not chosen yet".to_string(), |d| d.display().to_string());
             let label = format!("{} Change...", icons::FOLDER);
@@ -495,7 +495,7 @@ fn server_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
             path_field(ui, &text, width);
             let change = ui
                 .add(egui::Button::new(label).min_size(egui::vec2(button_w, 22.0)))
-                .on_hover_text("Choose another Bonsai-demo folder (also Bonsai > Change Bonsai folder...)");
+                .on_hover_text("Choose another Bonsai-demo folder (also Model > Change Bonsai-demo folder...)");
             if change.clicked() {
                 app.show_setup = true;
             }
@@ -513,15 +513,16 @@ fn server_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
         if invalid {
             hint_colored(ui, "The address must start with http:// or https://", Palette::ERR);
         } else {
-            hint(ui, "The Bonsai launcher always serves on port 8080. Press Enter to apply, Esc to undo.");
+            hint(ui, "The Bonsai-demo launcher always serves on port 8080. Press Enter to apply, Esc to undo.");
         }
     });
 
+    let model = app.model_name();
     let c = &mut app.config;
     widgets::panel(ui, "settings-start-stop", "Start and Stop", true, |ui| {
         widgets::prop_row(ui, "Auto-start", |ui| {
-            ui.checkbox(&mut c.auto_start, "Start Bonsai when a prompt or chat needs it")
-                .on_hover_text("Off: turn Bonsai on yourself with the switch in the top bar");
+            ui.checkbox(&mut c.auto_start, model.fill("Start {model} when a prompt or chat needs it"))
+                .on_hover_text(model.fill("Off: turn {model} on yourself with the switch in the top bar"));
         });
         widgets::prop_row(ui, "Auto-stop", |ui| {
             let drag = egui::DragValue::new(&mut c.auto_stop_idle_minutes)
@@ -532,10 +533,11 @@ fn server_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
                 .custom_parser(parse_number);
             number_field(ui, drag, "Drag or double-click to type minutes (0 = never)");
         });
-        hint(ui, "Frees the GPU for ComfyUI when this app started Bonsai and nothing ran for that long.");
+        hint(ui, &model.fill("Frees the GPU for ComfyUI when this app started {model} and nothing ran for that long."));
         widgets::prop_row(ui, "On exit", |ui| {
-            ui.checkbox(&mut c.stop_on_exit, "Stop Bonsai when the app closes")
-                .on_hover_text("Only when this app started it; a Bonsai started with start_bonsai.bat keeps running");
+            ui.checkbox(&mut c.stop_on_exit, model.fill("Stop {model} when the app closes")).on_hover_text(
+                "Only when this app started it; a server started outside the app (e.g. start_bonsai.bat) keeps running",
+            );
         });
         widgets::prop_row(ui, "VRAM busy limit", |ui| {
             let drag = egui::DragValue::new(&mut c.vram_busy_mb)
@@ -549,14 +551,18 @@ fn server_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
         hint(
             ui,
             "Auto-start waits while other programs (e.g. ComfyUI) use more VRAM than this. \
-             The power switch and Bonsai > Start always start.",
+             The power switch and Model > Start always start.",
         );
     });
 
     widgets::panel(ui, "settings-launch", "Launch Options", true, |ui| {
         hint_colored(
             ui,
-            &format!("{} These apply the next time Bonsai starts (Bonsai > Restart applies them now).", icons::INFO),
+            &format!(
+                "{} These apply the next time {} starts (Model > Restart applies them now).",
+                icons::INFO,
+                model.mid()
+            ),
             Palette::INFO,
         );
         widgets::prop_row(ui, "Context size", |ui| {
@@ -633,8 +639,8 @@ fn runtime_panel(ui: &mut Ui, app: &mut AppState) {
     widgets::panel(ui, "settings-runtime", "Model and Server Files", true, |ui| {
         hint(
             ui,
-            "Bonsai runs from these files without a Bonsai-demo folder; they stay where they are. A model set here \
-             is used instead of the Bonsai folder below.",
+            "The model runs from these files without a Bonsai-demo folder; they stay where they are. A model set \
+             here is used instead of the Bonsai-demo folder below.",
         );
         let rows: [(&str, &str, &[&str], u8); 3] = [
             ("Model", "Choose the model (.gguf)", &["gguf"], 0),
@@ -650,9 +656,9 @@ fn runtime_panel(ui: &mut Ui, app: &mut AppState) {
                 _ => &rt.server_exe,
             };
             let empty = match which {
-                0 => "None - the Bonsai folder is used",
+                0 => "None - the Bonsai-demo folder is used",
                 1 => "None - image input off",
-                _ => "Automatic (a build in the app, else the Bonsai folder's)",
+                _ => "Automatic (a build in the app, else the Bonsai-demo folder's)",
             };
             widgets::prop_row(ui, label, |ui| {
                 let text = value.as_ref().map_or(empty.to_string(), |p| p.display().to_string());
@@ -725,7 +731,7 @@ fn runtime_panel(ui: &mut Ui, app: &mut AppState) {
         });
         widgets::prop_row(ui, "", |ui| {
             if ui
-                .button(format!("{} Open Bonsai > Models", icons::LIBRARY))
+                .button(format!("{} Open Model > Models", icons::LIBRARY))
                 .on_hover_text("Download, choose or delete models and server builds")
                 .clicked()
             {
@@ -861,7 +867,7 @@ fn env_editor(ui: &mut Ui, vars: &mut Vec<EnvVar>) {
         }
         let add = ui
             .add(egui::Button::new(format!("{} Add variable", icons::ADD)).min_size(egui::vec2(0.0, 22.0)))
-            .on_hover_text("Pass another environment variable to the Bonsai launcher");
+            .on_hover_text("Pass another environment variable to the model server's launcher");
         if add.clicked() {
             vars.push(EnvVar::default());
         }
@@ -911,7 +917,7 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         });
         hint(
             ui,
-            "Fixes (the Fix workspace, bh3 fix, MCP fix_prompt). Two steps (default): Bonsai first lists every \
+            "Fixes (the Fix workspace, bh3 fix, MCP fix_prompt). Two steps (default): the model first lists every \
              place the fix touches in the prompt alone, without the request it came from, then writes the prompt \
              with that list - tested best with thinking off (about 50 s). One step: one request after the \
              conversation the prompt came from - thinking low (about a minute) so a man made into a boy also \
@@ -941,18 +947,18 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         });
         widgets::prop_row(ui, "Pictures", |ui| {
             ui.checkbox(&mut c.auto_describe, "Describe pictures automatically").on_hover_text(
-                "Nodes: when you pick a video for a Video node, Bonsai describes its shots that have no text \
+                "Nodes: when you pick a video for a Video node, the model describes its shots that have no text \
                  (the Write page always describes its pictures when you press Write prompt)",
             );
         });
         hint(
             ui,
-            "Bonsai's vision input describes each picture once (~18 s, saved for next time); prompts are then \
+            "The model's vision input describes each picture once (~18 s, saved for next time); prompts are then \
              written from text, without ~1,100 picture tokens each time. Text you type is never replaced.",
         );
         widgets::prop_row(ui, "Video prompts", |ui| {
             ui.checkbox(&mut c.video_sections, "Write motion prompts section by section").on_hover_text(
-                "A motion request with a reference video: Bonsai writes the subjects, then each shot alone (its \
+                "A motion request with a reference video: the model writes the subjects, then each shot alone (its \
                  notes, cut and LoRA phrase); the app writes the summary, the retention lines, the style sentence \
                  and the cut times. Off: the whole prompt in one request. The Write page always writes \
                  section by section; this is for Nodes, bh3 and MCP",
@@ -1118,7 +1124,7 @@ fn data_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
         });
         hint(
             ui,
-            "Every setting goes back to its default. The Bonsai folder is kept; history, chats and \
+            "Every setting goes back to its default. The Bonsai-demo folder is kept; history, chats and \
              library edits are not touched.",
         );
     });
@@ -1162,12 +1168,17 @@ fn reset_dialog(ctx: &egui::Context, st: &mut SettingsState, app: &mut AppState)
     let modal = egui::Modal::new(Id::new("bh3-settings-reset")).frame(widgets::dialog_frame()).show(ctx, |ui| {
         ui.set_width(400.0);
         ui.style_mut().interaction.selectable_labels = false;
-        ui.label(RichText::new(format!("{} Reset all settings?", icons::WARN)).size(15.5).strong().color(Palette::TEXT));
+        ui.label(
+            RichText::new(format!("{} Reset all settings?", icons::WARN)).size(15.5).strong().color(Palette::TEXT),
+        );
         ui.add_space(6.0);
-        ui.label("Interface, Bonsai launch options and the generation settings for prompts and chat go back to their defaults.");
+        ui.label(
+            "Interface, the chosen model files, launch options and the generation settings for prompts and chat \
+             go back to their defaults.",
+        );
         ui.add_space(4.0);
         let kept = match &folder {
-            Some(dir) => format!("Kept: the Bonsai folder ({dir}), history, chats and library edits."),
+            Some(dir) => format!("Kept: the Bonsai-demo folder ({dir}), history, chats and library edits."),
             None => "Kept: history, chats and library edits.".to_string(),
         };
         ui.label(RichText::new(kept).color(Palette::TEXT_DIM));
@@ -1195,7 +1206,7 @@ fn reset_dialog(ctx: &egui::Context, st: &mut SettingsState, app: &mut AppState)
             st.scale_draft = None;
             st.url_draft = None;
             st.confirm_reset = false;
-            app.toast(ToastKind::Ok, "All settings reset (Bonsai folder kept)");
+            app.toast(ToastKind::Ok, "All settings reset (Bonsai-demo folder kept)");
         }
         Some(false) => st.confirm_reset = false,
         None if modal.should_close() => st.confirm_reset = false,
@@ -1220,7 +1231,7 @@ fn about_page(ui: &mut Ui) {
                     ui.label(RichText::new(bh3::APP_NAME).size(20.0).strong().color(Palette::TEXT));
                     ui.label(RichText::new(format!("Version {}", bh3::VERSION)).color(Palette::TEXT_DIM));
                     ui.label(
-                        RichText::new("MIT License · © 2026 Bonsai H3 Writer contributors")
+                        RichText::new(format!("MIT License · © 2026 {} contributors", bh3::APP_NAME))
                             .size(HINT_SIZE)
                             .color(Palette::TEXT_FAINT),
                     );
@@ -1228,8 +1239,9 @@ fn about_page(ui: &mut Ui) {
             });
             ui.add_space(10.0);
             ui.label(
-                "Writes MiniMax H3 reference-to-video (r2v) prompts with your local Bonsai 27B, checks them \
-                 against the official guide, and starts and stops Bonsai so ComfyUI gets the GPU back.",
+                "Writes MiniMax H3 reference-to-video (r2v) prompts with a local model (Bonsai 2 27B or Qwen3.8 \
+                 27B Q4), checks them against the official guide, and starts and stops the model so ComfyUI gets \
+                 the GPU back.",
             );
         });
     ui.add_space(6.0);
@@ -1261,7 +1273,9 @@ mod tests {
 
     #[test]
     fn category_names() {
-        assert_eq!(Category::from_name("Bonsai"), Some(Category::Server));
+        assert_eq!(Category::from_name("Bonsai"), Some(Category::Server), "the page's old name");
+        assert_eq!(Category::from_name("model"), Some(Category::Server));
+        assert_eq!(Category::Server.label(), "Model server");
         assert_eq!(Category::from_name(" prompt "), Some(Category::Writing));
         assert_eq!(Category::from_name("nope"), None);
     }
