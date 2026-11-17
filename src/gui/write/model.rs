@@ -22,7 +22,7 @@ use crate::gui::prompt_common::SentRequest;
 pub(super) const STATE_FILE: &str = "write.json";
 
 /// The lengths offered (seconds asked for; H3 renders a little more).
-pub(super) const LENGTHS: [u32; 3] = [6, 10, 15];
+pub(crate) const LENGTHS: [u32; 3] = [6, 10, 15];
 
 /// The roles offered on a picture's chip, with their short names.
 pub(super) const ROLES: [(RefRole, &str); 8] = [

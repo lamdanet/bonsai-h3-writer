@@ -42,11 +42,11 @@ use super::util;
 use super::widgets::{self, icons};
 
 mod model;
+pub(crate) use model::LENGTHS;
 
 use model::{
     add_pictures, auto_fix, default_length, guess_roles, page_missing, page_of_entry, read_page, request_spec,
-    role_name, shots_text, take_description, tidy, undescribed, write_page, Page, Picture, Written, LENGTHS, ROLES,
-    STATE_FILE,
+    role_name, shots_text, take_description, tidy, undescribed, write_page, Page, Picture, Written, ROLES, STATE_FILE,
 };
 
 /// Seconds between save checks; the file is written only when the page changed.

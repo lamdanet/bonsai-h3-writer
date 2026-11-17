@@ -50,6 +50,8 @@ pub mod icons {
     pub const FILM_STRIP: &str = ph::FILM_STRIP;
     pub const FRAMES: &str = ph::FRAME_CORNERS;
     pub const WATCH: &str = ph::EYE;
+    pub const VISION_ON: &str = ph::EYE;
+    pub const VISION_OFF: &str = ph::EYE_SLASH;
     pub const PAPERCLIP: &str = ph::PAPERCLIP;
     pub const TUNE: &str = ph::SLIDERS_HORIZONTAL;
     pub const LORAS: &str = ph::SPARKLE;

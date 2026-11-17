@@ -20,6 +20,7 @@ use bh3::client::Timings;
 use bh3::gen::{ChatMessage, GenParams, ImageAttachment, Mode, Role, ThinkingMode};
 use bh3::library::Library;
 use bh3::runtime::ModelName;
+use bh3::server::ServerState;
 use bh3::service::{Event, JobId, JobKind};
 use chrono::Datelike;
 use eframe::egui::{
@@ -34,6 +35,8 @@ use super::util;
 use super::widgets::{self, icons};
 
 mod attach;
+mod templates;
+use templates::Template;
 
 pub use attach::{ChatFile, ChatVideo};
 
@@ -2185,9 +2188,12 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
         }
         let note = attachments_note(&app.chat);
         let pictures = app.chat.attachments.len() + app.chat.videos.len();
-        let no_vision = pictures > 0 && app.status.props.as_ref().is_some_and(|p| !p.vision);
+        let vision_off = pictures > 0 && !app.config.vision;
+        let no_vision = vision_off || (pictures > 0 && app.status.props.as_ref().is_some_and(|p| !p.vision));
         let mut note = note;
-        if no_vision {
+        if vision_off {
+            note.push_str("  ·  vision is off: turn it on below to send pictures");
+        } else if no_vision {
             note.push_str(&format!("  ·  {} has no vision projector: pictures will fail", app.model_name()));
         }
         if !note.is_empty() {
@@ -2238,6 +2244,9 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
     let ready = app.bonsai_ready();
     let auto_start = app.config.auto_start;
     let mut open_attach = false;
+    let mut template = None;
+    let vision_on = app.config.vision;
+    let mut vision = None;
     let mut stop = false;
     ui.horizontal(|ui| {
         let attach_button = ui
@@ -2246,6 +2255,8 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
         if attach_button.clicked() {
             open_attach = true;
         }
+        templates_menu(ui, &mut template);
+        vision = vision_toggle(ui, vision_on, &model);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if running.is_some() {
                 let resp = ui
@@ -2320,9 +2331,112 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
     if stop {
         stop_running(app);
     }
-    if send && can_send {
+    if let Some(on) = vision {
+        set_vision(app, on);
+    }
+    if let Some(template) = template {
+        use_template(app, template);
+    } else if send && can_send {
         send_message(app);
     }
+}
+
+/// The Templates menu: write a prompt by hand in two chats (see [`templates`]).
+fn templates_menu(ui: &mut Ui, picked: &mut Option<Template>) {
+    ui.menu_button(format!("{} Templates", icons::NOTE), |ui| {
+        let describe = ui.button("1. Describe a picture").on_hover_text(
+            "A new chat that describes a picture with the words and settings of the Write page: \
+             attach the picture and send. Its answer is the description for step 2.",
+        );
+        if describe.clicked() {
+            *picked = Some(Template::Describe);
+            ui.close_menu();
+        }
+        ui.menu_button("2. Write the H3 prompt", |ui| {
+            for seconds in super::write::LENGTHS {
+                let length = ui.button(format!("{seconds} s")).on_hover_text(
+                    "A new chat with the H3 r2v writer prompt and the request the Write page sends. The \
+                     description of the describe chat you are in is filled in; replace [what happens] \
+                     with the action and send.",
+                );
+                if length.clicked() {
+                    *picked = Some(Template::Prompt(seconds));
+                    ui.close_menu();
+                }
+            }
+        });
+    })
+    .response
+    .on_hover_text("Write a prompt by hand: describe the picture, then write the prompt from it");
+}
+
+/// The Vision switch: `Some(new state)` when clicked.
+fn vision_toggle(ui: &mut Ui, on: bool, model: &ModelName) -> Option<bool> {
+    let (icon, text) = if on { (icons::VISION_ON, "Vision on") } else { (icons::VISION_OFF, "Vision off") };
+    let hover = if on {
+        model.fill(
+            "{model} loads its vision projector and can read pictures.\nClick to restart it without: \
+             the projector's memory goes to the text - for writing the prompt once the picture is described.",
+        )
+    } else {
+        model.fill(
+            "{model} runs without its vision projector: pictures cannot be read.\nClick to restart it with \
+             the projector (Describe and the Write page need it).",
+        )
+    };
+    ui.selectable_label(on, format!("{icon} {text}")).on_hover_text(hover).clicked().then_some(!on)
+}
+
+/// Turn the vision projector on or off: saved, and a running model restarts with it at once
+/// (refused while a job runs, the restart would cancel it); a stopped one uses it on its next start.
+fn set_vision(app: &mut AppState, on: bool) {
+    if app.config.vision == on {
+        return;
+    }
+    let running = matches!(app.status.state, ServerState::Ready | ServerState::Loading | ServerState::Starting);
+    if running && app.bonsai_job_running() {
+        app.toast(ToastKind::Warn, "Finish or stop the running answer first: switching vision restarts the model");
+        return;
+    }
+    app.config.vision = on;
+    app.save_config();
+    let model = app.model_name();
+    let text = match (on, running) {
+        (true, true) => model.fill("Vision on: {model} restarts with its vision projector"),
+        (false, true) => model.fill("Vision off: {model} restarts without its vision projector"),
+        (true, false) => model.fill("Vision on: {model} loads its projector when it starts"),
+        (false, false) => model.fill("Vision off: {model} starts without its projector"),
+    };
+    if running {
+        app.send(bh3::service::Command::RestartServer);
+    }
+    app.toast(ToastKind::Info, text);
+}
+
+/// A new chat set up for `template`, its text in the message box (the pictures waiting to be
+/// sent stay). Describing needs vision: it is turned on.
+fn use_template(app: &mut AppState, template: Template) {
+    if template == Template::Describe && !app.config.vision {
+        set_vision(app, true);
+    }
+    let filled = templates::fill(template, app.chat.selected_conv());
+    new_chat(app);
+    let Some(id) = app.chat.selected.clone() else { return };
+    if let Some(conv) = app.chat.conv_mut(&id) {
+        conv.system = filled.system;
+        conv.params = filled.params;
+    }
+    app.chat.input = filled.input;
+    app.chat.focus_input = true;
+    let hint = match template {
+        Template::Describe if app.chat.attachments.is_empty() => "Attach the picture, then send",
+        Template::Describe => "Send to describe the picture",
+        Template::Prompt(_) if app.chat.input.contains(templates::DESCRIPTION_BLANK) => {
+            "Fill in the description and what happens, then send"
+        }
+        Template::Prompt(_) => "Description filled in: replace [what happens] with the action, then send",
+    };
+    app.toast(ToastKind::Info, hint);
 }
 
 /// Thumbnails of the pictures waiting to be sent, each with a remove button; returns the index

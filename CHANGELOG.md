@@ -10,6 +10,21 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Chat templates: write a prompt by hand** - the Chat page's new **Templates** menu (next to
+  Attach) sets up a chat for each step, with the words the Write page sends. **1. Describe a
+  picture**: a new chat with the describe system prompt and settings, and the person-and-place
+  instruction in the message box; attach the picture and send. **2. Write the H3 prompt** (6, 10 or
+  15 s): a new chat with the H3 r2v writer prompt and Write's request, with the describe chat's
+  last answer already put in as the description, so only `[what happens]` is left to fill in
+  (`[the picture's description]` when it does not come from a describe chat). Describing turns
+  vision on when it is off.
+
+- **Vision on / off** - the Chat page's **Vision** switch (also the Server settings' "Read
+  pictures", `bh3 config set vision false`) restarts the model without its vision projector, so
+  its memory goes to the text once the picture is described, and back with it. Off sets
+  `BONSAI_NO_VISION=1`: the server starts directly, since the Bonsai-demo launcher always loads the
+  projector it finds. Pictures waiting in Chat say that vision is off.
+
 - **Token speed always in the status bar** - next to VRAM and temperature: while the model writes
   (a prompt, a description, a fix, a chat answer, Watch) an estimate from the text so far
   ("~31 tok/s writing"), then the last request's exact speed with its prompt tokens (details on
