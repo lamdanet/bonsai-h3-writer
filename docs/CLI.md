@@ -1041,24 +1041,11 @@ models to `runtime.models_dir`).
 bh3 models list                                     # models in the app's folder + the one in use, and the catalog
 bh3 models use <ID | FILE.gguf | none> [--mmproj FILE|none] [--server EXE]
 bh3 models switch [NAME] [--wait]                   # one step between Bonsai and the models used before
-bh3 models task [write|describe|refine] [NAME | FILE.gguf | same] [--mmproj FILE]   # each task's model
 bh3 models download <ID | hf:OWNER/REPO/FILE.gguf> [--mmproj FILE|none] [--use]
 bh3 models import <BONSAI_DEMO_DIR> [--move] [--no-use]
 bh3 models remove <ID> [--force]
 ```
 
-- `task` gives a task its own model. The tasks: `write` (writing prompts and chat: the chosen
-  model, `runtime.model`; `task write NAME` is `switch NAME`), `describe` (describing pictures and
-  video shots: `runtime.describe_with`, needs a vision projector) and `refine` (a fix: the Fix
-  page, the Write page's automatic fix: `runtime.refine_with`). `NAME` is a model of `switch` or a
-  unique start of one (`bonsai` is the Bonsai-demo folder's model file), or a `.gguf` path (its
-  projector: `--mmproj`, else the one next to it); `same` = the writing model again. Without
-  arguments it lists the three. The app (not the CLI's own `describe` / `write`, which use the
-  model that runs or is chosen) switches the model server to a task's model for that task's jobs
-  and back to the writing model: one load each way, about 15-35 s. On the 8 GB laptop the tested
-  set is `write` Qwen3.8 27B Q4, `describe` Bonsai 2 27B PQ2 (kept in its own folder: in
-  `models\bonsai2-gguf\27B` the Bonsai-demo launcher would start it instead of PTQ1_0), `refine`
-  same.
 - `use` sets `runtime.model` (and `runtime.mmproj`: the `*mmproj*.gguf` next to the model unless
   `--mmproj` says otherwise; `none` = no image input) and, with `--server`, `runtime.server_exe`.
   `<ID>` is a model id from `list` (file name without `.gguf`, or a catalog id); any existing

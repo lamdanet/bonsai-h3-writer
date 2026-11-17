@@ -449,17 +449,6 @@ pub fn install_from_config(cfg: &AppConfig) -> Option<BonsaiInstall> {
     cfg.bonsai_dir.as_deref().filter(|d| !d.as_os_str().is_empty()).and_then(|d| BonsaiInstall::detect(d).ok())
 }
 
-/// The install for `task` when the settings name another model for it
-/// ([`crate::config::RuntimeConfig::model_for`]): that model with its projector and the
-/// chosen model's server build. `None`: the chosen model does it.
-pub fn task_install_from_config(cfg: &AppConfig, task: crate::config::ModelTask) -> Option<BonsaiInstall> {
-    let other = cfg.runtime.model_for(task)?;
-    let mut cfg = cfg.clone();
-    cfg.runtime.model = Some(other.model.clone());
-    cfg.runtime.mmproj = other.mmproj.clone();
-    Some(BonsaiInstall::from_runtime(&cfg))
-}
-
 /// Existing folders that are likely Bonsai installs (`D:\Bonsai-demo`, `C:\Bonsai-demo`,
 /// `%USERPROFILE%\Bonsai-demo`, `%USERPROFILE%\Documents\Bonsai-demo`, `..\Bonsai-demo` of the exe, ...).
 ///

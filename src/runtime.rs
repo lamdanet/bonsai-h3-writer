@@ -1133,51 +1133,6 @@ fn file_choice(model: PathBuf, mmproj: Option<PathBuf>, active: bool, usable: bo
     }
 }
 
-/// A model file a task can use ([`crate::config::RuntimeConfig::model_for`]): every usable
-/// [`model_choices`] entry by its files; the Bonsai-demo folder by its model and projector
-/// (labelled like the folder choice, "Bonsai").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskModel {
-    pub label: String,
-    pub note: String,
-    pub model: PathBuf,
-    pub mmproj: Option<PathBuf>,
-}
-
-/// The models a task can use (see [`TaskModel`]). Reads the disk like [`model_choices`].
-pub fn task_models(cfg: &AppConfig) -> Vec<TaskModel> {
-    let mut out: Vec<TaskModel> = Vec::new();
-    for choice in model_choices(cfg).into_iter().filter(|c| c.usable) {
-        let (model, mmproj) = match &choice.start {
-            ChoiceStart::Model { model, mmproj } => (model.clone(), mmproj.clone()),
-            ChoiceStart::Folder { dir } => {
-                let Ok(install) = crate::server::BonsaiInstall::detect(dir) else { continue };
-                let Some(model) = install.primary_model().cloned() else { continue };
-                (model, install.mmproj.clone())
-            }
-        };
-        if out.iter().any(|t| same_file(&t.model, &model)) {
-            continue;
-        }
-        out.push(TaskModel { label: choice.label, note: choice.note, model, mmproj });
-    }
-    out
-}
-
-/// The task model `name` means: a label, a file stem or name (any case), or a unique start of one.
-pub fn find_task_model<'a>(models: &'a [TaskModel], name: &str) -> Option<&'a TaskModel> {
-    let key = name.trim().to_lowercase();
-    let keys = |t: &TaskModel| {
-        let file = file_name(&t.model).to_lowercase();
-        vec![t.label.to_lowercase(), file.trim_end_matches(".gguf").to_string(), file]
-    };
-    if let Some(t) = models.iter().find(|t| keys(t).contains(&key)) {
-        return Some(t);
-    }
-    let found: Vec<&TaskModel> = models.iter().filter(|t| keys(t).iter().any(|k| k.starts_with(&key))).collect();
-    (found.len() == 1).then(|| found[0])
-}
-
 /// The choice `name` means (any case): "bonsai", a label, a catalog id, a file stem or name, a
 /// path of a remembered model, else the one choice whose name starts with it ("qwen").
 pub fn find_choice<'a>(choices: &'a [ModelChoice], name: &str) -> Result<&'a ModelChoice, String> {

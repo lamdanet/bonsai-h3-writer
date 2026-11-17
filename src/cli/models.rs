@@ -39,32 +39,6 @@ pub(super) enum ModelsCmd {
     Switch(SwitchArgs),
     /// Delete a downloaded or imported model (only files in the app's models folder)
     Remove(RemoveArgs),
-    /// The model of each task: describe pictures and refine prompts may use another model than writing; no TASK: list them
-    #[command(after_help = TASK_EXAMPLES)]
-    Task(TaskArgs),
-}
-
-const TASK_EXAMPLES: &str = "\
-Examples:
-  bh3 models task                         the model of each task
-  bh3 models task describe \"D:\\models\\Bonsai-27B-PQ2_0.gguf\" --mmproj \"D:\\models\\mmproj-Q8_0.gguf\"
-  bh3 models task describe bonsai         a model used before (a unique start of its name is enough)
-  bh3 models task refine same             refine with the writing model again
-  bh3 models task write qwen              the writing model (like `bh3 models switch qwen`)
-The app switches the model server to a task's own model for that task's jobs (describing pictures and
-video shots; a fix) and back to the writing model for writing and chat. Each switch loads the other model.";
-
-#[derive(Debug, Args)]
-pub(super) struct TaskArgs {
-    /// write, describe or refine
-    #[arg(value_name = "TASK")]
-    task: Option<String>,
-    /// A model used before (name or a unique start of it), a .gguf file, or `same` (the writing model)
-    #[arg(value_name = "NAME|FILE.gguf|same")]
-    model: Option<String>,
-    /// Vision projector for a .gguf file [default: the one next to it]; describing needs one
-    #[arg(long, value_name = "FILE")]
-    mmproj: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -178,106 +152,7 @@ pub(super) fn cmd_models(ctx: &Ctx, cmd: &ModelsCmd) -> CliResult {
         ModelsCmd::Use(args) => models_use(ctx, args),
         ModelsCmd::Switch(args) => models_switch(ctx, args),
         ModelsCmd::Remove(args) => models_remove(ctx, args),
-        ModelsCmd::Task(args) => models_task(ctx, args),
     }
-}
-
-/// One task's model for `models task`.
-#[derive(Debug, Serialize)]
-struct ModelTaskJson {
-    task: config::ModelTask,
-    /// Short name of the model ("Bonsai 2 27B PQ2"); for write the chosen model.
-    label: String,
-    /// The task's own model file (`None`: the writing model does it).
-    model: Option<PathBuf>,
-    mmproj: Option<PathBuf>,
-}
-
-fn task_report(cfg: &config::AppConfig) -> Vec<ModelTaskJson> {
-    let write = runtime::model_name(cfg, None).to_string();
-    config::ModelTask::ALL
-        .into_iter()
-        .map(|task| match cfg.runtime.model_for(task) {
-            Some(own) => ModelTaskJson {
-                task,
-                label: runtime::model_file_label(
-                    &own.model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                ),
-                model: Some(own.model.clone()),
-                mmproj: own.mmproj.clone(),
-            },
-            None if task == config::ModelTask::Write => ModelTaskJson {
-                task,
-                label: write.clone(),
-                model: cfg.runtime.model.clone().filter(|_| cfg.runtime.is_active()),
-                mmproj: cfg.runtime.mmproj.clone().filter(|_| cfg.runtime.is_active()),
-            },
-            None => ModelTaskJson { task, label: format!("{write} (same as write)"), model: None, mmproj: None },
-        })
-        .collect()
-}
-
-fn print_tasks(ctx: &Ctx, cfg: &config::AppConfig) -> CliResult {
-    let report = task_report(cfg);
-    if ctx.json {
-        print_json(&report)?;
-    } else {
-        let lines: Vec<String> = report.iter().map(|t| format!("{:<18} {}", t.task.label(), t.label)).collect();
-        print_line(&lines.join("\n"));
-    }
-    Ok(EXIT_OK)
-}
-
-fn models_task(ctx: &Ctx, args: &TaskArgs) -> CliResult {
-    let Some(task_name) = args.task.as_deref() else { return print_tasks(ctx, ctx.config()) };
-    let task = config::ModelTask::ALL
-        .into_iter()
-        .find(|t| t.id().eq_ignore_ascii_case(task_name.trim()))
-        .ok_or_else(|| CliError::usage(format!("TASK is write, describe or refine (not '{task_name}')")))?;
-    let Some(name) = args.model.as_deref().map(str::trim) else { return print_tasks(ctx, ctx.config()) };
-    if task == config::ModelTask::Write {
-        return models_switch(ctx, &SwitchArgs { name: Some(name.to_string()), wait: false });
-    }
-    let mut cfg = load_config_strict()?;
-    let chosen = if name.eq_ignore_ascii_case("same") {
-        None
-    } else {
-        let models = runtime::task_models(&cfg);
-        let (model, mmproj) = match runtime::find_task_model(&models, name) {
-            Some(found) => (found.model.clone(), found.mmproj.clone()),
-            None => {
-                let path = absolute(Path::new(name));
-                if !path.is_file() || !path.to_string_lossy().to_ascii_lowercase().ends_with(".gguf") {
-                    return Err(CliError::usage(format!(
-                        "'{name}' is neither a model used before (`bh3 models switch`) nor an existing .gguf file"
-                    )));
-                }
-                let found = runtime::describe_model(&path, Some(&runtime::models_dir(&cfg)));
-                (found.path, found.mmproj)
-            }
-        };
-        let mmproj = match &args.mmproj {
-            Some(m) if !m.is_file() => return Err(CliError::usage(format!("{} does not exist", m.display()))),
-            Some(m) => Some(absolute(m)),
-            None => mmproj,
-        };
-        if task == config::ModelTask::Describe && mmproj.is_none() {
-            return Err(CliError::usage(format!(
-                "{} has no vision projector next to it: describing needs one (--mmproj <file>)",
-                model.display()
-            )));
-        }
-        cfg.runtime.remember(&model, mmproj.as_deref());
-        Some(config::RememberedModel { model, mmproj })
-    };
-    if let Some(slot) = cfg.runtime.task_slot(task) {
-        *slot = chosen;
-    }
-    cfg.save_to(&config::config_path()).map_err(CliError::from)?;
-    if !ctx.json {
-        print_line("Saved; the app uses it from the next job of that task (restart the app if it runs).");
-    }
-    print_tasks(ctx, &cfg)
 }
 
 pub(super) fn cmd_runtime(ctx: &Ctx, cmd: &RuntimeCmd) -> CliResult {

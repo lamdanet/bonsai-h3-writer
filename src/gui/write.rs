@@ -84,7 +84,7 @@ struct Describing {
     role: RefRole,
     /// The answers so far; each request of the describe (looks, pose, close-up) a paragraph.
     live: String,
-    /// The job's phase ("Processing prompt...", "Switching models...").
+    /// The job's phase ("Starting Bonsai...", "Processing prompt...").
     phase: String,
     /// `AppState::time` when it was asked for.
     started: f64,
@@ -1054,8 +1054,8 @@ fn role_chip(ui: &mut Ui, index: usize, p: &mut Picture) -> bool {
     changed
 }
 
-/// A describe in progress, like the prompt while it is written: what the model does now (a model
-/// switch, reading the picture, writing), for how long and about how fast, then the text as it
+/// A describe in progress, like the prompt while it is written: what the model does now (starting,
+/// reading the picture, writing), for how long and about how fast, then the text as it
 /// comes (the last lines of it).
 fn live_describe(ui: &mut Ui, d: &Describing, model: &ModelName, now: f64) {
     let secs = widgets::fmt_secs((now - d.started).max(0.0) as u64);
@@ -1402,8 +1402,8 @@ mod tests {
         let mut d = Describing::new(7, PathBuf::from("her.png"), RefRole::PersonAndPlace, 10.0);
         let phase_ev = |p: &str| Event::JobPhase { id: 7, phase: p.to_string() };
         let delta = |c: &str| Event::JobDelta { id: 7, reasoning: String::new(), content: c.to_string() };
-        d.on_event(&phase_ev("Switching models: Qwen3.8 27B Q4 stops, then the next one loads..."), 10.5);
-        assert!(d.phase.starts_with("Switching models") && d.live.is_empty());
+        d.on_event(&phase_ev("Starting Bonsai..."), 10.5);
+        assert!(d.phase.starts_with("Starting") && d.live.is_empty());
         d.on_event(&phase_ev(phase::PROMPT), 30.0);
         d.on_event(&phase_ev(phase::WRITING), 40.0);
         assert_eq!(d.speed(40.0), None, "no text yet");
