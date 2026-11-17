@@ -2398,8 +2398,17 @@ mod tests {
         apply_profile(&mut d, &profile);
         let args: Vec<String> = direct_args(&d).iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let joined = args.join(" ");
-        for want in ["-ngl 27", "-c 16384", "--no-mmproj-offload", "--image-max-tokens 1024", "--image-min-tokens 1024",
-                     "-t 8", "-np 1", "-ub 1024", "-b 2048"] {
+        for want in [
+            "-ngl 27",
+            "-c 16384",
+            "--no-mmproj-offload",
+            "--image-max-tokens 1024",
+            "--image-min-tokens 1024",
+            "-t 8",
+            "-np 1",
+            "-ub 1024",
+            "-b 2048",
+        ] {
             assert!(joined.contains(want), "{want} in {joined}");
         }
         assert!(!joined.contains("--cache-type-k"), "no KV4 with the tuned launch: {joined}");
