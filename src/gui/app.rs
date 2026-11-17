@@ -220,6 +220,8 @@ pub struct AppState {
     pub activity: Option<String>,
     /// Speed/cache numbers of the last finished request (status bar).
     pub last_timings: Option<bh3::client::Timings>,
+    /// The text of the request streaming now, for its speed in the status bar ([`LiveSpeed`]).
+    pub live_speed: Option<LiveSpeed>,
     /// Esc may cancel a job this frame: no popup, menu or dialog was open and no text field had
     /// the keyboard (Esc closes or leaves those first).
     pub esc_free: bool,
@@ -352,6 +354,60 @@ fn close_losses(open_jobs: &[(JobId, bool)], library_unsaved: bool) -> Vec<&'sta
     out
 }
 
+/// The text of the request that streams now (any job: a prompt, a describe, a fix, chat), for an
+/// estimate of its speed while it writes; llama-server's exact numbers come when it ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveSpeed {
+    /// `AppState::time` of its first text.
+    pub since: f64,
+    /// Of its last text.
+    pub last: f64,
+    /// Characters so far (answer and reasoning).
+    pub chars: usize,
+}
+
+impl LiveSpeed {
+    /// Text streamed within this many seconds counts as writing now.
+    pub const FRESH_SECS: f64 = 3.0;
+
+    /// About how many tokens a second it writes (four characters a token), while it still writes
+    /// (`None` before a second of text or after it stopped).
+    pub fn tokens_per_second(&self, now: f64) -> Option<f64> {
+        let secs = self.last - self.since;
+        (now - self.last <= Self::FRESH_SECS && secs >= 1.0 && self.chars > 0).then(|| self.chars as f64 / 4.0 / secs)
+    }
+
+    /// The speed tracking after `ev` (at `now`): a new request (it reads its prompt) starts over,
+    /// streamed text adds up, an ended job clears it.
+    pub fn next(current: Option<LiveSpeed>, ev: &Event, now: f64) -> Option<LiveSpeed> {
+        match ev {
+            Event::JobPhase { phase, .. } if bh3::service::phase::same(bh3::service::phase::PROMPT, phase) => None,
+            Event::JobDelta { reasoning, content, .. } => {
+                let chars = reasoning.chars().count() + content.chars().count();
+                if chars == 0 {
+                    return current;
+                }
+                Some(match current {
+                    Some(s) => LiveSpeed { last: now, chars: s.chars + chars, ..s },
+                    None => LiveSpeed { since: now, last: now, chars },
+                })
+            }
+            _ if ended_job(ev).is_some() => None,
+            _ => current,
+        }
+    }
+}
+
+/// llama-server's numbers of a finished request, when the event carries them.
+fn finished_timings(ev: &Event) -> Option<&bh3::client::Timings> {
+    match ev {
+        Event::WriteDone { outcome, .. } => outcome.result.timings.as_ref(),
+        Event::ChatDone { result, .. } => result.timings.as_ref(),
+        Event::DescribeDone { outcome, .. } => outcome.timings.as_ref(),
+        _ => None,
+    }
+}
+
 /// The job an event ends (its last event).
 fn ended_job(ev: &Event) -> Option<JobId> {
     match ev {
@@ -430,6 +486,7 @@ impl BonsaiApp {
             models: models_ws::ModelsState::default(),
             activity: None,
             last_timings: None,
+            live_speed: None,
             esc_free: true,
             next_job: 0,
             open_jobs: Vec::new(),
@@ -480,6 +537,11 @@ impl BonsaiApp {
         for ev in self.state.service.drain() {
             if let Some(id) = ended_job(&ev) {
                 self.state.open_jobs.retain(|(j, _)| *j != id);
+            }
+            // The speed in the status bar, for every job.
+            self.state.live_speed = LiveSpeed::next(self.state.live_speed, &ev, self.state.time);
+            if let Some(timings) = finished_timings(&ev) {
+                self.state.last_timings = Some(timings.clone());
             }
             match ev {
                 Event::Status(s) => self.state.status = *s,
@@ -744,6 +806,30 @@ mod tests {
         let all = close_losses(&[(3, false), (4, true), (5, true)], true);
         assert_eq!(all.len(), 3, "{all:?}");
         assert!(all[1].contains("chat") && all[2].contains("Library"));
+    }
+
+    /// The status bar's speed: estimated from any job's streamed text while it writes, a new
+    /// request starts over, an ended job or a pause clears it.
+    #[test]
+    fn the_speed_follows_the_text_of_any_job() {
+        let delta = |reasoning: &str, content: &str| Event::JobDelta {
+            id: 1,
+            reasoning: reasoning.to_string(),
+            content: content.to_string(),
+        };
+        let mut s = LiveSpeed::next(None, &delta("", "a 25-year-old "), 10.0);
+        s = LiveSpeed::next(s, &delta("thinking ", "woman with"), 12.0);
+        let live = s.expect("tracking");
+        assert_eq!(live.chars, "a 25-year-old ".len() + "thinking ".len() + "woman with".len());
+        let speed = live.tokens_per_second(12.0).expect("speed");
+        assert!((speed - live.chars as f64 / 4.0 / 2.0).abs() < 1e-9, "{speed}");
+        assert_eq!(live.tokens_per_second(12.0 + LiveSpeed::FRESH_SECS + 0.1), None, "stopped writing");
+        assert_eq!(LiveSpeed::next(None, &delta("", "a"), 1.0).and_then(|s| s.tokens_per_second(1.0)), None);
+        let prompt = Event::JobPhase { id: 1, phase: bh3::service::phase::PROMPT.to_string() };
+        assert_eq!(LiveSpeed::next(s, &prompt, 13.0), None, "a new request starts over");
+        assert_eq!(LiveSpeed::next(s, &Event::JobCancelled(1), 13.0), None);
+        let other = Event::JobPhase { id: 1, phase: bh3::service::phase::WRITING.to_string() };
+        assert_eq!(LiveSpeed::next(s, &other, 13.0), s);
     }
 
     #[test]

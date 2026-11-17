@@ -10,6 +10,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Token speed always in the status bar** - next to VRAM and temperature: while the model writes
+  (a prompt, a description, a fix, a chat answer, Watch) an estimate from the text so far
+  ("~31 tok/s writing"), then the last request's exact speed with its prompt tokens (details on
+  hover). Chat answers now count too.
+
 - **Describing shows its text and speed, like writing** - on the Write page a picture being
   described shows what the model does now (starting, processing the prompt, writing),
   for how long and about how many tokens a second, and the text as it comes (each request of

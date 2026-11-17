@@ -277,7 +277,8 @@ fn right_segments(app: &AppState) -> Vec<Segment> {
         });
     }
 
-    // Speed of the last request.
+    // Token speed, always next to VRAM and temperature: estimated while a request writes (any
+    // job), then the last request's exact numbers.
     let demo_timings;
     let timings = match &app.last_timings {
         Some(t) => Some(t),
@@ -287,18 +288,31 @@ fn right_segments(app: &AppState) -> Vec<Segment> {
         }
         None => None,
     };
-    if let Some(t) = timings {
-        segs.push(Segment {
-            key: "lastrun",
-            parts: vec![
+    let live = app.live_speed.and_then(|s| s.tokens_per_second(app.time));
+    let (parts, tip) = match (live, timings) {
+        (Some(speed), _) => (
+            vec![
+                Part::Text(format!("~{speed:.0} tok/s"), Palette::OK),
+                Part::Text("writing".into(), Palette::TEXT_DIM),
+            ],
+            model.fill(
+                "{model} is writing: about this many tokens a second (estimated from the text so far; \
+                 the exact speed shows when the request ends)",
+            ),
+        ),
+        (None, Some(t)) => (
+            vec![
                 Part::Text(format!("{:.1} tok/s", t.predicted_per_second), Palette::TEXT),
                 Part::Text(format!("· {} new + {} cached", t.prompt_n, t.cache_n), Palette::TEXT_DIM),
             ],
-            tip: timings_tip(t),
-            priority: 6,
-            opens: None,
-        });
-    }
+            timings_tip(t),
+        ),
+        (None, None) => (
+            vec![Part::Text("- tok/s".into(), Palette::TEXT_DIM)],
+            model.fill("Token speed: shown while {model} writes and after each request"),
+        ),
+    };
+    segs.push(Segment { key: "speed", parts, tip, priority: 9, opens: None });
 
     segs.push(Segment {
         key: "version",
