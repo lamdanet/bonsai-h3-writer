@@ -644,10 +644,18 @@ pub fn close_up_region(face: Region) -> Option<Region> {
 }
 
 /// The description written again with the close-up is kept when it has from 70% to 150% of the
-/// first one's words (a much shorter or longer answer lost or invented parts).
+/// first one's words (a much shorter or longer answer lost or invented parts) and still has at
+/// least 85% of its longer words (five letters or more): the close-up changes a few head details,
+/// the rest stays. On the test pictures good rewrites kept 91% to 100%; one that dropped the
+/// whole place sentence kept 77% at 85% of the length (Bonsai PQ2, 2026-11-17).
 pub fn accept_rewrite(first: &str, again: &str) -> bool {
     let (a, b) = (first.split_whitespace().count(), again.split_whitespace().count());
-    b > 0 && b * 10 >= a * 7 && b * 10 <= a * 15
+    let long_words = |text: &str| -> std::collections::HashSet<String> {
+        text.split(|c: char| !c.is_alphabetic()).filter(|w| w.chars().count() >= 5).map(str::to_lowercase).collect()
+    };
+    let (before, after) = (long_words(first), long_words(again));
+    let kept = before.iter().filter(|w| after.contains(*w)).count();
+    b > 0 && b * 10 >= a * 7 && b * 10 <= a * 15 && kept * 100 >= before.len() * 85
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1464,6 +1472,16 @@ mod tests {
         assert!(!accept_rewrite(first, "one two three four five six"), "too short");
         assert!(!accept_rewrite(first, &[first, first].join(" ")), "too long");
         assert!(!accept_rewrite(first, ""));
+        // A rewrite that changes head details is kept; one that drops the place is not, even at
+        // a length that passes.
+        let looks = "a woman with long black hair, straight bangs and brown eyes, wearing a yellow string bikini \
+                     with thin straps, silver necklace, pearl earrings. The setting is a white sandy beach with \
+                     turquoise water, palm fronds and a distant island under bright sunlight.";
+        let fixed = looks.replace("straight bangs and brown eyes", "wispy bangs and grey eyes");
+        assert!(accept_rewrite(looks, &fixed));
+        let no_place = "a woman with long black hair, wispy bangs and grey eyes, wearing a yellow string bikini \
+                        with thin straps, a silver chain necklace, small pearl drop earrings and glossy pink lips.";
+        assert!(!accept_rewrite(looks, no_place), "the place is gone");
     }
 
     #[test]
