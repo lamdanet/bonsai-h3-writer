@@ -31,7 +31,8 @@ pub const MAX_R2V_REFS: usize = 9;
 
 /// The take of a request whose shots Bonsai decides ([`RequestSpec::cuts_auto`]): the user's
 /// shots and camera moves when the action names them, else Bonsai's choice within the length.
-pub const AUTO_SHOTS: &str = "shots as the action needs (follow any shots, cuts or camera moves it names; one take if it \
+pub const AUTO_SHOTS: &str =
+    "shots as the action needs (follow any shots, cuts or camera moves it names; one take if it \
                               asks for one; otherwise at most about one cut per 3 s, each cut showing something new)";
 /// The word budget of such a request: the guide's 350-500 words, whatever the number of shots.
 pub const AUTO_WORDS: usize = 450;

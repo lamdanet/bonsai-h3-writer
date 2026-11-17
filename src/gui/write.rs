@@ -43,8 +43,8 @@ use super::widgets::{self, icons};
 mod model;
 
 use model::{
-    add_pictures, auto_fix, default_length, guess_roles, page_missing, page_of_entry, read_page,
-    request_spec, role_name, shots_text, take_description, tidy, undescribed, write_page, Page, Picture, Written, LENGTHS, ROLES,
+    add_pictures, auto_fix, default_length, guess_roles, page_missing, page_of_entry, read_page, request_spec,
+    role_name, shots_text, take_description, tidy, undescribed, write_page, Page, Picture, Written, LENGTHS, ROLES,
     STATE_FILE,
 };
 
@@ -143,6 +143,11 @@ pub struct WriteState {
     initialized: bool,
     page: Page,
     run: Option<Run>,
+    /// Pictures Bonsai describes outside a run, on "Describe now" / "Describe again"
+    /// ([`describe_picture`]). A run takes them over.
+    background: Vec<Describing>,
+    /// Why the pictures could not be described by themselves (until the next try).
+    describe_note: Option<String>,
     /// The prompt streaming in during a run (the page keeps the one before until it ends).
     stream: String,
     /// Why the last run stopped, until the next one.
@@ -303,8 +308,70 @@ pub(super) fn picture_paths(app: &AppState) -> Vec<PathBuf> {
 // The run
 // ---------------------------------------------------------------------------------------------
 
+/// Describe one picture now, outside a run, on a click only ("Describe now" / "Describe again"):
+/// never just because a picture was added or got a role, so a wrongly chosen picture starts no
+/// job (user, 2026-11-17). A picture not described yet is looked up in the cache first (the same
+/// file and role described before: no Bonsai job, and a changed action never describes again);
+/// "Describe again" asks Bonsai past the cache and its answer replaces the cached text. Starts
+/// Bonsai when it does not start by itself. The main button takes running describes over.
+fn describe_picture(app: &mut AppState, index: usize) {
+    if app.write.run.is_some() {
+        return;
+    }
+    let Some(p) = app.write.page.pictures.get(index) else { return };
+    let (path, role, use_cache) = (p.path.clone(), p.role, !p.described());
+    if app.write.background.iter().any(|d| d.path == path && d.role == role) {
+        return;
+    }
+    if !path.is_file() {
+        app.write.describe_note = Some(format!("The picture is not found: {}", path.display()));
+        return;
+    }
+    if app.status.props.as_ref().is_some_and(|p| !p.vision) {
+        app.write.describe_note =
+            Some("This model cannot see pictures (no vision projector): load one that can".to_string());
+        return;
+    }
+    if let Some(why) = common::bonsai_blocked(app) {
+        app.write.describe_note = Some(format!("Not described yet: {why}"));
+        return;
+    }
+    if common::needs_start(app) {
+        app.send(Command::StartServer);
+    }
+    app.write.describe_note = None;
+    let kind = JobKind::Describe { image: path.clone(), role, use_cache, look: Look::default() };
+    let id = app.submit(kind);
+    app.write.background.push(Describing { id, path, role });
+    update_activity(app);
+}
+
+/// An event of a picture described outside a run (true when it was one).
+fn background_event(app: &mut AppState, id: JobId, ev: &Event) -> bool {
+    let Some(pos) = app.write.background.iter().position(|d| d.id == id) else { return false };
+    match ev {
+        Event::DescribeDone { outcome, .. } => {
+            let d = app.write.background.remove(pos);
+            if outcome.timings.is_some() {
+                app.last_timings = outcome.timings.clone();
+            }
+            take_description(&mut app.write.page.pictures, &d.path, d.role, &outcome.description);
+        }
+        Event::JobFailed { error, .. } => {
+            let d = app.write.background.remove(pos);
+            app.write.describe_note = Some(format!("Describing {} failed: {error}", file_name(&d.path)));
+        }
+        Event::JobCancelled(_) => {
+            app.write.background.remove(pos);
+        }
+        _ => {}
+    }
+    update_activity(app);
+    true
+}
+
 /// The main button: start Bonsai when it does not start by itself, then describe, write, check
-/// and fix ([`advance`]).
+/// and fix ([`advance`]). Pictures already being described are taken over and waited for.
 fn start(app: &mut AppState) {
     if app.write.run.is_some() {
         return;
@@ -322,13 +389,15 @@ fn start(app: &mut AppState) {
     }
     let ws = &mut app.write;
     ws.error = None;
+    ws.describe_note = None;
     ws.stream.clear();
     ws.jump_to_line = None;
+    let running = std::mem::take(&mut ws.background);
     ws.run = Some(Run {
         stage: Stage::Describe,
         started: app.time,
         phase: String::new(),
-        describes: Vec::new(),
+        describes: running,
         described_once: false,
         job: None,
         sent: None,
@@ -511,6 +580,9 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
         | Event::JobCancelled(id) => *id,
         _ => return,
     };
+    if background_event(app, id, ev) {
+        return;
+    }
     let Some(run) = app.write.run.as_mut().filter(|r| r.owns(id)) else { return };
     match ev {
         Event::JobPhase { phase, .. } => {
@@ -567,6 +639,9 @@ pub fn update_activity(app: &mut AppState) {
     let text = match &ws.run {
         Some(run) if ours || run.phase != phase::QUEUED => Some(format!("Write: {}", run.status_text(now))),
         Some(_) => return,
+        None if !ws.background.is_empty() && ours => {
+            Some(format!("Write: describing {}...", common::plural(ws.background.len(), "picture", "pictures")))
+        }
         None => None,
     };
     match text {
@@ -608,6 +683,8 @@ struct Actions {
     dropped: Vec<PathBuf>,
     remove: Option<usize>,
     roles_changed: bool,
+    /// "Describe again": this picture, past the cache.
+    redescribe: Option<usize>,
     copy: bool,
     save_txt: bool,
     open_fix: bool,
@@ -671,8 +748,9 @@ fn apply(app: &mut AppState, ctx: &egui::Context, mut acts: Actions) {
     if acts.pick && !running {
         acts.dropped.extend(util::pick_images("Add pictures"));
     }
-    if !acts.dropped.is_empty() && !running {
-        let left_out = add_pictures(&mut app.write.page.pictures, acts.dropped);
+    let added = !acts.dropped.is_empty() && !running;
+    if added {
+        let left_out = add_pictures(&mut app.write.page.pictures, std::mem::take(&mut acts.dropped));
         if left_out > 0 {
             let text = format!("H3 takes at most {MAX_R2V_REFS} pictures: {left_out} left out");
             app.toast(ToastKind::Warn, text);
@@ -685,6 +763,24 @@ fn apply(app: &mut AppState, ctx: &egui::Context, mut acts: Actions) {
     }
     if acts.roles_changed {
         guess_roles(&mut app.write.page.pictures);
+    }
+    if (added || acts.roles_changed) && !running {
+        // Describes for a picture that is gone or has another role now are not needed. Nothing is
+        // described by itself: a wrongly chosen picture must not start a job (user, 2026-11-17).
+        let pictures = &app.write.page.pictures;
+        let stale: Vec<JobId> = app
+            .write
+            .background
+            .iter()
+            .filter(|d| !pictures.iter().any(|p| p.path == d.path && p.role == d.role))
+            .map(|d| d.id)
+            .collect();
+        for id in stale {
+            app.cancel(id);
+        }
+    }
+    if let Some(i) = acts.redescribe.filter(|_| !running) {
+        describe_picture(app, i);
     }
     if acts.write && !running {
         start(app);
@@ -749,13 +845,23 @@ fn pictures_panel(ui: &mut Ui, ws: &mut WriteState, acts: &mut Actions) {
         0 => "Pictures".to_string(),
         n => format!("Pictures  ·  {n}/{MAX_R2V_REFS}"),
     };
-    let describing: Vec<(PathBuf, RefRole)> =
-        ws.run.as_ref().map(|r| r.describes.iter().map(|d| (d.path.clone(), d.role)).collect()).unwrap_or_default();
+    let describing: Vec<(PathBuf, RefRole)> = ws
+        .run
+        .iter()
+        .flat_map(|r| r.describes.iter())
+        .chain(ws.background.iter())
+        .map(|d| (d.path.clone(), d.role))
+        .collect();
+    let note = ws.describe_note.clone();
     widgets::panel(ui, "write-pictures", &title, true, |ui| {
         for (i, p) in ws.page.pictures.iter_mut().enumerate() {
             let busy = describing.iter().any(|(path, role)| *path == p.path && *role == p.role);
             picture_card(ui, i, p, busy, acts);
             ui.add_space(6.0);
+        }
+        if let Some(note) = &note {
+            ui.label(RichText::new(format!("{} {note}", icons::WARN)).small().color(Palette::WARN));
+            ui.add_space(4.0);
         }
         add_tile(ui, count < MAX_R2V_REFS, acts);
     });
@@ -789,7 +895,7 @@ fn picture_card(ui: &mut Ui, index: usize, p: &mut Picture, describing: bool, ac
                     ui.add(egui::Label::new(name).truncate()).on_hover_text(p.path.display().to_string());
                 });
             });
-            description_row(ui, index, p, describing);
+            description_row(ui, index, p, describing, acts);
         });
 }
 
@@ -836,7 +942,8 @@ fn role_chip(ui: &mut Ui, index: usize, p: &mut Picture) -> bool {
     changed
 }
 
-fn description_row(ui: &mut Ui, index: usize, p: &Picture, describing: bool) {
+/// Bonsai's description (folded), "Describe again", or what happens to a picture not described.
+fn description_row(ui: &mut Ui, index: usize, p: &Picture, describing: bool, acts: &mut Actions) {
     let dim = |text: &str| RichText::new(text).small().color(Palette::TEXT_FAINT);
     if describing {
         ui.horizontal(|ui| {
@@ -844,17 +951,38 @@ fn description_row(ui: &mut Ui, index: usize, p: &Picture, describing: bool) {
             ui.label(dim("Bonsai is describing it..."));
         });
     } else if p.described() {
-        egui::CollapsingHeader::new(RichText::new("Bonsai's description").small().color(Palette::TEXT_DIM))
-            .id_salt(("write-description", index))
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.label(RichText::new(&p.description).small().color(Palette::TEXT_DIM));
+        ui.horizontal_top(|ui| {
+            egui::CollapsingHeader::new(RichText::new("Bonsai's description").small().color(Palette::TEXT_DIM))
+                .id_salt(("write-description", index))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(&p.description).small().color(Palette::TEXT_DIM));
+                });
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                let again = ui.small_button(format!("{} Describe again", icons::RESTART)).on_hover_text(
+                    "Ask Bonsai for a new description of this picture (the saved one is kept for this file and \
+                     role until then; after switching models, this gives the new model's)",
+                );
+                if again.clicked() {
+                    acts.redescribe = Some(index);
+                }
             });
-    } else if !p.description.trim().is_empty() {
-        let old = p.described_as.map_or("another role", role_name);
-        ui.label(dim(&format!("Described as {old}: described again for the new role when you write")));
+        });
     } else {
-        ui.label(dim("Bonsai describes it when you write"));
+        ui.horizontal(|ui| {
+            let text = match p.described_as {
+                Some(old) if !p.description.trim().is_empty() => {
+                    format!("Described as {}: not yet for its new role", role_name(old))
+                }
+                _ => "Not described yet".to_string(),
+            };
+            ui.label(dim(&text));
+            let tip = "Bonsai describes it now - instantly when this file was described for this role before \
+                       (Write prompt also describes it first)";
+            if ui.small_button("Describe now").on_hover_text(tip).clicked() {
+                acts.redescribe = Some(index);
+            }
+        });
     }
 }
 

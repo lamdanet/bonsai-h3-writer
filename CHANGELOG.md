@@ -10,6 +10,15 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Describe a picture when you choose** - each picture on the Write page has **Describe now**
+  (before it has a description) and **Describe again** (after). Nothing is described just
+  because a picture was added or its role changed, so a wrong picture starts no job; Write
+  prompt still describes what is missing first. Descriptions are cached by the picture file's
+  content and role: the same picture is never described twice (also across sessions and when
+  only what happens changes), a changed file is described anew, and Describe again asks the
+  model past the cache and saves its answer (also how to get a new model's description after
+  switching models). Removing a picture or changing its role cancels its describe.
+
 - **Write it in your own words** - the Write page no longer counts sentences, `;` and "then"
   to decide the cuts (it split "walks then stops" into two shots, and made you phrase the text
   its way). What happens is sent as you wrote it and Bonsai decides the shots: the shots, cuts

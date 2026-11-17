@@ -315,7 +315,6 @@ pub(super) fn role_name(role: RefRole) -> &'static str {
     ROLES.iter().find(|(r, _)| *r == role).map_or_else(|| role.label(), |(_, name)| name)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
