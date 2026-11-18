@@ -30,6 +30,7 @@ use eframe::egui::{
 use serde::{Deserialize, Serialize};
 
 use super::app::{AppState, ToastKind, Workspace};
+use super::text_menu;
 use super::theme::{self, Palette};
 use super::util;
 use super::widgets::{self, icons};
@@ -492,6 +493,219 @@ pub struct ChatState {
     ime_composing: bool,
     /// This frame's Enter belongs to the IME: it commits the composition and must not send.
     ime_enter: bool,
+    /// The last message copied with its attachments: pasting its text brings them along.
+    copied: Option<Copied>,
+    /// A sent message being edited in the message box.
+    editing: Option<Editing>,
+}
+
+/// A message copied with its pictures, files and videos.
+struct Copied {
+    text: String,
+    images: Vec<PathBuf>,
+    files: Vec<ChatFile>,
+    videos: Vec<ChatVideo>,
+}
+
+impl Copied {
+    fn count(&self) -> usize {
+        self.images.len() + self.files.len() + self.videos.len()
+    }
+}
+
+/// The message `index` of the chat `conv_id`, loaded into the message box to edit; `draft` is
+/// what the box held before (it comes back after Send or Cancel).
+struct Editing {
+    conv_id: String,
+    index: usize,
+    draft: Draft,
+}
+
+/// The message box with its attachments.
+#[derive(Default)]
+struct Draft {
+    input: String,
+    attachments: Vec<PathBuf>,
+    files: Vec<ChatFile>,
+    videos: Vec<attach::PendingVideo>,
+}
+
+impl ChatState {
+    /// Take the message box and its attachments, leaving it empty.
+    fn take_draft(&mut self) -> Draft {
+        Draft {
+            input: std::mem::take(&mut self.input),
+            attachments: std::mem::take(&mut self.attachments),
+            files: std::mem::take(&mut self.files),
+            videos: std::mem::take(&mut self.videos),
+        }
+    }
+
+    fn put_draft(&mut self, draft: Draft) {
+        self.input = draft.input;
+        self.attachments = draft.attachments;
+        self.files = draft.files;
+        self.videos = draft.videos;
+    }
+}
+
+/// Copy message `index`: its text to the clipboard, and its attachments kept, so pasting the text
+/// in the message box brings them too. A message of attachments only puts them in the box.
+fn copy_message(app: &mut AppState, ctx: &egui::Context, id: &str, index: usize) {
+    let Some(entry) = app.chat.conv(id).and_then(|c| c.messages.get(index)) else {
+        return;
+    };
+    let copied = Copied {
+        text: normalize_paste(&entry.content),
+        images: entry.images.clone(),
+        files: entry.files.clone(),
+        videos: entry.videos.clone(),
+    };
+    let n = copied.count();
+    if copied.text.is_empty() {
+        if n > 0 {
+            add_copied(app, &copied);
+            app.toast(ToastKind::Ok, format!("Put its {n} attachment{} in the message box.", plural(n)));
+        }
+        return;
+    }
+    ctx.copy_text(copied.text.clone());
+    if n == 0 {
+        app.chat.copied = None;
+        app.toast(ToastKind::Ok, "Copied to the clipboard.");
+    } else {
+        app.toast(
+            ToastKind::Ok,
+            format!(
+                "Copied the text and {n} attachment{}: paste it in the message box to bring them along.",
+                plural(n)
+            ),
+        );
+        app.chat.copied = Some(copied);
+    }
+}
+
+/// Text as compared for a paste: Windows line ends made plain, trimmed.
+fn normalize_paste(text: &str) -> String {
+    text.replace("\r\n", "\n").trim().to_string()
+}
+
+/// Add the copied message's attachments to the message box (each once).
+fn add_copied(app: &mut AppState, copied: &Copied) {
+    let ids: Vec<JobId> = copied.videos.iter().map(|_| app.new_job_id()).collect();
+    app.chat.add_copied(copied, ids);
+}
+
+impl ChatState {
+    /// Put `copied`'s attachments in the message box, each once; `ids` are fresh job ids for its
+    /// videos (their shots are already found).
+    fn add_copied(&mut self, copied: &Copied, ids: Vec<JobId>) {
+        for path in &copied.images {
+            if !self.attachments.contains(path) {
+                self.attachments.push(path.clone());
+            }
+        }
+        for file in &copied.files {
+            if !self.files.contains(file) {
+                self.files.push(file.clone());
+            }
+        }
+        for (video, job) in copied.videos.iter().zip(ids) {
+            if !self.videos.iter().any(|v| v.path == video.path) {
+                self.videos.push(attach::PendingVideo { path: video.path.clone(), job, ready: Some(video.clone()) });
+            }
+        }
+    }
+
+    /// A paste of `pasted` texts brings the copied message's attachments when one is its text.
+    fn paste_brings_copied(&self, pasted: &[String]) -> bool {
+        self.copied.as_ref().is_some_and(|c| pasted.iter().any(|t| normalize_paste(t) == c.text))
+    }
+
+    /// Load your message `index` of `conv_id` into the message box to edit it (`ids`: job ids for
+    /// its videos); what the box held is kept as the draft. False when it is not your message.
+    fn load_for_edit(&mut self, conv_id: &str, index: usize, ids: Vec<JobId>) -> bool {
+        let Some(entry) = self.conv(conv_id).and_then(|c| c.messages.get(index)).filter(|e| e.role == Role::User)
+        else {
+            return false;
+        };
+        let copied = Copied {
+            text: entry.content.clone(),
+            images: entry.images.clone(),
+            files: entry.files.clone(),
+            videos: entry.videos.clone(),
+        };
+        // Editing another message: what the box held before the first edit stays the draft.
+        let draft = match self.editing.take() {
+            Some(earlier) => {
+                self.take_draft();
+                earlier.draft
+            }
+            None => self.take_draft(),
+        };
+        self.input = copied.text.clone();
+        self.add_copied(&copied, ids);
+        self.editing = Some(Editing { conv_id: conv_id.to_string(), index, draft });
+        true
+    }
+}
+
+/// A paste into the focused message box of the copied message's text brings its attachments.
+fn paste_copied(app: &mut AppState, ui: &Ui, input_id: Id) {
+    if app.chat.copied.is_none() || !ui.memory(|m| m.has_focus(input_id)) {
+        return;
+    }
+    let pasted: Vec<String> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    if app.chat.paste_brings_copied(&pasted) {
+        if let Some(copied) = app.chat.copied.take() {
+            add_copied(app, &copied);
+            app.chat.copied = Some(copied);
+        }
+    }
+}
+
+/// Load message `index` (yours) into the message box to change it; Send replaces it and asks again.
+fn start_edit(app: &mut AppState, id: &str, index: usize) {
+    if app.chat.running.is_some() {
+        return;
+    }
+    let videos = app.chat.conv(id).and_then(|c| c.messages.get(index)).map_or(0, |e| e.videos.len());
+    let ids: Vec<JobId> = (0..videos).map(|_| app.new_job_id()).collect();
+    if app.chat.load_for_edit(id, index, ids) {
+        app.chat.focus_input = true;
+    }
+}
+
+/// Leave the edit: the message box gets back what it held before.
+fn cancel_edit(app: &mut AppState) {
+    if let Some(editing) = app.chat.editing.take() {
+        app.chat.put_draft(editing.draft);
+    }
+}
+
+/// Drop answer `index` and everything after it, and ask again.
+fn regenerate_from(app: &mut AppState, id: &str, index: usize) {
+    if app.chat.running.is_some() {
+        return;
+    }
+    let Some(conv) = app.chat.conv_mut(id) else {
+        return;
+    };
+    if conv.messages.get(index).is_none_or(|m| m.role != Role::Assistant) {
+        return;
+    }
+    conv.messages.truncate(index);
+    if can_regenerate(conv) {
+        start_answer(app, id);
+    }
 }
 
 impl ChatState {
@@ -670,6 +884,7 @@ fn select(app: &mut AppState, id: String) {
     }
     flush_dirty(app);
     commit_rename(app);
+    cancel_edit(app);
     // Unsaved empty chats disappear once another one is chosen.
     app.chat.convs.retain(|c| !c.is_draft() || c.id == id);
     app.chat.selected = Some(id);
@@ -787,9 +1002,14 @@ fn send_message(app: &mut AppState) {
     let images = std::mem::take(&mut app.chat.attachments);
     let files = std::mem::take(&mut app.chat.files);
     let videos: Vec<ChatVideo> = std::mem::take(&mut app.chat.videos).into_iter().filter_map(|v| v.ready).collect();
+    // An edited message replaces the one it came from and everything after it.
+    let editing = app.chat.editing.take().filter(|e| e.conv_id == id);
     let Some(conv) = app.chat.conv_mut(&id) else {
         return;
     };
+    if let Some(editing) = &editing {
+        conv.messages.truncate(editing.index.min(conv.messages.len()));
+    }
     if conv.title.trim().is_empty() || conv.title == DEFAULT_TITLE {
         let title = bh3::history::title_from(&text);
         conv.title = if !title.is_empty() {
@@ -804,6 +1024,9 @@ fn send_message(app: &mut AppState) {
     }
     conv.messages.push(ChatEntry { files, videos, ..ChatEntry::user(text, images) });
     app.chat.input.clear();
+    if let Some(editing) = editing {
+        app.chat.put_draft(editing.draft);
+    }
     start_answer(app, &id);
 }
 
@@ -1428,12 +1651,16 @@ fn system_panel(
             }
         }
         SystemChoice::Custom(text) => {
+            let id = Id::new("chat-system-custom");
+            text_menu::replay(ui, id);
             let edit = egui::TextEdit::multiline(text)
-                .id_salt("chat-system-custom")
+                .id(id)
                 .desired_rows(6)
                 .desired_width(f32::INFINITY)
                 .hint_text("You are a helpful assistant. Answer briefly.");
-            if ui.add(edit).changed() {
+            let resp = ui.add(edit);
+            text_menu::menu(&resp, text);
+            if resp.changed() {
                 custom_draft.clone_from(text);
             }
             hint(ui, &format!("{} words, sent first in every request.", fmt_int(word_count(text))));
@@ -1587,6 +1814,12 @@ enum HeaderAction {
 
 enum CardAction {
     Copy(String),
+    /// Copy a message with its attachments.
+    CopyMessage(usize),
+    /// Load your message into the message box to change it.
+    Edit(usize),
+    /// Drop this answer and the rest, and ask again.
+    RegenerateFrom(usize),
     Retry,
     RetryWithoutPictures,
     OpenImage(PathBuf),
@@ -1608,6 +1841,10 @@ struct CardCtx<'a> {
     accent: Color32,
     show_reasoning: bool,
     can_retry: bool,
+    /// Nothing runs: messages can be edited and answers asked again.
+    idle: bool,
+    /// This message is in the message box being edited.
+    editing: bool,
     /// The chat has pictures: a failed answer also offers "Retry without pictures".
     pictures: bool,
     /// The model's name (the answers' speaker).
@@ -1728,6 +1965,7 @@ fn messages_area(app: &mut AppState, ui: &mut Ui, id: &str) {
     };
     let system_text = conv.system.text(&app.library);
     let pictures = conv.messages.iter().any(|m| !m.images.is_empty() || !m.videos.is_empty());
+    let editing = app.chat.editing.as_ref().filter(|e| e.conv_id == id).map(|e| e.index);
     let mut actions = Vec::new();
     egui::ScrollArea::vertical().id_salt(("chat-messages", id)).stick_to_bottom(true).auto_shrink([false, false]).show(
         ui,
@@ -1750,6 +1988,8 @@ fn messages_area(app: &mut AppState, ui: &mut Ui, id: &str) {
                         accent,
                         show_reasoning,
                         can_retry: index == last && !busy,
+                        idle: !busy,
+                        editing: editing == Some(index),
                         pictures,
                         model: &model,
                     };
@@ -1769,6 +2009,9 @@ fn messages_area(app: &mut AppState, ui: &mut Ui, id: &str) {
                 ui.ctx().copy_text(text);
                 app.toast(ToastKind::Ok, "Copied to the clipboard.");
             }
+            CardAction::CopyMessage(index) => copy_message(app, ui.ctx(), id, index),
+            CardAction::Edit(index) => start_edit(app, id, index),
+            CardAction::RegenerateFrom(index) => regenerate_from(app, id, index),
             CardAction::Retry => regenerate(app, id),
             CardAction::RetryWithoutPictures => retry_without_pictures(app, id),
             CardAction::OpenImage(path) => {
@@ -2089,8 +2332,30 @@ fn footer(ui: &mut Ui, entry: &ChatEntry, card: &CardCtx<'_>, action: &mut Optio
                 .on_hover_text("The answer reached Max tokens (Generation panel)");
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !entry.content.trim().is_empty() && flat_icon(ui, icons::COPY, "Copy this message").clicked() {
-                *action = Some(CardAction::Copy(entry.content.trim().to_string()));
+            let attachments = entry.images.len() + entry.files.len() + entry.videos.len();
+            let copy_tip = if attachments > 0 {
+                "Copy this message with its attachments: paste it in the message box to bring them along"
+            } else {
+                "Copy this message"
+            };
+            if (!entry.content.trim().is_empty() || attachments > 0) && flat_icon(ui, icons::COPY, copy_tip).clicked() {
+                *action = Some(CardAction::CopyMessage(card.index));
+            }
+            if entry.role == Role::User && card.idle && !card.editing {
+                let tip = "Edit this message in the message box: Send replaces it and everything after it, \
+                           and asks again";
+                if flat_icon(ui, icons::EDIT, tip).clicked() {
+                    *action = Some(CardAction::Edit(card.index));
+                }
+            }
+            if entry.role == Role::Assistant && entry.error.is_none() && card.idle {
+                let tip = format!("Drop this answer and everything after it, and ask {} again", card.model.mid());
+                if flat_icon(ui, icons::RESTART, &tip).clicked() {
+                    *action = Some(CardAction::RegenerateFrom(card.index));
+                }
+            }
+            if card.editing {
+                ui.label(RichText::new("editing below").small().color(Palette::INFO));
             }
             if entry.error.is_some() && card.can_retry {
                 let again = format!("Ask {} again", card.model.mid());
@@ -2160,6 +2425,9 @@ fn footer_text(entry: &ChatEntry) -> (String, Option<String>) {
 fn input_area(app: &mut AppState, ui: &mut Ui) {
     let model = app.model_name();
     let input_hint = model.fill(INPUT_HINT);
+    if edit_banner(app, ui) {
+        cancel_edit(app);
+    }
     if has_attachments(&app.chat) {
         let mut remove_file = None;
         let mut remove_video = None;
@@ -2203,6 +2471,9 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
     }
 
     let input_id = Id::new(INPUT_ID);
+    // A pick from the box's right-click menu (a paste among them) is handled like the keys.
+    text_menu::replay(ui, input_id);
+    paste_copied(app, ui, input_id);
     attach::take_long_pastes(ui, input_id, &mut app.chat.files);
     // Enter sends: take the key before the text box sees it, so no new line is added. Not while
     // the confirmation popup is open (there Enter confirms), and the Enter that commits an IME
@@ -2225,6 +2496,7 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
                 .background_color(Palette::INPUT)
                 .margin(Margin::symmetric(6, 5));
             let resp = ui.add(edit);
+            text_menu::menu(&resp, &app.chat.input);
             if app.chat.focus_input {
                 resp.request_focus();
                 app.chat.focus_input = false;
@@ -2339,6 +2611,28 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
     } else if send && can_send {
         send_message(app);
     }
+}
+
+/// The line above the message box while a sent message is edited; true when Cancel is clicked.
+fn edit_banner(app: &AppState, ui: &mut Ui) -> bool {
+    let Some(editing) = &app.chat.editing else {
+        return false;
+    };
+    let after = app.chat.conv(&editing.conv_id).map_or(0, |c| c.messages.len().saturating_sub(editing.index + 1));
+    let mut cancel = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{} Editing your message", icons::EDIT)).strong().color(Palette::INFO));
+        let text = match after {
+            0 => "Send replaces it and asks again.".to_string(),
+            n => format!("Send replaces it and the {n} message{} after it, and asks again.", plural(n)),
+        };
+        ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            cancel = ui.small_button("Cancel").on_hover_text("Keep the message as it was").clicked();
+        });
+    });
+    ui.add_space(2.0);
+    cancel
 }
 
 /// The Templates menu: write a prompt by hand in two chats (see [`templates`]).
@@ -2952,5 +3246,62 @@ mod tests {
         assert_eq!(fmt_int(1100), "1,100");
         assert_eq!(fmt_int(1234567), "1,234,567");
         assert_eq!(ellipsize("abcdef", 3), "abc…");
+    }
+
+    fn chat_with(messages: Vec<ChatEntry>) -> ChatState {
+        let conv = Conversation { id: "c".into(), messages, ..Conversation::default() };
+        ChatState { convs: vec![conv], selected: Some("c".into()), ..ChatState::default() }
+    }
+
+    fn video(path: &str) -> ChatVideo {
+        ChatVideo { path: PathBuf::from(path), stills: vec![PathBuf::from("s1.png")], ..ChatVideo::default() }
+    }
+
+    #[test]
+    fn a_message_is_edited_in_the_message_box_and_the_draft_comes_back() {
+        let asked = ChatEntry {
+            files: vec![ChatFile { name: "notes.txt".into(), text: "x".into() }],
+            videos: vec![video("clip.mp4")],
+            ..ChatEntry::user("describe this".into(), vec![PathBuf::from("a.png")])
+        };
+        let answer = ChatEntry { role: Role::Assistant, content: "a man".into(), ..ChatEntry::default() };
+        let mut chat = chat_with(vec![asked, answer]);
+        chat.input = "half typed".into();
+        chat.attachments = vec![PathBuf::from("b.png")];
+        // Only your own messages are edited.
+        assert!(!chat.load_for_edit("c", 1, Vec::new()));
+        assert!(chat.load_for_edit("c", 0, vec![7]));
+        assert_eq!(chat.input, "describe this");
+        assert_eq!(chat.attachments, vec![PathBuf::from("a.png")]);
+        assert_eq!(chat.files.len(), 1);
+        assert_eq!(chat.videos.len(), 1);
+        assert!(chat.videos[0].ready.is_some(), "its shots are known: it can be sent at once");
+        // Editing another message keeps the first draft.
+        assert!(chat.load_for_edit("c", 0, vec![8]));
+        let editing = chat.editing.take().unwrap();
+        assert_eq!(editing.index, 0);
+        chat.put_draft(editing.draft);
+        assert_eq!(chat.input, "half typed");
+        assert_eq!(chat.attachments, vec![PathBuf::from("b.png")]);
+        assert!(chat.files.is_empty() && chat.videos.is_empty());
+    }
+
+    #[test]
+    fn pasting_a_copied_message_brings_its_attachments_once() {
+        let mut chat = chat_with(Vec::new());
+        let copied = Copied {
+            text: normalize_paste("look at this\r\n"),
+            images: vec![PathBuf::from("a.png")],
+            files: Vec::new(),
+            videos: vec![video("clip.mp4")],
+        };
+        chat.copied = Some(copied);
+        assert!(chat.paste_brings_copied(&["look at this\r\n".to_string()]));
+        assert!(!chat.paste_brings_copied(&["something else".to_string()]));
+        let copied = chat.copied.take().unwrap();
+        chat.add_copied(&copied, vec![1]);
+        chat.add_copied(&copied, vec![2]);
+        assert_eq!(chat.attachments, vec![PathBuf::from("a.png")]);
+        assert_eq!(chat.videos.len(), 1);
     }
 }

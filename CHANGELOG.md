@@ -10,6 +10,19 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Chat: edit a message, regenerate any answer, copy with attachments** - each of your messages
+  has an **Edit** button: the message, with its pictures, files and videos, goes into the message
+  box (a line above it says so, with Cancel); Send replaces it and everything after it and asks
+  again, and the box gets back what you had typed before. Each answer has a **Regenerate** button
+  that drops it and everything after it and asks again. **Copy** on a message with attachments
+  keeps them: pasting its text in the message box (Ctrl+V or the right-click menu) brings them
+  along; a message of attachments only puts them in the box.
+
+- **Right-click menu in Chat's text boxes** - the message box and the custom system message have
+  Undo, Redo, Cut, Copy, Paste and Select all on the right button (the keys Ctrl+Z, Ctrl+Y,
+  Ctrl+X, Ctrl+C, Ctrl+V and Ctrl+A work as before). A pick works like its key, so a paste from the
+  menu also turns a long text into a file and brings a copied message's attachments.
+
 - **Chat templates: write a prompt by hand** - the Chat page's new **Templates** menu (next to
   Attach) sets up a chat for each step, with the words the Write page sends. **1. Describe a
   picture**: a new chat with the describe system prompt and settings, and the person-and-place
