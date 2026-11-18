@@ -70,6 +70,11 @@ pub mod icons {
     pub const BOOK: &str = ph::BOOK_OPEN_TEXT;
     pub const CIRCLE: &str = ph::CIRCLE;
     pub const UNDO: &str = ph::ARROW_COUNTER_CLOCKWISE;
+    pub const REDO: &str = ph::ARROW_CLOCKWISE;
+    pub const CUT: &str = ph::SCISSORS;
+    pub const PASTE: &str = ph::CLIPBOARD_TEXT;
+    pub const SELECT_ALL: &str = ph::SELECTION_ALL;
+    pub const EDIT: &str = ph::PENCIL_SIMPLE;
     pub const ARROW_RIGHT: &str = ph::ARROW_RIGHT;
 }
 

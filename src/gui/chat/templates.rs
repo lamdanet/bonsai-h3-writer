@@ -117,7 +117,11 @@ mod tests {
         let text = &filled.input;
         assert!(text.starts_with(&format!("Ref 1: {DESCRIPTION_BLANK}")), "{text}");
         assert!(
-            text.contains(&format!("10 s (real length 10.58 s), {}: {ACTION_BLANK}", bh3::request::AUTO_SHOTS)),
+            text.contains(&format!(
+                "10 s (real length {} s), {}: {ACTION_BLANK}",
+                bh3::lengths::format_real(10.0),
+                bh3::request::AUTO_SHOTS
+            )),
             "{text}"
         );
         assert!(text.contains("Length: detailed_description about 450 words in all"), "{text}");

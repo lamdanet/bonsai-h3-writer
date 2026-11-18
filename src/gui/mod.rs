@@ -20,6 +20,7 @@ pub mod server_ws;
 pub mod settings;
 pub mod setup;
 pub mod statusbar;
+pub mod text_menu;
 pub mod theme;
 pub mod topbar;
 pub mod util;
