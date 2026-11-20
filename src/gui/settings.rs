@@ -554,11 +554,10 @@ fn server_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
              The power switch and Model > Start always start.",
         );
         widgets::prop_row(ui, "ComfyUI", |ui| {
-            ui.checkbox(&mut c.comfy_free_vram, model.fill("Free ComfyUI's VRAM before {model} starts"))
-                .on_hover_text(
-                    "Only when ComfyUI renders nothing and has nothing queued: it unloads its models \
+            ui.checkbox(&mut c.comfy_free_vram, model.fill("Free ComfyUI's VRAM before {model} starts")).on_hover_text(
+                "Only when ComfyUI renders nothing and has nothing queued: it unloads its models \
                      (they load again on its next render). While it renders, its VRAM is left alone.",
-                );
+            );
         });
         if c.comfy_free_vram {
             widgets::prop_row(ui, "ComfyUI address", |ui| {

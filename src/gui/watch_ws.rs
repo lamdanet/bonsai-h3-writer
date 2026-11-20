@@ -18,6 +18,7 @@ mod copy;
 mod prompt;
 pub(super) mod steps;
 mod transfer;
+mod viewer;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -123,6 +124,8 @@ pub struct WatchState {
     env_tab: Option<Tab>,
     /// The shot playing.
     play: Option<Play>,
+    /// The Shots tab's player.
+    viewer: viewer::Viewer,
     /// The frames shown while playing, oldest first (let go past [`KEEP_TEXTURES`]).
     shown: VecDeque<String>,
     env_checked: bool,
@@ -172,6 +175,7 @@ impl Default for WatchState {
             opened: [false; 4],
             env_tab: None,
             play: None,
+            viewer: Default::default(),
             shown: VecDeque::new(),
             env_checked: false,
             env_start: false,
@@ -642,7 +646,7 @@ fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool, transfer: bool
     if busy || app.watch.run.is_some() || app.watch.combine.is_some() || jobs {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
-    if app.watch.play.is_some() {
+    if app.watch.play.is_some() || (app.watch.viewer.playing && app.watch.tab == Tab::Shots) {
         ctx.request_repaint_after(std::time::Duration::from_millis(15));
     }
     let temp = app.status.gpu.as_ref().map(|g| g.temp_c);
@@ -1210,17 +1214,19 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, input_dir: Option<&Path>, 
 fn shots_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     let Some(f) = st.frames.clone() else { return };
     let busy = st.run.is_some() || st.combine.is_some();
-    let text = st.model.fill(
-        "Click a picture to play its shot. Tick the shots {model} should watch; shots next to each other \
-         make one prompt.",
-    );
-    ui.label(RichText::new(text).color(Palette::TEXT_DIM));
-    ui.add_space(6.0);
     let shots: Vec<(usize, (usize, usize))> = st.cuts.shots().into_iter().enumerate().collect();
     let gap = 10.0;
     // The card's width with its margin and stroke.
     let outer = SHOT_CARD_W + 20.0;
     ScrollArea::vertical().id_salt("watch-shots-grid").auto_shrink([false, false]).show(ui, |ui| {
+        viewer::show(ui, &mut st.viewer, &f, &st.cuts, now, &mut st.shown);
+        ui.add_space(8.0);
+        let text = st.model.fill(
+            "Click a shot's picture to play it in the player above. Tick the shots {model} should watch; shots \
+             next to each other make one prompt.",
+        );
+        ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+        ui.add_space(6.0);
         let per_row = (((ui.available_width() + gap) / (outer + gap)).floor() as usize).max(1);
         for row in shots.chunks(per_row) {
             ui.horizontal_top(|ui| {
@@ -1254,8 +1260,9 @@ fn shot_card(
         ui.set_width(SHOT_CARD_W);
         ui.vertical(|ui| {
             let size = egui::vec2(SHOT_CARD_W, SHOT_IMG_H);
-            if player(ui, f, (a, b), st.play, now, size, &mut st.shown) {
-                acts.play = Some((a, b));
+            // Shown still: it plays in the player above.
+            if player(ui, f, (a, b), None, now, size, &mut st.shown) {
+                st.viewer.play_shot((a, b), now);
             }
             let mut toggle = false;
             let mut tick = used;

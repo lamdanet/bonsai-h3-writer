@@ -71,9 +71,9 @@ impl Freed {
     pub fn message(&self) -> String {
         match self {
             Freed::NotRunning => "ComfyUI is not running".to_string(),
-            Freed::Busy { running, pending } => format!(
-                "ComfyUI is rendering ({running} running, {pending} waiting) - its VRAM was left alone"
-            ),
+            Freed::Busy { running, pending } => {
+                format!("ComfyUI is rendering ({running} running, {pending} waiting) - its VRAM was left alone")
+            }
             Freed::Freed { before: Some(b), after: Some(a) } => {
                 format!("ComfyUI was idle: freed its VRAM (other programs {b} MB -> {a} MB)")
             }

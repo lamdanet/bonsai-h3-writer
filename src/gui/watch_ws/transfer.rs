@@ -43,6 +43,8 @@ pub(super) struct TransferJobs {
     size: Option<(PathBuf, u32, u32)>,
     /// ComfyUI's input folder, looked up once.
     pub(super) dir: Option<Option<PathBuf>>,
+    /// Do not make the input video (the box "Make the input video" unticked; ticked by default).
+    skip: bool,
 }
 
 impl TransferJobs {
@@ -68,6 +70,14 @@ fn part(st: &WatchState) -> Option<(usize, usize, f32, f32)> {
     Some((first.first, last.last, first.start_s, last.end_s))
 }
 
+/// The video already is in ComfyUI's input folder: it is used as it is (no conversion).
+fn in_input(st: &WatchState, dir: Option<&Path>) -> bool {
+    match (st.src.as_deref().and_then(Path::parent), dir) {
+        (Some(parent), Some(dir)) => video_prep::same_file(parent, dir),
+        _ => false,
+    }
+}
+
 /// The input video to make for the ticked part (`None` without a video, frames or ComfyUI's input
 /// folder).
 fn prep(st: &WatchState, input_dir: Option<&Path>) -> Option<Prep> {
@@ -88,7 +98,10 @@ fn prep(st: &WatchState, input_dir: Option<&Path>) -> Option<Prep> {
         audio: true,
         crf: video_prep::DEFAULT_CRF,
     };
-    p.dst = input_dir?.join(video_prep::default_name(&p, length));
+    p.dst = match in_input(st, input_dir) {
+        true => p.src.clone(),
+        false => input_dir?.join(video_prep::default_name(&p, length)),
+    };
     Some(p)
 }
 
@@ -104,7 +117,7 @@ fn input_dir(app: &AppState) -> Option<PathBuf> {
 /// is that input video (a copy made before, the whole of it ticked).
 fn made(st: &WatchState, dir: Option<&Path>) -> Option<PathBuf> {
     let p = prep(st, dir)?;
-    if video_prep::same_file(&p.src, &p.dst) {
+    if in_input(st, dir) || video_prep::same_file(&p.src, &p.dst) {
         return Some(p.src);
     }
     Some(p.dst).filter(|d| std::fs::metadata(d).is_ok_and(|m| m.len() > 0))
@@ -136,8 +149,30 @@ pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, dir: Option<&Path
     input_status(ui, st, now, dir, acts);
 }
 
-/// The input video: converting (progress, Cancel), made (its name), or to make.
-fn input_status(ui: &mut Ui, st: &WatchState, now: f64, dir: Option<&Path>, acts: &mut TransferActs) {
+/// The input video: converting (progress, Cancel), made (its name), or to make - or the video itself
+/// when it is in ComfyUI's input folder already; a box to leave the conversion out.
+fn input_status(ui: &mut Ui, st: &mut WatchState, now: f64, dir: Option<&Path>, acts: &mut TransferActs) {
+    if st.src.is_some() && in_input(st, dir) {
+        let name = st.src.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+        let text = format!(
+            "{} {} is in ComfyUI's input folder already: it is used as it is, nothing is converted.",
+            icons::CHECK,
+            name.unwrap_or_default()
+        );
+        ui.add(egui::Label::new(RichText::new(text).small().color(Palette::OK)).wrap());
+        return;
+    }
+    if st.transfer_jobs.converting.is_none() {
+        let mut make = !st.transfer_jobs.skip;
+        let b = ui.checkbox(&mut make, "Make the input video for ComfyUI");
+        if b.on_hover_text("Untick to leave the conversion out: Make the prompt then writes the prompt only").changed()
+        {
+            st.transfer_jobs.skip = !make;
+        }
+        if st.transfer_jobs.skip {
+            return;
+        }
+    }
     let jobs = &st.transfer_jobs;
     if let Some(c) = &jobs.converting {
         let done = c.done.lock().map_or(0.0, |d| *d);
@@ -207,7 +242,13 @@ pub(super) fn tab_head(ui: &mut Ui, st: &mut WatchState, now: f64, dir: Option<&
     }
     let input = prep(st, dir).map(|p| p.dst);
     let input_name = name(input.as_deref()).unwrap_or_else(|| "the ticked part".into());
-    parts.push(format!("Video 1: {input_name}"));
+    // The video as it is: ComfyUI cuts the ticked part from it (its start and length).
+    match (in_input(st, dir), part(st)) {
+        (true, Some((_, _, a, b))) if a > 0.01 || st.frames.as_ref().is_some_and(|f| b < f.length_s - 0.05) => {
+            parts.push(format!("Video 1: {input_name} (from {a:.2} s, {:.2} s long)", b - a))
+        }
+        _ => parts.push(format!("Video 1: {input_name}")),
+    }
     egui::Frame::new()
         .fill(Palette::INPUT)
         .corner_radius(CornerRadius::same(8))
@@ -293,8 +334,13 @@ fn start(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, again: 
         st.transfer_jobs.error = Some("ComfyUI's input folder was not found: set it on the Convert page.".into());
         return;
     };
-    // The video already is this input video: nothing to make (and never write over it).
-    if video_prep::same_file(&p.src, &p.dst) || (!again && std::fs::metadata(&p.dst).is_ok_and(|m| m.len() > 0)) {
+    // The video is in the input folder already, or already is this input video: nothing to make
+    // (and never write over it); the conversion unticked: Make the prompt leaves it out.
+    if in_input(st, dir.as_deref())
+        || (st.transfer_jobs.skip && !again)
+        || video_prep::same_file(&p.src, &p.dst)
+        || (!again && std::fs::metadata(&p.dst).is_ok_and(|m| m.len() > 0))
+    {
         return;
     }
     let result: Slot<Result<PathBuf, String>> = Arc::new(Mutex::new(None));
