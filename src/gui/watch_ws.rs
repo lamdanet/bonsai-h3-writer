@@ -530,6 +530,10 @@ struct Acts {
     choose: bool,
     find_cuts: bool,
     use_shot: Option<(usize, bool)>,
+    /// Tick every shot (`true`) or none.
+    tick_all: Option<bool>,
+    /// Tick only the shot that starts at this frame.
+    only_shot: Option<usize>,
     repiece: bool,
     start: bool,
     /// Watch every ticked shot again (confirmed).
@@ -868,6 +872,28 @@ fn shots_body(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     if let Some(e) = &st.cuts_error {
         ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
     }
+    if all > 1 {
+        select_row(ui, st, busy, acts);
+    }
+}
+
+/// Select all / Deselect all (off while watching).
+fn select_row(ui: &mut Ui, st: &WatchState, busy: bool, acts: &mut Acts) {
+    let shots = st.cuts.shots();
+    let ticked = shots.iter().filter(|(a, _)| st.cuts.used(*a)).count();
+    ui.horizontal_wrapped(|ui| {
+        let all =
+            ui.add_enabled(!busy && ticked < shots.len(), egui::Button::new(format!("{} Select all", icons::CHECK)));
+        if all.on_hover_text("Tick every shot").clicked() {
+            acts.tick_all = Some(true);
+        }
+        let none = ui.add_enabled(!busy && ticked > 0, egui::Button::new(format!("{} Deselect all", icons::CLOSE)));
+        if none.on_hover_text("Untick every shot").clicked() {
+            acts.tick_all = Some(false);
+        }
+        let text = format!("{ticked} of {} ticked · \"Only this\" on a shot ticks just that one", shots.len());
+        ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+    });
 }
 
 /// Step 3: Watch / Stop with what Bonsai is doing, the shots' parts put together, the GPU.
@@ -1226,6 +1252,9 @@ fn shots_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
              next to each other make one prompt.",
         );
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+        if shots.len() > 1 {
+            select_row(ui, st, busy, acts);
+        }
         ui.add_space(6.0);
         let per_row = (((ui.available_width() + gap) / (outer + gap)).floor() as usize).max(1);
         for row in shots.chunks(per_row) {
@@ -1266,9 +1295,19 @@ fn shot_card(
             }
             let mut toggle = false;
             let mut tick = used;
-            if ui.add_enabled(!busy, egui::Checkbox::new(&mut tick, format!("Shot {}", k + 1))).changed() {
-                toggle = true;
-            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy, egui::Checkbox::new(&mut tick, format!("Shot {}", k + 1))).changed() {
+                    toggle = true;
+                }
+                let shots = st.cuts.shots();
+                let alone = shots.iter().all(|(s, _)| (*s == a) == st.cuts.used(*s));
+                if shots.len() > 1 {
+                    let only = ui.add_enabled(!busy && !alone, egui::Button::new("Only this").small());
+                    if only.on_hover_text("Tick this shot and untick all the others").clicked() {
+                        acts.only_shot = Some(a);
+                    }
+                }
+            });
             let (sa, sb) = (frames::frame_time(a, f.fps), frames::frame_time(b + 1, f.fps));
             let text = format!("{sa:.2} - {sb:.2} s · {:.1} s", sb - sa);
             ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
@@ -1577,6 +1616,17 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut act
     let st = &mut app.watch;
     if let Some((first, used)) = acts.use_shot {
         st.cuts.set_used(first, used);
+        st.save_cuts();
+        st.repiece();
+    }
+    if acts.tick_all.is_some() || acts.only_shot.is_some() {
+        for (first, _) in st.cuts.shots() {
+            let on = match acts.only_shot {
+                Some(only) => first == only,
+                None => acts.tick_all == Some(true),
+            };
+            st.cuts.set_used(first, on);
+        }
         st.save_cuts();
         st.repiece();
     }
