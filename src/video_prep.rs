@@ -129,6 +129,10 @@ fn secs(s: f32) -> String {
 pub fn default_name(p: &Prep, length_s: f32) -> String {
     let stem = p.src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
     let stem = stem.strip_prefix("motionref - ").unwrap_or(&stem).trim().to_string();
+    // A copy made from a copy: its "(24fps 512x768)" goes, the new one is added below.
+    static SIZE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let size = SIZE.get_or_init(|| regex::Regex::new(r"\s*\(\d+fps \d+x\d+\)\s*$").expect("size suffix"));
+    let stem = size.replace(&stem, "").trim().to_string();
     let end = p.end_s.unwrap_or(length_s);
     let part = if p.start_s > 0.0 || end < length_s - 0.01 {
         format!(" {}-{}s", secs(p.start_s), secs(end))
@@ -158,13 +162,21 @@ pub fn progress_secs(line: &str) -> Option<f32> {
     }
 }
 
+/// `a` and `b` are the same file (however the paths are spelled), or the same path.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 /// Run ffmpeg for `p`, calling `progress` with the seconds done; `cancel` stops it (the half-made
 /// file is removed).
 pub fn run(ffmpeg: &Path, p: &Prep, cancel: &AtomicBool, mut progress: impl FnMut(f32)) -> anyhow::Result<()> {
     if !p.src.is_file() {
         bail!("the video {} does not exist", p.src.display());
     }
-    if p.src == p.dst {
+    if same_file(&p.src, &p.dst) {
         bail!("the copy would replace the original: choose another name");
     }
     if let Some(dir) = p.dst.parent() {
@@ -270,6 +282,9 @@ mod tests {
         assert_eq!(default_name(&shot, 11.73), "motionref - kosato 26Jz6 01 - Trim 3.04-4.63s (24fps 512x768).mp4");
         let again = Prep { src: PathBuf::from("motionref - dance.mp4"), width: 768, height: 512, ..prep() };
         assert_eq!(default_name(&again, 5.0), "motionref - dance (24fps 768x512).mp4");
+        // A copy of a copy keeps one size suffix.
+        let copy = Prep { src: PathBuf::from("motionref - dance 1-2s (24fps 512x768).mp4"), ..prep() };
+        assert_eq!(default_name(&copy, 5.0), "motionref - dance 1-2s (24fps 512x768).mp4");
         assert!((shot.length(11.73) - 1.59).abs() < 0.01);
         assert!((prep().length(11.73) - 11.73).abs() < 0.01);
     }

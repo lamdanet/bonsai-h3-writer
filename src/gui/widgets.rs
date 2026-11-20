@@ -52,6 +52,7 @@ pub mod icons {
     pub const WATCH: &str = ph::EYE;
     pub const COPY_MOTION: &str = ph::PERSON_SIMPLE_RUN;
     pub const NEW_ACTION: &str = ph::SHUFFLE;
+    pub const MOTION_TRANSFER: &str = ph::USER_SWITCH;
     pub const VISION_ON: &str = ph::EYE;
     pub const VISION_OFF: &str = ph::EYE_SLASH;
     pub const PAPERCLIP: &str = ph::PAPERCLIP;

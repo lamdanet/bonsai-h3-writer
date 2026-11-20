@@ -45,6 +45,9 @@ pub enum Workspace {
     /// A watched video's movements done by another subject, with no video in the render and no
     /// times inside a shot (Watch's video and watching, shared).
     CopyMotion,
+    /// A watched video's motion on another subject WITH the video as <Video 1>, the ticked shots
+    /// made into ComfyUI's input video (Watch's video and watching, shared).
+    MotionTransfer,
     /// A prompt that works, written again with a new action.
     NewAction,
     Server,
@@ -52,9 +55,10 @@ pub enum Workspace {
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 15] {
+    pub fn all() -> [Workspace; 16] {
         [
             Workspace::Watch,
+            Workspace::MotionTransfer,
             Workspace::CopyMotion,
             Workspace::Write,
             Workspace::NewAction,
@@ -84,6 +88,7 @@ impl Workspace {
             Workspace::Convert => "Convert",
             Workspace::Watch => "Watch",
             Workspace::CopyMotion => "Copy motion",
+            Workspace::MotionTransfer => "Motion transfer",
             Workspace::NewAction => "New action",
             Workspace::History => "History",
             Workspace::Server => "Model",
@@ -104,6 +109,7 @@ impl Workspace {
             Workspace::Convert => icons::FILM_STRIP,
             Workspace::Watch => icons::WATCH,
             Workspace::CopyMotion => icons::COPY_MOTION,
+            Workspace::MotionTransfer => icons::MOTION_TRANSFER,
             Workspace::NewAction => icons::NEW_ACTION,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
@@ -128,6 +134,9 @@ impl Workspace {
                 "A video's movements done by the subject of a picture: no video in ComfyUI, each movement given time"
             }
             Workspace::NewAction => "A prompt that works, written again with another action in your words",
+            Workspace::MotionTransfer => {
+                "A video's motion on the subject of a picture, with the video as reference: the prompt and ComfyUI's input video"
+            }
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The model server: which model runs, its files and the GPU",
             Workspace::Settings => "Look, prompt writing and the model server",
@@ -149,6 +158,7 @@ impl Workspace {
             "convert" | "prep" => Some(Workspace::Convert),
             "watch" => Some(Workspace::Watch),
             "copy motion" | "copy" | "copy-motion" => Some(Workspace::CopyMotion),
+            "motion transfer" | "transfer" | "motion-transfer" => Some(Workspace::MotionTransfer),
             "new action" | "action" | "new-action" => Some(Workspace::NewAction),
             "improve" => Some(Workspace::Fix),
             "history" => Some(Workspace::History),
@@ -782,6 +792,7 @@ impl eframe::App for BonsaiApp {
             Workspace::Convert => super::convert_ws::show(&mut self.state, ctx),
             Workspace::Watch => super::watch_ws::show(&mut self.state, ctx),
             Workspace::CopyMotion => super::watch_ws::show_copy(&mut self.state, ctx),
+            Workspace::MotionTransfer => super::watch_ws::show_transfer(&mut self.state, ctx),
             Workspace::NewAction => super::action_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),

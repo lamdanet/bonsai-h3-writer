@@ -17,6 +17,7 @@
 mod copy;
 mod prompt;
 pub(super) mod steps;
+mod transfer;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -136,6 +137,9 @@ pub struct WatchState {
     /// Shown as the Copy motion page (the same video and watching, another ending: [`copy`]).
     copy: bool,
     copy_jobs: copy::CopyJobs,
+    /// Shown as the Motion transfer page (the prompt with the video, and its input video made).
+    transfer: bool,
+    transfer_jobs: transfer::TransferJobs,
 }
 
 impl Default for WatchState {
@@ -176,6 +180,8 @@ impl Default for WatchState {
             model: ModelName::default(),
             copy: false,
             copy_jobs: Default::default(),
+            transfer: false,
+            transfer_jobs: Default::default(),
         }
     }
 }
@@ -289,7 +295,11 @@ impl WatchState {
 
     /// Another video may be opened: nothing runs for this one.
     fn may_open(&self) -> bool {
-        self.run.is_none() && self.combine.is_none() && !self.prompt_jobs.busy() && !self.copy_jobs.busy()
+        self.run.is_none()
+            && self.combine.is_none()
+            && !self.prompt_jobs.busy()
+            && !self.copy_jobs.busy()
+            && !self.transfer_jobs.busy()
     }
 
     /// Open `path`: its frames are decoded once (shared with Convert and Fix). This video's
@@ -308,6 +318,7 @@ impl WatchState {
             env_start: self.env_start,
             env_tab: self.env_tab,
             copy: self.copy,
+            transfer: self.transfer,
             ..Self::default()
         };
         let Some(ffmpeg) = ffmpeg.map(Path::to_path_buf) else {
@@ -537,22 +548,30 @@ struct Acts {
     restart: bool,
     prompt: prompt::PromptActs,
     copy: copy::CopyActs,
+    transfer: transfer::TransferActs,
 }
 
 /// The Watch page.
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
-    show_page(app, ctx, false);
+    show_page(app, ctx, false, false);
+}
+
+/// The Motion transfer page: Watch's video and watching, the prompt with the video, and the ticked
+/// part made into ComfyUI's input video.
+pub fn show_transfer(app: &mut AppState, ctx: &egui::Context) {
+    show_page(app, ctx, false, true);
 }
 
 /// The Copy motion page: Watch's video and watching, then another subject and a prompt without
 /// the video or times.
 pub fn show_copy(app: &mut AppState, ctx: &egui::Context) {
-    show_page(app, ctx, true);
+    show_page(app, ctx, true, false);
 }
 
-fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool) {
-    if app.watch.copy != copy {
+fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool, transfer: bool) {
+    if app.watch.copy != copy || app.watch.transfer != transfer {
         app.watch.copy = copy;
+        app.watch.transfer = transfer;
         // The other page's tab may not be there (Movements).
         app.watch.stage = Stage::Video;
     }
@@ -594,6 +613,8 @@ fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool) {
     drive_combine(app);
     prompt::drive(app);
     copy::drive(app);
+    transfer::poll(app);
+    let input_dir = if app.watch.transfer { transfer::dir(app) } else { None };
     let st = &mut app.watch;
     let stage = st.stage();
     if stage != st.stage {
@@ -602,6 +623,7 @@ fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool) {
         st.opened = [false; 4];
         let moves_missing = prompt::shots_of(st).is_none_or(|s| !st.saved.copy.missing(&s).is_empty());
         st.tab = match stage {
+            Stage::Prompt if st.transfer => transfer::tab_after_watching(st),
             Stage::Prompt if st.copy && (moves_missing || st.saved.prompt.prompt.trim().is_empty()) => Tab::Moves,
             Stage::Prompt if !st.saved.prompt.prompt.trim().is_empty() => Tab::Prompt,
             Stage::Prompt => Tab::Text,
@@ -616,7 +638,7 @@ fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool) {
     }
     let now = app.time;
     let busy = app.watch.decoding.is_some() || app.watch.finding.is_some();
-    let jobs = app.watch.prompt_jobs.busy() || app.watch.copy_jobs.busy();
+    let jobs = app.watch.prompt_jobs.busy() || app.watch.copy_jobs.busy() || app.watch.transfer_jobs.busy();
     if busy || app.watch.run.is_some() || app.watch.combine.is_some() || jobs {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -635,13 +657,13 @@ fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool) {
         .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::same(10)))
         .show(ctx, |ui| {
             ScrollArea::vertical().id_salt("watch-left-scroll").auto_shrink([false, false]).show(ui, |ui| {
-                let env = Env { tools, ffmpeg_task, bonsai_up, temp, now };
+                let env = Env { tools, ffmpeg_task, bonsai_up, temp, now, input_dir: input_dir.clone() };
                 left_panel(ui, &mut app.watch, &env, &mut acts);
             });
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(12)))
-        .show(ctx, |ui| middle(ui, &mut app.watch, now, &mut acts));
+        .show(ctx, |ui| middle(ui, &mut app.watch, now, input_dir.as_deref(), &mut acts));
     apply(app, ctx, ffmpeg.as_deref(), acts);
     let shown = &mut app.watch.shown;
     while shown.len() > KEEP_TEXTURES {
@@ -658,6 +680,8 @@ fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool) {
 
 /// What the left panel shows besides the page's state.
 struct Env {
+    /// ComfyUI's input folder (Motion transfer's input video goes there).
+    input_dir: Option<PathBuf>,
     tools: Option<PathBuf>,
     ffmpeg_task: Option<models_ws::TaskView>,
     bonsai_up: bool,
@@ -715,6 +739,28 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     // ④ Change and ⑤ Prompt
     let ready = stage == Stage::Prompt;
     let look = if ready { Look::Open } else { Look::Later };
+    if st.transfer {
+        // Motion transfer: ④ Character, ⑤ Prompt and input video.
+        let note = match ready {
+            true => "Who moves like the video (a picture) and where: the place in that picture, another picture's, or the video's.",
+            false => "After watching.",
+        };
+        let card = Card { n: 4, title: "Character", look, note, opened: false };
+        steps::card(ui, card, |ui| prompt::change(ui, st, env.now, &mut acts.prompt));
+        let note = match ready {
+            true => {
+                "The prompt is written with the video as <Video 1>, and the ticked shots are made into ComfyUI's input \
+                 video at the same time (24 fps, ComfyUI's size, with sound)."
+            }
+            false => "After watching.",
+        };
+        let card = Card { n: 5, title: "Prompt and input video", look, note, opened: false };
+        steps::card(ui, card, |ui| transfer::make(ui, st, env.now, env.input_dir.as_deref(), &mut acts.transfer));
+        if st.frames.is_some() {
+            more_options(ui, st, acts);
+        }
+        return;
+    }
     if st.copy {
         // Copy motion: ④ Character, ⑤ Movements, ⑥ Length and prompt.
         let note = match ready {
@@ -1091,7 +1137,7 @@ fn complete_card(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
     });
 }
 
-fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
+fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, input_dir: Option<&Path>, acts: &mut Acts) {
     if st.frames.is_none() {
         ui.centered_and_justified(|ui| {
             let text = match st.decoding {
@@ -1138,6 +1184,16 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
                 .id_salt("copy-prompt-tab")
                 .auto_shrink([false, false])
                 .show(ui, |ui| copy::tab(ui, st, now, &mut acts.copy))
+                .inner
+        }
+        Tab::Prompt if st.transfer => {
+            ScrollArea::vertical()
+                .id_salt("transfer-prompt-tab")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    transfer::tab_head(ui, st, now, input_dir, &mut acts.transfer);
+                    prompt::tab(ui, st, now, &mut acts.prompt)
+                })
                 .inner
         }
         Tab::Prompt => {
@@ -1482,6 +1538,10 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut act
     let now = app.time;
     prompt::apply(app, ctx, std::mem::take(&mut acts.prompt));
     copy::apply(app, ctx, std::mem::take(&mut acts.copy));
+    if let Some(range) = acts.transfer.play.take() {
+        acts.play = Some(range);
+    }
+    transfer::apply(app, ctx, ffmpeg, std::mem::take(&mut acts.transfer));
     if let Some(tab) = acts.tab {
         app.watch.tab = tab;
     }

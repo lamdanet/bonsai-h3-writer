@@ -483,6 +483,7 @@ pub(super) fn tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptA
     let shots = shots_of(st);
     let src = st.src.clone();
     let video_len = st.frames.as_ref().map(|f| f.length_s);
+    let transfer = st.transfer;
     let lint = st.prompt_jobs.lint.clone();
     let setup = &mut st.saved.prompt;
     if setup.prompt.trim().is_empty() {
@@ -491,7 +492,10 @@ pub(super) fn tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptA
         return;
     }
     let without = (!setup.with_video).then(|| variants::without_video(&setup.prompt)).flatten();
-    comfy_line(ui, setup, shots.as_deref(), src.as_deref(), video_len);
+    // Motion transfer shows its own (with the input video it makes).
+    if !transfer {
+        comfy_line(ui, setup, shots.as_deref(), src.as_deref(), video_len);
+    }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let shown = without.as_deref().unwrap_or(&setup.prompt);
