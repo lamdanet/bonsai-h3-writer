@@ -118,6 +118,10 @@ pub struct AppConfig {
     pub stop_on_exit: bool,
     /// Refuse to auto-start while other programs use more than this much VRAM (MB, 0 = never refuse).
     pub vram_busy_mb: u32,
+    /// Before starting the model, free the VRAM an idle ComfyUI holds (never while it renders).
+    pub comfy_free_vram: bool,
+    /// ComfyUI's address (for [`crate::comfy`]).
+    pub comfy_url: String,
     /// Context size passed as `BONSAI_CTX` (0 = launcher default).
     pub ctx_size: u32,
     /// `BONSAI_MMPROJ_CPU=1`: vision projector in system RAM (frees ~0.9 GB VRAM).
@@ -247,6 +251,8 @@ impl Default for AppConfig {
             auto_stop_idle_minutes: 10,
             stop_on_exit: true,
             vram_busy_mb: 1500,
+            comfy_free_vram: true,
+            comfy_url: crate::comfy::DEFAULT_URL.to_string(),
             ctx_size: 0,
             mmproj_cpu: false,
             vision: true,

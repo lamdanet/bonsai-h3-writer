@@ -557,6 +557,8 @@ pub struct StartOptions {
     /// Folders put first on the server's PATH: the app's ffmpeg + ffprobe, which llama-server
     /// decodes video input with ([`crate::runtime::video_tools_dir`]).
     pub path_first: Vec<PathBuf>,
+    /// ComfyUI's address: when it renders nothing, its VRAM is freed first so the model can load.
+    pub comfy_free: Option<String>,
 }
 
 impl StartOptions {
@@ -567,6 +569,7 @@ impl StartOptions {
             vram_busy_mb: cfg.vram_busy_mb,
             extra_args: cfg.extra_server_args(),
             path_first: crate::runtime::video_tools_dir(cfg).into_iter().collect(),
+            comfy_free: cfg.comfy_free_vram.then(|| cfg.comfy_url.clone()),
         }
     }
 }
@@ -609,6 +612,8 @@ pub struct ServerManager {
     run_log_offset: u64,
     /// Consecutive tolerated `/health` misses while Ready.
     misses: u32,
+    /// What the last start did about ComfyUI's VRAM (when ComfyUI runs).
+    comfy_note: Option<String>,
 }
 
 impl ServerManager {
@@ -631,11 +636,17 @@ impl ServerManager {
             direct: false,
             run_log_offset: 0,
             misses: 0,
+            comfy_note: None,
         }
     }
 
     pub fn install(&self) -> &BonsaiInstall {
         &self.install
+    }
+
+    /// What the last start did about ComfyUI's VRAM (`None`: ComfyUI did not run, or off).
+    pub fn comfy_note(&self) -> Option<&str> {
+        self.comfy_note.as_deref()
     }
 
     pub fn client(&self) -> &BonsaiClient {
@@ -729,6 +740,7 @@ impl ServerManager {
     /// but does not answer gets a few seconds to come up or go away; after that a non-forced start
     /// is refused.
     pub fn start(&mut self, opts: &StartOptions) -> anyhow::Result<()> {
+        self.comfy_note = None;
         self.ensure_nothing_answers()?;
         if let Some(child) = self.child.as_mut() {
             if matches!(child.try_wait(), Ok(None)) {
@@ -751,6 +763,14 @@ impl ServerManager {
             bail!("{} cannot be started from {}: {}", self.install.model_name(), root.display(), problems.join("; "));
         }
         self.wait_out_stray_servers(opts.force)?;
+        // An idle ComfyUI keeps its models in VRAM: free it so the model fits (left alone while
+        // it renders - the busy check below then says so).
+        self.comfy_note = opts
+            .comfy_free
+            .as_deref()
+            .map(|url| crate::comfy::free_if_idle(url, Duration::from_secs(8)))
+            .filter(|f| *f != crate::comfy::Freed::NotRunning)
+            .map(|f| f.message());
         if !opts.force && opts.vram_busy_mb > 0 {
             if let Some(info) = gpu::query() {
                 if let Some(msg) = gpu::vram_busy_message(&info, opts.vram_busy_mb) {
@@ -825,7 +845,7 @@ impl ServerManager {
         for dir in &opts.path_first {
             header.push_str(&format!("[bh3] first on PATH: {}\n", dir.display()));
         }
-        for note in &launch.notes {
+        for note in launch.notes.iter().chain(&self.comfy_note) {
             header.push_str(&format!("[bh3] {note}\n"));
         }
         log.write_all(header.as_bytes())
@@ -2962,6 +2982,7 @@ mod tests {
             vram_busy_mb: 0,
             extra_args: Vec::new(),
             path_first: Vec::new(),
+            comfy_free: None,
         }
     }
 

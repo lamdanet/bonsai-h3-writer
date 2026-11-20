@@ -8,6 +8,7 @@
 pub mod camera;
 pub mod cli;
 pub mod client;
+pub mod comfy;
 pub mod config;
 pub mod copy_motion;
 pub mod describe;

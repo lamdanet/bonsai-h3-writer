@@ -1333,6 +1333,9 @@ impl Service {
             Some(mgr) => mgr.start(&opts).map(|()| mgr.touch()),
             None => return Err(self.model().fill("{model} is still stopping - try again in a moment")),
         };
+        if let Some(note) = self.manager.as_ref().and_then(|m| m.comfy_note()).map(str::to_string) {
+            self.out.notice(note);
+        }
         if let Err(e) = started {
             // `start` may have found a server that already answers (and set the state to it).
             self.observe_state();

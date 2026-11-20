@@ -3993,7 +3993,7 @@ fn cmd_tokens(ctx: &Ctx, args: &TokensArgs) -> CliResult {
 // ---------------------------------------------------------------------------------------------
 
 /// Settings `config get` / `config set` know, in display order.
-const CONFIG_KEYS: [&str; 43] = [
+const CONFIG_KEYS: [&str; 45] = [
     "bonsai_dir",
     "runtime.model",
     "runtime.mmproj",
@@ -4006,6 +4006,8 @@ const CONFIG_KEYS: [&str; 43] = [
     "auto_stop_idle_minutes",
     "stop_on_exit",
     "vram_busy_mb",
+    "comfy_free_vram",
+    "comfy_url",
     "ctx_size",
     "mmproj_cpu",
     "vision",
@@ -4152,6 +4154,8 @@ fn config_get(cfg: &AppConfig, key: &str) -> Result<(String, ConfigValue), CliEr
         "auto_stop_idle_minutes" => ConfigValue::Count(cfg.auto_stop_idle_minutes),
         "stop_on_exit" => ConfigValue::Bool(cfg.stop_on_exit),
         "vram_busy_mb" => ConfigValue::Count(cfg.vram_busy_mb),
+        "comfy_free_vram" => ConfigValue::Bool(cfg.comfy_free_vram),
+        "comfy_url" => ConfigValue::Text(cfg.comfy_url.clone()),
         "ctx_size" => ConfigValue::Count(cfg.ctx_size),
         "mmproj_cpu" => ConfigValue::Bool(cfg.mmproj_cpu),
         "vision" => ConfigValue::Bool(cfg.vision),
@@ -4266,6 +4270,8 @@ fn config_set(cfg: &mut AppConfig, key: &str, value: &str) -> Result<String, Cli
         ("auto_stop_idle_minutes", ConfigValue::Count(n)) => cfg.auto_stop_idle_minutes = n,
         ("stop_on_exit", ConfigValue::Bool(b)) => cfg.stop_on_exit = b,
         ("vram_busy_mb", ConfigValue::Count(n)) => cfg.vram_busy_mb = n,
+        ("comfy_free_vram", ConfigValue::Bool(b)) => cfg.comfy_free_vram = b,
+        ("comfy_url", ConfigValue::Text(s)) => cfg.comfy_url = s,
         ("ctx_size", ConfigValue::Count(n)) => cfg.ctx_size = n,
         ("mmproj_cpu", ConfigValue::Bool(b)) => cfg.mmproj_cpu = b,
         ("vision", ConfigValue::Bool(b)) => cfg.vision = b,
