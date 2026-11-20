@@ -42,6 +42,8 @@ pub(super) struct CopyJobs {
 struct Asking {
     id: JobId,
     shot: usize,
+    /// Writing the shot's watched text again for the picture (else its plan).
+    adapt: bool,
     since: f64,
     live: String,
 }
@@ -77,13 +79,12 @@ struct Made {
 fn made(st: &WatchState) -> Option<Made> {
     let shots = prompt::shots_of(st)?;
     let copy = &st.saved.copy;
-    let counts: Vec<usize> = shots.iter().map(|s| copy.moves_of(s).map_or(1, |m| m.list().len().max(1))).collect();
-    let timing = copy_motion::timing(&shots, &counts, copy.seconds);
+    let timing = copy_motion::timing(&shots, copy.seconds);
     let written = st.saved.prompt.prompt.trim();
-    let prompt = match copy.all(&shots) {
+    let prompt = match copy.lines(&shots) {
         None => Err("Find the movements first (step 5).".to_string()),
         Some(_) if written.is_empty() => Err("No prompt yet: Make the prompt (step 6, left).".to_string()),
-        Some(moves) => copy_motion::prompt(written, &shots, &st.saved.prompt, &moves, &timing)
+        Some(lines) => copy_motion::prompt(written, &shots, &st.saved.prompt, &lines, &timing)
             .ok_or_else(|| "The prompt has no [Shot N] lines to write without times: Make the prompt again.".into()),
     };
     Some(Made { shots, timing, prompt })
@@ -103,8 +104,8 @@ pub(super) fn moves_step(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut 
         Some(a) => {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
-                let text =
-                    format!("{} is finding the movements of shot {}... {:.0} s", st.model, a.shot, now - a.since);
+                let what = if a.adapt { "writing what it saw for your picture" } else { "finding the movements" };
+                let text = format!("{} is {what}: shot {}... {:.0} s", st.model, a.shot, now - a.since);
                 ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
             });
             if ui.button(format!("{} Stop", icons::STOP)).clicked() {
@@ -130,11 +131,10 @@ pub(super) fn moves_step(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut 
         }
     }
     let text = format!(
-        "{have} of {} shot{} · each movement gets about {:.0} s. Check them on the Movements tab (middle): \
-         every one you keep is in the prompt, in that order.",
+        "{have} of {} shot{} · each shot's opening, its parts with the camera, in the shot's own times (the prompt \
+         turns them into 'by about halfway through the clip ...'). Check them on the Movements tab (middle).",
         shots.len(),
         if shots.len() == 1 { "" } else { "s" },
-        copy_motion::SECONDS_PER_MOVE
     );
     ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
     if let Some(e) = &jobs.error {
@@ -146,9 +146,9 @@ pub(super) fn moves_step(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut 
 pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut CopyActs) {
     let Some(m) = made(st) else { return };
     let t = &m.timing;
-    let auto = copy_motion::auto_seconds(t.needed);
+    let auto = copy_motion::auto_seconds(t.video);
     let label = |s: Option<u32>| match s {
-        None => format!("Worked out: {auto} s"),
+        None => format!("As the video: {auto} s"),
         Some(s) => format!("{s} s"),
     };
     let mut chosen = st.saved.copy.seconds;
@@ -164,22 +164,17 @@ pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut CopyAc
     if chosen != st.saved.copy.seconds {
         acts.seconds = Some(chosen);
     }
-    let moves: usize = m.shots.iter().map(|s| st.saved.copy.moves_of(s).map_or(0, |x| x.list().len())).sum();
     let mut line = format!(
-        "{moves} movement{} need about {:.1} s → a {} s prompt (real {} s)",
-        if moves == 1 { "" } else { "s" },
-        t.needed,
+        "The video's {:.1} s → a {} s prompt (real {} s): the motion stretches to fill it",
+        t.video,
         t.requested,
         lengths::format_real(t.requested as f32)
     );
-    if t.real + 0.05 < t.needed {
-        line.push_str(": shorter than they need, so they will be quicker");
+    let quicker = t.real + 0.05 < t.video;
+    if quicker {
+        line.push_str(" - shorter than the video, so it will be quicker");
     }
-    ui.label(RichText::new(line).small().color(if t.real + 0.05 < t.needed {
-        Palette::WARN
-    } else {
-        Palette::TEXT_DIM
-    }));
+    ui.label(RichText::new(line).small().color(if quicker { Palette::WARN } else { Palette::TEXT_DIM }));
     let why = prompt::why_not(st, Some(&m.shots));
     let writing = st.prompt_jobs.writing;
     match writing {
@@ -220,13 +215,16 @@ pub(super) fn moves_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut C
         return;
     };
     let text = format!(
-        "{} turns each shot's timed beats into whole movements, in order, with no times: the prompt gives each one \
-         time to play out, so none is skipped. One movement per line: fix, add, join or remove lines as you like.",
-        st.model
+        "For each shot, {model} first writes What {model} saw again for your picture - the same look / motion / camera \
+         / place text with the same movements and times, but your character and your place - then turns that into a \
+         plan: START (the opening pose and framing), PART from-to (what the body keeps doing through that stretch) each \
+         with CAM (the camera then), and a SUMMARY. The prompt keeps no times: each part starts at its milestone \
+         ('by about halfway through the clip'). Fix any text; keep the plan's tags.",
+        model = st.model
     );
     ui.label(RichText::new(text).color(Palette::TEXT_DIM));
     ui.add_space(6.0);
-    let asking = st.copy_jobs.asking.as_ref().map(|a| (a.shot, a.live.clone(), a.since));
+    let asking = st.copy_jobs.asking.as_ref().map(|a| (a.shot, a.live.clone(), a.since, a.adapt));
     let queued = st.copy_jobs.queue.clone();
     let busy = st.copy_jobs.busy();
     for shot in &shots {
@@ -236,17 +234,24 @@ pub(super) fn moves_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut C
             ui.horizontal(|ui| {
                 let title = format!("Shot {} · {:.2} - {:.2} s", shot.shot, shot.start_s, shot.end_s);
                 ui.label(RichText::new(title).strong());
-                let n = st.saved.copy.moves_of(shot).map_or(0, |m| m.list().len());
+                let n = st
+                    .saved
+                    .copy
+                    .moves_of(shot)
+                    .map_or(0, |m| copy_motion::shot_lines(&m.text, shot.end_s - shot.start_s).parts.len());
                 let (text, color) = match () {
+                    _ if asking.as_ref().is_some_and(|a| a.0 == shot.shot && a.3) => {
+                        ("writing it for your picture...".to_string(), Palette::TEXT_DIM)
+                    }
                     _ if asking.as_ref().is_some_and(|a| a.0 == shot.shot) => {
-                        ("finding...".to_string(), Palette::TEXT_DIM)
+                        ("finding the movements...".to_string(), Palette::TEXT_DIM)
                     }
                     _ if queued.contains(&shot.shot) => ("waiting".to_string(), Palette::TEXT_FAINT),
                     _ if !fresh && st.saved.copy.moves.iter().any(|m| m.shot == shot.shot) => {
                         ("the shot changed since: Find again".to_string(), Palette::WARN)
                     }
                     _ if !fresh => ("not found yet".to_string(), Palette::TEXT_FAINT),
-                    _ => (format!("{n} movement{}", if n == 1 { "" } else { "s" }), Palette::TEXT_DIM),
+                    _ => (format!("{n} part{}", if n == 1 { "" } else { "s" }), Palette::TEXT_DIM),
                 };
                 ui.label(RichText::new(text).small().color(color));
                 if st.saved.copy.moves.iter().any(|m| m.shot == shot.shot && m.edited()) {
@@ -254,19 +259,37 @@ pub(super) fn moves_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut C
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let b = ui.add_enabled(!busy, egui::Button::new(format!("{} Find again", icons::RESTART)));
-                    if b.on_hover_text("Ask again for this shot (your edits are replaced)").clicked() {
+                    let tip = "Write this shot for your picture and find its movements again (your edits are replaced)";
+                    if b.on_hover_text(tip).clicked() {
                         acts.again = Some(shot.shot);
                     }
                 });
             });
-            if let Some((_, live, since)) = asking.as_ref().filter(|a| a.0 == shot.shot) {
+            if let Some((_, live, since, _)) = asking.as_ref().filter(|a| a.0 == shot.shot) {
                 let secs = widgets::fmt_secs((now - since).max(0.0) as u64);
                 ui.label(RichText::new(format!("{} · {secs}", live.trim())).small().color(Palette::TEXT_DIM));
                 return;
             }
+            // What the model saw, written again for the picture's character and place.
+            if st.saved.copy.adapts() && st.saved.copy.adapted.iter().any(|m| m.shot == shot.shot) {
+                let stale = st.saved.copy.adapted_of(shot).is_none();
+                let head = match stale {
+                    true => "For your picture - out of date (the picture changed): Find again",
+                    false => "For your picture (what it saw, with your character and place)",
+                };
+                let color = if stale { Palette::WARN } else { Palette::TEXT_DIM };
+                ui.label(RichText::new(head).small().strong().color(color));
+                let entry = st.saved.copy.adapted_entry(shot.shot);
+                let edit = TextEdit::multiline(&mut entry.text).desired_rows(6).desired_width(f32::INFINITY);
+                if ui.add(edit).changed() {
+                    acts.edited = true;
+                }
+                ui.add_space(4.0);
+            }
             if !st.saved.copy.moves.iter().any(|m| m.shot == shot.shot) {
                 return;
             }
+            ui.label(RichText::new("The plan").small().strong().color(Palette::TEXT_DIM));
             let entry = st.saved.copy.entry(shot.shot);
             let edit = TextEdit::multiline(&mut entry.text).desired_rows(4).desired_width(f32::INFINITY);
             if ui.add(edit).changed() {
@@ -409,6 +432,9 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: CopyActs) {
             0 => prompt::shots_of(&app.watch).map_or_else(Vec::new, |s| s.iter().map(|s| s.shot).collect()),
             n => vec![n],
         };
+        // Both steps again: the text for the picture is written anew, then the plan from it.
+        let copy = &mut app.watch.saved.copy;
+        copy.adapted.retain(|m| !all.contains(&m.shot));
         queue(app, all);
     }
     if acts.write {
@@ -451,8 +477,20 @@ fn stop(app: &mut AppState) {
 
 /// Ask for the next shot's movements when none is on its way; make the prompt when it waited.
 pub(super) fn drive(app: &mut AppState) {
+    // The plan is written for the picture's character and place (their descriptions are its key).
+    let cast = copy_motion::Cast::of(&app.watch.saved.prompt);
+    if app.watch.saved.copy.cast != cast {
+        app.watch.saved.copy.cast = cast;
+    }
     let st = &app.watch;
     if st.copy_jobs.asking.is_some() || st.run.is_some() || st.combine.is_some() {
+        return;
+    }
+    // The pictures are described first, so the plan can be written for them.
+    if !st.copy_jobs.queue.is_empty() && prompt::looks_pending(st) {
+        if !prompt::looking(st) {
+            prompt::ask_looks(&mut app.watch);
+        }
         return;
     }
     let Some(shots) = prompt::shots_of(st) else {
@@ -467,18 +505,28 @@ pub(super) fn drive(app: &mut AppState) {
         }
         return;
     };
-    app.watch.copy_jobs.queue.remove(0);
-    let Some(k) = shots.iter().position(|s| s.shot == number) else { return };
-    let messages = copy_motion::moves_messages(&shots[k], k + 1, shots.len());
+    let Some(k) = shots.iter().position(|s| s.shot == number) else {
+        app.watch.copy_jobs.queue.remove(0);
+        return;
+    };
+    let copy = &app.watch.saved.copy;
+    // First the shot's watched text written again for the picture; the shot stays queued for its plan.
+    let (messages, params, adapt) = match copy.notes_of(&shots[k]) {
+        None => (copy_motion::adapt_messages(&shots[k].text, &copy.cast), copy_motion::adapt_params(), true),
+        Some(notes) => {
+            app.watch.copy_jobs.queue.remove(0);
+            (copy_motion::moves_messages(&shots[k], k + 1, shots.len(), &notes), copy_motion::params(), false)
+        }
+    };
     super::wake_bonsai(app);
-    let id = app.submit(JobKind::Chat { messages, params: copy_motion::params() });
-    app.watch.copy_jobs.asking = Some(Asking { id, shot: number, since: app.time, live: String::new() });
+    let id = app.submit(JobKind::Chat { messages, params });
+    app.watch.copy_jobs.asking = Some(Asking { id, shot: number, adapt, since: app.time, live: String::new() });
 }
 
 /// The model's answers. Saved at once: they may come while another page is shown.
 pub(super) fn on_event(app: &mut AppState, ev: &Event) {
     let st = &mut app.watch;
-    let Some((id, shot)) = st.copy_jobs.asking.as_ref().map(|a| (a.id, a.shot)) else { return };
+    let Some((id, shot, adapt)) = st.copy_jobs.asking.as_ref().map(|a| (a.id, a.shot, a.adapt)) else { return };
     match ev {
         Event::JobDelta { id: got, content, .. } if *got == id => {
             if let Some(a) = st.copy_jobs.asking.as_mut() {
@@ -489,7 +537,20 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
             st.copy_jobs.asking = None;
             let found = prompt::shots_of(st).and_then(|s| s.into_iter().find(|s| s.shot == shot));
             let Some(saved_shot) = found else { return };
-            if copy_motion::parse_moves(&result.content).is_empty() {
+            if adapt {
+                if copy_motion::tidy_adapted(&result.content).trim().is_empty() {
+                    st.copy_jobs.error = Some(format!("{} gave no text for shot {shot}: Find again.", st.model));
+                    st.copy_jobs.queue.retain(|s| *s != shot);
+                    st.copy_jobs.write_after = false;
+                    return;
+                }
+                st.saved.copy.put_adapted(&saved_shot, &result.content);
+                if let Err(e) = st.save() {
+                    app.toast(ToastKind::Error, e);
+                }
+                return;
+            }
+            if copy_motion::tidy_list(&result.content).trim().is_empty() {
                 st.copy_jobs.error = Some(format!("{} gave no movements for shot {shot}: Find again.", st.model));
                 st.copy_jobs.write_after = false;
                 return;

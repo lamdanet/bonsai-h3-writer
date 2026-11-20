@@ -116,6 +116,23 @@ fn undescribed(st: &WatchState) -> Vec<(String, PathBuf, RefRole)> {
         .collect()
 }
 
+/// Copy motion: descriptions the prompt needs are still missing (and none of them failed: a failed
+/// one is not asked again by itself, and the plan goes on without it).
+pub(super) fn looks_pending(st: &WatchState) -> bool {
+    let missing = undescribed(st);
+    !missing.is_empty() && !missing.iter().all(|(key, _, _)| st.prompt_jobs.failed.iter().any(|f| f.0 == *key))
+}
+
+/// Descriptions are being asked for.
+pub(super) fn looking(st: &WatchState) -> bool {
+    !st.prompt_jobs.describing.is_empty()
+}
+
+/// Ask for the missing descriptions (on the next frame).
+pub(super) fn ask_looks(st: &mut WatchState) {
+    st.prompt_jobs.armed = true;
+}
+
 /// The ticked shots with their texts, when every one is written.
 pub(super) fn shots_of(st: &WatchState) -> Option<Vec<SavedShot>> {
     match st.next() {

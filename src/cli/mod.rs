@@ -509,6 +509,13 @@ struct CopyMotionArgs {
     /// Find every shot's movements again (else only the missing ones)
     #[arg(long)]
     again: bool,
+    /// The character's picture (face, hair, body and clothes; and the place unless --place-picture):
+    /// described and the prompt written again, as the page's Character step and Make the prompt do
+    #[arg(long, value_name = "FILE")]
+    picture: Option<PathBuf>,
+    /// The place from another picture (with --picture)
+    #[arg(long, value_name = "FILE", requires = "picture")]
+    place_picture: Option<PathBuf>,
     #[command(flatten)]
     run: RunArgs,
 }
@@ -3335,9 +3342,65 @@ fn cmd_copy_motion(ctx: &Ctx, args: &CopyMotionArgs) -> CliResult {
             args.video.display()
         )));
     }
+    let mut session: Option<Session> = None;
+    // A new character (and place): the page's step 4 and its Make the prompt - the pictures
+    // described as the request needs them, then the prompt written with the video (the base the
+    // Copy motion prompt is made from) and kept as the page keeps it.
+    if let Some(picture) = &args.picture {
+        use crate::video_prompt::{PlaceFrom, Setup, Source, Text};
+        let mut setup = Setup {
+            picture: Some(picture.clone()),
+            place: if args.place_picture.is_some() { PlaceFrom::OtherPicture } else { PlaceFrom::SamePicture },
+            place_picture: args.place_picture.clone(),
+            texts: saved.prompt.texts.clone(),
+            ..Setup::default()
+        };
+        for (source, role) in setup.needed() {
+            let image = match source {
+                Source::Picture => picture.clone(),
+                Source::PlacePicture => args.place_picture.clone().unwrap_or_default(),
+                Source::Video => return Err(CliError::usage("every part comes from --picture here")),
+            };
+            let key = Setup::key(source, role);
+            if setup.texts.get(&key).is_some_and(|t| t.from.as_ref() == Some(&image) && !t.text.trim().is_empty()) {
+                continue;
+            }
+            let d = describe_picture(ctx, &image, role, describe::Look::default(), true, &args.run, &mut session)?;
+            ctx.note(format!(
+                "Described {} as {}: {} words",
+                image.display(),
+                role.id(),
+                d.description.split_whitespace().count()
+            ));
+            let text = d.description.clone();
+            setup.texts.insert(key, Text { text: text.clone(), auto: Some(text), from: Some(image) });
+        }
+        let Some(request) = crate::video_prompt::request(&shots, &setup) else {
+            return Err(CliError::fail("the watched shots do not make one clip"));
+        };
+        let cfg = ctx.config();
+        let mut job = WriteJob::from_text(Mode::R2v, &request, cfg.writer_params.clone());
+        job.lint_ctx = request::context_from_text(Mode::R2v, &request);
+        let mut job = job.with_video_room();
+        job.save_history = cfg.save_history;
+        // Bonsai is still needed for the plan: --stop-after applies at the very end only.
+        let inner = RunArgs { out: None, copy: false, stop_after: false, ..args.run.clone() };
+        let done = run_job(ctx, &job, &inner, Vec::new(), session.take())?;
+        let written = done.outcome.prompt.clone();
+        let shots_text = match crate::video_prompt::shot_paragraphs(&shots, &setup, &written) {
+            Some(p) => crate::video_prompt::put_shots(&written, &p),
+            None => written.clone(),
+        };
+        setup.prompt = crate::video_prompt::keep_outfit(&shots_text, &setup);
+        saved.prompt = setup;
+        saved.save(&key)?;
+        session = Some(done.session);
+    }
     if saved.prompt.prompt.trim().is_empty() {
         return Err(CliError::usage("no prompt yet: Make the prompt on the Watch or Copy motion page first"));
     }
+    // The plan is written for the picture's character and place.
+    saved.copy.cast = copy_motion::Cast::of(&saved.prompt);
     let todo: Vec<SavedShotRef> = shots
         .iter()
         .enumerate()
@@ -3345,37 +3408,64 @@ fn cmd_copy_motion(ctx: &Ctx, args: &CopyMotionArgs) -> CliResult {
         .map(|(k, s)| SavedShotRef { k, shot: s.clone() })
         .collect();
     if !todo.is_empty() {
-        let mut session = ctx.ensure_ready(&args.run)?;
+        let mut session = match session.take() {
+            Some(s) => s,
+            None => ctx.ensure_ready(&args.run)?,
+        };
         for t in &todo {
-            let messages = copy_motion::moves_messages(&t.shot, t.k + 1, shots.len());
+            if args.again {
+                saved.copy.adapted.retain(|m| m.shot != t.shot.shot);
+            }
+            // First the watched text written again for the picture's character and place.
+            if saved.copy.notes_of(&t.shot).is_none() {
+                let messages = copy_motion::adapt_messages(&t.shot.text, &saved.copy.cast);
+                let result = ctx.generate(&mut session, &messages, &copy_motion::adapt_params(), args.run.stream)?;
+                if copy_motion::tidy_adapted(&result.content).trim().is_empty() {
+                    return Err(CliError::generation(format!("no text for shot {} for the picture", t.shot.shot)));
+                }
+                saved.copy.put_adapted(&t.shot, &result.content);
+                ctx.note(format!("Shot {} for the picture: {}", t.shot.shot, timing_line(&result)));
+                saved.save(&key)?;
+            }
+            let notes = saved.copy.notes_of(&t.shot).unwrap_or_default();
+            let messages = copy_motion::moves_messages(&t.shot, t.k + 1, shots.len(), &notes);
             let result = ctx.generate(&mut session, &messages, &copy_motion::params(), args.run.stream)?;
-            if copy_motion::parse_moves(&result.content).is_empty() {
+            if copy_motion::tidy_list(&result.content).trim().is_empty() {
                 return Err(CliError::generation(format!("no movements for shot {}", t.shot.shot)));
             }
             saved.copy.put(&t.shot, &result.content);
             ctx.note(format!("Shot {}: {}", t.shot.shot, timing_line(&result)));
+            saved.save(&key)?;
         }
         let mut warnings = Vec::new();
         ctx.end_session(&mut session, args.run.stop_after, &mut warnings);
         saved.save(&key)?;
     }
-    let Some(moves) = saved.copy.all(&shots) else {
+    let Some(lines) = saved.copy.lines(&shots) else {
         return Err(CliError::fail("a shot has no movements"));
     };
-    let counts: Vec<usize> = moves.iter().map(Vec::len).collect();
-    let timing = copy_motion::timing(&shots, &counts, args.seconds.or(saved.copy.seconds));
-    let Some(prompt) = copy_motion::prompt(&saved.prompt.prompt, &shots, &saved.prompt, &moves, &timing) else {
+    let timing = copy_motion::timing(&shots, args.seconds.or(saved.copy.seconds));
+    let Some(prompt) = copy_motion::prompt(&saved.prompt.prompt, &shots, &saved.prompt, &lines, &timing) else {
         return Err(CliError::fail("the Watch prompt has no [Shot N] lines"));
     };
-    for (s, m) in shots.iter().zip(&moves) {
-        ctx.note(format!("Shot {} ({:.2} s in the video): {} movements", s.shot, s.end_s - s.start_s, m.len()));
-        for line in m {
-            ctx.note(format!("  - {line}"));
+    for (s, l) in shots.iter().zip(&lines) {
+        ctx.note(format!("Shot {} ({:.2} s in the video): {} parts", s.shot, s.end_s - s.start_s, l.parts.len()));
+        if let Some(start) = &l.start {
+            ctx.note(format!("  START   {start}"));
+        }
+        for part in &l.parts {
+            ctx.note(format!("  {:>4.0}%   {}", part.at * 100.0, part.body));
+            if let Some(cam) = &part.camera {
+                ctx.note(format!("          {cam}"));
+            }
+        }
+        if let Some(summary) = &l.summary {
+            ctx.note(format!("  SUMMARY {summary}"));
         }
     }
     ctx.note(format!(
-        "Needs about {:.1} s -> duration {} s (real {} s), no video",
-        timing.needed,
+        "Video {:.1} s -> duration {} s (real {} s), the motion stretched to fill it, no video",
+        timing.video,
         timing.requested,
         crate::lengths::format_real(timing.requested as f32)
     ));

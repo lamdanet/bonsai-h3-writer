@@ -393,29 +393,44 @@ pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Opt
     paragraphs(shots, setup, written, None)
 }
 
-/// The movements of a prompt without the video and without times ([`crate::copy_motion`]): each
-/// shot's whole movements in order (`moves`, one list per shot) and where each shot starts in the
-/// new, longer clip (`starts`).
+/// One stretch of a shot without times ([`crate::copy_motion`]): where it starts (0-1 of the
+/// shot), what the body keeps doing through it, and the camera during it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TimedPart {
+    pub at: f32,
+    pub body: String,
+    pub camera: Option<String>,
+}
+
+/// The shots of a prompt without the video and without times ([`crate::copy_motion`]): each shot's
+/// stretches (`parts`), its opening moment (`openings`), where each shot starts in the clip of the
+/// length picked (`starts`), and whether the clip is one shot (milestones then say "the clip").
 #[derive(Debug, Clone, Copy)]
 pub struct Untimed<'a> {
-    pub moves: &'a [Vec<String>],
+    pub parts: &'a [Vec<TimedPart>],
+    pub openings: &'a [Option<String>],
     pub starts: &'a [f32],
+    pub single: bool,
 }
 
 /// The `[Shot N]` paragraphs of a prompt with no reference video and no times inside a shot: the
-/// camera, the place, the outfit and the poses as [`shot_paragraphs`] gives them, the beats
-/// replaced by the shot's whole movements one after another (First, ... Then ... Finally, ...),
-/// each to play out at a natural pace. Only the cuts keep a time (`At MM:SS.mmm`, from `starts`).
+/// place and the outfit as [`shot_paragraphs`] gives them, the opening moment, then each stretch of
+/// the shot from its milestone ("By about halfway through the clip, ...") with its camera. Only the
+/// cuts keep a time (`At MM:SS.mmm`, from `starts`).
 pub fn untimed_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str, how: Untimed<'_>) -> Option<Vec<String>> {
-    if how.moves.len() != shots.len() || how.starts.len() != shots.len() {
+    let n = shots.len();
+    if how.parts.len() != n || how.starts.len() != n || how.openings.len() != n {
         return None;
     }
     paragraphs(shots, setup, written, Some(how))
 }
 
-/// Said after a shot's movements when there are no times: none is hurried, merged or skipped.
-pub const PACE_SENTENCE: &str = "Each movement plays out fully at a natural, unhurried pace before the next one \
-     begins, in this order, and none of them is skipped or merged into another";
+/// Said in each shot without times: the camera keeps moving.
+pub const HANDHELD_SENTENCE: &str =
+    "The camera is handheld and always moving a little - drifting, tilting and rolling - and never locks off";
+
+/// Said after a shot's stretches: in order, none skipped.
+pub const PACE_SENTENCE: &str = "Each part plays out fully in this order, and none of them is skipped";
 
 /// `text` without its times (`From 0.00 s to 1.67 s`, `between 0.5 and 1 s`, `(0.25-0.50 s)`, `at
 /// 1.2 s`, `over 2 seconds`), each sentence starting with a capital.
@@ -507,8 +522,22 @@ fn paragraphs(shots: &[SavedShot], setup: &Setup, written: &str, copy: Option<Un
             let start = copy.map_or(shot.start_s - offset, |c| c.starts[i]);
             sentences.push(format!("At {}, the camera cuts", lengths::shot_timestamp(start)));
         }
-        if let Some(camera) = own(&shot.camera, "camera") {
-            sentences.push(tidy(&camera));
+        // Without times the stretches carry the camera; the watched camera notes only when they do not.
+        let parts_film = copy.is_some_and(|c| c.parts[i].iter().any(|p| p.camera.is_some()));
+        if !parts_film {
+            if let Some(camera) = own(&shot.camera, "camera") {
+                sentences.push(tidy(&camera));
+            }
+        }
+        // A camera that never locks off: renders written so moved like the reference's; written as
+        // holding, the camera froze between moves. Not for a shot the notes call static.
+        if copy.is_some() {
+            let notes = own(&shot.camera, "camera").unwrap_or_default().to_lowercase();
+            let fixed =
+                ["static", "locked", "tripod", "fixed camera", "does not move"].iter().any(|w| notes.contains(w));
+            if !fixed {
+                sentences.push(HANDHELD_SENTENCE.to_string());
+            }
         }
         if let Some(n) = place {
             sentences.push(format!("The shot takes place in <Subject {n}>"));
@@ -524,8 +553,12 @@ fn paragraphs(shots: &[SavedShot], setup: &Setup, written: &str, copy: Option<Un
             _ => {}
         }
         let poses = own(&shot.pose, "pose").map(|p| split_pose(&p));
-        if let Some((start, _)) = &poses {
-            sentences.push(pose_at(start, "At the start"));
+        let unit = if copy.is_some_and(|c| c.single) { "clip" } else { "shot" };
+        let opening = copy.and_then(|c| c.openings[i].clone()).filter(|o| !o.trim().is_empty());
+        match (&opening, &poses) {
+            (Some(o), _) => sentences.push(format!("As the {unit} opens, {}", watch::lower_first(&tidy(o)))),
+            (None, Some((start, _))) => sentences.push(pose_at(start, "At the start")),
+            _ => {}
         }
         match copy {
             None => {
@@ -537,24 +570,42 @@ fn paragraphs(shots: &[SavedShot], setup: &Setup, written: &str, copy: Option<Un
                 }
             }
             Some(c) => {
-                let moves: Vec<String> =
-                    c.moves[i].iter().map(|m| tidy(m)).filter(|m| !m.trim().trim_end_matches('.').is_empty()).collect();
-                let n = moves.len();
-                for (k, m) in moves.iter().enumerate() {
-                    let m = watch::lower_first(m.trim().trim_end_matches(['.', ';', ' ']));
-                    sentences.push(match (k, n) {
-                        (_, 1) => upper_first(&m),
-                        (0, _) => format!("First, {m}"),
-                        (k, n) if k + 1 == n && n > 2 => format!("Finally, {m}"),
-                        _ => format!("Then {m}"),
-                    });
+                // Each stretch from where it starts: milestones kept the reference's timing, where
+                // "first ... then" and shares of the clip let the early parts run long.
+                let parts: Vec<(f32, String, Option<String>)> = c.parts[i]
+                    .iter()
+                    .map(|p| (p.at, tidy(&p.body), p.camera.as_deref().map(tidy)))
+                    .filter(|(_, b, _)| !b.trim().trim_end_matches('.').is_empty())
+                    .collect();
+                let n = parts.len();
+                let end = match (unit, i + 1 == shots.len()) {
+                    ("clip", _) | (_, true) => "the very end of the clip",
+                    _ => "the cut",
+                };
+                for (k, (at, body, camera)) in parts.iter().enumerate() {
+                    let body = watch::lower_first(body.trim().trim_end_matches(['.', ';', ' ']));
+                    let lead = match crate::copy_motion::milestone(*at, unit) {
+                        Some(m) if k > 0 => format!("{m}, "),
+                        _ if k == 0 => "Straight away, ".to_string(),
+                        _ => "Then ".to_string(),
+                    };
+                    let mut s = format!("{lead}{body}");
+                    if k + 1 == n {
+                        s.push_str(&format!(", and keeps moving like this until {end}, never frozen"));
+                    }
+                    sentences.push(s);
+                    if let Some(cam) = camera.as_deref().filter(|c| !c.trim().is_empty()) {
+                        sentences.push(upper_first(cam.trim()));
+                    }
                 }
-                if n > 0 {
+                if n > 1 {
                     sentences.push(PACE_SENTENCE.to_string());
                 }
             }
         }
-        if let Some((_, Some(end))) = &poses {
+        // The end pose only with the video's times: without them it fought the rhythm that fills the
+        // clip and the length the user picks.
+        if let (None, Some((_, Some(end)))) = (copy, &poses) {
             sentences.push(pose_at(end, "At the end of the shot"));
         }
         if copy.is_none() {
@@ -568,6 +619,11 @@ fn paragraphs(shots: &[SavedShot], setup: &Setup, written: &str, copy: Option<Un
 }
 
 /// `Subject 2` -> `<Subject 2>`, `the subject` -> `<Subject 1>` (a note names the people so).
+/// `Subject 2` -> `<Subject 2>` in a line the model wrote (as the notes name the people).
+pub fn with_labels(text: &str) -> String {
+    labels(text)
+}
+
 fn labels(text: &str) -> String {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r"(^|[^<])\bSubject (\d+)\b").expect("subject label"));

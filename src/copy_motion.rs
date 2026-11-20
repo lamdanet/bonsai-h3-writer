@@ -1,20 +1,27 @@
 //! Copy motion: a watched video's movements done by another subject (or in another place) with
-//! no reference video in the render, and no times inside a shot.
+//! no reference video in the render, and no times inside a shot; the clip can be any length and
+//! the motion stretches to fill it.
 //!
-//! Without `<Video 1>` H3 has only the words. The Watch prompt's beats keep the video's times
-//! (`From 0.00 to 0.25 s, ... From 0.25 to 0.50 s, ...`), and H3, playing each move at a normal
-//! pace, skipped or ran together the ones that did not fit. So:
+//! How the prompt is written comes from renders of hand-written prompts against their reference
+//! videos (D:\review\motion_without_video.html, 2026-11-20):
+//! - the video's beat times copied into a prompt squeezed the moves and H3 skipped some; without
+//!   times, describing only poses and the changes between them made the body stand still between
+//!   them; shares of the clip ("for the first eighth") were only loosely kept; milestones that say
+//!   where the body already is ("by about halfway through the clip she is already standing with
+//!   her back to the camera") kept every part within about a tenth of the clip of the reference;
+//! - framing told as where the frame cuts the body, the body's facing as the camera sees it, and
+//!   the camera's height, tilt and move inside each part matched the reference's camera;
+//! - the opening moment follows the character picture's pose, whatever the text says.
 //!
-//! - [`moves_messages`]: the model turns a shot's timed beats into its whole movements, in order,
-//!   without times (a move told in several beats becomes one; a pose held after a move belongs to
-//!   it), parsed by [`parse_moves`] and kept per shot in [`CopySetup`] (editable).
-//! - [`timing`]: each movement gets about [`SECONDS_PER_MOVE`] (a shot never shorter than in the
-//!   video), the clip the next offered length that holds them all (at most [`MAX_SECONDS`]), or
-//!   the length the user picked; the shots share it by their need, which gives the cut times.
+//! - [`moves_messages`]: the model turns a shot's timed notes into a `START:` line (the opening
+//!   pose and framing), `PART a-b:` lines (what the body keeps doing through that stretch of the
+//!   shot, in the shot's own times) each with a `CAM:` line, and a `SUMMARY:` line; kept per shot in
+//!   [`CopySetup`] (editable) and read by [`shot_lines`].
+//! - [`timing`]: the length picked (or the video's own, rounded up to an offered length); the shots
+//!   keep their share of the video, which gives the cut times.
 //! - [`prompt`]: the Watch prompt (written with the video) without the video
 //!   ([`crate::variants::without_video`]), its shots written again by
-//!   [`video_prompt::untimed_paragraphs`] - the movements one after another, each to play out at a
-//!   natural pace - and the summary saying so.
+//!   [`video_prompt::untimed_paragraphs`] - each part's start turned into a milestone ([`milestone`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -22,30 +29,27 @@ use crate::gen::{ChatMessage, GenParams, ThinkingMode};
 use crate::lengths;
 use crate::motion_text;
 use crate::variants;
-use crate::video_prompt::{self, Setup, Untimed};
-use crate::watch::SavedShot;
+use crate::video_prompt::{self, Setup, TimedPart, Untimed};
+use crate::watch::{self, SavedShot};
 
-/// About how long one movement takes at a natural pace (seconds).
-pub const SECONDS_PER_MOVE: f32 = 2.0;
 /// The longest clip worked out by itself (seconds requested; a longer one can be picked).
 pub const MAX_SECONDS: u32 = 20;
 pub const TEMPERATURE: f32 = 0.2;
-pub const MAX_TOKENS: u32 = 1_500;
+pub const MAX_TOKENS: u32 = 2_000;
 
 pub const SYSTEM_PROMPT: &str = "You turn notes of what people do in a shot of a video - beat by beat, with \
-times - into the list of whole movements they make, in order, for someone who writes a prompt for a video model \
-that gets no video and no times. You keep every movement the notes give and add none.";
+times - and how the camera films it into a plan of the shot for someone who writes a prompt for a video model that \
+gets no video. You keep every movement and camera move the notes give, in order, and add none.";
 
-/// The movements of one shot: from which notes, the model's list and the one used (edited or not).
+/// The lines of one shot: from which notes, the model's lines and the ones used (edited or not).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShotMoves {
     pub shot: usize,
     /// The key of the notes they were made from ([`source_key`]).
     pub from: String,
-    /// One movement per line.
     pub text: String,
-    /// The model's own list.
+    /// The model's own lines.
     pub auto: String,
 }
 
@@ -53,9 +57,44 @@ impl ShotMoves {
     pub fn edited(&self) -> bool {
         self.auto.trim() != self.text.trim()
     }
+}
 
-    pub fn list(&self) -> Vec<String> {
-        parse_moves(&self.text)
+/// One shot's lines as the prompt uses them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShotLines {
+    /// The opening: pose, facing, framing, camera height.
+    pub start: Option<String>,
+    /// The stretches of the shot, each with where it starts (0-1 of the shot).
+    pub parts: Vec<TimedPart>,
+    pub summary: Option<String>,
+}
+
+/// Who does the motion and where, as the picture(s) give them: the plan is written for them, so
+/// the video person's clothes, hair and place do not come back in the moves.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cast {
+    /// The character: face, hair, body and outfit, from the picture (or the video's when kept).
+    pub who: String,
+    /// The place (empty: the video's own).
+    pub place: String,
+}
+
+impl Cast {
+    /// From the Character step's descriptions.
+    pub fn of(setup: &Setup) -> Self {
+        use crate::video_prompt::{Part, PlaceFrom, Source};
+        let who: Vec<String> = Part::ALL
+            .into_iter()
+            .filter(|&p| setup.from_picture(p))
+            .map(|p| setup.part_text(Source::Picture, p))
+            .filter(|t| !t.trim().is_empty())
+            .collect();
+        let place = match setup.place {
+            PlaceFrom::SamePicture => setup.text(Source::Picture, crate::request::RefRole::Place),
+            PlaceFrom::OtherPicture => setup.text(Source::PlacePicture, crate::request::RefRole::Place),
+            PlaceFrom::Video => "",
+        };
+        Self { who: who.join(". "), place: place.trim().to_string() }
     }
 }
 
@@ -63,22 +102,84 @@ impl ShotMoves {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CopySetup {
+    /// Each shot's plan (`START` / `PART` / `CAM` / `SUMMARY`).
     pub moves: Vec<ShotMoves>,
-    /// The length picked (seconds requested); `None`: worked out from the movements.
+    /// Each shot's watched text written again for the picture's character and place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adapted: Vec<ShotMoves>,
+    /// The length picked (seconds requested); `None`: the video's own length.
     pub seconds: Option<u32>,
+    /// Who does the motion and where (set from the Character step; part of the rewritten texts'
+    /// key, so a new picture makes them out of date).
+    #[serde(skip)]
+    pub cast: Cast,
 }
 
 impl CopySetup {
-    /// The movements of `shot`, when they are made from its notes as they are now (or edited).
+    /// The text is written again for the picture (a character or a place comes from one).
+    pub fn adapts(&self) -> bool {
+        !self.cast.who.trim().is_empty() || !self.cast.place.trim().is_empty()
+    }
+
+    /// The shot's watched text written again for the cast, when made from the text and cast as they
+    /// are now (or edited).
+    pub fn adapted_of(&self, shot: &SavedShot) -> Option<&ShotMoves> {
+        let key = adapt_key(shot, &self.cast);
+        self.adapted
+            .iter()
+            .find(|m| m.shot == shot.shot)
+            .filter(|m| !m.text.trim().is_empty() && (m.from == key || m.edited()))
+    }
+
+    /// The rewritten text of `shot` (whatever it was made from), to edit.
+    pub fn adapted_entry(&mut self, shot: usize) -> &mut ShotMoves {
+        let at = match self.adapted.iter().position(|m| m.shot == shot) {
+            Some(at) => at,
+            None => {
+                self.adapted.push(ShotMoves { shot, ..ShotMoves::default() });
+                self.adapted.len() - 1
+            }
+        };
+        &mut self.adapted[at]
+    }
+
+    /// Keep the model's rewritten text for `shot`.
+    pub fn put_adapted(&mut self, shot: &SavedShot, answer: &str) {
+        let text = tidy_adapted(answer);
+        let key = adapt_key(shot, &self.cast);
+        let entry = self.adapted_entry(shot.shot);
+        entry.from = key;
+        entry.auto = text.clone();
+        entry.text = text;
+    }
+
+    /// The shots whose text is still to write again for the picture.
+    pub fn adapt_missing<'a>(&self, shots: &'a [SavedShot]) -> Vec<&'a SavedShot> {
+        match self.adapts() {
+            true => shots.iter().filter(|s| self.adapted_of(s).is_none()).collect(),
+            false => Vec::new(),
+        }
+    }
+
+    /// What the plan of `shot` is made from: its text written for the picture (`None` while that is
+    /// missing), or the watched text itself when nothing comes from a picture.
+    pub fn notes_of(&self, shot: &SavedShot) -> Option<String> {
+        match self.adapts() {
+            true => self.adapted_of(shot).map(|m| m.text.clone()),
+            false => Some(shot.text.clone()),
+        }
+    }
+
+    /// The plan of `shot`, when made from its notes as they are now (or edited).
     pub fn moves_of(&self, shot: &SavedShot) -> Option<&ShotMoves> {
-        let key = source_key(shot);
+        let key = source_key(&self.notes_of(shot)?);
         self.moves
             .iter()
             .find(|m| m.shot == shot.shot)
             .filter(|m| !m.text.trim().is_empty() && (m.from == key || m.edited()))
     }
 
-    /// The movements of `shot` (whatever they were made from), to edit.
+    /// The lines of `shot` (whatever they were made from), to edit.
     pub fn entry(&mut self, shot: usize) -> &mut ShotMoves {
         let at = match self.moves.iter().position(|m| m.shot == shot) {
             Some(at) => at,
@@ -92,143 +193,274 @@ impl CopySetup {
 
     /// Keep the model's answer for `shot`.
     pub fn put(&mut self, shot: &SavedShot, answer: &str) {
-        let list = join_continuations(&parse_moves(answer)).join("\n");
+        let list = tidy_list(answer);
+        let key = source_key(&self.notes_of(shot).unwrap_or_default());
         let entry = self.entry(shot.shot);
-        entry.from = source_key(shot);
+        entry.from = key;
         entry.auto = list.clone();
         entry.text = list;
     }
 
-    /// Every shot's movements in order (`None` while one is missing).
-    pub fn all(&self, shots: &[SavedShot]) -> Option<Vec<Vec<String>>> {
-        shots.iter().map(|s| self.moves_of(s).map(ShotMoves::list).filter(|l| !l.is_empty())).collect()
+    /// Every shot's lines in order (`None` while one is missing or has no part).
+    pub fn lines(&self, shots: &[SavedShot]) -> Option<Vec<ShotLines>> {
+        shots
+            .iter()
+            .map(|s| {
+                let m = self.moves_of(s)?;
+                let lines = shot_lines(&m.text, s.end_s - s.start_s);
+                (!lines.parts.is_empty()).then_some(lines)
+            })
+            .collect()
     }
 
-    /// The shots whose movements are still to find.
+    /// The shots whose lines are still to find.
     pub fn missing<'a>(&self, shots: &'a [SavedShot]) -> Vec<&'a SavedShot> {
         shots.iter().filter(|s| self.moves_of(s).is_none()).collect()
     }
 }
 
-/// What a shot's movements are made from: the people step's beats, else the shot text's Beats or
-/// Motion, else the whole text (edited by hand).
-pub fn source_of(shot: &SavedShot) -> String {
-    if !shot.beats.trim().is_empty() {
-        return shot.beats.trim().to_string();
-    }
-    video_prompt::section(&shot.text, "beats")
-        .or_else(|| video_prompt::section(&shot.text, "motion"))
-        .unwrap_or_else(|| shot.text.trim().to_string())
+/// The key of the notes a plan is made from (with the line format's version: plans of an older
+/// format are made again).
+pub fn source_key(notes: &str) -> String {
+    motion_text::from_key(&["parts-v4", notes])
 }
 
-pub fn source_key(shot: &SavedShot) -> String {
-    motion_text::from_key(&[&source_of(shot)])
+/// The key of a rewritten text: the watched text and the cast it was written for.
+pub fn adapt_key(shot: &SavedShot, cast: &Cast) -> String {
+    motion_text::from_key(&["adapt-v1", &shot.text, &cast.who, &cast.place])
 }
 
 pub fn params() -> GenParams {
     GenParams { thinking: ThinkingMode::Off, temperature: TEMPERATURE, max_tokens: MAX_TOKENS, ..GenParams::default() }
 }
 
-/// Ask for the whole movements of `shot` (`of`: the shots ticked, for the heading).
-pub fn moves_messages(shot: &SavedShot, number: usize, of: usize) -> Vec<ChatMessage> {
-    let pose = shot.pose.trim();
-    let pose = match pose.is_empty() {
-        true => String::new(),
-        false => format!("\nWhere the body is at the start and the end:\n{pose}\n"),
-    };
+/// The rewrite is as long as the watched text: room for it.
+pub fn adapt_params() -> GenParams {
+    GenParams { thinking: ThinkingMode::Off, temperature: TEMPERATURE, max_tokens: 3_000, ..GenParams::default() }
+}
+
+/// Ask for the plan of `shot` (`of`: the shots ticked): `START:`, `PART a-b:` with `CAM:`, and
+/// `SUMMARY:`, in the shot's own times (the app turns them into milestones).
+pub fn moves_messages(shot: &SavedShot, number: usize, of: usize, notes: &str) -> Vec<ChatMessage> {
+    let local = |t: &str| watch::shift_times(t.trim(), -shot.start_s);
+    let len = shot.end_s - shot.start_s;
     let user = format!(
-        "Shot {number} of {of}, {:.2} s long in the video. What happens in it, beat by beat, with times:\n{}\n{pose}\n\
-         Write the whole movements of this shot, in the order they happen, for a video model that gets no video and \
-         no times.\n\
-         - One movement is one action of the body from start to end: a move told in several beats (starts to \
-         sway, continues the sway, ends the sway; begins a turn, completes the turn) is ONE movement.\n\
-         - Holding still is not a movement: a pose held after a move ends that move's line (\"... and holds \
-         it\").\n\
-         - Each line is exactly one movement: never two or more movements on one line, never one movement over \
-         two lines. A shot with many movements has many lines.\n\
-         - Keep every movement the notes give, in their order, none left out, none added.\n\
-         - Say each movement in one sentence of at most 40 words: which body parts move (head, torso, hips, arms, \
-         hands, legs, feet), which side (the picture's left or right), which way and how far, and where it ends.\n\
-         - Leave out every time and number of seconds, how the people look, their hair and clothes, the place, \
-         the background and the camera.\n\
-         - Name the people as the notes do (Subject 1, Subject 2) and start each movement with who moves.\n\
-         Answer only with lines in this form, one per movement, and nothing else:\n\
-         MOVE: Subject 1 ...",
-        shot.end_s - shot.start_s,
-        source_of(shot),
+        "Shot {number} of {of}, {len:.2} s long. What happens in it - the look, every movement with its time from \
+         the start of the shot, the camera and the place:\n{}\n\n\
+         Write a plan of this shot for a video model that gets no video. The clip may be made longer than the shot; \
+         the app keeps every part's place in the shot, so use the shot's own times.\n\
+         START line - the opening moment: where the body is and how it is posed, which way it faces as the camera \
+         sees it (from the front, three-quarter with the chest toward the picture's left, in profile, from behind), \
+         how the frame cuts the body (head to feet, from the knees up, face and chest) and the camera's height and \
+         tilt (high above looking down, at eye level, near the ground looking up). Read the camera angle before the \
+         pose: a camera close above with a wide lens makes a standing person look short or crouched.\n\
+         PART lines - the shot split into 2 to 6 stretches in order, covering it from 0 to {len:.2} with no gaps, \
+         each written PART from-to: with the stretch's times. Each stretch is one main thing the body does. Say what \
+         the body keeps doing all through the stretch - weight shifts, hip swings, steps, head tilts - and the change \
+         it makes: which body parts move, which side (the picture's left or right), which way, how far (a hand's \
+         width, to shoulder height, a quarter turn) and where it ends. Steps from place to place are walking: write \
+         them as walking. At most 50 words; no soft words alone (gently, slightly, subtly).\n\
+         - The body never stops: never write that someone holds still or holds a pose. Where the notes say a pose is \
+         held, write what keeps moving in it (breathing, a small sway of the hips, head tilts, shifting weight).\n\
+         - Say slowly only where the notes say slow; a move the notes give a short time is quick.\n\
+         CAM line after each PART line - the camera during that stretch, starting with \"The camera\": how the frame \
+         cuts the body, its height and tilt, and how it moves (drifts, pushes in, pulls back, circles to the right, \
+         tracks alongside, rises, swoops down), with its speed. A camera the notes call still is \"held steady by \
+         hand\", never frozen. At most 30 words.\n\
+         SUMMARY line - what happens in the shot in one plain sentence, in order.\n\
+         Do not describe how the people look or the place itself (the prompt already does). Name the people as \
+         the notes do (Subject 1, Subject 2).\n\
+         Answer only with these lines and nothing else:\n\
+         START: ...\n\
+         PART 0.00-0.80: Subject 1 ...\n\
+         CAM: The camera ...\n\
+         PART 0.80-{len:.2}: Subject 1 ...\n\
+         CAM: The camera ...\n\
+         SUMMARY: ...",
+        local(notes),
     );
     vec![ChatMessage::system(SYSTEM_PROMPT), ChatMessage::user(user)]
 }
 
-/// The movements of an answer (or of an edited list): the `MOVE:` lines, or, without any, every
-/// line that is not empty (list marks and numbers dropped).
-pub fn parse_moves(answer: &str) -> Vec<String> {
-    let clean = |l: &str| {
-        let l = l.replace("**", "");
-        let l = l.trim().trim_start_matches(['-', '*', '•', ' ']);
-        let l = l.trim_start_matches(|c: char| c.is_ascii_digit());
-        l.trim_start_matches(['.', ')', ':', ' ']).trim().to_string()
-    };
-    let lines: Vec<String> = answer.lines().map(clean).filter(|l| !l.is_empty()).collect();
-    let tagged: Vec<String> = lines
-        .iter()
-        .filter_map(|l| {
-            let (head, rest) = l.split_once(':')?;
-            head.trim().eq_ignore_ascii_case("move").then(|| rest.trim().to_string())
-        })
-        .filter(|l| !l.is_empty())
-        .collect();
-    if !tagged.is_empty() {
-        return tagged;
+pub const ADAPT_SYSTEM: &str = "You rewrite the description of a shot of a video for a different person in a \
+different place, keeping every movement, time and camera move exactly as it is.";
+
+/// Ask for the shot's watched text (`What Bonsai saw`, the video's times) written again for the
+/// picture's character and place: the same format and detail, the same movements, times and camera;
+/// only the look, the place and the words about the old person's clothes, hair and surroundings
+/// change.
+pub fn adapt_messages(text: &str, cast: &Cast) -> Vec<ChatMessage> {
+    let mut who = String::new();
+    if !cast.who.trim().is_empty() {
+        who.push_str(&format!("The person: {}\n", cast.who.trim()));
     }
-    lines
+    if !cast.place.trim().is_empty() {
+        who.push_str(&format!("The place: {}\n", cast.place.trim()));
+    }
+    let look = match cast.who.trim().is_empty() {
+        true => "- Look: keep it as it is.\n",
+        false => {
+            "- Look: the new person only, from their description - nothing of the old person's face, hair, body \
+                  or clothes.\n"
+        }
+    };
+    let place = match cast.place.trim().is_empty() {
+        true => "- Environment: keep it as it is.\n",
+        false => {
+            "- Environment: the new place only, from its description, with its light - nothing of the old place.\n"
+        }
+    };
+    let user = format!(
+        "This is what happens in a shot of a video - how the person looks, every movement with its time, the \
+         camera, the place and the beats:\n\n{}\n\n\
+         The shot will be made again with this person and place:\n{who}\n\
+         Write the same description for them, in the same format (Look:, Motion:, Camera:, Environment:, Beats:) and \
+         as long and detailed as it is.\n{look}{place}\
+         - Motion, Camera and Beats: every movement, pose, time, side (the picture's left or right) and camera move \
+         stays exactly as it is. Only the words about the old person's clothes, hair and surroundings change to the \
+         new ones - the old top stretching becomes the new person's own top or dress; a ponytail swaying becomes \
+         their own hair moving as it can; standing on grass by a lake becomes standing on the new place's ground - or \
+         go when nothing fits.\n\
+         - Keep the names (Subject 1, Subject 2).\n\
+         Answer only with the description.",
+        text.trim()
+    );
+    vec![ChatMessage::system(ADAPT_SYSTEM), ChatMessage::user(user)]
 }
 
-/// The movements with every line that only goes on with the one before it (`Subject 1 continues
-/// the sway`, `completes the turn`, `holds still`) joined to it: the model listed one turn as
-/// three lines and a held pose as a movement of its own, and each line gets its own time.
-pub fn join_continuations(moves: &[String]) -> Vec<String> {
-    const ON: [&str; 14] = [
-        "continues",
-        "continue",
-        "completes",
-        "finishes",
-        "keeps",
-        "holds",
-        "stays",
-        "remains",
-        "settles",
-        "still",
-        "then",
-        "pauses",
-        "freezes",
-        "rests",
-    ];
-    let mut out: Vec<String> = Vec::new();
-    for m in moves {
-        let words: Vec<&str> = m.split_whitespace().collect();
-        // "Subject 1 continues ..." / "She holds ...": the verb after who moves.
-        let (who, rest) = match words.as_slice() {
-            [s, n, rest @ ..] if s.eq_ignore_ascii_case("subject") && n.chars().all(|c| c.is_ascii_digit()) => {
-                (2, rest)
-            }
-            [_, rest @ ..] => (1, rest),
-            [] => continue,
-        };
-        let verb = rest.first().map(|v| v.to_ascii_lowercase()).unwrap_or_default();
-        match out.last_mut() {
-            Some(prev) if ON.contains(&verb.as_str()) => {
-                let tail = words[who..].join(" ");
-                let prev_end = prev.trim_end().trim_end_matches(['.', ';', ',']).to_string();
-                *prev = format!("{prev_end}, then {}", tail.trim_end_matches('.'));
-                if !prev.ends_with('.') {
-                    prev.push('.');
-                }
-            }
-            _ => out.push(m.trim().to_string()),
+/// The model's rewritten description, from its first section on.
+pub fn tidy_adapted(answer: &str) -> String {
+    motion_text::clean_answer(answer)
+}
+
+/// A line without list marks and bold.
+fn clean_line(l: &str) -> String {
+    let l = l.replace("**", "");
+    l.trim().trim_start_matches(['-', '*', '•', ' ']).trim().to_string()
+}
+
+/// `PART 0.00-0.80: text` -> (0.0, 0.8, text).
+fn part_line(line: &str) -> Option<(f32, f32, String)> {
+    let (head, rest) = line.split_once(':')?;
+    let head = head.trim();
+    let range = head.get(..4).filter(|h| h.eq_ignore_ascii_case("part")).map(|_| head[4..].trim())?;
+    let range = range.trim_end_matches(['s', ' ']);
+    let (a, b) = range.split_once(['-', '–'])?;
+    let num = |x: &str| x.trim().trim_end_matches(['s', ' ']).parse::<f32>().ok();
+    Some((num(a)?, num(b)?, rest.trim().to_string()))
+}
+
+/// A line's tag (`START`, `CAM`, `SUMMARY`) and its text.
+fn tagged<'a>(line: &'a str, tag: &str) -> Option<&'a str> {
+    let (head, rest) = line.split_once(':')?;
+    head.trim().eq_ignore_ascii_case(tag).then(|| rest.trim()).filter(|r| !r.is_empty())
+}
+
+/// The lines as kept and shown: the answer's tagged lines only, tidied.
+pub fn tidy_list(answer: &str) -> String {
+    let mut out = Vec::new();
+    for l in answer.lines().map(clean_line) {
+        if let Some((a, b, text)) = part_line(&l) {
+            out.push(format!("PART {a:.2}-{b:.2}: {text}"));
+        } else if let Some(t) = ["START", "CAM", "SUMMARY"].into_iter().find(|t| tagged(&l, t).is_some()) {
+            out.push(format!("{t}: {}", tagged(&l, t).unwrap_or_default()));
         }
     }
+    out.join("\n")
+}
+
+/// `text` with the words that stop the body or the camera turned into small motion: the model wrote
+/// "holds still" and "the camera holds its position" against its rules, and renders froze there.
+pub fn never_still(text: &str) -> String {
+    static RES: std::sync::OnceLock<[(regex::Regex, &str); 4]> = std::sync::OnceLock::new();
+    let res = RES.get_or_init(|| {
+        [
+            (
+                regex::Regex::new(r"(?i)\bthe camera holds (?:its position|still|steady)\b").expect("cam"),
+                "the camera drifts a little",
+            ),
+            (
+                regex::Regex::new(r"(?i)\bholds? (?:still|perfectly still|motionless)\b").expect("still"),
+                "stays there, still moving a little",
+            ),
+            (
+                regex::Regex::new(r"(?i)\bholds? (?:the|this|that|her|his|their) pose\b").expect("pose"),
+                "keeps the pose, moving a little",
+            ),
+            (regex::Regex::new(r"(?i)\bfreezes?\b").expect("freeze"), "slows"),
+        ]
+    });
+    let mut out = text.to_string();
+    for (re, with) in res.iter() {
+        out = re.replace_all(&out, *with).into_owned();
+    }
     out
+}
+
+/// The lines of a shot `len` seconds long: the opening, the parts with where each starts (0-1) and
+/// the camera after it, the summary. A list without `PART` lines (an older one, or edited without
+/// tags) gives its lines as parts spread evenly.
+pub fn shot_lines(text: &str, len: f32) -> ShotLines {
+    let lines: Vec<String> = text.lines().map(clean_line).filter(|l| !l.is_empty()).collect();
+    let mut out = ShotLines::default();
+    let mut timed = false;
+    for l in &lines {
+        if let Some((a, _, body)) = part_line(l) {
+            timed = true;
+            let at = if len > 0.0 { (a / len).clamp(0.0, 1.0) } else { 0.0 };
+            out.parts.push(TimedPart { at, body: never_still(&body), camera: None });
+        } else if let Some(c) = tagged(l, "CAM") {
+            if let Some(p) = out.parts.last_mut() {
+                p.camera = Some(never_still(c));
+            }
+        } else if let Some(s) = tagged(l, "START") {
+            out.start = Some(s.to_string());
+        } else if let Some(s) = tagged(l, "SUMMARY") {
+            out.summary = Some(s.to_string());
+        }
+    }
+    if !timed {
+        let loose: Vec<String> = lines
+            .iter()
+            .filter(|l| ["START", "CAM", "SUMMARY"].iter().all(|t| tagged(l, t).is_none()))
+            .map(|l| {
+                l.split_once(':')
+                    .filter(|(h, _)| h.trim().eq_ignore_ascii_case("move"))
+                    .map_or(l.clone(), |(_, r)| r.trim().to_string())
+            })
+            .collect();
+        let n = loose.len().max(1) as f32;
+        out.parts =
+            loose.into_iter().enumerate().map(|(k, body)| TimedPart { at: k as f32 / n, body, camera: None }).collect();
+    }
+    out
+}
+
+/// "By about halfway through the clip" / "By about a third of the way into the shot" for a part
+/// starting at `at` (0-1); `None` for the opening part (it starts straight away).
+pub fn milestone(at: f32, unit: &str) -> Option<String> {
+    const MARKS: [(f32, &str); 12] = [
+        (0.10, "a tenth"),
+        (0.125, "an eighth"),
+        (0.20, "a fifth"),
+        (0.25, "a quarter"),
+        (1.0 / 3.0, "a third"),
+        (0.40, "two-fifths"),
+        (0.50, "halfway"),
+        (0.60, "three-fifths"),
+        (2.0 / 3.0, "two-thirds"),
+        (0.75, "three-quarters"),
+        (0.80, "four-fifths"),
+        (0.90, "nine-tenths"),
+    ];
+    if at < 0.07 {
+        return None;
+    }
+    let (_, word) = MARKS.into_iter().min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()))?;
+    Some(match word {
+        "halfway" => format!("By about halfway through the {unit}"),
+        w => format!("By about {w} of the way into the {unit}"),
+    })
 }
 
 /// The clip's length and where each shot starts in it.
@@ -237,69 +469,63 @@ pub struct Timing {
     /// The length to ask ComfyUI for (seconds) and its real length on H3's grid.
     pub requested: u32,
     pub real: f32,
-    /// What the movements need (seconds) and whether the length was worked out from it.
-    pub needed: f32,
+    /// The video's length (seconds) and whether the length is the one worked out from it.
+    pub video: f32,
     pub auto: bool,
     pub starts: Vec<f32>,
     pub lengths: Vec<f32>,
 }
 
-/// The offered length (seconds requested) whose real length holds `needed` seconds, at most
+/// The offered length (seconds requested) whose real length holds `seconds`, at most
 /// [`MAX_SECONDS`].
-pub fn auto_seconds(needed: f32) -> u32 {
+pub fn auto_seconds(seconds: f32) -> u32 {
     lengths::DURATIONS
         .into_iter()
         .filter(|&d| d <= MAX_SECONDS)
-        .find(|&d| lengths::real_seconds(d as f32) + 0.05 >= needed)
+        .find(|&d| lengths::real_seconds(d as f32) + 0.05 >= seconds)
         .unwrap_or(MAX_SECONDS)
 }
 
-/// The length of the clip and the shots in it: each shot needs [`SECONDS_PER_MOVE`] per movement
-/// and at least its length in the video; the clip is `chosen` or the offered length that holds
-/// them all, shared by the shots in proportion to their need.
-pub fn timing(shots: &[SavedShot], moves: &[usize], chosen: Option<u32>) -> Timing {
-    let need: Vec<f32> = shots
-        .iter()
-        .zip(moves.iter().copied().chain(std::iter::repeat(1)))
-        .map(|(s, n)| (n.max(1) as f32 * SECONDS_PER_MOVE).max(s.end_s - s.start_s))
-        .collect();
-    let needed: f32 = need.iter().sum();
-    let requested = chosen.unwrap_or_else(|| auto_seconds(needed));
+/// The length of the clip and the shots in it: `chosen` or the video's own length rounded up to an
+/// offered one; the motion stretches to fill it, each shot keeping its share of the video.
+pub fn timing(shots: &[SavedShot], chosen: Option<u32>) -> Timing {
+    let need: Vec<f32> = shots.iter().map(|s| (s.end_s - s.start_s).max(0.04)).collect();
+    let video: f32 = need.iter().sum();
+    let requested = chosen.unwrap_or_else(|| auto_seconds(video));
     let real = lengths::real_seconds(requested as f32);
-    let total = needed.max(0.01);
-    let lengths: Vec<f32> = need.iter().map(|n| n / total * real).collect();
+    let lengths: Vec<f32> = need.iter().map(|n| n / video.max(0.01) * real).collect();
     let mut starts = Vec::with_capacity(lengths.len());
     let mut at = 0.0;
     for l in &lengths {
         starts.push(at);
         at += l;
     }
-    Timing { requested, real, needed, auto: chosen.is_none(), starts, lengths }
-}
-
-/// `n` in words for the summary (`three`).
-fn count_words(n: usize) -> String {
-    const WORDS: [&str; 13] =
-        ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
-    WORDS.get(n).map_or_else(|| n.to_string(), |w| w.to_string())
+    Timing { requested, real, video, auto: chosen.is_none(), starts, lengths }
 }
 
 /// The prompt without the video and without times: `written` is the Watch prompt with the video
 /// (as Make the prompt keeps it). `None` when it has no shots or the shots do not match.
-pub fn prompt(written: &str, shots: &[SavedShot], setup: &Setup, moves: &[Vec<String>], t: &Timing) -> Option<String> {
+pub fn prompt(written: &str, shots: &[SavedShot], setup: &Setup, lines: &[ShotLines], t: &Timing) -> Option<String> {
     let without = variants::without_video(written)?;
-    let paragraphs = video_prompt::untimed_paragraphs(shots, setup, written, Untimed { moves, starts: &t.starts })?;
+    let parts: Vec<Vec<TimedPart>> = lines.iter().map(|l| l.parts.clone()).collect();
+    let openings: Vec<Option<String>> = lines.iter().map(|l| l.start.clone()).collect();
+    let how = Untimed { parts: &parts, openings: &openings, starts: &t.starts, single: shots.len() == 1 };
+    let paragraphs = video_prompt::untimed_paragraphs(shots, setup, written, how)?;
     let mut p = variants::parts(&video_prompt::put_shots(&without, &paragraphs))?;
-    let n: usize = moves.iter().map(Vec::len).sum();
     let summary = p.summary.trim_end().trim_end_matches('.').to_string();
-    let shots_word = match shots.len() {
-        1 => String::new(),
-        k => format!(" over {} shots", count_words(k)),
+    let told: Vec<String> = lines
+        .iter()
+        .filter_map(|l| l.summary.as_deref())
+        .map(|s| video_prompt::with_labels(s.trim().trim_end_matches('.')))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let what = match told.is_empty() {
+        true => String::new(),
+        false => format!(" {}.", told.join(". Then ")),
     };
-    let movements = if n == 1 { "one movement".to_string() } else { format!("{} movements", count_words(n)) };
     p.summary = format!(
-        "{summary}. <Subject 1> makes {movements} one after another{shots_word}, each played out fully at a natural \
-         pace, none skipped."
+        "{summary}.{what} The body and the camera keep moving all through the clip, each part in its place, none \
+         skipped."
     );
     Some(p.render())
 }
@@ -312,74 +538,116 @@ mod tests {
         SavedShot { shot: n, start_s: a, end_s: b, text: "Look: x".into(), beats: beats.into(), ..SavedShot::default() }
     }
 
+    const ANSWER: &str = "Here is the plan:\nSTART: Subject 1 stands in profile, chest toward the picture's left, \
+        head to feet, the camera at eye level.\n**PART 0.00-0.80 s:** Subject 1 turns to face the camera, sweeping her \
+        right arm out to chest height.\nCAM: The camera circles slowly to the right.\nPART 0.80-1.67: Subject 1 sways \
+        her hips a hand's width to each side.\nCAM: The camera keeps circling to the right.\nSUMMARY: She turns to the \
+        camera and sways.";
+
     #[test]
-    fn moves_are_read_from_move_lines_or_plain_lines() {
-        let a = "Here they are:\nMOVE: Subject 1 sways her hips to the picture's left.\n**MOVE:** Subject 1 turns.";
-        assert_eq!(parse_moves(a), vec!["Subject 1 sways her hips to the picture's left.", "Subject 1 turns."]);
-        assert_eq!(parse_moves("1. Subject 1 waves\n- Subject 1 sits\n\n"), vec!["Subject 1 waves", "Subject 1 sits"]);
+    fn the_plan_is_read_into_parts_with_their_place_in_the_shot() {
+        let tidy = tidy_list(ANSWER);
+        assert!(tidy.starts_with("START: Subject 1 stands in profile"), "{tidy}");
+        assert!(tidy.contains("PART 0.00-0.80: Subject 1 turns"), "{tidy}");
+        assert!(!tidy.contains("Here is the plan"), "{tidy}");
+        let l = shot_lines(&tidy, 1.67);
+        assert_eq!(l.parts.len(), 2);
+        assert!((l.parts[1].at - 0.48).abs() < 0.01, "{:?}", l.parts);
+        assert_eq!(l.parts[0].camera.as_deref(), Some("The camera circles slowly to the right."));
+        assert_eq!(l.summary.as_deref(), Some("She turns to the camera and sways."));
+        // An older list without parts: its lines spread evenly.
+        let old = shot_lines("MOVE: Subject 1 waves\nSubject 1 sits", 2.0);
+        assert_eq!(old.parts.iter().map(|p| p.at).collect::<Vec<_>>(), vec![0.0, 0.5]);
+        assert_eq!(old.parts[0].body, "Subject 1 waves");
     }
 
     #[test]
-    fn a_line_that_goes_on_with_the_one_before_joins_it() {
-        let moves: Vec<String> = [
-            "Subject 1 begins to turn toward the camera.",
-            "Subject 1 continues the turn to face the picture's right.",
-            "Subject 1 completes the turn.",
-            "Subject 1 holds still facing the camera.",
-            "Subject 1 raises her right arm.",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let out = join_continuations(&moves);
-        assert_eq!(out.len(), 2, "{out:?}");
-        assert_eq!(
-            out[0],
-            "Subject 1 begins to turn toward the camera, then continues the turn to face the picture's right, then \
-             completes the turn, then holds still facing the camera."
+    fn the_watched_text_is_written_again_for_the_picture_then_planned() {
+        let s = SavedShot {
+            text: "Look: a woman in a pink bikini.\nMotion: From 0.00 to 1.00 s, she stands on grass; the pink top \
+                   stretches.\nEnvironment: a lake."
+                .into(),
+            ..shot(1, 0.0, 2.0, "")
+        };
+        let cast = Cast { who: "a man in a navy suit".into(), place: "a sunlit café".into() };
+        let user = adapt_messages(&s.text, &cast).into_iter().map(|m| format!("{m:?}")).collect::<String>();
+        assert!(
+            user.contains("The person: a man in a navy suit") && user.contains("The place: a sunlit café"),
+            "{user}"
         );
-        assert_eq!(out[1], "Subject 1 raises her right arm.");
-    }
-
-    #[test]
-    fn the_length_gives_each_move_two_seconds_and_rounds_up_to_an_offered_one() {
-        // Three moves in a 1.67 s shot need 6 s: the 6 s length (real 6.58 s) holds them.
-        let shots = [shot(1, 0.0, 1.67, "0.00-0.25 s: x")];
-        let t = timing(&shots, &[3], None);
-        assert_eq!(t.requested, 6);
-        assert!(t.auto);
-        assert!((t.needed - 6.0).abs() < 0.01);
-        assert_eq!(t.starts, vec![0.0]);
-        // A long shot keeps its own length; many moves stop at the longest worked out.
-        assert_eq!(timing(&[shot(1, 0.0, 9.0, "")], &[1], None).requested, 10);
-        assert_eq!(timing(&shots, &[30], None).requested, MAX_SECONDS);
-        // Picked by hand.
-        assert_eq!(timing(&shots, &[3], Some(15)).requested, 15);
-    }
-
-    #[test]
-    fn shots_share_the_clip_by_their_need() {
-        let shots = [shot(1, 0.0, 1.0, ""), shot(2, 1.0, 2.0, "")];
-        let t = timing(&shots, &[1, 3], None);
-        // 2 s + 6 s = 8 s; the 8 s length is 8.13 s real.
-        assert_eq!(t.requested, 8);
-        assert!((t.starts[1] - t.real * 0.25).abs() < 0.01, "{:?}", t.starts);
-    }
-
-    #[test]
-    fn movements_are_stale_when_the_notes_change_unless_edited() {
-        let s = shot(1, 0.0, 2.0, "0.00-1.00 s: she waves");
+        assert!(user.contains("From 0.00 to 1.00 s, she stands on grass"), "the watched text goes along: {user}");
+        assert!(user.contains("same format (Look:, Motion:, Camera:, Environment:, Beats:)"), "{user}");
+        // Nothing from a picture: the watched text is planned as it is.
         let mut c = CopySetup::default();
-        c.put(&s, "MOVE: Subject 1 waves");
+        assert!(!c.adapts() && c.adapt_missing(std::slice::from_ref(&s)).is_empty());
+        assert_eq!(c.notes_of(&s).as_deref(), Some(s.text.as_str()));
+        // A picture: the rewrite comes first, the plan is made from it, a new picture makes both stale.
+        c.cast = cast.clone();
+        assert_eq!(c.adapt_missing(std::slice::from_ref(&s)).len(), 1);
+        assert!(c.notes_of(&s).is_none());
+        c.put_adapted(
+            &s,
+            "Sure!\nLook: a man in a navy suit.\nMotion: From 0.00 to 1.00 s, he stands on the café floor.",
+        );
+        assert!(c.notes_of(&s).is_some_and(|n| n.starts_with("Look: a man in a navy suit")));
+        c.put(&s, "PART 0.00-2.00: Subject 1 straightens his jacket");
         assert!(c.moves_of(&s).is_some());
-        let changed = shot(1, 0.0, 2.0, "0.00-1.00 s: she jumps");
+        let plan = moves_messages(&s, 1, 1, &c.notes_of(&s).unwrap_or_default())
+            .into_iter()
+            .map(|m| format!("{m:?}"))
+            .collect::<String>();
+        assert!(plan.contains("he stands on the café floor"), "{plan}");
+        c.cast = Cast { who: "a woman in a red dress".into(), ..cast };
+        assert!(c.adapted_of(&s).is_none() && c.moves_of(&s).is_none());
+    }
+
+    #[test]
+    fn words_that_stop_the_body_or_camera_become_small_motion() {
+        assert_eq!(
+            never_still("then holds still, facing the camera"),
+            "then stays there, still moving a little, facing the camera"
+        );
+        assert_eq!(never_still("The camera holds its position."), "the camera drifts a little.");
+        assert_eq!(never_still("and holds the pose"), "and keeps the pose, moving a little");
+        let l = shot_lines("PART 0.00-1.00: Subject 1 holds still.\nCAM: The camera holds steady.", 1.0);
+        assert!(
+            !l.parts[0].body.contains("holds still")
+                && !l.parts[0].camera.as_deref().unwrap_or("").contains("holds steady")
+        );
+    }
+
+    #[test]
+    fn a_part_start_becomes_a_milestone() {
+        assert_eq!(milestone(0.0, "clip"), None);
+        assert_eq!(milestone(0.48, "clip").as_deref(), Some("By about halfway through the clip"));
+        assert_eq!(milestone(0.21, "shot").as_deref(), Some("By about a fifth of the way into the shot"));
+        assert_eq!(milestone(0.74, "clip").as_deref(), Some("By about three-quarters of the way into the clip"));
+    }
+
+    #[test]
+    fn the_motion_stretches_to_the_length_picked_and_shots_keep_their_share() {
+        let shots = [shot(1, 0.0, 1.0, ""), shot(2, 1.0, 4.0, "")];
+        let t = timing(&shots, None);
+        assert_eq!(t.requested, 4);
+        let t = timing(&shots, Some(10));
+        assert!((t.starts[1] - t.real * 0.25).abs() < 0.01, "{:?}", t.starts);
+        assert_eq!(timing(&[shot(1, 0.0, 30.0, "")], None).requested, MAX_SECONDS);
+    }
+
+    #[test]
+    fn lines_are_stale_when_the_notes_change_unless_edited() {
+        let s = SavedShot { text: "Motion: she waves".into(), ..shot(1, 0.0, 2.0, "") };
+        let mut c = CopySetup::default();
+        c.put(&s, "PART 0.00-2.00: Subject 1 waves");
+        assert!(c.moves_of(&s).is_some());
+        let changed = SavedShot { text: "Motion: she jumps".into(), ..shot(1, 0.0, 2.0, "") };
         assert!(c.moves_of(&changed).is_none());
-        c.entry(1).text = "Subject 1 jumps".into();
+        c.entry(1).text = "PART 0.00-2.00: Subject 1 jumps".into();
         assert!(c.moves_of(&changed).is_some());
     }
 
     #[test]
-    fn the_prompt_has_no_video_and_no_times_inside_a_shot() {
+    fn the_prompt_has_no_video_no_times_and_milestones() {
         let written = "subject_definitions:\n<Subject 1> is the woman whose face, hair, body and outfit come from \
             <Picture 1> and whose body movement comes from <Video 1>, with long dark hair.\n<Video 1> is the \
             reference for the target video's cuts, camera moves, movement and timing.\n\nsummary:\n[reference \
@@ -389,27 +657,23 @@ mod tests {
             [Shot 1] Old text.\n\noverall_soundscape: Wind.\n\nnon_diegetic_music: N/A\n";
         let s = SavedShot {
             camera: "From 0.00 s to 1.67 s the camera slowly arcs to the right around Subject 1.".into(),
-            pose: "Pose at the start: Subject 1 stands with her weight on both feet. At 1.62 s: Subject 1 faces \
-                   the camera."
-                .into(),
             ..shot(1, 0.0, 1.67, "0.00-0.25 s: she sways")
         };
-        let moves = vec![vec![
-            "Subject 1 sways her hips from the picture's left to the centre over 0.5 s.".to_string(),
-            "Subject 1 turns her body toward the camera and holds the pose.".to_string(),
-            "Subject 1 lowers her right arm.".to_string(),
-        ]];
-        let t = timing(std::slice::from_ref(&s), &[3], None);
-        let out = prompt(written, std::slice::from_ref(&s), &Setup::default(), &moves, &t).expect("prompt");
-        assert!(!out.contains("<Video 1>"), "{out}");
-        assert!(!out.contains("whose body movement comes"), "{out}");
+        let lines = vec![shot_lines(&tidy_list(ANSWER), 1.67)];
+        let t = timing(std::slice::from_ref(&s), Some(10));
+        let out = prompt(written, std::slice::from_ref(&s), &Setup::default(), &lines, &t).expect("prompt");
+        assert!(!out.contains("<Video 1>") && !out.contains("whose body movement comes"), "{out}");
         let shot1 = out.lines().find(|l| l.starts_with("[Shot 1]")).expect("shot");
-        assert!(!shot1.contains(" s ") && !shot1.contains("0.00"), "{shot1}");
-        assert!(shot1.contains("First, <Subject 1> sways"), "{shot1}");
-        assert!(shot1.contains("Then <Subject 1> turns"), "{shot1}");
-        assert!(shot1.contains("Finally, <Subject 1> lowers"), "{shot1}");
-        assert!(shot1.contains("none of them is skipped"), "{shot1}");
-        assert!(shot1.contains("The camera slowly arcs"), "{shot1}");
-        assert!(out.contains("makes three movements one after another"), "{out}");
+        assert!(!shot1.contains("0.00") && !shot1.contains("0.80") && !shot1.contains(" s,"), "{shot1}");
+        assert!(shot1.contains("As the clip opens, <Subject 1> stands in profile"), "{shot1}");
+        assert!(shot1.contains("Straight away, <Subject 1> turns to face the camera"), "{shot1}");
+        assert!(shot1.contains("By about halfway through the clip, <Subject 1> sways"), "{shot1}");
+        assert!(shot1.contains("The camera circles slowly to the right"), "{shot1}");
+        assert!(
+            !shot1.contains("arcs to the right around"),
+            "the watched camera notes give way to the parts' cameras: {shot1}"
+        );
+        assert!(shot1.contains("until the very end of the clip"), "{shot1}");
+        assert!(out.contains("She turns to the camera and sways."), "{out}");
     }
 }

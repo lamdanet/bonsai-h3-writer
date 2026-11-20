@@ -718,7 +718,11 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     if st.copy {
         // Copy motion: ④ Character, ⑤ Movements, ⑥ Length and prompt.
         let note = match ready {
-            true => "Who does the movements (a picture) and where: the place in that picture, another picture's, or the video's.",
+            true => {
+                "Who does the movements (a picture) and where: the place in that picture, another picture's, or the \
+                 video's. The clip's first moment takes the picture's pose: a picture posed like the video's start \
+                 makes it open right."
+            }
             false => "After watching.",
         };
         let card = Card { n: 4, title: "Character", look, note, opened: false };
