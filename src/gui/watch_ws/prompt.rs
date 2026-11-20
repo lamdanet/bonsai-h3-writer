@@ -9,14 +9,16 @@
 //!   look now, or Make the prompt).
 //! - Middle, the Prompt tab: the prompt, Copy, the score, the check and what ComfyUI needs.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use bh3::gen::Mode;
 use bh3::lint::LintReport;
 use bh3::request::{self, RefRole};
 use bh3::service::{Event, JobId, JobKind};
+use bh3::subject_detail;
 use bh3::variants;
-use bh3::video_prompt::{self, Part, PlaceFrom, Setup, Source, Text};
+use bh3::video_prompt::{self, Detail, PlaceFrom, Setup, Source, Text};
 use bh3::watch::SavedShot;
 use bh3::writer::WriteJob;
 use eframe::egui::{self, CornerRadius, Margin, RichText, TextEdit, Ui};
@@ -26,6 +28,9 @@ use crate::gui::app::{AppState, ToastKind};
 use crate::gui::theme::{self, Palette};
 use crate::gui::util;
 use crate::gui::widgets::{self, icons};
+
+/// The descriptions a correction was asked with ([key], text).
+type Asked = Vec<(String, String)>;
 
 /// What runs for the prompt (not saved).
 #[derive(Default)]
@@ -42,6 +47,13 @@ pub(super) struct PromptJobs {
     pub(super) writing: Option<(JobId, f64)>,
     lint: Option<LintReport>,
     pub(super) error: Option<String>,
+    /// What is wrong in the descriptions, as typed.
+    correction: String,
+    /// The correction on its way: its job, since, and the descriptions it was asked with.
+    correcting: Option<(JobId, f64, Asked)>,
+    correct_error: Option<String>,
+    /// The descriptions before each correction (Undo).
+    undo: Vec<BTreeMap<String, Text>>,
 }
 
 struct Describing {
@@ -64,8 +76,12 @@ pub(super) struct PromptActs {
     pick: Option<Which>,
     /// Take the picture away.
     clear: Option<Which>,
-    /// A part from the picture (`true`) or the video.
-    part: Option<(Part, bool)>,
+    /// The character from the picture (`true`) or the video.
+    character: Option<bool>,
+    detail: Option<Detail>,
+    /// Let the model correct the descriptions as typed.
+    correct: bool,
+    undo: bool,
     place: Option<PlaceFrom>,
     /// Ask Bonsai again for this description.
     again: Option<(Source, RefRole)>,
@@ -82,7 +98,7 @@ pub(super) struct PromptActs {
 impl PromptJobs {
     /// Writing or describing (the page repaints for the timers).
     pub fn busy(&self) -> bool {
-        self.writing.is_some() || !self.describing.is_empty()
+        self.writing.is_some() || !self.describing.is_empty() || self.correcting.is_some()
     }
 }
 
@@ -199,24 +215,22 @@ pub(super) fn change(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Prom
         cell(ui, 96.0, |ui| column_head(ui, setup.picture.as_deref(), "Your picture"));
     });
     let pic_tip = if has { "From your picture" } else { "Choose a picture first" };
-    for part in Part::ALL {
-        let from_picture = setup.from_picture(part);
-        ui.horizontal(|ui| {
-            row_label(ui, part.label());
-            if cell(ui, 20.0, |ui| ui.radio(!from_picture, "").on_hover_text("From the video")).clicked()
-                && from_picture
-            {
-                acts.part = Some((part, false));
-            }
-            let r = cell(ui, 20.0, |ui| {
-                let r = ui.add_enabled(has, egui::RadioButton::new(from_picture, ""));
-                r.on_hover_text(pic_tip).on_disabled_hover_text(pic_tip)
-            });
-            if r.clicked() && !from_picture {
-                acts.part = Some((part, true));
-            }
+    // The character as one: face, hair, body and clothes together.
+    let from_picture = setup.whole_from_picture();
+    ui.horizontal(|ui| {
+        row_label(ui, "Character");
+        let r = cell(ui, 20.0, |ui| ui.radio(!from_picture && !setup.swaps(), "").on_hover_text("The video's"));
+        if r.clicked() && setup.swaps() {
+            acts.character = Some(false);
+        }
+        let r = cell(ui, 20.0, |ui| {
+            let r = ui.add_enabled(has, egui::RadioButton::new(from_picture, ""));
+            r.on_hover_text(pic_tip).on_disabled_hover_text(pic_tip)
         });
-    }
+        if r.clicked() && !from_picture {
+            acts.character = Some(true);
+        }
+    });
     ui.horizontal(|ui| {
         row_label(ui, "Place");
         let video_place = setup.place == PlaceFrom::Video;
@@ -237,6 +251,19 @@ pub(super) fn change(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Prom
     }
     if other {
         picture_box(ui, setup.place_picture.as_deref(), Which::Place, acts);
+    }
+    if setup.swaps() {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            row_label(ui, "Detail");
+            let mut detail = setup.detail;
+            let options: Vec<(Detail, &str)> = Detail::ALL.iter().map(|d| (*d, d.label())).collect();
+            if widgets::enum_buttons(ui, &mut detail, &options) {
+                acts.detail = Some(detail);
+            }
+        });
+        let hint = RichText::new(setup.detail.hint()).small().color(Palette::TEXT_DIM);
+        ui.add(egui::Label::new(hint).wrap());
     }
     ui.add_space(6.0);
     let place_name = name(setup.place_picture.as_deref()).unwrap_or_default();
@@ -339,8 +366,12 @@ fn what(source: Source, role: RefRole) -> String {
         RefRole::Body => "body",
         RefRole::Outfit => "clothes",
         RefRole::Place => "place",
+        RefRole::Who => "who it is",
         _ => "look",
     };
+    if role == RefRole::Who {
+        return format!("who is in {}", source.label());
+    }
     format!("the {thing} in {}", source.label())
 }
 
@@ -411,12 +442,55 @@ fn seen(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
                 ui.label(RichText::new("Not looked at yet.").small().color(Palette::TEXT_FAINT));
                 continue;
             }
-            let edit = TextEdit::multiline(&mut entry.text).desired_rows(3).desired_width(f32::INFINITY);
+            let rows = if role == RefRole::Who { 1 } else { 3 };
+            let edit = TextEdit::multiline(&mut entry.text).desired_rows(rows).desired_width(f32::INFINITY);
             if ui.add(edit).changed() {
                 acts.edited = true;
             }
         }
     });
+    correct_box(ui, st, now, acts);
+}
+
+/// Correct it: what is wrong in the descriptions, in the user's words - the model rewrites them
+/// at once (still editable; Undo puts them back).
+fn correct_box(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
+    let asked = subject_detail::correctable(&st.saved.prompt);
+    let jobs = &mut st.prompt_jobs;
+    if asked.is_empty() && jobs.undo.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new("Something wrong? Say what, or what to change:").small().color(Palette::TEXT_DIM));
+    let hint = "e.g. she is curvy: big chest, wide hips, not slim or narrow · make the outfit a red dress";
+    let edit = TextEdit::multiline(&mut jobs.correction).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY);
+    ui.add_enabled(jobs.correcting.is_none(), edit);
+    ui.horizontal(|ui| {
+        match jobs.correcting {
+            Some((_, since, _)) => {
+                ui.add(egui::Spinner::new().size(12.0));
+                let text = format!("{} is correcting... {:.0} s", st.model, now - since);
+                ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            }
+            None => {
+                let can = !jobs.correction.trim().is_empty() && !asked.is_empty();
+                let b = ui.add_enabled(can, egui::Button::new(format!("{} Correct it", icons::WRITE)));
+                let tip = format!("{} rewrites the descriptions above with this, now", st.model.mid());
+                if b.on_hover_text(tip).clicked() {
+                    acts.correct = true;
+                }
+            }
+        }
+        if !jobs.undo.is_empty() && jobs.correcting.is_none() {
+            let b = ui.button(format!("{} Undo", icons::UNDO));
+            if b.on_hover_text("The descriptions as they were before the last correction").clicked() {
+                acts.undo = true;
+            }
+        }
+    });
+    if let Some(e) = &jobs.correct_error {
+        ui.add(egui::Label::new(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR)).wrap());
+    }
 }
 
 /// Step 5, Prompt: with the video or without it, Make the prompt.
@@ -603,7 +677,11 @@ fn comfy_line(
 /// Do what the prompt part asked.
 pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: PromptActs) {
     let now = app.time;
-    let changed = acts.pick.is_some() || acts.clear.is_some() || acts.part.is_some() || acts.place.is_some();
+    let changed = acts.pick.is_some()
+        || acts.clear.is_some()
+        || acts.character.is_some()
+        || acts.detail.is_some()
+        || acts.place.is_some();
     if let Some(which) = acts.pick {
         let setup = &app.watch.saved.prompt;
         let current = match which {
@@ -623,8 +701,11 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: PromptActs) {
         set_picture(app, which, None);
     }
     let setup = &mut app.watch.saved.prompt;
-    if let Some((part, on)) = acts.part {
-        setup.set_from_picture(part, on);
+    if let Some(on) = acts.character {
+        setup.set_character(on);
+    }
+    if let Some(detail) = acts.detail {
+        setup.detail = detail;
     }
     if let Some(place) = acts.place {
         setup.place = place;
@@ -656,6 +737,17 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: PromptActs) {
     }
     if acts.write {
         write(app);
+    }
+    if acts.correct {
+        correct(app);
+    }
+    if acts.undo {
+        let st = &mut app.watch;
+        if let Some(texts) = st.prompt_jobs.undo.pop() {
+            st.saved.prompt.texts = texts;
+            st.prompt_jobs.correct_error = None;
+            st.dirty_since = Some(now);
+        }
     }
     if let Some(text) = acts.copy {
         ctx.copy_text(text);
@@ -732,6 +824,22 @@ pub(super) fn drive(app: &mut AppState) {
     }
 }
 
+/// Ask the model to correct the descriptions as typed.
+fn correct(app: &mut AppState) {
+    let st = &app.watch;
+    let asked = subject_detail::correctable(&st.saved.prompt);
+    let correction = st.prompt_jobs.correction.trim().to_string();
+    if asked.is_empty() || correction.is_empty() || st.prompt_jobs.correcting.is_some() {
+        return;
+    }
+    super::wake_bonsai(app);
+    let messages = subject_detail::correct_messages(&asked, &correction);
+    let id = app.submit(JobKind::Chat { messages, params: subject_detail::correct_params() });
+    let jobs = &mut app.watch.prompt_jobs;
+    jobs.correcting = Some((id, app.time, asked));
+    jobs.correct_error = None;
+}
+
 /// Make the prompt (the descriptions it needs first).
 pub(super) fn write(app: &mut AppState) {
     let st = &mut app.watch;
@@ -782,6 +890,27 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
             written = Some((outcome.prompt.clone(), outcome.history_id.clone()));
             save = true;
         }
+        Event::ChatDone { id, result } if jobs.correcting.as_ref().is_some_and(|c| c.0 == *id) => {
+            let Some((_, _, asked)) = jobs.correcting.take() else { return };
+            let got = subject_detail::parse_corrected(&result.content, &asked);
+            if got.is_empty() {
+                jobs.correct_error =
+                    Some(format!("{} gave no corrected text: try again, or edit it by hand.", st.model));
+            } else {
+                jobs.undo.push(st.saved.prompt.texts.clone());
+                for (key, text) in got {
+                    if let Some(entry) = st.saved.prompt.texts.get_mut(&key) {
+                        entry.text = text;
+                    }
+                }
+                jobs.correction.clear();
+                save = true;
+            }
+        }
+        Event::JobFailed { id, error } if jobs.correcting.as_ref().is_some_and(|c| c.0 == *id) => {
+            jobs.correcting = None;
+            jobs.correct_error = Some(format!("Could not correct: {error}"));
+        }
         Event::JobFailed { id, error } => {
             if jobs.writing.is_some_and(|w| w.0 == *id) {
                 jobs.writing = None;
@@ -797,6 +926,9 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
                 jobs.writing = None;
             }
             jobs.describing.retain(|d| d.id != *id);
+            if jobs.correcting.as_ref().is_some_and(|c| c.0 == *id) {
+                jobs.correcting = None;
+            }
         }
         _ => {}
     }

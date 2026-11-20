@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::lengths;
 use crate::request::RefRole;
+use crate::subject_detail;
+pub use crate::subject_detail::Detail;
 use crate::video::VideoRole;
 use crate::watch::{self, SavedShot};
 
@@ -138,6 +140,9 @@ pub struct Setup {
     pub with_video: bool,
     /// The prompt as written (with the video; [`crate::variants::without_video`] gives the other).
     pub prompt: String,
+    /// How much of the picture's subject the prompt writes (Low: who it is, the picture gives the
+    /// rest).
+    pub detail: Detail,
 }
 
 impl Default for Setup {
@@ -152,6 +157,7 @@ impl Default for Setup {
             texts: BTreeMap::new(),
             with_video: true,
             prompt: String::new(),
+            detail: Detail::Low,
         }
     }
 }
@@ -180,6 +186,24 @@ impl Setup {
         }
     }
 
+    /// The character: all of it from the picture (`true`) or from the video.
+    pub fn set_character(&mut self, from_picture: bool) {
+        for part in Part::ALL {
+            self.set_from_picture(part, from_picture);
+        }
+    }
+
+    /// The whole character comes from the picture.
+    pub fn whole_from_picture(&self) -> bool {
+        Part::ALL.into_iter().all(|p| self.from_picture(p))
+    }
+
+    /// Low detail for a character from the picture: the prompt says who it is and keeps the
+    /// picture's look ([`subject_detail::low_line`]); nothing else of it is described.
+    pub fn low(&self) -> bool {
+        self.detail == Detail::Low && self.whole_from_picture()
+    }
+
     /// Some part of the subject comes from the picture.
     pub fn swaps(&self) -> bool {
         Part::ALL.into_iter().any(|p| self.from_picture(p))
@@ -194,7 +218,9 @@ impl Setup {
     /// picture or, kept, from the video), and the place from a picture.
     pub fn needed(&self) -> Vec<(Source, RefRole)> {
         let mut out = Vec::new();
-        if self.swaps() {
+        if self.low() {
+            out.push((Source::Picture, RefRole::Who));
+        } else if self.swaps() {
             for part in Part::ALL {
                 let source = if self.from_picture(part) { Source::Picture } else { Source::Video };
                 out.extend(part.roles().iter().map(|&r| (source, r)));
@@ -892,6 +918,9 @@ pub fn put_shots(prompt: &str, paragraphs: &[String]) -> String {
 /// to be bare as in its reference (`..., bare with no clothing, as in <Picture 1>.`) - never when
 /// the subject's descriptions may describe someone under 18.
 pub fn keep_outfit(prompt: &str, setup: &Setup) -> String {
+    if setup.low() {
+        return subject_detail::low_lines(prompt, subject_detail::who(setup));
+    }
     if !setup.swaps() || outfit_label(prompt).is_some() {
         return prompt.to_string();
     }
@@ -1000,6 +1029,10 @@ fn chosen_outfit(setup: &Setup) -> Option<&str> {
 
 /// The chosen outfit's description as Bonsai wrote it (none for another picture's).
 fn outfit_text(setup: &Setup) -> Option<&str> {
+    // Low detail names no outfit: the picture gives it (an old description stays unused).
+    if setup.low() {
+        return None;
+    }
     let picture = setup.from_picture(Part::Clothes);
     let source = if picture { Source::Picture } else { Source::Video };
     let text = setup.texts.get(&Setup::key(source, RefRole::Outfit))?;
@@ -1117,8 +1150,10 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
     // The picture: only what is taken from it.
     let picture_ref = (swaps || pic_place).then(&mut new_ref);
     if let Some(n) = picture_ref {
-        let mut what: Vec<String> =
-            taken.iter().map(|&p| setup.part_text(Source::Picture, p)).filter(|t| !t.is_empty()).collect();
+        let mut what: Vec<String> = match setup.low() {
+            true => vec![format!("The subject: {}", subject_detail::who(setup))],
+            false => taken.iter().map(|&p| setup.part_text(Source::Picture, p)).filter(|t| !t.is_empty()).collect(),
+        };
         if pic_place {
             what.push(format!("The place: {}", one_line(setup.text(Source::Picture, RefRole::Place))));
         }
@@ -1162,6 +1197,17 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
                 video.push_str(&format!(" The person, as in Video 1: {look}."));
             }
         }
+        Some(n) if setup.low() => {
+            // Low detail: who it is, and the picture's look kept - no description that could be
+            // wrong or bring the video person's look in.
+            video.push_str(&format!(
+                " The person of the clip is the one in Ref {n}; Ref {n} gives their whole look. In \
+                 subject_definitions, write the person's line word for word as: \"{}\" Write nothing else of \
+                 how they look anywhere - not in the style line, the retention lines or any shot: no clothes, \
+                 swimwear, colours of clothing, hair, skin or body shape.",
+                subject_detail::low_line(subject_detail::who(setup))
+            ));
+        }
         Some(n) => {
             // Each part with where it comes from; the video's kept parts written out.
             let parts: Vec<String> = Part::ALL
@@ -1186,7 +1232,14 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
     // A person from a picture moving as the one in the video: the guide's "whose appearance comes
     // from <Picture 1> and whose walking motion comes from <Video 1>", saying what each reference
     // gives (its "state what each asset provides") - the outfit too, so it is not left out.
+    if setup.detail == Detail::Normal && setup.swaps() {
+        video.push_str(
+            " Keep the person's line in subject_definitions short, about 60 words: the key features of the \
+             face, hair, body and outfit, leaving out small details.",
+        );
+    }
     match (other_subject, picture_ref) {
+        (true, Some(_)) if setup.low() => {}
         (true, Some(n)) => video.push_str(&format!(
             " Begin the person's line in subject_definitions with \"<Subject 1> is the ... {}\", and describe the \
              outfit in that line too.",
@@ -1336,7 +1389,7 @@ mod tests {
 
     /// A swap picture with every description there.
     fn swap() -> Setup {
-        let mut setup = Setup { picture: Some("new.jpg".into()), ..Setup::default() };
+        let mut setup = Setup { picture: Some("new.jpg".into()), detail: Detail::Detailed, ..Setup::default() };
         let texts = [
             (Source::Picture, RefRole::Face, "An oval face with brown eyes."),
             (Source::Picture, RefRole::Hair, "A short red bob."),

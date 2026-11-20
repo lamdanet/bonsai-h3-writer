@@ -77,24 +77,30 @@ pub struct Cast {
     pub who: String,
     /// The place (empty: the video's own).
     pub place: String,
+    /// Low detail: `who` only says who it is; its clothes and hair are the picture's, not described.
+    pub low: bool,
 }
 
 impl Cast {
     /// From the Character step's descriptions.
     pub fn of(setup: &Setup) -> Self {
         use crate::video_prompt::{Part, PlaceFrom, Source};
-        let who: Vec<String> = Part::ALL
-            .into_iter()
-            .filter(|&p| setup.from_picture(p))
-            .map(|p| setup.part_text(Source::Picture, p))
-            .filter(|t| !t.trim().is_empty())
-            .collect();
+        // Low detail: only who it is (the picture gives the rest of the look).
+        let who: Vec<String> = match setup.low() {
+            true => vec![crate::subject_detail::who(setup).to_string()],
+            false => Part::ALL
+                .into_iter()
+                .filter(|&p| setup.from_picture(p))
+                .map(|p| setup.part_text(Source::Picture, p))
+                .filter(|t| !t.trim().is_empty())
+                .collect(),
+        };
         let place = match setup.place {
             PlaceFrom::SamePicture => setup.text(Source::Picture, crate::request::RefRole::Place),
             PlaceFrom::OtherPicture => setup.text(Source::PlacePicture, crate::request::RefRole::Place),
             PlaceFrom::Video => "",
         };
-        Self { who: who.join(". "), place: place.trim().to_string() }
+        Self { who: who.join(". "), place: place.trim().to_string(), low: setup.low() }
     }
 }
 
@@ -227,7 +233,8 @@ pub fn source_key(notes: &str) -> String {
 
 /// The key of a rewritten text: the watched text and the cast it was written for.
 pub fn adapt_key(shot: &SavedShot, cast: &Cast) -> String {
-    motion_text::from_key(&["adapt-v1", &shot.text, &cast.who, &cast.place])
+    let low = if cast.low { "low" } else { "" };
+    motion_text::from_key(&["adapt-v1", &shot.text, &cast.who, &cast.place, low])
 }
 
 pub fn params() -> GenParams {
@@ -299,6 +306,12 @@ pub fn adapt_messages(text: &str, cast: &Cast) -> Vec<ChatMessage> {
     }
     let look = match cast.who.trim().is_empty() {
         true => "- Look: keep it as it is.\n",
+        false if cast.low => {
+            "- Look: only who the new person is, as given - their face, hair, body and clothes come from their \
+                  picture and are not described: never name a garment, swimwear, a colour of clothing, a hairstyle \
+                  or a body shape anywhere. A movement onto the old clothes or hair stays, said plainly (touches \
+                  her bikini bottom -> touches her hip; her ponytail swings -> her hair swings).\n"
+        }
         false => {
             "- Look: the new person only, from their description - nothing of the old person's face, hair, body \
                   or clothes.\n"
@@ -569,7 +582,7 @@ mod tests {
                 .into(),
             ..shot(1, 0.0, 2.0, "")
         };
-        let cast = Cast { who: "a man in a navy suit".into(), place: "a sunlit café".into() };
+        let cast = Cast { who: "a man in a navy suit".into(), place: "a sunlit café".into(), low: false };
         let user = adapt_messages(&s.text, &cast).into_iter().map(|m| format!("{m:?}")).collect::<String>();
         assert!(
             user.contains("The person: a man in a navy suit") && user.contains("The place: a sunlit café"),

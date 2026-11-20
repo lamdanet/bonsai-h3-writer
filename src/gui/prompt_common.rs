@@ -282,6 +282,7 @@ pub(super) fn role_icon(role: RefRole) -> &'static str {
         RefRole::Keyframe => ph::FILM_REEL,
         RefRole::Storyboard => ph::SQUARES_FOUR,
         RefRole::VideoMotion | RefRole::VideoShot | RefRole::VideoCamera => ph::FILM_SLATE,
+        RefRole::Who => ph::USER,
     }
 }
 

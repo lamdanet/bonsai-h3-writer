@@ -171,6 +171,11 @@ pub fn instruction(role: RefRole) -> &'static str {
              the setting with its light.",
             pose_asked_next!()
         ),
+        RefRole::Who => {
+            "In two to six words, say only what the main subject is: its kind, with the apparent age and sex \
+             where it is a person (for example: a young woman, a middle-aged man, a ginger cat, a small silver \
+             robot). Nothing else: no face, hair, body, clothes, pose or place, and no full sentence."
+        }
         RefRole::Storyboard => {
             "Describe the storyboard: how many panels, and for each panel in order its framing, subject and \
              action, in one paragraph."

@@ -34,6 +34,7 @@ pub mod runtime;
 pub mod sections;
 pub mod server;
 pub mod service;
+pub mod subject_detail;
 pub mod variants;
 pub mod video;
 pub mod video_prep;

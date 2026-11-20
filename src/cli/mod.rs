@@ -516,8 +516,29 @@ struct CopyMotionArgs {
     /// The place from another picture (with --picture)
     #[arg(long, value_name = "FILE", requires = "picture")]
     place_picture: Option<PathBuf>,
+    /// How much of the picture's character the prompt describes: low (who it is; the picture gives
+    /// the rest), normal (the key features) or detailed (every description)
+    #[arg(long, value_enum, default_value = "low", requires = "picture")]
+    detail: DetailArg,
     #[command(flatten)]
     run: RunArgs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum DetailArg {
+    Low,
+    Normal,
+    Detailed,
+}
+
+impl From<DetailArg> for crate::video_prompt::Detail {
+    fn from(d: DetailArg) -> Self {
+        match d {
+            DetailArg::Low => Self::Low,
+            DetailArg::Normal => Self::Normal,
+            DetailArg::Detailed => Self::Detailed,
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -3353,6 +3374,7 @@ fn cmd_copy_motion(ctx: &Ctx, args: &CopyMotionArgs) -> CliResult {
             place: if args.place_picture.is_some() { PlaceFrom::OtherPicture } else { PlaceFrom::SamePicture },
             place_picture: args.place_picture.clone(),
             texts: saved.prompt.texts.clone(),
+            detail: args.detail.into(),
             ..Setup::default()
         };
         for (source, role) in setup.needed() {

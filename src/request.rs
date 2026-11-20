@@ -131,6 +131,9 @@ pub enum RefRole {
     VideoShot,
     /// A still of one shot of a camera reference video: framing and camera move only.
     VideoCamera,
+    /// Only what the subject is, in a few words ("a young woman", "a ginger cat"): the picture
+    /// gives the rest of its look (the Watch pages' Low detail). Not a picture role to pick.
+    Who,
 }
 
 impl RefRole {
@@ -177,6 +180,7 @@ impl RefRole {
             RefRole::VideoMotion => "Video shot: movement and camera",
             RefRole::VideoShot => "Video shot: action, camera and place",
             RefRole::VideoCamera => "Video shot: camera only",
+            RefRole::Who => "Who it is (a few words)",
         }
     }
     /// Short id for the command line and file names, e.g. `person`, `first-frame`.
@@ -199,6 +203,7 @@ impl RefRole {
             RefRole::VideoMotion => "video-motion",
             RefRole::VideoShot => "video-shot",
             RefRole::VideoCamera => "video-camera",
+            RefRole::Who => "who",
         }
     }
     /// Roles a picture can have in a mode (all but the video shot roles).
@@ -818,6 +823,7 @@ impl RequestSpec {
                     RefRole::VideoMotion | RefRole::VideoShot | RefRole::VideoCamera => {
                         ("a frame of the reference video".to_string(), None)
                     }
+                    RefRole::Who => ("person".to_string(), None),
                 };
                 let mut line = join_ref(&format!("Ref {n}"), desc, &role);
                 if let Some(extra) = extra {
