@@ -223,6 +223,11 @@ enum Cmd {
     Lint(LintArgs),
     /// Send one chat message to the model
     Chat(ChatArgs),
+    /// A video Watch watched, as the Copy motion page makes it: the shots' movements without times
+    /// (found with the model when missing) and the prompt without the video
+    CopyMotion(CopyMotionArgs),
+    /// A prompt that works, written again with a new action (the New action page)
+    NewAction(NewActionArgs),
     /// List the request templates
     Templates(TemplatesArgs),
     /// Print one request template (ID or number from `bh3 templates`)
@@ -489,6 +494,33 @@ struct ChatArgs {
     images: Vec<PathBuf>,
     #[command(flatten)]
     gen: GenArgs,
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+#[derive(Debug, Args)]
+struct CopyMotionArgs {
+    /// The video watched on the Watch page (its shots and its Watch prompt are used)
+    #[arg(long, value_name = "FILE")]
+    video: PathBuf,
+    /// The length in seconds [default: worked out from the movements]
+    #[arg(long, value_name = "SECONDS")]
+    seconds: Option<u32>,
+    /// Find every shot's movements again (else only the missing ones)
+    #[arg(long)]
+    again: bool,
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+#[derive(Debug, Args)]
+struct NewActionArgs {
+    /// The prompt that works
+    #[arg(long, value_name = "FILE")]
+    file: PathBuf,
+    /// The new action in your own words
+    #[arg(long, value_name = "TEXT")]
+    action: String,
     #[command(flatten)]
     run: RunArgs,
 }
@@ -1494,6 +1526,8 @@ fn dispatch(ctx: &Ctx, command: Cmd) -> CliResult {
         Cmd::Fix(args) => cmd_fix(ctx, &args),
         Cmd::Lint(args) => cmd_lint(ctx, &args),
         Cmd::Chat(args) => cmd_chat(ctx, &args),
+        Cmd::CopyMotion(args) => cmd_copy_motion(ctx, &args),
+        Cmd::NewAction(args) => cmd_new_action(ctx, &args),
         Cmd::Templates(args) => cmd_templates(ctx, &args),
         Cmd::Template(args) => cmd_template(ctx, &args),
         Cmd::Fixes(args) => cmd_fixes(ctx, &args),
@@ -3288,6 +3322,114 @@ fn cmd_chat(ctx: &Ctx, args: &ChatArgs) -> CliResult {
     }
     done.session.keep_running_note(ctx, args.run.stop_after);
     Ok(if done.delivery.error.is_some() { EXIT_FAIL } else { EXIT_OK })
+}
+
+fn cmd_copy_motion(ctx: &Ctx, args: &CopyMotionArgs) -> CliResult {
+    use crate::copy_motion;
+    let key = crate::watch::key_of(&args.video);
+    let mut saved = crate::watch::Saved::load(&key);
+    let shots = saved.shots.clone();
+    if shots.is_empty() {
+        return Err(CliError::usage(format!(
+            "{} has no watched shots: watch it on the Watch (or Copy motion) page first",
+            args.video.display()
+        )));
+    }
+    if saved.prompt.prompt.trim().is_empty() {
+        return Err(CliError::usage("no prompt yet: Make the prompt on the Watch or Copy motion page first"));
+    }
+    let todo: Vec<SavedShotRef> = shots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| args.again || saved.copy.moves_of(s).is_none())
+        .map(|(k, s)| SavedShotRef { k, shot: s.clone() })
+        .collect();
+    if !todo.is_empty() {
+        let mut session = ctx.ensure_ready(&args.run)?;
+        for t in &todo {
+            let messages = copy_motion::moves_messages(&t.shot, t.k + 1, shots.len());
+            let result = ctx.generate(&mut session, &messages, &copy_motion::params(), args.run.stream)?;
+            if copy_motion::parse_moves(&result.content).is_empty() {
+                return Err(CliError::generation(format!("no movements for shot {}", t.shot.shot)));
+            }
+            saved.copy.put(&t.shot, &result.content);
+            ctx.note(format!("Shot {}: {}", t.shot.shot, timing_line(&result)));
+        }
+        let mut warnings = Vec::new();
+        ctx.end_session(&mut session, args.run.stop_after, &mut warnings);
+        saved.save(&key)?;
+    }
+    let Some(moves) = saved.copy.all(&shots) else {
+        return Err(CliError::fail("a shot has no movements"));
+    };
+    let counts: Vec<usize> = moves.iter().map(Vec::len).collect();
+    let timing = copy_motion::timing(&shots, &counts, args.seconds.or(saved.copy.seconds));
+    let Some(prompt) = copy_motion::prompt(&saved.prompt.prompt, &shots, &saved.prompt, &moves, &timing) else {
+        return Err(CliError::fail("the Watch prompt has no [Shot N] lines"));
+    };
+    for (s, m) in shots.iter().zip(&moves) {
+        ctx.note(format!("Shot {} ({:.2} s in the video): {} movements", s.shot, s.end_s - s.start_s, m.len()));
+        for line in m {
+            ctx.note(format!("  - {line}"));
+        }
+    }
+    ctx.note(format!(
+        "Needs about {:.1} s -> duration {} s (real {} s), no video",
+        timing.needed,
+        timing.requested,
+        crate::lengths::format_real(timing.requested as f32)
+    ));
+    print_line(prompt.trim());
+    let delivery = deliver(prompt.trim(), &args.run);
+    delivery.report(ctx);
+    Ok(if delivery.error.is_some() { EXIT_FAIL } else { EXIT_OK })
+}
+
+fn cmd_new_action(ctx: &Ctx, args: &NewActionArgs) -> CliResult {
+    let prompt = read_text_file(&args.file)?;
+    if crate::variants::parts(&prompt).is_none() {
+        return Err(CliError::usage(format!("{} is not a whole H3 prompt", args.file.display())));
+    }
+    if args.action.trim().is_empty() {
+        return Err(CliError::usage("the action is empty"));
+    }
+    let cfg = ctx.config();
+    // First each shot's framing and camera alone: the old action never reaches the writing.
+    let Some(messages) = crate::new_action::camera_messages(&prompt) else {
+        return Err(CliError::usage("the prompt has no [Shot N] lines"));
+    };
+    let mut session = ctx.ensure_ready(&args.run)?;
+    let framing = ctx.generate(&mut session, &messages, &crate::new_action::camera_params(), args.run.stream)?;
+    let cameras = crate::new_action::parse_cameras(&framing.content);
+    ctx.note(format!("Framing and camera of {} shot(s): {}", cameras.len(), timing_line(&framing)));
+    for (n, c) in &cameras {
+        ctx.note(format!("  Shot {n}: {c}"));
+    }
+    let Some(stubbed) = crate::new_action::stub(&prompt, &cameras) else {
+        return Err(CliError::fail("the prompt has no [Shot N] lines"));
+    };
+    let mut job = crate::new_action::job(&stubbed, &args.action, None, cfg.fix_params());
+    job.save_history = cfg.save_history;
+    // The prompt delivered is the one with its looks kept, not the model's own.
+    let inner = RunArgs { out: None, copy: false, ..args.run.clone() };
+    let done = run_job(ctx, &job, &inner, Vec::new(), Some(session))?;
+    let out = crate::new_action::keep_looks(&prompt, &done.outcome.prompt);
+    let left = crate::new_action::unchanged_shots(&prompt, &out);
+    if !left.is_empty() {
+        ctx.warn(format!("shots {left:?} may still tell the old action (or none)"));
+    }
+    let report = lint::lint(&out, &LintContext { mode: Mode::R2v, ..LintContext::default() });
+    ctx.note(format!("Check: {}/100 · {}", report.score, report.summary()));
+    print_line(out.trim());
+    let delivery = deliver(out.trim(), &args.run);
+    delivery.report(ctx);
+    Ok(if delivery.error.is_some() { EXIT_FAIL } else { EXIT_OK })
+}
+
+/// A shot to find the movements of, and where it is among the shots.
+struct SavedShotRef {
+    k: usize,
+    shot: crate::watch::SavedShot,
 }
 
 /// What a finished chat request produced.

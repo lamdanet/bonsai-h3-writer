@@ -195,7 +195,16 @@ pub fn without_video(prompt: &str) -> Option<String> {
     // subject_definitions: <Video 1>'s own line goes, and a subject "in <Video 1>" is defined by
     // its words alone.
     static FROM: OnceLock<Option<Regex>> = OnceLock::new();
+    static WHOSE: OnceLock<Option<Regex>> = OnceLock::new();
     p.subjects.retain(|l| !l.trim_start().starts_with("<Video"));
+    // "... come from <Picture 1> and whose body movement comes from <Video 1>, with ...": the
+    // clause goes whole (else "whose body movement comes" was left).
+    if let Some(re) = regex(&WHOSE, r",?\s+and\s+whose\s+[^,.<]*?\s+(?:comes?|is|are)\s+(?:taken\s+)?from\s+<Video 1>")
+    {
+        for line in &mut p.subjects {
+            *line = re.replace_all(line, "").into_owned();
+        }
+    }
     if let Some(re) = regex(&FROM, r"\s+(?:in|from|of)\s+<Video 1>") {
         for line in &mut p.subjects {
             *line = re.replace_all(line, "").into_owned();

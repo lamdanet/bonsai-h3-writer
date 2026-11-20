@@ -42,15 +42,22 @@ pub enum Workspace {
     /// page.
     #[default]
     Watch,
+    /// A watched video's movements done by another subject, with no video in the render and no
+    /// times inside a shot (Watch's video and watching, shared).
+    CopyMotion,
+    /// A prompt that works, written again with a new action.
+    NewAction,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 13] {
+    pub fn all() -> [Workspace; 15] {
         [
             Workspace::Watch,
+            Workspace::CopyMotion,
             Workspace::Write,
+            Workspace::NewAction,
             Workspace::Review,
             Workspace::Camera,
             Workspace::Nodes,
@@ -76,6 +83,8 @@ impl Workspace {
             Workspace::Loras => "LoRAs",
             Workspace::Convert => "Convert",
             Workspace::Watch => "Watch",
+            Workspace::CopyMotion => "Copy motion",
+            Workspace::NewAction => "New action",
             Workspace::History => "History",
             Workspace::Server => "Model",
             Workspace::Settings => "Settings",
@@ -94,6 +103,8 @@ impl Workspace {
             Workspace::Loras => icons::LORAS,
             Workspace::Convert => icons::FILM_STRIP,
             Workspace::Watch => icons::WATCH,
+            Workspace::CopyMotion => icons::COPY_MOTION,
+            Workspace::NewAction => icons::NEW_ACTION,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
             Workspace::Settings => icons::SETTINGS,
@@ -113,6 +124,10 @@ impl Workspace {
             Workspace::Loras => "Your LoRAs, their trigger phrases, and rules to paste into the chat",
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Watch => "A video to its prompt, step by step: {model} watches it, you change what you like",
+            Workspace::CopyMotion => {
+                "A video's movements done by the subject of a picture: no video in ComfyUI, each movement given time"
+            }
+            Workspace::NewAction => "A prompt that works, written again with another action in your words",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The model server: which model runs, its files and the GPU",
             Workspace::Settings => "Look, prompt writing and the model server",
@@ -133,6 +148,8 @@ impl Workspace {
             "loras" | "lora" => Some(Workspace::Loras),
             "convert" | "prep" => Some(Workspace::Convert),
             "watch" => Some(Workspace::Watch),
+            "copy motion" | "copy" | "copy-motion" => Some(Workspace::CopyMotion),
+            "new action" | "action" | "new-action" => Some(Workspace::NewAction),
             "improve" => Some(Workspace::Fix),
             "history" => Some(Workspace::History),
             "server" | "model" | "bonsai" | "models" => Some(Workspace::Server),
@@ -213,6 +230,8 @@ pub struct AppState {
     /// The Convert workspace.
     pub convert: super::convert_ws::ConvertState,
     pub watch: super::watch_ws::WatchState,
+    /// The New action workspace.
+    pub action: super::action_ws::ActionState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -482,6 +501,7 @@ impl BonsaiApp {
             loras_ws: Default::default(),
             convert: Default::default(),
             watch: Default::default(),
+            action: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -557,6 +577,7 @@ impl BonsaiApp {
                     library_ws::on_event(&mut self.state, &other);
                     super::loras_ws::on_event(&mut self.state, &other);
                     super::watch_ws::on_event(&mut self.state, &other);
+                    super::action_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);
@@ -760,6 +781,8 @@ impl eframe::App for BonsaiApp {
             Workspace::Loras => super::loras_ws::show(&mut self.state, ctx),
             Workspace::Convert => super::convert_ws::show(&mut self.state, ctx),
             Workspace::Watch => super::watch_ws::show(&mut self.state, ctx),
+            Workspace::CopyMotion => super::watch_ws::show_copy(&mut self.state, ctx),
+            Workspace::NewAction => super::action_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),
             Workspace::Settings => settings::show(&mut self.state, ctx),

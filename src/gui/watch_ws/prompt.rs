@@ -39,9 +39,9 @@ pub(super) struct PromptJobs {
     armed: bool,
     /// Make the prompt once every description is in.
     write_after: bool,
-    writing: Option<(JobId, f64)>,
+    pub(super) writing: Option<(JobId, f64)>,
     lint: Option<LintReport>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 struct Describing {
@@ -117,7 +117,7 @@ fn undescribed(st: &WatchState) -> Vec<(String, PathBuf, RefRole)> {
 }
 
 /// The ticked shots with their texts, when every one is written.
-fn shots_of(st: &WatchState) -> Option<Vec<SavedShot>> {
+pub(super) fn shots_of(st: &WatchState) -> Option<Vec<SavedShot>> {
     match st.next() {
         // With the watching steps' own beats, poses and camera (not only the joined text).
         Next::Pieces(pieces) => Some(SavedShot::watched(&st.saved, &st.pieces, &pieces)),
@@ -126,7 +126,7 @@ fn shots_of(st: &WatchState) -> Option<Vec<SavedShot>> {
 }
 
 /// Why the prompt cannot be made now (`None`: it can).
-fn why_not(st: &WatchState, shots: Option<&[SavedShot]>) -> Option<String> {
+pub(super) fn why_not(st: &WatchState, shots: Option<&[SavedShot]>) -> Option<String> {
     let setup = &st.saved.prompt;
     let why = match shots {
         None if matches!(st.next(), Next::JoinShot { .. }) => "Finish watching first (step 3).".to_string(),
@@ -712,7 +712,7 @@ pub(super) fn drive(app: &mut AppState) {
 }
 
 /// Make the prompt (the descriptions it needs first).
-fn write(app: &mut AppState) {
+pub(super) fn write(app: &mut AppState) {
     let st = &mut app.watch;
     if st.prompt_jobs.writing.is_some() {
         return;

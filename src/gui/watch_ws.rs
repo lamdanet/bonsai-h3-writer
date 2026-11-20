@@ -14,6 +14,7 @@
 //! - Every answer is saved per video as it comes (Stop or a crash loses at most the request on its
 //!   way); a merged or combined text is out of date when what it was made from changes.
 
+mod copy;
 mod prompt;
 pub(super) mod steps;
 
@@ -60,6 +61,8 @@ type Found = Slot<Result<Vec<f32>, String>>;
 enum Tab {
     Shots,
     Text,
+    /// Copy motion: each shot's movements without times.
+    Moves,
     Prompt,
 }
 
@@ -130,6 +133,9 @@ pub struct WatchState {
     confirm_again: bool,
     /// The name texts use for the model ([`AppState::model_name`], set every frame).
     model: ModelName,
+    /// Shown as the Copy motion page (the same video and watching, another ending: [`copy`]).
+    copy: bool,
+    copy_jobs: copy::CopyJobs,
 }
 
 impl Default for WatchState {
@@ -168,6 +174,8 @@ impl Default for WatchState {
             prompt_jobs: Default::default(),
             confirm_again: false,
             model: ModelName::default(),
+            copy: false,
+            copy_jobs: Default::default(),
         }
     }
 }
@@ -281,7 +289,7 @@ impl WatchState {
 
     /// Another video may be opened: nothing runs for this one.
     fn may_open(&self) -> bool {
-        self.run.is_none() && self.combine.is_none() && !self.prompt_jobs.busy()
+        self.run.is_none() && self.combine.is_none() && !self.prompt_jobs.busy() && !self.copy_jobs.busy()
     }
 
     /// Open `path`: its frames are decoded once (shared with Convert and Fix). This video's
@@ -299,6 +307,7 @@ impl WatchState {
             env_checked: true,
             env_start: self.env_start,
             env_tab: self.env_tab,
+            copy: self.copy,
             ..Self::default()
         };
         let Some(ffmpeg) = ffmpeg.map(Path::to_path_buf) else {
@@ -527,9 +536,26 @@ struct Acts {
     download_ffmpeg: bool,
     restart: bool,
     prompt: prompt::PromptActs,
+    copy: copy::CopyActs,
 }
 
+/// The Watch page.
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
+    show_page(app, ctx, false);
+}
+
+/// The Copy motion page: Watch's video and watching, then another subject and a prompt without
+/// the video or times.
+pub fn show_copy(app: &mut AppState, ctx: &egui::Context) {
+    show_page(app, ctx, true);
+}
+
+fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool) {
+    if app.watch.copy != copy {
+        app.watch.copy = copy;
+        // The other page's tab may not be there (Movements).
+        app.watch.stage = Stage::Video;
+    }
     let ffmpeg = video::find_ffmpeg(app.config.ffmpeg_path.as_deref());
     // `BH3_WATCH_VIDEO=<file>` (screenshots and tests): open that video once; `BH3_WATCH_START=1`
     // starts once its frames and Bonsai's status are in; `BH3_WATCH_TAB=compare` shows Compare.
@@ -542,6 +568,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         app.watch.env_tab = match std::env::var("BH3_WATCH_TAB").unwrap_or_default().trim() {
             "prompt" => Some(Tab::Prompt),
             "text" => Some(Tab::Text),
+            "moves" => Some(Tab::Moves),
             "shots" => Some(Tab::Shots),
             _ => None,
         };
@@ -566,13 +593,16 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     drive(app, ffmpeg.as_deref());
     drive_combine(app);
     prompt::drive(app);
+    copy::drive(app);
     let st = &mut app.watch;
     let stage = st.stage();
     if stage != st.stage {
         // A new stage: its steps open and its tab shows.
         st.stage = stage;
         st.opened = [false; 4];
+        let moves_missing = prompt::shots_of(st).is_none_or(|s| !st.saved.copy.missing(&s).is_empty());
         st.tab = match stage {
+            Stage::Prompt if st.copy && (moves_missing || st.saved.prompt.prompt.trim().is_empty()) => Tab::Moves,
             Stage::Prompt if !st.saved.prompt.prompt.trim().is_empty() => Tab::Prompt,
             Stage::Prompt => Tab::Text,
             _ if st.run.is_some() || st.combine.is_some() => Tab::Text,
@@ -586,7 +616,8 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     }
     let now = app.time;
     let busy = app.watch.decoding.is_some() || app.watch.finding.is_some();
-    if busy || app.watch.run.is_some() || app.watch.combine.is_some() || app.watch.prompt_jobs.busy() {
+    let jobs = app.watch.prompt_jobs.busy() || app.watch.copy_jobs.busy();
+    if busy || app.watch.run.is_some() || app.watch.combine.is_some() || jobs {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
     if app.watch.play.is_some() {
@@ -684,6 +715,34 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     // ④ Change and ⑤ Prompt
     let ready = stage == Stage::Prompt;
     let look = if ready { Look::Open } else { Look::Later };
+    if st.copy {
+        // Copy motion: ④ Character, ⑤ Movements, ⑥ Length and prompt.
+        let note = match ready {
+            true => "Who does the movements (a picture) and where: the place in that picture, another picture's, or the video's.",
+            false => "After watching.",
+        };
+        let card = Card { n: 4, title: "Character", look, note, opened: false };
+        steps::card(ui, card, |ui| prompt::change(ui, st, env.now, &mut acts.prompt));
+        let note = match ready {
+            true => st.model.fill(
+                "{model} turns the timed beats into whole movements, in order, with no times, so each one gets time \
+                 to play out.",
+            ),
+            false => "After watching.".to_string(),
+        };
+        let card = Card { n: 5, title: "Movements", look, note: &note, opened: false };
+        steps::card(ui, card, |ui| copy::moves_step(ui, st, env.now, &mut acts.copy));
+        let note = match ready {
+            true => "As long as the movements need (or pick a length); ComfyUI gets only the pictures, no video.",
+            false => "After the movements.",
+        };
+        let card = Card { n: 6, title: "Length and prompt", look, note, opened: false };
+        steps::card(ui, card, |ui| copy::make(ui, st, env.now, &mut acts.copy));
+        if st.frames.is_some() {
+            more_options(ui, st, acts);
+        }
+        return;
+    }
     let note = if ready { "Optional: put another subject or place in the video." } else { "After watching." };
     let card = Card { n: 4, title: "Change (optional)", look, note, opened: false };
     steps::card(ui, card, |ui| prompt::change(ui, st, env.now, &mut acts.prompt));
@@ -1033,6 +1092,11 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
         ui.centered_and_justified(|ui| {
             let text = match st.decoding {
                 Some(_) => "Reading the video's frames...",
+                None if st.copy => {
+                    "Choose (or drop) a video of the movements to copy. {model} watches it shot by shot; then a \
+                     picture gives who does them (and where), and the prompt needs no video in ComfyUI: every \
+                     movement in order, each given time to play out."
+                }
                 None => {
                     "Choose (or drop) a video. {model} watches it shot by shot and writes everything that happens; \
                      from that you make the prompt, with another subject or place if you like."
@@ -1046,12 +1110,32 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
         ui.selectable_value(&mut st.tab, Tab::Shots, format!("{} Shots", icons::FRAMES));
         let saw = format!("{} What {} saw", icons::FILE_TEXT, st.model.mid());
         ui.selectable_value(&mut st.tab, Tab::Text, saw);
+        if st.copy {
+            ui.selectable_value(&mut st.tab, Tab::Moves, format!("{} Movements", icons::NOTE));
+        }
         ui.selectable_value(&mut st.tab, Tab::Prompt, format!("{} Prompt", icons::WRITE));
     });
     ui.add_space(6.0);
+    if st.tab == Tab::Moves && !st.copy {
+        st.tab = Tab::Text;
+    }
     match st.tab {
         Tab::Shots => shots_tab(ui, st, now, acts),
         Tab::Text => text_tab(ui, st, now, acts),
+        Tab::Moves => {
+            ScrollArea::vertical()
+                .id_salt("copy-moves-tab")
+                .auto_shrink([false, false])
+                .show(ui, |ui| copy::moves_tab(ui, st, now, &mut acts.copy))
+                .inner
+        }
+        Tab::Prompt if st.copy => {
+            ScrollArea::vertical()
+                .id_salt("copy-prompt-tab")
+                .auto_shrink([false, false])
+                .show(ui, |ui| copy::tab(ui, st, now, &mut acts.copy))
+                .inner
+        }
         Tab::Prompt => {
             ScrollArea::vertical()
                 .id_salt("watch-prompt-tab")
@@ -1393,6 +1477,7 @@ fn remember(shown: &mut VecDeque<String>, uri: &str) {
 fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, mut acts: Acts) {
     let now = app.time;
     prompt::apply(app, ctx, std::mem::take(&mut acts.prompt));
+    copy::apply(app, ctx, std::mem::take(&mut acts.copy));
     if let Some(tab) = acts.tab {
         app.watch.tab = tab;
     }
@@ -1850,6 +1935,7 @@ pub fn flush(app: &mut AppState) {
 /// Bonsai's answers.
 pub fn on_event(app: &mut AppState, ev: &Event) {
     prompt::on_event(app, ev);
+    copy::on_event(app, ev);
     on_combine_event(app, ev);
     let st = &mut app.watch;
     let Some((ask_id, k, step)) = st.run.as_ref().and_then(|r| r.ask.as_ref()).map(|a| (a.id, a.piece, a.step)) else {

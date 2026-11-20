@@ -2,6 +2,7 @@
 //! title and the Bonsai switch, editor areas with headers, side regions with collapsible cards,
 //! and a status bar.
 
+pub mod action_ws;
 pub mod app;
 pub mod camera_ws;
 pub mod chat;

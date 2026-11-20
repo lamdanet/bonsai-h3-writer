@@ -390,6 +390,76 @@ pub fn section(text: &str, name: &str) -> Option<String> {
 /// prompt's subject_definitions. `None` when a shot has no beats (its text is used as Bonsai
 /// writes it).
 pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Option<Vec<String>> {
+    paragraphs(shots, setup, written, None)
+}
+
+/// The movements of a prompt without the video and without times ([`crate::copy_motion`]): each
+/// shot's whole movements in order (`moves`, one list per shot) and where each shot starts in the
+/// new, longer clip (`starts`).
+#[derive(Debug, Clone, Copy)]
+pub struct Untimed<'a> {
+    pub moves: &'a [Vec<String>],
+    pub starts: &'a [f32],
+}
+
+/// The `[Shot N]` paragraphs of a prompt with no reference video and no times inside a shot: the
+/// camera, the place, the outfit and the poses as [`shot_paragraphs`] gives them, the beats
+/// replaced by the shot's whole movements one after another (First, ... Then ... Finally, ...),
+/// each to play out at a natural pace. Only the cuts keep a time (`At MM:SS.mmm`, from `starts`).
+pub fn untimed_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str, how: Untimed<'_>) -> Option<Vec<String>> {
+    if how.moves.len() != shots.len() || how.starts.len() != shots.len() {
+        return None;
+    }
+    paragraphs(shots, setup, written, Some(how))
+}
+
+/// Said after a shot's movements when there are no times: none is hurried, merged or skipped.
+pub const PACE_SENTENCE: &str = "Each movement plays out fully at a natural, unhurried pace before the next one \
+     begins, in this order, and none of them is skipped or merged into another";
+
+/// `text` without its times (`From 0.00 s to 1.67 s`, `between 0.5 and 1 s`, `(0.25-0.50 s)`, `at
+/// 1.2 s`, `over 2 seconds`), each sentence starting with a capital.
+pub fn untimed(text: &str) -> String {
+    static RES: std::sync::OnceLock<[regex::Regex; 4]> = std::sync::OnceLock::new();
+    let res = RES.get_or_init(|| {
+        let n = r"\d+(?:\.\d+)?";
+        [
+            regex::Regex::new(&format!(
+                r"(?i)\b(?:from|between)\s+{n}\s*(?:s|sec|seconds?)?\s*(?:to|and|until|-|–)\s*{n}\s*(?:s|sec|seconds?)\b,?\s*"
+            ))
+            .expect("from-to"),
+            regex::Regex::new(&format!(r"(?i),?\s*\(?\s*{n}\s*(?:-|–|to)\s*{n}\s*(?:s|sec|seconds?)\s*\)?:?")).expect("range"),
+            regex::Regex::new(&format!(
+                r"(?i),?\s+(?:at|around|by|until|after|before|over|for|within|in|about)\s+(?:the\s+)?(?:first\s+|last\s+|about\s+|roughly\s+)?{n}\s*(?:s|sec|seconds?)\b"
+            ))
+            .expect("at time"),
+            regex::Regex::new(&format!(r"(?i)\b{n}\s*(?:s|sec|seconds?)\b")).expect("bare time"),
+        ]
+    });
+    let mut out = text.to_string();
+    for re in res.iter() {
+        out = re.replace_all(&out, "").into_owned();
+    }
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let out = out.replace(" ,", ",").replace(",,", ",").replace(" .", ".").replace(".,", ".");
+    let sentences: Vec<String> = out
+        .split(". ")
+        .map(|s| {
+            let s = s.trim().trim_start_matches([',', ';', ' ']);
+            let mut c = s.chars();
+            c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    sentences.join(". ")
+}
+
+fn upper_first(text: &str) -> String {
+    let mut c = text.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+fn paragraphs(shots: &[SavedShot], setup: &Setup, written: &str, copy: Option<Untimed<'_>>) -> Option<Vec<String>> {
     let (offset, _) = span(shots)?;
     let (place, outfit) = (place_label(written), outfit_label(written));
     // Without an outfit label, each shot names the outfit chosen (the picture's, or the video
@@ -414,17 +484,28 @@ pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Opt
                 .or_else(|| section(&shot.text, name))
                 .map(|t| one_line(&watch::shift_times(&t, -offset)))
         };
-        let beats = own(&shot.beats, "beats")?;
-        let tidy =
-            |t: &str| at_re.replace_all(&labels(&clean_note(t, drop_hair, drop_clothes, drop_place)), "").to_string();
+        // Without times the beats are not needed: the shot's movements take their place.
+        let beats = match copy {
+            None => own(&shot.beats, "beats")?,
+            Some(_) => String::new(),
+        };
+        let tidy = |t: &str| {
+            let t = at_re.replace_all(&labels(&clean_note(t, drop_hair, drop_clothes, drop_place)), "").to_string();
+            if copy.is_some() {
+                untimed(&t)
+            } else {
+                t
+            }
+        };
         // A pose note without its time, opened by where it is in the shot.
         let pose_at = |pose: &str, when: &str| {
             let rest = pose_time_re().replace(pose, "").trim_start_matches([',', ' ']).to_string();
-            format!("{when}, {}", tidy(&rest))
+            format!("{when}, {}", watch::lower_first(&tidy(&rest)))
         };
         let mut sentences: Vec<String> = Vec::new();
         if i > 0 {
-            sentences.push(format!("At {}, the camera cuts", lengths::shot_timestamp(shot.start_s - offset)));
+            let start = copy.map_or(shot.start_s - offset, |c| c.starts[i]);
+            sentences.push(format!("At {}, the camera cuts", lengths::shot_timestamp(start)));
         }
         if let Some(camera) = own(&shot.camera, "camera") {
             sentences.push(tidy(&camera));
@@ -446,16 +527,39 @@ pub fn shot_paragraphs(shots: &[SavedShot], setup: &Setup, written: &str) -> Opt
         if let Some((start, _)) = &poses {
             sentences.push(pose_at(start, "At the start"));
         }
-        for (a, b, text) in beat_list(&beats) {
-            let text = tidy(&text);
-            if !text.is_empty() {
-                sentences.push(format!("From {a} to {b} s, {}", watch::lower_first(&text)));
+        match copy {
+            None => {
+                for (a, b, text) in beat_list(&beats) {
+                    let text = tidy(&text);
+                    if !text.is_empty() {
+                        sentences.push(format!("From {a} to {b} s, {}", watch::lower_first(&text)));
+                    }
+                }
+            }
+            Some(c) => {
+                let moves: Vec<String> =
+                    c.moves[i].iter().map(|m| tidy(m)).filter(|m| !m.trim().trim_end_matches('.').is_empty()).collect();
+                let n = moves.len();
+                for (k, m) in moves.iter().enumerate() {
+                    let m = watch::lower_first(m.trim().trim_end_matches(['.', ';', ' ']));
+                    sentences.push(match (k, n) {
+                        (_, 1) => upper_first(&m),
+                        (0, _) => format!("First, {m}"),
+                        (k, n) if k + 1 == n && n > 2 => format!("Finally, {m}"),
+                        _ => format!("Then {m}"),
+                    });
+                }
+                if n > 0 {
+                    sentences.push(PACE_SENTENCE.to_string());
+                }
             }
         }
         if let Some((_, Some(end))) = &poses {
             sentences.push(pose_at(end, "At the end of the shot"));
         }
-        sentences.push("The shot's camera and movement follow <Video 1>".to_string());
+        if copy.is_none() {
+            sentences.push("The shot's camera and movement follow <Video 1>".to_string());
+        }
         let body: Vec<String> =
             sentences.iter().map(|s| s.trim().trim_end_matches(['.', ';', ',', ' ']).to_string()).collect();
         out.push(format!("[Shot {}] {}.", i + 1, body.join(". ")));

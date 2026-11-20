@@ -672,6 +672,13 @@ pub struct Saved {
     /// What the prompt changes and the prompt last written.
     #[serde(default)]
     pub prompt: crate::video_prompt::Setup,
+    /// Copy motion: the shots' movements without times and the length picked.
+    #[serde(default, skip_serializing_if = "is_default_copy")]
+    pub copy: crate::copy_motion::CopySetup,
+}
+
+fn is_default_copy(c: &crate::copy_motion::CopySetup) -> bool {
+    *c == crate::copy_motion::CopySetup::default()
 }
 
 /// A watched shot: its number (from 1, over all the video's shots), times and text (the video's
