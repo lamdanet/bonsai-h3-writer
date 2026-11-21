@@ -382,6 +382,20 @@ pub fn sections(text: &str) -> Vec<(String, String)> {
     for line in text.lines() {
         let trimmed = line.trim().trim_start_matches(['*', '#', ' ']).replace("**", "");
         let head = trimmed.split_once(':').map(|(h, rest)| (h.trim().to_ascii_lowercase(), rest.trim().to_string()));
+        // "Start pose:", "End pose:", "Pose (start/end):", "Poses:" are the pose; a second one joins
+        // the first (the start and the end pose).
+        let head = head.map(|(h, rest)| match h.as_str() {
+            "start pose" | "end pose" | "poses" => ("pose".to_string(), rest),
+            _ if h.starts_with("pose (") => ("pose".to_string(), rest),
+            _ => (h, rest),
+        });
+        if let (Some((h, rest)), Some((last, body))) = (&head, out.last_mut()) {
+            if h == "pose" && last == "pose" {
+                body.push(' ');
+                body.push_str(rest);
+                continue;
+            }
+        }
         match head {
             Some((h, rest)) if NAMES.contains(&h.as_str()) => out.push((h, rest)),
             _ if trimmed.is_empty() => {}
@@ -500,6 +514,51 @@ pub fn untimed(text: &str) -> String {
     sentences.join(". ")
 }
 
+/// "touches the front of her bikini bottom" -> "touches the hips", "pulls at his shirt" -> "pulls at
+/// the chest": where a movement goes, without the garment.
+fn onto_body(text: &str) -> String {
+    static RES: std::sync::OnceLock<[(regex::Regex, &'static str); 2]> = std::sync::OnceLock::new();
+    let [bottoms, tops] = RES.get_or_init(|| {
+        // Only colours, materials and cuts between the owner and the garment ("her pale pink
+        // bikini bottom"); any other word ("the top of her head near the top") is not a garment.
+        let lead = r"(?i)\b(to|at|near|on|over|against|toward|towards|of|from|with|by|along|across|touch(?:es)?|brush(?:es)?)\s+(?:the\s+(?:front|side|back|edge|hem|waistband)\s+of\s+)?(?:her|his|their|its|the)\s+(?:(?:pale|light|dark|bright|deep|pink|black|white|red|blue|navy|green|yellow|orange|purple|grey|gray|brown|beige|cream|gold|golden|silver|sheer|tight|loose|thin|wet|wet-look|cropped|denim|lace|cotton|silk|satin|leather|striped|floral|two-piece|one-piece|halter-neck|high-waisted)\s+){0,3}";
+        [
+            (
+                regex::Regex::new(&format!(
+                    r"{lead}(?:bikini\s+bottoms?|swimsuit\s+bottoms?|bottoms|thong|panties|underwear|briefs|shorts|skirt|trousers|pants|jeans)\b"
+                ))
+                .expect("bottoms"),
+                "$1 the hips",
+            ),
+            (
+                regex::Regex::new(&format!(
+                    r"{lead}(?:bikini\s+top|crop\s+top|tank\s+top|halter\s+top|tube\s+top|swimsuit\s+top|bra|shirt|blouse|sweater|jumper|hoodie|jacket|neckline)\b"
+                ))
+                .expect("tops"),
+                "$1 the chest",
+            ),
+        ]
+    });
+    let text = bottoms.0.replace_all(text, bottoms.1);
+    tops.0.replace_all(&text, tops.1).into_owned()
+}
+
+/// A place's description without the people in it: Bonsai's place text of a picture of a person
+/// named their skin, sheen and bikini ("highlights on wet skin ... warm orange from the bikini
+/// bottom"), which brought the look back into the prompt.
+pub fn place_only(text: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let body = RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:skin|sheen|body|bodies|her|his|their|woman|man|person|people|subject)\b")
+            .expect("body")
+    });
+    let kept: Vec<&str> = text.split_inclusive(". ").filter(|s| !names_clothes(s) && !body.is_match(s)).collect();
+    match kept.is_empty() {
+        true => text.trim().to_string(),
+        false => kept.concat().trim().to_string(),
+    }
+}
+
 fn upper_first(text: &str) -> String {
     let mut c = text.chars();
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
@@ -574,6 +633,7 @@ fn paragraphs(shots: &[SavedShot], setup: &Setup, written: &str, copy: Option<Un
             sentences.push(format!("The shot takes place in <Subject {n}>"));
         }
         match (outfit, &worn) {
+            (Some(_), _) if setup.low() => {}
             (Some(n), _) => sentences.push(format!("<Subject 1> wears <Subject {n}>")),
             (None, Some(w)) => {
                 sentences.push(format!("<Subject 1> wears {} from {}", definite(w), outfit_source(setup)))
@@ -706,6 +766,9 @@ fn clean_note(text: &str, hair: bool, clothes: bool, place: bool) -> String {
         .expect("no moves")
     });
     let text = none_re.replace_all(text, "");
+    // A movement onto the old clothes stays, said by the body place ("touches the front of her
+    // bikini bottom" -> "touches the hips"): taking the clause out lost the movement.
+    let text = if clothes { onto_body(&text) } else { text.into_owned() };
     // A clause with its clothes taken out (`None`: nothing of it is left).
     let unclothed = |clause: &str| -> Option<String> {
         if !clothes || !names_clothes(clause) {
@@ -838,12 +901,27 @@ pub fn place_label(prompt: &str) -> Option<u32> {
         "studio",
         "landscape",
         "location",
+        "cafe",
+        "café",
+        "bar",
+        "shop",
+        "kitchen",
+        "bedroom",
+        "lake",
+        "lakeside",
+        "shore",
+        "forest",
+        "field",
+        "city",
+        "terrace",
+        "balcony",
     ];
     prompt.lines().find_map(|line| {
         let c = re.captures(line.trim())?;
         let n: u32 = c[1].parse().ok()?;
         let head = c[2].to_lowercase();
-        (n != 1 && words.iter().any(|w| head.contains(w))).then_some(n)
+        let named = head.split(|c: char| !c.is_alphanumeric() && c != 'é').any(|w| words.contains(&w));
+        (n != 1 && named).then_some(n)
     })
 }
 
@@ -924,7 +1002,15 @@ pub fn put_shots(prompt: &str, paragraphs: &[String]) -> String {
 /// the subject's descriptions may describe someone under 18.
 pub fn keep_outfit(prompt: &str, setup: &Setup) -> String {
     if setup.low() {
-        return subject_detail::low_lines(prompt, subject_detail::who(setup));
+        let lowered = subject_detail::low_lines(prompt, &subject_detail::who(setup));
+        // Bonsai's outfit label (`<Subject 3> is the pink bikini ...`) goes with its retention line.
+        return match outfit_label(&lowered) {
+            Some(n) => {
+                let label = format!("<Subject {n}>");
+                lowered.lines().filter(|l| !l.trim_start().starts_with(&label)).collect::<Vec<_>>().join("\n")
+            }
+            None => lowered,
+        };
     }
     if !setup.swaps() || outfit_label(prompt).is_some() {
         return prompt.to_string();
@@ -1061,7 +1147,14 @@ fn bare(setup: &Setup, written: &str) -> bool {
 
 /// `text` may describe someone under 18 (an age, `teen`, `girl`, `child` ...).
 pub(crate) fn may_be_minor(text: &str) -> bool {
-    false
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:teen\w*|mid-teens|adolescen\w*|pre-?teens?|tweens?|child\w*|kids?|girls?|boys?|minors?|underage|juvenile|schoolgirl|schoolboy|school\s+uniform|loli\w*|youthful-looking|baby-faced)\b|\b(?:1[0-7]|[1-9])\s*(?:-\s*)?(?:years?[\s-]*old|yo|y/o)\b",
+        )
+        .expect("minor")
+    });
+    re.is_match(text)
 }
 
 /// A description of no outfit: an animal or a creature (fur, feathers, scales), or a subject
@@ -1160,7 +1253,7 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
             false => taken.iter().map(|&p| setup.part_text(Source::Picture, p)).filter(|t| !t.is_empty()).collect(),
         };
         if pic_place {
-            what.push(format!("The place: {}", one_line(setup.text(Source::Picture, RefRole::Place))));
+            what.push(format!("The place: {}", one_line(&place_only(setup.text(Source::Picture, RefRole::Place)))));
         }
         let role = match (swaps, pic_place) {
             (true, true) => "person + place",
@@ -1176,7 +1269,7 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
     }
     let place_ref = (setup.place == PlaceFrom::OtherPicture && setup.place_picture.is_some()).then(&mut new_ref);
     if let Some(n) = place_ref {
-        let text = one_line(setup.text(Source::PlacePicture, RefRole::Place));
+        let text = one_line(&place_only(setup.text(Source::PlacePicture, RefRole::Place)));
         lines.push(format!("Ref {n}: {text} (place). Use the place from Ref {n}."));
     }
     let place_from_video = setup.place == PlaceFrom::Video;
@@ -1210,7 +1303,7 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
                  subject_definitions, write the person's line word for word as: \"{}\" Write nothing else of \
                  how they look anywhere - not in the style line, the retention lines or any shot: no clothes, \
                  swimwear, colours of clothing, hair, skin or body shape.",
-                subject_detail::low_line(subject_detail::who(setup))
+                subject_detail::low_line(&subject_detail::who(setup))
             ));
         }
         Some(n) => {
@@ -1268,14 +1361,16 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         let from = place_ref.or(picture_ref).unwrap_or(1);
         video.push_str(&format!(
             " The place comes from Ref {from}, never from Video 1: leave out any ground, grass, water or sky a shot \
-             line names."
+             line names. Begin the place's line in subject_definitions with \"<Subject 2> is the ... in <Picture \
+             {from}>\"."
         ));
     }
     lines.push(video);
     // <Video 1> where the guide cites it: its own line in subject_definitions, the summary, its
     // retention line and each shot.
     lines.push(format!("Write in subject_definitions, as its last line: \"{VIDEO_LINE}\""));
-    let follow = format!("in {} that follow the cuts, camera and movement of <Video 1>", plural(shots.len(), "shot"));
+    let verb = if shots.len() == 1 { "follows" } else { "follow" };
+    let follow = format!("in {} that {verb} the cuts, camera and movement of <Video 1>", plural(shots.len(), "shot"));
     match other_subject {
         true => {
             lines.push(format!("Write in the summary: \"{}\" and that the target video is {follow}.", excluded(setup)))
@@ -1289,7 +1384,7 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         "Video 1 shots (one [Shot N] for each, opening at its cut time; about {words} words per shot and {} in all, \
          as the guide's 350-500 words). Write each [Shot N] as plain sentences in this order: (1) the framing, \
          the camera's height and angle and the camera move from its Camera note, in its words (\"from head to \
-         feet\", \"above, looking down\", \"arcs around her to the right\" stay as they are; an arc is not a pan), \
+         feet\", \"above, looking down\", \"arcs around the subject to the right\" stay as they are; an arc is not a pan), \
          once - never again in the beats; (2) the Start pose, opening with its time (\"At 0.00 s\"): which way the body and face are \
          turned, and where the arms and legs are; (3) one sentence for each beat, opening with its times (\"From \
          0.25 to 0.50 s\"), with what moves, which way and how far as the beat says it - the arm or leg by the \
@@ -1358,9 +1453,15 @@ pub fn request(shots: &[SavedShot], setup: &Setup) -> Option<String> {
         true => format!(" The video's part lasts {length:.2} s: the last moment holds to the end."),
         false => String::new(),
     };
+    let light = match setup.place {
+        PlaceFrom::Video => "Video 1's light and colours".to_string(),
+        _ => format!(
+            "Ref {}'s light and colours (Video 1 gives only the cuts, camera and movement)",
+            place_ref.or(picture_ref).unwrap_or(1)
+        ),
+    };
     lines.push(format!(
-        "{} s (real length {} s), {take}. Style: natural live-action look, true to Video 1's light and \
-         colours.{hold}",
+        "{} s (real length {} s), {take}. Style: natural live-action look, true to {light}.{hold}",
         duration_text(d),
         lengths::format_real(d)
     ));
@@ -1654,6 +1755,38 @@ mod tests {
         // Two pieces: the middle poses are left out (the beats tell them).
         let (start, end) = split_pose("At 0.00 s, side-on. At 1.00 s, turning. At 1.00 s, turning. At 2.00 s, front.");
         assert_eq!((start.as_str(), end.as_deref()), ("At 0.00 s, side-on", Some("At 2.00 s, front")));
+    }
+
+    #[test]
+    fn a_movement_onto_clothes_keeps_its_body_place() {
+        assert_eq!(
+            onto_body("her left hand moves to touch the front of her pale pink bikini bottom"),
+            "her left hand moves to touch the hips"
+        );
+        assert_eq!(onto_body("she touches her crop top"), "she touches the chest");
+        assert_eq!(
+            onto_body("the top of her head near the top of the frame"),
+            "the top of her head near the top of the frame"
+        );
+        assert_eq!(onto_body("which pulls her top taut"), "which pulls her top taut");
+    }
+
+    #[test]
+    fn the_place_text_leaves_the_people_out() {
+        let text = "A bright tropical beach at midday. The light creates strong highlights on wet skin and a glossy \
+                    sheen across the body. The palette is sky blue and warm orange from the bikini bottom. Palms \
+                    sway at the left.";
+        assert_eq!(place_only(text), "A bright tropical beach at midday. Palms sway at the left.");
+        // Nothing left: the text as it is.
+        assert_eq!(place_only("Her skin glows."), "Her skin glows.");
+    }
+
+    #[test]
+    fn start_and_end_pose_headings_are_one_pose() {
+        let s = sections("Look: x\nStart pose: At 0.00 s she stands.\nEnd pose: At 1.50 s she sits.\nCamera: y");
+        assert_eq!(s[1], ("pose".to_string(), "At 0.00 s she stands. At 1.50 s she sits.".to_string()));
+        assert_eq!(s[2].0, "camera");
+        assert_eq!(section("Pose (start/end): At 0.00 s up", "pose").as_deref(), Some("At 0.00 s up"));
     }
 
     #[test]

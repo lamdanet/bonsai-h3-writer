@@ -332,7 +332,7 @@ pub fn part_text(doc: &FramesDoc, part: &Part, before: Option<&str>) -> String {
 pub fn clean_answer(answer: &str) -> String {
     let text = answer.replace("**", "").replace("__", "");
     let text = text.trim();
-    let start = ["Look:", "Motion:", "Character:", "Camera:", "Environment:", "Beats:"]
+    let start = ["Look:", "Pose:", "Motion:", "Character:", "Camera:", "Environment:", "Beats:"]
         .iter()
         .filter_map(|l| text.find(l))
         .min()

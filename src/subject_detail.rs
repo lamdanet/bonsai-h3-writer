@@ -200,8 +200,21 @@ pub fn parse_corrected(answer: &str, asked: &[(String, String)]) -> Vec<(String,
 }
 
 /// The picture's "who" text (Low detail).
-pub fn who(setup: &Setup) -> &str {
-    setup.text(Source::Picture, RefRole::Who).trim()
+pub fn who(setup: &Setup) -> String {
+    few_words(setup.text(Source::Picture, RefRole::Who))
+}
+
+/// The model's "who it is" in a few words: up to its first detail ("a young woman with long hair"
+/// -> "a young woman"), six words at most.
+pub fn few_words(text: &str) -> String {
+    let text = text.trim().trim_end_matches('.');
+    let low = text.to_lowercase();
+    let cut = [" with ", " in ", " wearing ", " who ", ",", ";", ". ", " - "]
+        .iter()
+        .filter_map(|s| low.find(s))
+        .min()
+        .unwrap_or(text.len());
+    text[..cut].split_whitespace().take(6).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -222,6 +235,14 @@ mod tests {
         let without = crate::variants::without_video(&p).expect("a prompt");
         assert!(!without.contains("<Video 1>"), "{without}");
         assert!(without.contains("the young woman whose whole look comes from <Picture 1>; preserve"), "{without}");
+    }
+
+    #[test]
+    fn who_is_a_few_words() {
+        assert_eq!(few_words("A young woman with long black hair in a pink bikini."), "A young woman");
+        assert_eq!(few_words("a ginger cat"), "a ginger cat");
+        assert_eq!(few_words("an old man, smiling"), "an old man");
+        assert_eq!(few_words("one two three four five six seven eight"), "one two three four five six");
     }
 
     #[test]

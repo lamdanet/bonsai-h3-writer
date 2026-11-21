@@ -87,7 +87,7 @@ impl Cast {
         use crate::video_prompt::{Part, PlaceFrom, Source};
         // Low detail: only who it is (the picture gives the rest of the look).
         let who: Vec<String> = match setup.low() {
-            true => vec![crate::subject_detail::who(setup).to_string()],
+            true => vec![crate::subject_detail::who(setup)],
             false => Part::ALL
                 .into_iter()
                 .filter(|&p| setup.from_picture(p))
@@ -96,9 +96,13 @@ impl Cast {
                 .collect(),
         };
         let place = match setup.place {
-            PlaceFrom::SamePicture => setup.text(Source::Picture, crate::request::RefRole::Place),
-            PlaceFrom::OtherPicture => setup.text(Source::PlacePicture, crate::request::RefRole::Place),
-            PlaceFrom::Video => "",
+            PlaceFrom::SamePicture => {
+                video_prompt::place_only(setup.text(Source::Picture, crate::request::RefRole::Place))
+            }
+            PlaceFrom::OtherPicture => {
+                video_prompt::place_only(setup.text(Source::PlacePicture, crate::request::RefRole::Place))
+            }
+            PlaceFrom::Video => String::new(),
         };
         Self { who: who.join(". "), place: place.trim().to_string(), low: setup.low() }
     }
@@ -333,7 +337,7 @@ different place, keeping every movement, time and camera move exactly as it is."
 pub fn adapt_messages(text: &str, cast: &Cast) -> Vec<ChatMessage> {
     let mut who = String::new();
     if !cast.who.trim().is_empty() {
-        who.push_str(&format!("The person: {}\n", cast.who.trim()));
+        who.push_str(&format!("The subject: {}\n", cast.who.trim()));
     }
     if !cast.place.trim().is_empty() {
         who.push_str(&format!("The place: {}\n", cast.place.trim()));
@@ -341,20 +345,33 @@ pub fn adapt_messages(text: &str, cast: &Cast) -> Vec<ChatMessage> {
     let look = match cast.who.trim().is_empty() {
         true => "- Look: keep it as it is.\n",
         false if cast.low => {
-            "- Look: only who the new person is, as given - their face, hair, body and clothes come from their \
+            "- Look: only who the new subject is, as given - their face, hair, body and clothes come from their \
                   picture and are not described: never name a garment, swimwear, a colour of clothing, a hairstyle \
-                  or a body shape anywhere. A movement onto the old clothes or hair stays, said plainly (touches \
-                  her bikini bottom -> touches her hip; her ponytail swings -> her hair swings).\n"
+                  or a body shape anywhere.\n"
         }
         false => {
-            "- Look: the new person only, from their description - nothing of the old person's face, hair, body \
-                  or clothes.\n"
+            "- Look: the new subject only, from their description - nothing of the old subject's face, hair, \
+                  body or clothes.\n"
         }
     };
     let place = match cast.place.trim().is_empty() {
         true => "- Environment: keep it as it is.\n",
         false => {
             "- Environment: the new place only, from its description, with its light - nothing of the old place.\n"
+        }
+    };
+    // With Low detail nothing of the new clothes is known: a movement onto the old ones names the
+    // body place instead.
+    let clothes = match cast.low {
+        true => {
+            "Where a movement touches or moves the old clothes or hair, name the body part instead (touches the \
+             bikini bottom -> touches the front of the hips; the ponytail swings -> the hair swings); never name a \
+             garment."
+        }
+        false => {
+            "Only the words about the old subject's clothes, hair and surroundings change to the new ones - the old \
+             top stretching becomes the new subject's own clothes moving; a ponytail swaying becomes their own hair \
+             moving as it can."
         }
     };
     // The Motion transfer page's fuller notes have the poses too ([`rich`]).
@@ -369,10 +386,9 @@ pub fn adapt_messages(text: &str, cast: &Cast) -> Vec<ChatMessage> {
          Write the same description for them, in the same format {format} and \
          as long and detailed as it is.\n{look}{place}\
          - Motion, Camera and Beats: every movement, pose, time, side (the picture's left or right) and camera move \
-         stays exactly as it is. Only the words about the old person's clothes, hair and surroundings change to the \
-         new ones - the old top stretching becomes the new person's own top or dress; a ponytail swaying becomes \
-         their own hair moving as it can; standing on grass by a lake becomes standing on the new place's ground - or \
-         go when nothing fits.\n\
+         stays exactly as it is. {clothes} Standing on grass by a lake becomes standing on the new place's ground - \
+         or it goes when nothing fits.\n\
+         - Use the new subject's own pronoun (he, she, they or it) everywhere.\n\
          - Keep the names (Subject 1, Subject 2).\n\
          Answer only with the description.",
         text.trim()
@@ -785,7 +801,7 @@ mod tests {
         let cast = Cast { who: "a man in a navy suit".into(), place: "a sunlit café".into(), low: false };
         let user = adapt_messages(&s.text, &cast).into_iter().map(|m| format!("{m:?}")).collect::<String>();
         assert!(
-            user.contains("The person: a man in a navy suit") && user.contains("The place: a sunlit café"),
+            user.contains("The subject: a man in a navy suit") && user.contains("The place: a sunlit café"),
             "{user}"
         );
         assert!(user.contains("From 0.00 to 1.00 s, she stands on grass"), "the watched text goes along: {user}");

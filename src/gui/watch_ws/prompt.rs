@@ -507,7 +507,13 @@ fn correct_box(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs
     }
     ui.add_space(4.0);
     ui.label(RichText::new("Something wrong? Say what, or what to change:").small().color(Palette::TEXT_DIM));
-    let hint = "e.g. she is curvy: big chest, wide hips, not slim or narrow · make the outfit a red dress";
+    if st.saved.prompt.low() {
+        let text = "With Low only who it is (and the place) can be corrected: to change the body or the clothes, \
+                    pick Normal or Detailed.";
+        ui.add(egui::Label::new(RichText::new(text).small().color(Palette::TEXT_FAINT)).wrap());
+    }
+    let jobs = &mut st.prompt_jobs;
+    let hint = "e.g. a man, not a woman · curvy: big chest, wide hips, not slim · make the outfit a red dress";
     let edit = TextEdit::multiline(&mut jobs.correction).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY);
     ui.add_enabled(jobs.correcting.is_none(), edit);
     ui.horizontal(|ui| {

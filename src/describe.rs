@@ -142,7 +142,8 @@ pub fn instruction(role: RefRole) -> &'static str {
         RefRole::Pose => POSE_QUESTION,
         RefRole::Place => {
             "Describe the place only: the kind of setting, the light and time of day, the key objects and \
-             surfaces, the colours and the mood. Leave out any people."
+             surfaces, the colours and the mood. Leave out any people and anything on or about them: skin, \
+             sheen, clothes and their colours."
         }
         RefRole::PersonAndPlace => concat!(
             "In up to 150 words, describe the person first, in this order: ",
@@ -184,20 +185,20 @@ pub fn instruction(role: RefRole) -> &'static str {
             "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
              bottom). Write at most 45 words about what the person does across the shot, as one continuous moment \
              in the present tense, and never mention frames, panels or the picture. Say in order: where the arms \
-             and hands are and how they move, head turns and where she looks, turns of the body, hip sways, steps \
-             (only when the feet clearly move to a new spot, else she stands in place), and her expression. Call \
-             her \"the woman\" (or \"the man\"). Never describe the shot size or the camera (they are found \
-             separately), her face, hair, body shape or clothes, and never name the ground, grass, water, sky or \
-             anything else around her."
+             and hands are and how they move, head turns and where it looks, turns of the body, hip sways, steps \
+             (only when the feet clearly move to a new spot, else it stands in place), and its expression. Call \
+             it \"the subject\". Never describe the shot size or the camera (they are found separately), its \
+             face, hair, body shape or clothes, and never name the ground, grass, water, sky or anything else \
+             around it."
         }
         RefRole::VideoShot => {
             "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
              bottom). Write at most 55 words about the shot as one continuous moment, in the present tense, and \
              never mention frames, panels or the picture. First what the person does, in order: arm and hand \
-             movements, head turns and where she looks, turns of the body, hip sways, steps (only when the feet \
-             clearly move to a new spot). Then the place and its light in a few words. Call her \"the woman\" (or \
-             \"the man\"); leave out the shot size and the camera (they are found separately), and her face and \
-             clothes (they are described elsewhere)."
+             movements, head turns and where it looks, turns of the body, hip sways, steps (only when the feet \
+             clearly move to a new spot). Then the place and its light in a few words. Call it \"the subject\"; \
+             leave out the shot size and the camera (they are found separately), and its face and clothes (they \
+             are described elsewhere)."
         }
         RefRole::VideoCamera => {
             "The picture holds three frames of ONE shot of a video, in time order (left to right, or top to \
