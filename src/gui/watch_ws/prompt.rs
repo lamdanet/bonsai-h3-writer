@@ -243,6 +243,17 @@ pub(super) fn relint(st: &mut WatchState) {
     };
 }
 
+/// Who and where, in a line (step 4 folded): the picture's subject and the place.
+pub(super) fn who_where(st: &WatchState) -> String {
+    let setup = &st.saved.prompt;
+    let name = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+    video_prompt::summary(
+        setup,
+        &name(setup.picture.as_deref()).unwrap_or_default(),
+        &name(setup.place_picture.as_deref()).unwrap_or_default(),
+    )
+}
+
 /// Step 4, Change (optional): a picture, and for each part of the subject and the place where it
 /// comes from - the video or the picture; the new video in a sentence; what Bonsai sees.
 pub(super) fn change(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptActs) {
@@ -253,11 +264,13 @@ pub(super) fn change(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Prom
     picture_box(ui, setup.picture.as_deref(), Which::Picture, acts);
     ui.add_space(6.0);
     let has = setup.picture.is_some();
-    // The parts table: a row per part, a column for the video and one for the picture.
+    // The table: a row for the character and one for the place, a column for the video, your
+    // picture and another picture (the place only).
     ui.horizontal(|ui| {
         ui.add_space(LABEL_W);
         cell(ui, 96.0, |ui| column_head(ui, still.as_deref(), "The video"));
         cell(ui, 96.0, |ui| column_head(ui, setup.picture.as_deref(), "Your picture"));
+        cell(ui, 96.0, |ui| column_head(ui, setup.place_picture.as_deref(), "Another picture"));
     });
     let pic_tip = if has { "From your picture" } else { "Choose a picture first" };
     // The character as one: face, hair, body and clothes together.
@@ -289,12 +302,13 @@ pub(super) fn change(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Prom
         if r.clicked() {
             acts.place = Some(PlaceFrom::SamePicture);
         }
+        let other = setup.place == PlaceFrom::OtherPicture;
+        let r = cell(ui, 20.0, |ui| ui.radio(other, "").on_hover_text("The place from another picture"));
+        if r.clicked() && !other {
+            acts.place = Some(PlaceFrom::OtherPicture);
+        }
     });
-    let other = setup.place == PlaceFrom::OtherPicture;
-    if ui.radio(other, "The place from another picture").clicked() && !other {
-        acts.place = Some(PlaceFrom::OtherPicture);
-    }
-    if other {
+    if setup.place == PlaceFrom::OtherPicture {
         picture_box(ui, setup.place_picture.as_deref(), Which::Place, acts);
     }
     if setup.swaps() {
@@ -348,8 +362,11 @@ fn picture_box(ui: &mut Ui, path: Option<&Path>, which: Which, acts: &mut Prompt
         return;
     };
     ui.horizontal(|ui| {
-        let img = egui::Image::new(util::file_uri(path)).max_height(64.0).max_width(64.0);
-        ui.add(img.corner_radius(CornerRadius::same(5)));
+        // The table's column shows your picture; the place's picture is shown here.
+        if which == Which::Place {
+            let img = egui::Image::new(util::file_uri(path)).max_height(64.0).max_width(64.0);
+            ui.add(img.corner_radius(CornerRadius::same(5)));
+        }
         ui.vertical(|ui| {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             ui.add(egui::Label::new(RichText::new(name).small()).truncate());

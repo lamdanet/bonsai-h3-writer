@@ -134,9 +134,7 @@ impl Workspace {
                 "A video's movements done by the subject of a picture: no video in ComfyUI, each movement given time"
             }
             Workspace::NewAction => "A prompt that works, written again with another action in your words",
-            Workspace::MotionTransfer => {
-                "A video's motion on the subject of a picture, with the video as reference: the prompt and ComfyUI's input video"
-            }
+            Workspace::MotionTransfer => "Make the subject of your picture move like a video",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The model server: which model runs, its files and the GPU",
             Workspace::Settings => "Look, prompt writing and the model server",

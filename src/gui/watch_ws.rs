@@ -119,7 +119,7 @@ pub struct WatchState {
     /// The stage last shown (a new one opens its steps and its tab).
     stage: Stage,
     /// Finished steps opened again (Change), by number.
-    opened: [bool; 4],
+    opened: [bool; 7],
     /// `BH3_WATCH_TAB`: the tab to show once the video is open.
     env_tab: Option<Tab>,
     /// The shot playing.
@@ -172,7 +172,7 @@ impl Default for WatchState {
             dirty_since: None,
             tab: Tab::Shots,
             stage: Stage::Video,
-            opened: [false; 4],
+            opened: [false; 7],
             env_tab: None,
             play: None,
             viewer: Default::default(),
@@ -636,7 +636,7 @@ fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool, transfer: bool
     if stage != st.stage {
         // A new stage: its steps open and its tab shows.
         st.stage = stage;
-        st.opened = [false; 4];
+        st.opened = [false; 7];
         let moves_missing = prompt::shots_of(st).is_none_or(|s| !st.saved.copy.missing(&s).is_empty());
         st.tab = match stage {
             Stage::Prompt if st.transfer => transfer::tab_after_watching(st),
@@ -761,21 +761,36 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
             true => "Who moves like the video (a picture) and where: the place in that picture, another picture's, or the video's.",
             false => "After watching.",
         };
-        let card = Card { n: 4, title: "Character", look, note, opened: false };
-        steps::card(ui, card, |ui| prompt::change(ui, st, env.now, &mut acts.prompt));
-        let note = match ready {
-            true => st.model.fill(
-                "{model} writes What {model} saw again with your picture's character and place: the same movements, \
-                 poses, times and camera.",
-            ),
-            false => "After watching.".to_string(),
+        // ④ done once a picture is chosen and looked at; ⑤ once every shot is written for it.
+        let chosen = st.saved.prompt.swaps() || st.saved.prompt.place != bh3::video_prompt::PlaceFrom::Video;
+        let char_done = ready && chosen && !prompt::looks_pending(st) && !prompt::looking(st);
+        let summary;
+        let (look4, note4) = match char_done {
+            true => {
+                summary = prompt::who_where(st);
+                (Look::Done, summary.as_str())
+            }
+            false => (look, note),
         };
-        let card = Card { n: 5, title: "For your picture", look, note: &note, opened: false };
-        steps::card(ui, card, |ui| copy::adapt_step(ui, st, env.now, &mut acts.copy));
+        let card = Card { n: 4, title: "Character", look: look4, note: note4, opened: st.opened[4] };
+        if let Some(open) = steps::card(ui, card, |ui| prompt::change(ui, st, env.now, &mut acts.prompt)) {
+            acts.open_step = Some((4, open));
+        }
+        let written = ready && copy::all_written(st);
+        let note = match (ready, written) {
+            (true, true) => "Every shot is written for your picture: the For your picture tab (middle).".to_string(),
+            (true, false) => st.model.fill("{model} writes What {model} saw again for your character and place."),
+            (false, _) => "After watching.".to_string(),
+        };
+        let look5 = if written { Look::Done } else { look };
+        let card = Card { n: 5, title: "For your picture", look: look5, note: &note, opened: st.opened[5] };
+        if let Some(open) = steps::card(ui, card, |ui| copy::adapt_step(ui, st, env.now, &mut acts.copy)) {
+            acts.open_step = Some((5, open));
+        }
         let note = match ready {
             true => {
-                "The prompt is written with the video as <Video 1> from the text for your picture, and the ticked \
-                 shots are made into ComfyUI's input video at the same time (24 fps, ComfyUI's size, with sound)."
+                "Bonsai writes the prompt from the text for your picture. The ticked part goes to ComfyUI's input \
+                 folder as the video to follow."
             }
             false => "After watching.",
         };
@@ -881,16 +896,13 @@ fn shots_body(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
                 acts.find_cuts = true;
             }
             if all == 1 {
-                let text = "One shot: the video has no cut, or none was found yet.";
+                let text = "No cut found: the whole video is one shot.";
                 ui.label(RichText::new(text).small().color(Palette::TEXT_FAINT));
             }
         }
     }
     if let Some(e) = &st.cuts_error {
         ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
-    }
-    if all > 1 {
-        select_row(ui, st, busy, acts);
     }
 }
 
@@ -1268,8 +1280,8 @@ fn shots_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
         viewer::show(ui, &mut st.viewer, &f, &st.cuts, now, &mut st.shown);
         ui.add_space(8.0);
         let text = st.model.fill(
-            "Click a shot's picture to play it there. Tick the shots {model} should watch; shots next to each \
-             other make one prompt.",
+            "Click a shot's picture to play that shot. Tick the shots {model} should watch; ticked shots next to \
+             each other make one prompt.",
         );
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         if shots.len() > 1 {
@@ -1300,7 +1312,9 @@ fn shot_card(
     acts: &mut Acts,
 ) {
     let used = st.cuts.used(a);
-    let watched = st.saved.pieces.iter().any(|s| s.shot == k + 1 && !s.text.trim().is_empty());
+    let parts: Vec<&Piece> = st.pieces.iter().filter(|p| p.shot == k + 1).collect();
+    let done = parts.iter().filter(|p| st.saved.text_of(p).is_some()).count();
+    let watched = (!parts.is_empty()).then_some((done, parts.len()));
     let stroke = if used { theme::accent(ui.ctx()) } else { Palette::OUTLINE };
     let frame = widgets::card_frame()
         .inner_margin(Margin::same(8))
@@ -1331,8 +1345,10 @@ fn shot_card(
             let text = format!("{sa:.2} - {sb:.2} s · {:.1} s", sb - sa);
             ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
             let (mark, text, color) = match watched {
-                true => (icons::CHECK, "watched", Palette::OK),
-                false => (icons::CIRCLE, "not watched yet", Palette::TEXT_FAINT),
+                None => (icons::CIRCLE, "not ticked".to_string(), Palette::TEXT_FAINT),
+                Some((0, _)) => (icons::CIRCLE, "not watched yet".to_string(), Palette::TEXT_FAINT),
+                Some((d, n)) if d == n => (icons::CHECK, "watched".to_string(), Palette::OK),
+                Some((d, n)) => (icons::CIRCLE, format!("{d} of {n} parts watched"), Palette::TEXT_DIM),
             };
             ui.label(RichText::new(format!("{mark} {text}")).small().color(color));
             if toggle {
@@ -1454,6 +1470,12 @@ fn piece_card(
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(!running, |ui| {
+                    if saved.is_none() {
+                        if ui.button(format!("{} Watch", icons::PLAY)).on_hover_text("Watch this part").clicked() {
+                            acts.redo = Some((k, vec![Step::Body, Step::Camera]));
+                        }
+                        return;
+                    }
                     ui.menu_button(format!("{} Watch again", icons::RESTART), |ui| {
                         let items = [
                             ("Everything", vec![Step::Body, Step::Camera]),
@@ -1503,10 +1525,7 @@ fn piece_text(
             ui.label(RichText::new(live.trim()).small().color(Palette::TEXT_DIM));
         }
     }
-    let Some(i) = at else {
-        ui.label(RichText::new("Not watched yet").small().color(Palette::TEXT_FAINT));
-        return;
-    };
+    let Some(i) = at else { return };
     let s = &mut st.saved.pieces[i];
     if s.text.trim().is_empty() {
         ui.label(RichText::new("No text yet: Watch the rest (left).").small().color(Palette::TEXT_FAINT));
@@ -1973,7 +1992,10 @@ fn drive_combine(app: &mut AppState) {
             }
             if st.combine.as_ref().is_some_and(|c| !c.whole) {
                 st.combine = None;
-                let text = format!("Watched: read What {} saw, then make the prompt (step 5)", st.model.mid());
+                let text = match st.transfer || st.copy {
+                    true => format!("Watched: read What {} saw, then choose your picture (step 4)", st.model.mid()),
+                    false => format!("Watched: read What {} saw, then make the prompt (step 5)", st.model.mid()),
+                };
                 app.toast(ToastKind::Ok, text);
                 return;
             }

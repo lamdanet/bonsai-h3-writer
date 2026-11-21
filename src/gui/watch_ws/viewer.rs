@@ -224,7 +224,7 @@ fn timeline(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, (a, b): (u
                 egui::pos2(x_of(first as f32), track.top()),
                 egui::pos2(x_of(last as f32 + 1.0), track.bottom()),
             );
-            painter.rect_filled(band, CornerRadius::ZERO, Palette::BLUE.gamma_multiply(0.35));
+            painter.rect_filled(band, CornerRadius::ZERO, Palette::BLUE.gamma_multiply(0.18));
         }
     }
     for (k, &c) in cuts.at.iter().enumerate() {
@@ -249,6 +249,8 @@ fn timeline(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, (a, b): (u
         [egui::pos2(px, rect.top() + 2.0), egui::pos2(px, rect.bottom())],
         Stroke::new(2.0_f32, Color32::WHITE),
     );
+    // The playhead's knob, to grab.
+    painter.circle_filled(egui::pos2(px, track.center().y), 6.0, Color32::WHITE);
     if let Some(p) = resp.hover_pos() {
         let fr = frame_at(p.x);
         let shot = cuts.shot_index(fr) + 1;

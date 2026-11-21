@@ -4,9 +4,10 @@
 //! the video, 24 fps, 512x768 or 768x512 by the video's shape, cropped to fill, with its sound) in
 //! ComfyUI's input folder, and the Prompt tab plays the ticked part beside the prompt.
 //!
-//! - Left, after Watch's steps 1-3: **④ Character** (Watch's Change), **⑤ Prompt and input video**
-//!   (Make the prompt writes the prompt with the video as Watch does and converts the ticked part
-//!   at the same time; Make the input video again).
+//! - Left, after Watch's steps 1-3: **④ Character** (Watch's Change), **⑤ For your picture** (What
+//!   Bonsai saw written again for the picture's character and place) and **⑥ Prompt and input
+//!   video** (Make the prompt writes what is missing for the picture first, then the prompt with
+//!   the video, and converts the ticked part at the same time; Make the input video again).
 //! - Middle, the Prompt tab: what ComfyUI gets (duration, pictures, the input video and its
 //!   progress), a player looping the ticked part, and the prompt ([`super::prompt::tab`]).
 
@@ -59,6 +60,8 @@ pub(super) struct TransferActs {
     write: bool,
     convert: bool,
     cancel: bool,
+    /// Stop writing (the shots for the picture, then the prompt).
+    stop: bool,
     copy: Option<String>,
     /// Play the ticked part (or stop it).
     pub(super) play: Option<(usize, usize)>,
@@ -127,11 +130,25 @@ fn made(st: &WatchState, dir: Option<&Path>) -> Option<PathBuf> {
 pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, dir: Option<&Path>, acts: &mut TransferActs) {
     let shots = prompt::shots_of(st);
     let why = prompt::why_not(st, shots.as_deref());
+    let first = st.copy_jobs.busy();
     match st.prompt_jobs.writing {
         Some((_, since)) => {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
                 ui.label(RichText::new(format!("Writing the prompt... {:.0} s", now - since)).color(Palette::TEXT_DIM));
+                if ui.button(format!("{} Stop", icons::STOP)).clicked() {
+                    acts.stop = true;
+                }
+            });
+        }
+        None if first => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0));
+                let text = "Writing the shots for your picture first (step 5)...";
+                ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+                if ui.button(format!("{} Stop", icons::STOP)).clicked() {
+                    acts.stop = true;
+                }
             });
         }
         None => {
@@ -154,11 +171,8 @@ pub(super) fn make(ui: &mut Ui, st: &mut WatchState, now: f64, dir: Option<&Path
 fn input_status(ui: &mut Ui, st: &mut WatchState, now: f64, dir: Option<&Path>, acts: &mut TransferActs) {
     if st.src.is_some() && in_input(st, dir) {
         let name = st.src.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
-        let text = format!(
-            "{} {} is in ComfyUI's input folder already: it is used as it is, nothing is converted.",
-            icons::CHECK,
-            name.unwrap_or_default()
-        );
+        let _ = name;
+        let text = format!("{} Already in ComfyUI's input folder: used as it is, nothing to convert.", icons::CHECK);
         ui.add(egui::Label::new(RichText::new(text).small().color(Palette::OK)).wrap());
         return;
     }
@@ -222,11 +236,7 @@ pub(super) fn tab_head(ui: &mut Ui, st: &mut WatchState, now: f64, dir: Option<&
     let mut parts = Vec::new();
     if let Some((_, length)) = shots.as_deref().and_then(video_prompt::span) {
         let d = video_prompt::duration(length);
-        parts.push(format!(
-            "r2v · duration {} s (real {} s)",
-            video_prompt::duration_text(d),
-            bh3::lengths::format_real(d)
-        ));
+        parts.push(format!("Length {} s (real {} s)", video_prompt::duration_text(d), bh3::lengths::format_real(d)));
     }
     let mut n = 1;
     if setup.swaps() || setup.place_from_picture() {
@@ -290,6 +300,10 @@ pub(super) fn tab_head(ui: &mut Ui, st: &mut WatchState, now: f64, dir: Option<&
 
 /// Do what the Motion transfer parts asked.
 pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: TransferActs) {
+    if acts.stop {
+        super::copy::stop_all(app);
+        prompt::stop_writing(app);
+    }
     if acts.cancel {
         if let Some(c) = &app.watch.transfer_jobs.converting {
             c.cancel.store(true, Ordering::Relaxed);

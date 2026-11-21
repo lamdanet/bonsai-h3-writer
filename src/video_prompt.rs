@@ -278,19 +278,17 @@ pub fn summary(setup: &Setup, picture: &str, place_picture: &str) -> String {
         list(&labels.iter().map(String::as_str).collect::<Vec<_>>())
     };
     let who = match (taken.is_empty(), kept.is_empty()) {
-        (true, _) => "The subject as in the video".to_string(),
-        (false, true) => format!("The subject from {picture} (face & hair, body and clothes)"),
-        (false, false) => {
-            format!("The subject with the {} from {picture} and the {} from the video", names(&taken), names(&kept))
-        }
+        (true, _) => "the subject of the video".to_string(),
+        (false, true) => format!("the subject in {picture}"),
+        (false, false) => format!("the {} from {picture}, the {} from the video", names(&taken), names(&kept)),
     };
     let place = match setup.place {
-        PlaceFrom::Video => "at the video's place".to_string(),
-        PlaceFrom::SamePicture if setup.picture.is_some() => format!("at the place in {picture}"),
-        PlaceFrom::OtherPicture if setup.place_picture.is_some() => format!("at the place in {place_picture}"),
-        _ => "at a place still to choose".to_string(),
+        PlaceFrom::Video => "the video's place".to_string(),
+        PlaceFrom::SamePicture if setup.picture.is_some() => format!("the place in {picture}"),
+        PlaceFrom::OtherPicture if setup.place_picture.is_some() => format!("the place in {place_picture}"),
+        _ => "still to choose".to_string(),
     };
-    format!("{who}, {place}, moving like the video.")
+    format!("Who: {who}. Where: {place}. Moves: like the video.")
 }
 
 /// The ticked shots make one clip: where it starts in the video and how long it is (`None` when
@@ -2009,8 +2007,8 @@ mod tests {
         assert_eq!(crate::video::facts_from_request(&text).unwrap().role, VideoRole::Recreate);
         assert_eq!(
             summary(&other, "new.jpg", "p.jpg"),
-            "The subject with the clothes from new.jpg and the face & hair and body from the video, at the place \
-             in p.jpg, moving like the video."
+            "Who: the clothes from new.jpg, the face & hair and body from the video. Where: the place in p.jpg. \
+             Moves: like the video."
         );
     }
 
@@ -2018,17 +2016,17 @@ mod tests {
     fn the_summary_says_who_and_where() {
         assert_eq!(
             summary(&Setup::default(), "", ""),
-            "The subject as in the video, at the video's place, moving like the video."
+            "Who: the subject of the video. Where: the video's place. Moves: like the video."
         );
         assert_eq!(
             summary(&swap(), "new.jpg", ""),
-            "The subject from new.jpg (face & hair, body and clothes), at the video's place, moving like the video."
+            "Who: the subject in new.jpg. Where: the video's place. Moves: like the video."
         );
         let keep = Setup { outfit: false, ..swap() };
         assert_eq!(
             summary(&keep, "new.jpg", ""),
-            "The subject with the face & hair and body from new.jpg and the clothes from the video, at the video's \
-             place, moving like the video."
+            "Who: the face & hair and body from new.jpg, the clothes from the video. Where: the video's place. \
+             Moves: like the video."
         );
     }
 

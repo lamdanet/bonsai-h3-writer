@@ -131,6 +131,12 @@ pub(super) fn write_for_transfer(app: &mut AppState) {
     queue(app, all);
 }
 
+/// Motion transfer: every ticked shot is written for the picture (and there is a picture).
+pub(super) fn all_written(st: &WatchState) -> bool {
+    let copy = &st.saved.copy;
+    copy.adapts() && !st.copy_jobs.busy() && notes_shots(st).is_some_and(|s| copy.adapt_missing(&s, true).is_empty())
+}
+
 /// Motion transfer's step 5: the shots written for the picture, Write it for your picture.
 pub(super) fn adapt_step(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut CopyActs) {
     let Some(shots) = notes_shots(st) else { return };
@@ -160,14 +166,19 @@ pub(super) fn adapt_step(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut 
             });
         }
         None => {
-            let label = match have {
-                0 => format!("{} Write it for your picture", icons::WRITE),
-                h if h < shots.len() => format!("{} Write the rest", icons::WRITE),
-                _ => format!("{} Written", icons::CHECK),
-            };
-            let ready = have < shots.len() && st.run.is_none() && st.combine.is_none();
-            if widgets::primary_button(ui, &label, ready).clicked() {
-                acts.find = true;
+            if have < shots.len() {
+                let label = match have {
+                    0 => format!("{} Write it now (to check it first)", icons::WRITE),
+                    _ => format!("{} Write the rest now", icons::WRITE),
+                };
+                let ready = st.run.is_none() && st.combine.is_none();
+                let tip = "Or just Make the prompt (step 6): it writes what is missing first";
+                if ui.add_enabled(ready, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                    acts.find = true;
+                }
+            } else {
+                let text = format!("{} Written for your picture", icons::CHECK);
+                ui.label(RichText::new(text).small().color(Palette::OK));
             }
             if have == shots.len() {
                 let tip = format!("{} writes every shot anew (your edits are replaced)", st.model);
@@ -178,12 +189,9 @@ pub(super) fn adapt_step(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut 
         }
     }
     let text = format!(
-        "{have} of {} shot{} · What {} saw, with the same movements, poses, times and camera, written for your \
-         character and place. Check it on the For your picture tab (middle); Make the prompt writes what is missing \
-         first.",
+        "{have} of {} shot{} written for your picture. Check them on the For your picture tab (middle).",
         shots.len(),
         if shots.len() == 1 { "" } else { "s" },
-        st.model.mid(),
     );
     ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
     if let Some(e) = &st.copy_jobs.error {
@@ -220,9 +228,7 @@ fn adapted_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut CopyActs) 
                 let (text, color) = match () {
                     _ if asking.as_ref().is_some_and(|a| a.0 == shot.shot) => ("writing...", Palette::TEXT_DIM),
                     _ if queued.contains(&shot.shot) => ("waiting", Palette::TEXT_FAINT),
-                    _ if !written && old => {
-                        ("out of date (the picture or the shot changed): Write again", Palette::WARN)
-                    }
+                    _ if !written && old => ("out of date: the picture or the shot changed", Palette::WARN),
                     _ if !written => ("not written yet", Palette::TEXT_FAINT),
                     _ => ("written for your picture", Palette::OK),
                 };
