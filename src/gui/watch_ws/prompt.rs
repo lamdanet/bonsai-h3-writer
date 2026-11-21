@@ -45,6 +45,8 @@ pub(super) struct PromptJobs {
     /// Make the prompt once every description is in.
     write_after: bool,
     pub(super) writing: Option<(JobId, f64)>,
+    /// The key of the request being written ([`request_key`]).
+    writing_from: String,
     lint: Option<LintReport>,
     pub(super) error: Option<String>,
     /// What is wrong in the descriptions, as typed.
@@ -194,6 +196,39 @@ pub(super) fn why_not(st: &WatchState, shots: Option<&[SavedShot]>) -> Option<St
         },
     };
     Some(why)
+}
+
+/// A request's key (what a prompt was written from).
+fn request_key(request: &str) -> String {
+    bh3::motion_text::from_key(&["request-v1", request])
+}
+
+/// The prompt was written from another request than the one the page makes now (the shots, the
+/// picture, its descriptions or the text for the picture changed since).
+pub(super) fn stale(st: &WatchState) -> bool {
+    let setup = &st.saved.prompt;
+    if setup.prompt.trim().is_empty() || setup.made_from.is_empty() || st.prompt_jobs.writing.is_some() {
+        return false;
+    }
+    let now = shots_of(st).and_then(|s| video_prompt::request(&s, setup)).map(|r| request_key(&r));
+    now.as_deref() != Some(setup.made_from.as_str())
+}
+
+/// The step that makes the prompt on this page.
+pub(super) fn prompt_step(st: &WatchState) -> u8 {
+    if st.transfer || st.copy {
+        6
+    } else {
+        5
+    }
+}
+
+/// Stop writing the prompt (and, on Motion transfer, writing the shots for the picture first).
+pub(super) fn stop_writing(app: &mut AppState) {
+    app.watch.prompt_jobs.write_after = false;
+    if let Some((id, _)) = app.watch.prompt_jobs.writing.take() {
+        app.cancel(id);
+    }
 }
 
 /// The check of the prompt as it stands (after an edit, or reopened), against its request.
@@ -571,10 +606,20 @@ pub(super) fn tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptA
     let lint = st.prompt_jobs.lint.clone();
     let setup = &mut st.saved.prompt;
     if setup.prompt.trim().is_empty() {
-        let text = "No prompt yet: Make the prompt (step 5, left) once the shots are watched.";
+        let text =
+            format!("No prompt yet: Make the prompt (step {}, left) once the shots are watched.", prompt_step(st));
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         return;
     }
+    if stale(st) {
+        let text = format!(
+            "{} This prompt is from before the last change (shots, picture or text). Make the prompt again (step {}).",
+            icons::WARN,
+            prompt_step(st)
+        );
+        ui.add(egui::Label::new(RichText::new(text).color(Palette::WARN)).wrap());
+    }
+    let setup = &mut st.saved.prompt;
     let without = (!setup.with_video).then(|| variants::without_video(&setup.prompt)).flatten();
     // Motion transfer shows its own (with the input video it makes).
     if !transfer {
@@ -740,10 +785,7 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: PromptActs) {
         relint(&mut app.watch);
     }
     if acts.stop {
-        app.watch.prompt_jobs.write_after = false;
-        if let Some((id, _)) = app.watch.prompt_jobs.writing.take() {
-            app.cancel(id);
-        }
+        stop_writing(app);
     }
     if acts.write {
         write(app);
@@ -874,6 +916,7 @@ pub(super) fn write(app: &mut AppState) {
     let id = app.submit(JobKind::Write(job));
     let st = &mut app.watch;
     st.prompt_jobs.writing = Some((id, app.time));
+    st.prompt_jobs.writing_from = request_key(&text);
     st.prompt_jobs.error = None;
     st.tab = Tab::Prompt;
 }
@@ -897,6 +940,7 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
         Event::WriteDone { id, outcome } if jobs.writing.is_some_and(|w| w.0 == *id) => {
             jobs.writing = None;
             jobs.lint = Some(outcome.lint.clone());
+            st.saved.prompt.made_from = std::mem::take(&mut jobs.writing_from);
             written = Some((outcome.prompt.clone(), outcome.history_id.clone()));
             save = true;
         }
@@ -908,10 +952,19 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
                     Some(format!("{} gave no corrected text: try again, or edit it by hand.", st.model));
             } else {
                 jobs.undo.push(st.saved.prompt.texts.clone());
+                // Only where the description is still the one asked about (a new picture, or an edit
+                // made meanwhile, is kept).
+                let mut skipped = 0;
                 for (key, text) in got {
-                    if let Some(entry) = st.saved.prompt.texts.get_mut(&key) {
-                        entry.text = text;
+                    let before = asked.iter().find(|(k, _)| *k == key).map(|(_, t)| t.as_str());
+                    match st.saved.prompt.texts.get_mut(&key) {
+                        Some(entry) if Some(entry.text.trim()) == before => entry.text = text,
+                        _ => skipped += 1,
                     }
+                }
+                if skipped > 0 {
+                    jobs.correct_error =
+                        Some("Some descriptions changed while it was correcting: those were left as they are.".into());
                 }
                 jobs.correction.clear();
                 save = true;

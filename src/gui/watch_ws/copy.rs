@@ -44,6 +44,12 @@ struct Asking {
     shot: usize,
     /// Writing the shot's watched text again for the picture (else its plan).
     adapt: bool,
+    /// For Motion transfer (its own texts, from the full notes).
+    transfer: bool,
+    /// Who and where it is written for (the picture may change while it is written).
+    cast: copy_motion::Cast,
+    /// The notes it was asked with (to check that every section comes back).
+    notes: String,
     since: f64,
     live: String,
 }
@@ -93,7 +99,11 @@ fn made(st: &WatchState) -> Option<Made> {
 /// The shots whose notes the requests are made of: on Motion transfer each watched shot's full
 /// notes ([`copy_motion::rich`]), else the shots.
 fn notes_shots(st: &WatchState) -> Option<Vec<SavedShot>> {
-    match st.transfer {
+    notes_shots_for(st, st.transfer)
+}
+
+fn notes_shots_for(st: &WatchState, transfer: bool) -> Option<Vec<SavedShot>> {
+    match transfer {
         true => prompt::watched(st).map(|shots| shots.iter().map(copy_motion::rich).collect()),
         false => prompt::shots_of(st),
     }
@@ -105,7 +115,7 @@ fn missing(st: &WatchState) -> Vec<usize> {
     let Some(shots) = notes_shots(st) else { return Vec::new() };
     let copy = &st.saved.copy;
     match st.transfer {
-        true => copy.adapt_missing(&shots).iter().map(|s| s.shot).collect(),
+        true => copy.adapt_missing(&shots, true).iter().map(|s| s.shot).collect(),
         false => copy.missing(&shots).iter().map(|s| s.shot).collect(),
     }
 }
@@ -129,7 +139,7 @@ pub(super) fn adapt_step(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut 
         ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
         return;
     }
-    let have = shots.len() - st.saved.copy.adapt_missing(&shots).len();
+    let have = shots.len() - st.saved.copy.adapt_missing(&shots, true).len();
     match &st.copy_jobs.asking {
         Some(a) => {
             ui.horizontal(|ui| {
@@ -202,8 +212,8 @@ fn adapted_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut CopyActs) 
     for shot in &shots {
         widgets::card_frame().inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let written = st.saved.copy.adapted_of(shot).is_some();
-            let old = st.saved.copy.adapted.iter().any(|m| m.shot == shot.shot);
+            let written = st.saved.copy.adapted_of(shot, true).is_some();
+            let old = st.saved.copy.transfer_adapted.iter().any(|m| m.shot == shot.shot);
             ui.horizontal(|ui| {
                 let title = format!("Shot {} · {:.2} - {:.2} s", shot.shot, shot.start_s, shot.end_s);
                 ui.label(RichText::new(title).strong());
@@ -217,7 +227,7 @@ fn adapted_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut CopyActs) 
                     _ => ("written for your picture", Palette::OK),
                 };
                 ui.label(RichText::new(text).small().color(color));
-                if st.saved.copy.adapted.iter().any(|m| m.shot == shot.shot && m.edited()) {
+                if st.saved.copy.transfer_adapted.iter().any(|m| m.shot == shot.shot && m.edited()) {
                     ui.label(RichText::new("edited").small().color(Palette::TEXT_FAINT));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -233,7 +243,7 @@ fn adapted_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut CopyActs) 
                 return;
             }
             if old {
-                let entry = st.saved.copy.adapted_entry(shot.shot);
+                let entry = st.saved.copy.adapted_entry(shot.shot, true);
                 let edit = TextEdit::multiline(&mut entry.text).desired_rows(8).desired_width(f32::INFINITY);
                 if ui.add(edit).changed() {
                     acts.edited = true;
@@ -425,14 +435,14 @@ pub(super) fn moves_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut C
             }
             // What the model saw, written again for the picture's character and place.
             if st.saved.copy.adapts() && st.saved.copy.adapted.iter().any(|m| m.shot == shot.shot) {
-                let stale = st.saved.copy.adapted_of(shot).is_none();
+                let stale = st.saved.copy.adapted_of(shot, false).is_none();
                 let head = match stale {
                     true => "For your picture - out of date (the picture changed): Find again",
                     false => "For your picture (what it saw, with your character and place)",
                 };
                 let color = if stale { Palette::WARN } else { Palette::TEXT_DIM };
                 ui.label(RichText::new(head).small().strong().color(color));
-                let entry = st.saved.copy.adapted_entry(shot.shot);
+                let entry = st.saved.copy.adapted_entry(shot.shot, false);
                 let edit = TextEdit::multiline(&mut entry.text).desired_rows(6).desired_width(f32::INFINITY);
                 if ui.add(edit).changed() {
                     acts.edited = true;
@@ -586,8 +596,8 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: CopyActs) {
             n => vec![n],
         };
         // Both steps again: the text for the picture is written anew, then the plan from it.
-        let copy = &mut app.watch.saved.copy;
-        copy.adapted.retain(|m| !all.contains(&m.shot));
+        let transfer = app.watch.transfer;
+        app.watch.saved.copy.clear_adapted(&all, transfer);
         queue(app, all);
     }
     if acts.write {
@@ -617,6 +627,11 @@ fn queue(app: &mut AppState, shots: Vec<usize>) {
         }
     }
     app.watch.tab = Tab::Moves;
+}
+
+/// Stop everything queued or asked (another page is shown).
+pub(super) fn stop_all(app: &mut AppState) {
+    stop(app);
 }
 
 fn stop(app: &mut AppState) {
@@ -663,13 +678,32 @@ pub(super) fn drive(app: &mut AppState) {
         return;
     };
     let copy = &app.watch.saved.copy;
+    let transfer = app.watch.transfer;
     // Motion transfer: only written for the picture (when there is one and it is not yet).
-    if app.watch.transfer && (!copy.adapts() || copy.adapted_of(&shots[k]).is_some()) {
+    if transfer && !copy.adapts() {
+        let setup = &app.watch.saved.prompt;
+        if setup.swaps() || setup.place != bh3::video_prompt::PlaceFrom::Video {
+            // A picture is chosen but nothing of it could be read: never fall back to the video
+            // person's own notes without saying so.
+            let model = app.watch.model.clone();
+            stop(app);
+            app.watch.copy_jobs.error =
+                Some(format!("{model} could not look at your picture (see step 4): nothing was written for it."));
+            return;
+        }
+        app.watch.copy_jobs.queue.remove(0);
+        return;
+    }
+    if transfer && copy.adapted_of(&shots[k], true).is_some() {
         app.watch.copy_jobs.queue.remove(0);
         return;
     }
     // First the shot's watched text written again for the picture; the shot stays queued for its plan.
-    let (messages, params, adapt) = match copy.notes_of(&shots[k]) {
+    let notes = match transfer {
+        true => None,
+        false => copy.notes_of(&shots[k]),
+    };
+    let (messages, params, adapt) = match notes {
         None => (copy_motion::adapt_messages(&shots[k].text, &copy.cast), copy_motion::adapt_params(), true),
         Some(notes) => {
             app.watch.copy_jobs.queue.remove(0);
@@ -678,13 +712,19 @@ pub(super) fn drive(app: &mut AppState) {
     };
     super::wake_bonsai(app);
     let id = app.submit(JobKind::Chat { messages, params });
-    app.watch.copy_jobs.asking = Some(Asking { id, shot: number, adapt, since: app.time, live: String::new() });
+    let cast = app.watch.saved.copy.cast.clone();
+    let notes = shots[k].text.clone();
+    app.watch.copy_jobs.asking =
+        Some(Asking { id, shot: number, adapt, transfer, cast, notes, since: app.time, live: String::new() });
 }
 
 /// The model's answers. Saved at once: they may come while another page is shown.
 pub(super) fn on_event(app: &mut AppState, ev: &Event) {
     let st = &mut app.watch;
-    let Some((id, shot, adapt)) = st.copy_jobs.asking.as_ref().map(|a| (a.id, a.shot, a.adapt)) else { return };
+    let Some((id, shot, adapt, transfer)) = st.copy_jobs.asking.as_ref().map(|a| (a.id, a.shot, a.adapt, a.transfer))
+    else {
+        return;
+    };
     match ev {
         Event::JobDelta { id: got, content, .. } if *got == id => {
             if let Some(a) = st.copy_jobs.asking.as_mut() {
@@ -692,17 +732,27 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
             }
         }
         Event::ChatDone { id: got, result } if *got == id => {
-            st.copy_jobs.asking = None;
-            let found = notes_shots(st).and_then(|s| s.into_iter().find(|s| s.shot == shot));
-            let Some(saved_shot) = found else { return };
+            let Some(asked) = st.copy_jobs.asking.take() else { return };
+            // The shot as it was asked (its notes then), on the page that asked.
+            let found = notes_shots_for(st, transfer).and_then(|s| s.into_iter().find(|s| s.shot == shot));
+            let Some(saved_shot) = found.filter(|s| s.text == asked.notes) else { return };
+            let again = if transfer { "Write again" } else { "Find again" };
             if adapt {
                 if copy_motion::tidy_adapted(&result.content).trim().is_empty() {
-                    st.copy_jobs.error = Some(format!("{} gave no text for shot {shot}: Find again.", st.model));
+                    st.copy_jobs.error = Some(format!("{} gave no text for shot {shot}: {again}.", st.model));
                     st.copy_jobs.queue.retain(|s| *s != shot);
                     st.copy_jobs.write_after = false;
                     return;
                 }
-                st.saved.copy.put_adapted(&saved_shot, &result.content);
+                let gaps = copy_motion::adapt_gaps(&asked.notes, &result.content);
+                if !gaps.is_empty() {
+                    st.copy_jobs.error = Some(format!(
+                        "Shot {shot}: {} left out its {} - {again}, or add it on the For your picture tab.",
+                        st.model,
+                        gaps.join(", ")
+                    ));
+                }
+                st.saved.copy.put_adapted(&saved_shot, &result.content, &asked.cast, transfer);
                 if let Err(e) = st.save() {
                     app.toast(ToastKind::Error, e);
                 }
@@ -727,7 +777,12 @@ pub(super) fn on_event(app: &mut AppState, ev: &Event) {
             st.copy_jobs.write_after = false;
             st.copy_jobs.error = Some(format!("{} could not answer: {error}", st.model));
         }
-        Event::JobCancelled(got) if *got == id => st.copy_jobs.asking = None,
+        // Bonsai stopped (its power switch): nothing is asked again by itself.
+        Event::JobCancelled(got) if *got == id => {
+            st.copy_jobs.asking = None;
+            st.copy_jobs.queue.clear();
+            st.copy_jobs.write_after = false;
+        }
         _ => {}
     }
 }

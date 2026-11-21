@@ -113,6 +113,10 @@ pub struct CopySetup {
     /// Each shot's watched text written again for the picture's character and place.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapted: Vec<ShotMoves>,
+    /// The same for the Motion transfer page, from each shot's full notes ([`rich`]): kept apart,
+    /// so neither page's text (or edits) replaces the other's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transfer_adapted: Vec<ShotMoves>,
     /// The length picked (seconds requested); `None`: the video's own length.
     pub seconds: Option<u32>,
     /// Who does the motion and where (set from the Character step; part of the rewritten texts'
@@ -127,42 +131,72 @@ impl CopySetup {
         !self.cast.who.trim().is_empty() || !self.cast.place.trim().is_empty()
     }
 
+    /// The rewritten texts of a page (Copy motion's, or Motion transfer's).
+    pub fn rewrites(&self, transfer: bool) -> &Vec<ShotMoves> {
+        if transfer {
+            &self.transfer_adapted
+        } else {
+            &self.adapted
+        }
+    }
+
+    fn rewrites_mut(&mut self, transfer: bool) -> &mut Vec<ShotMoves> {
+        if transfer {
+            &mut self.transfer_adapted
+        } else {
+            &mut self.adapted
+        }
+    }
+
     /// The shot's watched text written again for the cast, when made from the text and cast as they
-    /// are now (or edited).
-    pub fn adapted_of(&self, shot: &SavedShot) -> Option<&ShotMoves> {
+    /// are now (an edit keeps it; a new picture, detail or shot makes it out of date, edited or
+    /// not).
+    pub fn adapted_of(&self, shot: &SavedShot, transfer: bool) -> Option<&ShotMoves> {
         let key = adapt_key(shot, &self.cast);
-        self.adapted
+        self.rewrites(transfer)
             .iter()
             .find(|m| m.shot == shot.shot)
-            .filter(|m| !m.text.trim().is_empty() && (m.from == key || m.edited()))
+            .filter(|m| !m.text.trim().is_empty() && m.from == key)
     }
 
     /// The rewritten text of `shot` (whatever it was made from), to edit.
-    pub fn adapted_entry(&mut self, shot: usize) -> &mut ShotMoves {
-        let at = match self.adapted.iter().position(|m| m.shot == shot) {
+    pub fn adapted_entry(&mut self, shot: usize, transfer: bool) -> &mut ShotMoves {
+        let list = self.rewrites_mut(transfer);
+        let at = match list.iter().position(|m| m.shot == shot) {
             Some(at) => at,
             None => {
-                self.adapted.push(ShotMoves { shot, ..ShotMoves::default() });
-                self.adapted.len() - 1
+                list.push(ShotMoves { shot, ..ShotMoves::default() });
+                list.len() - 1
             }
         };
-        &mut self.adapted[at]
+        &mut list[at]
     }
 
-    /// Keep the model's rewritten text for `shot`.
-    pub fn put_adapted(&mut self, shot: &SavedShot, answer: &str) {
-        let text = tidy_adapted(answer);
-        let key = adapt_key(shot, &self.cast);
-        let entry = self.adapted_entry(shot.shot);
+    /// Keep the model's rewritten text for `shot`, written for `cast` (the one asked with: the
+    /// picture may have changed while it was written).
+    pub fn put_adapted(&mut self, shot: &SavedShot, answer: &str, cast: &Cast, transfer: bool) {
+        let mut text = tidy_adapted(answer);
+        // Low detail: the look is only who it is (Bonsai still made up a face and hair, partly the
+        // video person's: "short black hair, ... pink lips ... barefoot").
+        if cast.low {
+            text = low_look(&text, &cast.who);
+        }
+        let key = adapt_key(shot, cast);
+        let entry = self.adapted_entry(shot.shot, transfer);
         entry.from = key;
         entry.auto = text.clone();
         entry.text = text;
     }
 
+    /// Forget the rewritten texts of these shots (Write again / Find again).
+    pub fn clear_adapted(&mut self, shots: &[usize], transfer: bool) {
+        self.rewrites_mut(transfer).retain(|m| !shots.contains(&m.shot));
+    }
+
     /// The shots whose text is still to write again for the picture.
-    pub fn adapt_missing<'a>(&self, shots: &'a [SavedShot]) -> Vec<&'a SavedShot> {
+    pub fn adapt_missing<'a>(&self, shots: &'a [SavedShot], transfer: bool) -> Vec<&'a SavedShot> {
         match self.adapts() {
-            true => shots.iter().filter(|s| self.adapted_of(s).is_none()).collect(),
+            true => shots.iter().filter(|s| self.adapted_of(s, transfer).is_none()).collect(),
             false => Vec::new(),
         }
     }
@@ -171,7 +205,7 @@ impl CopySetup {
     /// missing), or the watched text itself when nothing comes from a picture.
     pub fn notes_of(&self, shot: &SavedShot) -> Option<String> {
         match self.adapts() {
-            true => self.adapted_of(shot).map(|m| m.text.clone()),
+            true => self.adapted_of(shot, false).map(|m| m.text.clone()),
             false => Some(shot.text.clone()),
         }
     }
@@ -399,8 +433,50 @@ impl CopySetup {
     /// read by the prompt; `None` while it is not written (or there is no picture to write for).
     pub fn transfer_shot(&self, shot: &SavedShot) -> Option<SavedShot> {
         let full = rich(shot);
-        self.adapted_of(&full).map(|m| SavedShot { text: m.text.clone(), ..full })
+        self.adapted_of(&full, true).map(|m| SavedShot { text: m.text.clone(), ..full })
     }
+}
+
+/// The sections of `asked` (pose, camera, beats) that the rewrite `answer` left out: the prompt
+/// is made from them.
+pub fn adapt_gaps(asked: &str, answer: &str) -> Vec<&'static str> {
+    let answer = tidy_adapted(answer);
+    ["pose", "camera", "beats"]
+        .into_iter()
+        .filter(|name| video_prompt::section(asked, name).is_some() && video_prompt::section(&answer, name).is_none())
+        .collect()
+}
+
+/// `text` with its Look section (up to the next section) as `Look: Subject 1 is <who>.`.
+pub fn low_look(text: &str, who: &str) -> String {
+    let who = who.trim().trim_end_matches('.');
+    if who.is_empty() {
+        return text.to_string();
+    }
+    let heading = |l: &str| {
+        let h = l.trim().trim_start_matches(['*', '#', ' ']).replace("**", "");
+        h.split_once(':').map(|(h, _)| h.trim().to_ascii_lowercase())
+    };
+    let is_section = |l: &str| {
+        heading(l).is_some_and(|h| {
+            ["look", "pose", "motion", "character", "camera", "environment", "beats"].contains(&h.as_str())
+        })
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut in_look = false;
+    for line in text.lines() {
+        if is_section(line) {
+            in_look = heading(line).as_deref() == Some("look");
+            if in_look {
+                out.push(format!("Look: Subject 1 is {who}."));
+                continue;
+            }
+        }
+        if !in_look {
+            out.push(line.to_string());
+        }
+    }
+    out.join("\n")
 }
 
 /// The model's rewritten description, from its first section on.
@@ -633,6 +709,17 @@ mod tests {
     }
 
     #[test]
+    fn low_detail_keeps_only_who_in_the_look() {
+        let text = "Look: Subject 1 is a young man with short black hair,\nfair skin and pink lips. He is barefoot.\n\
+                    Pose: At 0.00 s he faces the camera.\nMotion: he sways.";
+        assert_eq!(
+            low_look(text, "a young man"),
+            "Look: Subject 1 is a young man.\nPose: At 0.00 s he faces the camera.\nMotion: he sways."
+        );
+        assert_eq!(low_look(text, " "), text);
+    }
+
+    #[test]
     fn full_notes_keep_the_steps_pose_beats_and_camera_for_the_prompt() {
         let watched = SavedShot {
             shot: 1,
@@ -705,15 +792,18 @@ mod tests {
         assert!(user.contains("same format (Look:, Motion:, Camera:, Environment:, Beats:)"), "{user}");
         // Nothing from a picture: the watched text is planned as it is.
         let mut c = CopySetup::default();
-        assert!(!c.adapts() && c.adapt_missing(std::slice::from_ref(&s)).is_empty());
+        assert!(!c.adapts() && c.adapt_missing(std::slice::from_ref(&s), false).is_empty());
         assert_eq!(c.notes_of(&s).as_deref(), Some(s.text.as_str()));
         // A picture: the rewrite comes first, the plan is made from it, a new picture makes both stale.
         c.cast = cast.clone();
-        assert_eq!(c.adapt_missing(std::slice::from_ref(&s)).len(), 1);
+        assert_eq!(c.adapt_missing(std::slice::from_ref(&s), false).len(), 1);
         assert!(c.notes_of(&s).is_none());
+        let asked = c.cast.clone();
         c.put_adapted(
             &s,
             "Sure!\nLook: a man in a navy suit.\nMotion: From 0.00 to 1.00 s, he stands on the café floor.",
+            &asked,
+            false,
         );
         assert!(c.notes_of(&s).is_some_and(|n| n.starts_with("Look: a man in a navy suit")));
         c.put(&s, "PART 0.00-2.00: Subject 1 straightens his jacket");
@@ -724,7 +814,7 @@ mod tests {
             .collect::<String>();
         assert!(plan.contains("he stands on the café floor"), "{plan}");
         c.cast = Cast { who: "a woman in a red dress".into(), ..cast };
-        assert!(c.adapted_of(&s).is_none() && c.moves_of(&s).is_none());
+        assert!(c.adapted_of(&s, false).is_none() && c.moves_of(&s).is_none());
     }
 
     #[test]

@@ -143,6 +143,10 @@ pub struct Setup {
     /// How much of the picture's subject the prompt writes (Low: who it is, the picture gives the
     /// rest).
     pub detail: Detail,
+    /// The key of the request `prompt` was written from (empty: not known): another request now
+    /// means the prompt is out of date.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub made_from: String,
 }
 
 impl Default for Setup {
@@ -158,6 +162,7 @@ impl Default for Setup {
             with_video: true,
             prompt: String::new(),
             detail: Detail::Low,
+            made_from: String::new(),
         }
     }
 }

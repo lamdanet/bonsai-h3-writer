@@ -578,6 +578,14 @@ pub fn show_copy(app: &mut AppState, ctx: &egui::Context) {
 
 fn show_page(app: &mut AppState, ctx: &egui::Context, copy: bool, transfer: bool) {
     if app.watch.copy != copy || app.watch.transfer != transfer {
+        // What runs for the other page (its rewrites, plans, prompt) stops: the pages read the
+        // shots differently, and its answers would be kept as this page's.
+        let running = app.watch.copy_jobs.busy() || app.watch.prompt_jobs.writing.is_some();
+        copy::stop_all(app);
+        prompt::stop_writing(app);
+        if running {
+            app.toast(ToastKind::Info, "Stopped what ran on the other page: start it again there.");
+        }
         app.watch.copy = copy;
         app.watch.transfer = transfer;
         // The other page's tab may not be there (Movements).

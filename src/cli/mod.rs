@@ -3436,7 +3436,7 @@ fn cmd_copy_motion(ctx: &Ctx, args: &CopyMotionArgs) -> CliResult {
         };
         for t in &todo {
             if args.again {
-                saved.copy.adapted.retain(|m| m.shot != t.shot.shot);
+                saved.copy.clear_adapted(&[t.shot.shot], false);
             }
             // First the watched text written again for the picture's character and place.
             if saved.copy.notes_of(&t.shot).is_none() {
@@ -3445,7 +3445,8 @@ fn cmd_copy_motion(ctx: &Ctx, args: &CopyMotionArgs) -> CliResult {
                 if copy_motion::tidy_adapted(&result.content).trim().is_empty() {
                     return Err(CliError::generation(format!("no text for shot {} for the picture", t.shot.shot)));
                 }
-                saved.copy.put_adapted(&t.shot, &result.content);
+                let cast = saved.copy.cast.clone();
+                saved.copy.put_adapted(&t.shot, &result.content, &cast, false);
                 ctx.note(format!("Shot {} for the picture: {}", t.shot.shot, timing_line(&result)));
                 saved.save(&key)?;
             }

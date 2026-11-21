@@ -768,7 +768,7 @@ impl ServerManager {
         self.comfy_note = opts
             .comfy_free
             .as_deref()
-            .map(|url| crate::comfy::free_if_idle(url, Duration::from_secs(8)))
+            .map(|url| crate::comfy::free_if_idle(url, Duration::from_secs(5)))
             .filter(|f| *f != crate::comfy::Freed::NotRunning)
             .map(|f| f.message());
         if !opts.force && opts.vram_busy_mb > 0 {

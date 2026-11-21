@@ -24,7 +24,7 @@ pub enum Comfy {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(Duration::from_millis(800)).timeout(Duration::from_secs(4)).build()
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_millis(500)).timeout(Duration::from_secs(2)).build()
 }
 
 /// The queue's state from `GET /queue`'s answer.
