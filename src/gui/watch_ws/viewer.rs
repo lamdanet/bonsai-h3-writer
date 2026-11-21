@@ -50,26 +50,59 @@ impl Viewer {
         (0, f.count.saturating_sub(1))
     }
 
-    /// Move on by the time passed; at the end, from the start again (Loop) or stop.
-    fn advance(&mut self, f: &PlayFrames, now: f64) {
+    /// Move on by the time passed through the parts it plays (the ticked shots, one after
+    /// another); after the last, from the first again (Loop) or stop.
+    fn advance(&mut self, f: &PlayFrames, now: f64, parts: &[(usize, usize)]) {
         let (a, b) = self.bounds(f);
         let dt = (now - self.last).clamp(0.0, 0.25) as f32;
         self.last = now;
         if self.pos < a as f32 || self.pos >= b as f32 + 1.0 {
-            self.pos = a as f32;
+            self.pos = parts.first().map_or(a, |p| p.0) as f32;
         }
         if !self.playing {
             return;
         }
-        self.pos += dt * f.fps * self.speed;
-        if self.pos >= b as f32 + 1.0 {
-            match self.looping {
-                true => self.pos = a as f32 + (self.pos - b as f32 - 1.0) % ((b - a + 1) as f32),
-                false => {
-                    self.pos = b as f32;
+        // Moved (or seeked) onto a shot that is not ticked: on to the next ticked one.
+        if !parts.iter().any(|&(s, e)| self.pos >= s as f32 && self.pos < e as f32 + 1.0) {
+            match parts.iter().find(|&&(s, _)| s as f32 > self.pos) {
+                Some(&(s, _)) => self.pos = s as f32,
+                None if self.looping => self.pos = parts.first().map_or(a, |p| p.0) as f32,
+                None => {
                     self.playing = false;
+                    return;
                 }
             }
+        }
+        let mut step = dt * f.fps * self.speed;
+        // Through the end of a part into the next one (a long step may pass several).
+        for _ in 0..parts.len() + 1 {
+            let Some(at) = parts.iter().position(|&(s, e)| self.pos >= s as f32 && self.pos < e as f32 + 1.0) else {
+                break;
+            };
+            let end = parts[at].1 as f32 + 1.0;
+            if self.pos + step < end {
+                self.pos += step;
+                return;
+            }
+            step -= end - self.pos;
+            match parts.get(at + 1) {
+                Some(&(s, _)) => self.pos = s as f32,
+                None if self.looping => self.pos = parts[0].0 as f32,
+                None => {
+                    self.pos = parts[at].1 as f32;
+                    self.playing = false;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The frame after `frame` in playing order (round the parts).
+    fn next_frame(frame: usize, parts: &[(usize, usize)]) -> usize {
+        match parts.iter().position(|&(s, e)| frame >= s && frame <= e) {
+            Some(at) if frame < parts[at].1 => frame + 1,
+            Some(at) => parts[(at + 1) % parts.len()].0,
+            None => parts.iter().find(|&&(s, _)| s > frame).or(parts.first()).map_or(frame, |p| p.0),
         }
     }
 
@@ -81,7 +114,14 @@ impl Viewer {
 
 /// The player: the picture, the timeline and the controls.
 pub(super) fn show(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, now: f64, shown: &mut VecDeque<String>) {
-    v.advance(f, now);
+    // The ticked shots play, one after another; none ticked: the whole video.
+    let end = f.count.saturating_sub(1);
+    let mut parts: Vec<(usize, usize)> =
+        cuts.shots().into_iter().filter(|&(s, _)| cuts.used(s)).map(|(s, e)| (s.min(end), e.min(end))).collect();
+    if parts.is_empty() {
+        parts.push((0, end));
+    }
+    v.advance(f, now, &parts);
     let (a, b) = v.bounds(f);
     let here = (v.pos.floor() as usize).clamp(a, b);
     // Keys, when no text box takes them.
@@ -119,8 +159,9 @@ pub(super) fn show(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, now
         (uri, matches!(poll, Ok(egui::load::TexturePoll::Ready { .. })))
     };
     // The next frames load while this one shows (in the order they play, round the shot).
-    for k in 1..=AHEAD.min(b - a) {
-        let next = a + (here - a + k) % (b - a + 1);
+    let mut next = here;
+    for _ in 0..AHEAD.min(b - a) {
+        next = Viewer::next_frame(next, &parts);
         let (uri, _) = loaded(next);
         super::remember(shown, &uri);
     }
@@ -163,8 +204,8 @@ pub(super) fn show(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, now
     ui.add_space(4.0);
     timeline(ui, v, f, cuts, (a, b), now);
     ui.horizontal_wrapped(|ui| {
-        if widgets::icon_button(ui, icons::SKIP_BACK, "To the first frame").clicked() {
-            v.seek(a, now);
+        if widgets::icon_button(ui, icons::SKIP_BACK, "To the start of the first ticked shot").clicked() {
+            v.seek(parts[0].0, now);
         }
         if widgets::icon_button(ui, icons::LEFT, "A frame back (Left)").clicked() {
             v.playing = false;
@@ -196,7 +237,7 @@ pub(super) fn show(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, now
         let text = format!("{t:.2} / {:.2} s · frame {}{shot}", f.length_s, here + 1);
         ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
     });
-    let note = "The player has no sound. Shaded on the timeline: the ticked shots.";
+    let note = "Plays the ticked shots (shaded on the timeline), or the whole video when none is ticked. No sound.";
     ui.label(RichText::new(note).small().color(Palette::TEXT_FAINT));
 }
 
@@ -267,5 +308,58 @@ fn timeline(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, (a, b): (u
             frames::frame_time(fr, f.fps),
             fr + 1
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames() -> PlayFrames {
+        PlayFrames { dir: std::path::PathBuf::new(), count: 100, fps: 10.0, length_s: 10.0 }
+    }
+
+    #[test]
+    fn only_the_ticked_shots_play_then_loop() {
+        let f = frames();
+        let parts = [(10, 19), (50, 59)];
+        let mut v = Viewer { playing: true, last: 0.0, ..Viewer::default() };
+        v.pos = 0.0;
+        // Frames drawn every 50 ms up to `to`.
+        let run = |v: &mut Viewer, to: f64| {
+            let mut t = v.last;
+            while t + 0.05 <= to + 1e-9 {
+                t += 0.05;
+                v.advance(&f, t, &parts);
+            }
+        };
+        // Starts on an unticked shot: goes to the first ticked one.
+        v.advance(&f, 0.0, &parts);
+        assert_eq!(v.pos.floor() as usize, 10);
+        // 0.95 s at 10 fps: 9.5 frames on, still in the first part.
+        run(&mut v, 0.95);
+        assert_eq!(v.pos.floor() as usize, 19);
+        // On past its end: into the second part, skipping 20-49.
+        run(&mut v, 1.15);
+        assert_eq!(v.pos.floor() as usize, 51);
+        // Past the last: round to the first (Loop on).
+        run(&mut v, 2.15);
+        assert_eq!(v.pos.floor() as usize, 11);
+        // Loop off: stops at the end of the last.
+        v.looping = false;
+        v.pos = 58.0;
+        v.last = 3.0;
+        run(&mut v, 3.25);
+        assert!(!v.playing);
+        assert_eq!(v.pos as usize, 59);
+    }
+
+    #[test]
+    fn frames_load_in_playing_order() {
+        let parts = [(10, 12), (50, 51)];
+        assert_eq!(Viewer::next_frame(11, &parts), 12);
+        assert_eq!(Viewer::next_frame(12, &parts), 50);
+        assert_eq!(Viewer::next_frame(51, &parts), 10);
+        assert_eq!(Viewer::next_frame(30, &parts), 50);
     }
 }
