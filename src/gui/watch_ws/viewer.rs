@@ -16,6 +16,8 @@ use crate::gui::widgets::{self, icons};
 const SPEEDS: [(f32, &str); 4] = [(2.0, "2x"), (1.0, "1x"), (0.5, "1/2x"), (0.25, "1/4x")];
 /// The picture's height.
 const VIEW_H: f32 = 330.0;
+/// Frames loaded ahead of the one shown (about half a second at 30 fps).
+const AHEAD: usize = 16;
 
 /// Where the player is (not saved).
 pub(super) struct Viewer {
@@ -28,11 +30,27 @@ pub(super) struct Viewer {
     speed: f32,
     /// When the position last moved on.
     last: f64,
+    /// The last frame whose picture was ready: shown while the one due is still loading (no
+    /// loading flash between frames).
+    ready: Option<usize>,
+    /// `BH3_WATCH_PLAY=1` (checking from scripts): play from the start, and count the frames
+    /// drawn while playing and those whose picture was not ready when due.
+    check: Option<(u32, u32)>,
 }
 
 impl Default for Viewer {
     fn default() -> Self {
-        Self { range: None, pos: 0.0, playing: false, looping: true, speed: 1.0, last: 0.0 }
+        let check = std::env::var("BH3_WATCH_PLAY").is_ok_and(|v| v == "1").then_some((0, 0));
+        Self {
+            range: None,
+            pos: 0.0,
+            playing: check.is_some(),
+            looping: true,
+            speed: 1.0,
+            last: 0.0,
+            ready: None,
+            check,
+        }
     }
 }
 
@@ -121,8 +139,38 @@ pub(super) fn show(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, now
         }
     }
     let here = (v.pos.floor() as usize).clamp(a, b);
-    let uri = util::file_uri(&f.frame(here));
-    super::remember(shown, &uri);
+    let ctx = ui.ctx().clone();
+    let loaded = |frame: usize| {
+        let uri = util::file_uri(&f.frame(frame));
+        let poll = ctx.try_load_texture(&uri, egui::TextureOptions::default(), egui::SizeHint::default());
+        (uri, matches!(poll, Ok(egui::load::TexturePoll::Ready { .. })))
+    };
+    // The next frames load while this one shows (in the order they play, round the shot).
+    for k in 1..=AHEAD.min(b - a) {
+        let next = a + (here - a + k) % (b - a + 1);
+        let (uri, _) = loaded(next);
+        super::remember(shown, &uri);
+    }
+    // The frame due, or the last one ready while it loads.
+    let (uri, ready) = loaded(here);
+    if let Some((drawn, late)) = v.check.as_mut().filter(|_| v.playing) {
+        *drawn += 1;
+        *late += u32::from(!ready);
+        if *drawn % 30 == 1 {
+            let line = format!("{drawn} frames drawn while playing, {late} not ready when due\n");
+            let _ = std::fs::write(bh3::config::config_dir().join("viewer_check.txt"), line);
+        }
+    }
+    let shows = match (ready, v.ready) {
+        (true, _) => {
+            v.ready = Some(here);
+            uri
+        }
+        (false, Some(r)) if (a..=b).contains(&r) => util::file_uri(&f.frame(r)),
+        (false, _) => uri,
+    };
+    super::remember(shown, &shows);
+    let uri = shows;
     let max_w = ui.available_width();
     let resp = ui
         .vertical_centered(|ui| {
