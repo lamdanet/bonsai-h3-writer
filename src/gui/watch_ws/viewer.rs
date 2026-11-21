@@ -1,7 +1,8 @@
-//! The Shots tab's player: the video (or a shot of it) large, with Convert's controls - play and
-//! pause, a frame back and on, to the start, speed (1x, 1/2x, 1/4x), Loop, and a timeline with the
-//! cuts to click or drag. Clicking a shot's picture plays that shot here; "Whole video" plays all.
-//! Keys when no text box has focus: Space plays or pauses, Left and Right step a frame, L loops.
+//! The Shots tab's player, as Convert's: the whole video large, a timeline with the cuts (orange,
+//! with the shot's number) and the ticked shots (shaded) to click or drag, and the controls - to the
+//! first frame, a frame back and on, play and pause, speed (1x, 1/2x, 1/4x), Loop. Each shot's own
+//! picture below plays that shot by itself. Keys when no text box has focus: Space plays or
+//! pauses, Left and Right step a frame, L loops.
 
 use std::collections::VecDeque;
 
@@ -9,11 +10,11 @@ use bh3::frames::{self, Cuts};
 use bh3::video::PlayFrames;
 use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Rect, RichText, Sense, Stroke, Ui};
 
-use crate::gui::theme::{self, Palette};
+use crate::gui::theme::Palette;
 use crate::gui::util;
 use crate::gui::widgets::{self, icons};
 
-const SPEEDS: [(f32, &str); 4] = [(2.0, "2x"), (1.0, "1x"), (0.5, "1/2x"), (0.25, "1/4x")];
+const SPEEDS: [(f32, &str); 3] = [(1.0, "1x"), (0.5, "1/2x"), (0.25, "1/4x")];
 /// The picture's height.
 const VIEW_H: f32 = 330.0;
 /// Frames loaded ahead of the one shown (about half a second at 30 fps).
@@ -21,8 +22,6 @@ const AHEAD: usize = 16;
 
 /// Where the player is (not saved).
 pub(super) struct Viewer {
-    /// The shot it plays (first, last frame); `None`: the whole video.
-    pub(super) range: Option<(usize, usize)>,
     /// The frame shown, with its fraction (it moves on by the time passed).
     pos: f32,
     pub(super) playing: bool,
@@ -41,40 +40,14 @@ pub(super) struct Viewer {
 impl Default for Viewer {
     fn default() -> Self {
         let check = std::env::var("BH3_WATCH_PLAY").is_ok_and(|v| v == "1").then_some((0, 0));
-        Self {
-            range: None,
-            pos: 0.0,
-            playing: check.is_some(),
-            looping: true,
-            speed: 1.0,
-            last: 0.0,
-            ready: None,
-            check,
-        }
+        Self { pos: 0.0, playing: check.is_some(), looping: true, speed: 1.0, last: 0.0, ready: None, check }
     }
 }
 
 impl Viewer {
-    /// Play `range` from its start (a shot's picture was clicked); the same shot again pauses or
-    /// plays on.
-    pub(super) fn play_shot(&mut self, range: (usize, usize), now: f64) {
-        if self.range == Some(range) {
-            self.playing = !self.playing;
-        } else {
-            self.range = Some(range);
-            self.pos = range.0 as f32;
-            self.playing = true;
-        }
-        self.last = now;
-    }
-
-    /// The frames it plays.
+    /// The frames it plays: the whole video.
     fn bounds(&self, f: &PlayFrames) -> (usize, usize) {
-        let end = f.count.saturating_sub(1);
-        match self.range {
-            Some((a, b)) => (a.min(end), b.min(end)),
-            None => (0, end),
-        }
+        (0, f.count.saturating_sub(1))
     }
 
     /// Move on by the time passed; at the end, from the start again (Loop) or stop.
@@ -190,7 +163,7 @@ pub(super) fn show(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, now
     ui.add_space(4.0);
     timeline(ui, v, f, cuts, (a, b), now);
     ui.horizontal_wrapped(|ui| {
-        if widgets::icon_button(ui, icons::SKIP_BACK, "To the start").clicked() {
+        if widgets::icon_button(ui, icons::SKIP_BACK, "To the first frame").clicked() {
             v.seek(a, now);
         }
         if widgets::icon_button(ui, icons::LEFT, "A frame back (Left)").clicked() {
@@ -213,31 +186,25 @@ pub(super) fn show(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, now
             }
         }
         ui.add_space(6.0);
-        let label = if v.range.is_some() { "Loop the shot (L)" } else { "Loop (L)" };
-        ui.checkbox(&mut v.looping, label).on_hover_text("Play it over and over");
+        ui.checkbox(&mut v.looping, "Loop (L)").on_hover_text("Play it over and over");
         ui.add_space(6.0);
-        if v.range.is_some() && ui.button("Whole video").on_hover_text("Play the whole video, not one shot").clicked() {
-            v.range = None;
-            v.last = now;
-        }
         let t = frames::frame_time(here, f.fps);
-        let shot = cuts.shot_index(here) + 1;
-        let text = match v.range {
-            Some(_) => {
-                let (sa, sb) = (frames::frame_time(a, f.fps), frames::frame_time(b + 1, f.fps));
-                format!("{:.2} / {:.2} s · shot {shot} ({sa:.2} - {sb:.2} s) · frame {}", t - sa, sb - sa, here + 1)
-            }
-            None => format!("{t:.2} / {:.2} s · shot {shot} · frame {}", f.length_s, here + 1),
+        let shot = match cuts.at.is_empty() {
+            true => String::new(),
+            false => format!(" · shot {}", cuts.shot_index(here) + 1),
         };
+        let text = format!("{t:.2} / {:.2} s · frame {}{shot}", f.length_s, here + 1);
         ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
     });
-    ui.label(RichText::new("The player has no sound.").small().color(Palette::TEXT_FAINT));
+    let note = "The player has no sound. Shaded on the timeline: the ticked shots.";
+    ui.label(RichText::new(note).small().color(Palette::TEXT_FAINT));
 }
 
-/// The timeline of what plays (the shot, or the whole video with its cuts): click or drag to move.
+/// The timeline, as Convert's: the video from left to right, the ticked shots shaded, the cuts as
+/// orange lines with the shot's number and the player's position. Click or drag to move.
 fn timeline(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, (a, b): (usize, usize), now: f64) {
     let n = (b - a + 1).max(1);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click_and_drag());
     let w = rect.width().max(1.0);
     let x_of = |frame: f32| rect.left() + ((frame - a as f32) / n as f32).clamp(0.0, 1.0) * w;
     let frame_at = |x: f32| a + ((((x - rect.left()) / w) * n as f32).floor().max(0.0) as usize).min(n - 1);
@@ -248,10 +215,18 @@ fn timeline(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, (a, b): (u
     }
     let painter = ui.painter_at(rect.expand(2.0));
     let track =
-        Rect::from_min_max(egui::pos2(rect.left(), rect.top() + 8.0), egui::pos2(rect.right(), rect.bottom() - 4.0));
+        Rect::from_min_max(egui::pos2(rect.left(), rect.top() + 8.0), egui::pos2(rect.right(), rect.bottom() - 6.0));
     painter.rect_filled(track, CornerRadius::same(4), Palette::INPUT);
-    let done = Rect::from_min_max(track.min, egui::pos2(x_of(v.pos), track.bottom()));
-    painter.rect_filled(done, CornerRadius::same(4), theme::accent(ui.ctx()).gamma_multiply(0.45));
+    // The ticked shots.
+    for (first, last) in cuts.shots() {
+        if cuts.used(first) {
+            let band = Rect::from_min_max(
+                egui::pos2(x_of(first as f32), track.top()),
+                egui::pos2(x_of(last as f32 + 1.0), track.bottom()),
+            );
+            painter.rect_filled(band, CornerRadius::ZERO, Palette::BLUE.gamma_multiply(0.35));
+        }
+    }
     for (k, &c) in cuts.at.iter().enumerate() {
         if c <= a || c > b {
             continue;
@@ -276,8 +251,9 @@ fn timeline(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, (a, b): (u
     );
     if let Some(p) = resp.hover_pos() {
         let fr = frame_at(p.x);
+        let shot = cuts.shot_index(fr) + 1;
         resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!(
-            "{:.2} s · frame {}",
+            "{:.2} s · frame {} · shot {shot}",
             frames::frame_time(fr, f.fps),
             fr + 1
         ));

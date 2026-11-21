@@ -748,7 +748,7 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
     let ready = stage == Stage::Prompt;
     let look = if ready { Look::Open } else { Look::Later };
     if st.transfer {
-        // Motion transfer: ④ Character, ⑤ Prompt and input video.
+        // Motion transfer: ④ Character, ⑤ For your picture, ⑥ Prompt and input video.
         let note = match ready {
             true => "Who moves like the video (a picture) and where: the place in that picture, another picture's, or the video's.",
             false => "After watching.",
@@ -756,13 +756,22 @@ fn left_panel(ui: &mut Ui, st: &mut WatchState, env: &Env, acts: &mut Acts) {
         let card = Card { n: 4, title: "Character", look, note, opened: false };
         steps::card(ui, card, |ui| prompt::change(ui, st, env.now, &mut acts.prompt));
         let note = match ready {
+            true => st.model.fill(
+                "{model} writes What {model} saw again with your picture's character and place: the same movements, \
+                 poses, times and camera.",
+            ),
+            false => "After watching.".to_string(),
+        };
+        let card = Card { n: 5, title: "For your picture", look, note: &note, opened: false };
+        steps::card(ui, card, |ui| copy::adapt_step(ui, st, env.now, &mut acts.copy));
+        let note = match ready {
             true => {
-                "The prompt is written with the video as <Video 1>, and the ticked shots are made into ComfyUI's input \
-                 video at the same time (24 fps, ComfyUI's size, with sound)."
+                "The prompt is written with the video as <Video 1> from the text for your picture, and the ticked \
+                 shots are made into ComfyUI's input video at the same time (24 fps, ComfyUI's size, with sound)."
             }
             false => "After watching.",
         };
-        let card = Card { n: 5, title: "Prompt and input video", look, note, opened: false };
+        let card = Card { n: 6, title: "Prompt and input video", look, note, opened: false };
         steps::card(ui, card, |ui| transfer::make(ui, st, env.now, env.input_dir.as_deref(), &mut acts.transfer));
         if st.frames.is_some() {
             more_options(ui, st, acts);
@@ -1193,10 +1202,13 @@ fn middle(ui: &mut Ui, st: &mut WatchState, now: f64, input_dir: Option<&Path>, 
         if st.copy {
             ui.selectable_value(&mut st.tab, Tab::Moves, format!("{} Movements", icons::NOTE));
         }
+        if st.transfer {
+            ui.selectable_value(&mut st.tab, Tab::Moves, format!("{} For your picture", icons::NOTE));
+        }
         ui.selectable_value(&mut st.tab, Tab::Prompt, format!("{} Prompt", icons::WRITE));
     });
     ui.add_space(6.0);
-    if st.tab == Tab::Moves && !st.copy {
+    if st.tab == Tab::Moves && !st.copy && !st.transfer {
         st.tab = Tab::Text;
     }
     match st.tab {
@@ -1248,8 +1260,8 @@ fn shots_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
         viewer::show(ui, &mut st.viewer, &f, &st.cuts, now, &mut st.shown);
         ui.add_space(8.0);
         let text = st.model.fill(
-            "Click a shot's picture to play it in the player above. Tick the shots {model} should watch; shots \
-             next to each other make one prompt.",
+            "Click a shot's picture to play it there. Tick the shots {model} should watch; shots next to each \
+             other make one prompt.",
         );
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         if shots.len() > 1 {
@@ -1289,9 +1301,8 @@ fn shot_card(
         ui.set_width(SHOT_CARD_W);
         ui.vertical(|ui| {
             let size = egui::vec2(SHOT_CARD_W, SHOT_IMG_H);
-            // Shown still: it plays in the player above.
-            if player(ui, f, (a, b), None, now, size, &mut st.shown) {
-                st.viewer.play_shot((a, b), now);
+            if player(ui, f, (a, b), st.play, now, size, &mut st.shown) {
+                acts.play = Some((a, b));
             }
             let mut toggle = false;
             let mut tick = used;

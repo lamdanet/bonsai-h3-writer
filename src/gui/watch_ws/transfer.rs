@@ -299,7 +299,8 @@ pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Pat
         // With the video, always: this page's prompt is for the motion transfer workflow.
         app.watch.saved.prompt.with_video = true;
         app.watch.dirty_since = Some(app.time);
-        prompt::write(app);
+        // Each shot written for the picture first (what is missing), then the prompt from it.
+        super::copy::write_for_transfer(app);
         start(app, ctx, ffmpeg, false);
     }
     if acts.convert {

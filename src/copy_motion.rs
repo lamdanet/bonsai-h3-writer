@@ -323,11 +323,16 @@ pub fn adapt_messages(text: &str, cast: &Cast) -> Vec<ChatMessage> {
             "- Environment: the new place only, from its description, with its light - nothing of the old place.\n"
         }
     };
+    // The Motion transfer page's fuller notes have the poses too ([`rich`]).
+    let format = match video_prompt::section(text, "pose") {
+        Some(_) => "(Look:, Pose:, Motion:, Camera:, Environment:, Beats:)",
+        None => "(Look:, Motion:, Camera:, Environment:, Beats:)",
+    };
     let user = format!(
         "This is what happens in a shot of a video - how the person looks, every movement with its time, the \
          camera, the place and the beats:\n\n{}\n\n\
          The shot will be made again with this person and place:\n{who}\n\
-         Write the same description for them, in the same format (Look:, Motion:, Camera:, Environment:, Beats:) and \
+         Write the same description for them, in the same format {format} and \
          as long and detailed as it is.\n{look}{place}\
          - Motion, Camera and Beats: every movement, pose, time, side (the picture's left or right) and camera move \
          stays exactly as it is. Only the words about the old person's clothes, hair and surroundings change to the \
@@ -339,6 +344,63 @@ pub fn adapt_messages(text: &str, cast: &Cast) -> Vec<ChatMessage> {
         text.trim()
     );
     vec![ChatMessage::system(ADAPT_SYSTEM), ChatMessage::user(user)]
+}
+
+/// A shot's notes in full for the Motion transfer page: its text with the camera, the beats and the
+/// start and end poses as the watching steps wrote them (the joined text shortens the beats and
+/// leaves the poses out), each as its section - what the prompt with the video is made from.
+pub fn full_notes(shot: &SavedShot) -> String {
+    let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let own = |given: &str, name: &str| match given.trim() {
+        "" => video_prompt::section(&shot.text, name),
+        g => Some(g.to_string()),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (head, name) in [
+        ("Look", "look"),
+        ("Pose", "pose"),
+        ("Motion", "motion"),
+        ("Camera", "camera"),
+        ("Environment", "environment"),
+        ("Beats", "beats"),
+    ] {
+        let body = match name {
+            "pose" => own(&shot.pose, name).map(|b| flat(&b)),
+            "camera" => own(&shot.camera, name).map(|b| flat(&b)),
+            // One beat per line, as the watching steps wrote them.
+            "beats" => own(&shot.beats, name)
+                .map(|b| b.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")),
+            _ => video_prompt::section(&shot.text, name),
+        };
+        if let Some(body) = body.filter(|b| !b.trim().is_empty()) {
+            out.push(format!("{head}: {}", body.trim()));
+        }
+    }
+    match out.is_empty() {
+        true => shot.text.clone(),
+        false => out.join("\n"),
+    }
+}
+
+/// `shot` with its full notes as its text ([`full_notes`]) and no separate beats, pose or camera:
+/// what Motion transfer writes again for the picture.
+pub fn rich(shot: &SavedShot) -> SavedShot {
+    SavedShot {
+        text: full_notes(shot),
+        beats: String::new(),
+        pose: String::new(),
+        camera: String::new(),
+        ..shot.clone()
+    }
+}
+
+impl CopySetup {
+    /// Motion transfer: `shot` as written again for the picture ([`rich`] notes), its sections
+    /// read by the prompt; `None` while it is not written (or there is no picture to write for).
+    pub fn transfer_shot(&self, shot: &SavedShot) -> Option<SavedShot> {
+        let full = rich(shot);
+        self.adapted_of(&full).map(|m| SavedShot { text: m.text.clone(), ..full })
+    }
 }
 
 /// The model's rewritten description, from its first section on.
@@ -549,6 +611,57 @@ mod tests {
 
     fn shot(n: usize, a: f32, b: f32, beats: &str) -> SavedShot {
         SavedShot { shot: n, start_s: a, end_s: b, text: "Look: x".into(), beats: beats.into(), ..SavedShot::default() }
+    }
+
+    /// The Motion transfer rewrite request for a saved video's first shot, as the page sends it:
+    /// `BH3_TEST_SAVED=<watch json> BH3_TEST_WHO=... BH3_TEST_PLACE=... BH3_TEST_OUT=<file>`.
+    #[test]
+    #[ignore = "needs a saved Watch file (BH3_TEST_SAVED)"]
+    fn live_transfer_adapt_request() {
+        let saved: watch::Saved =
+            serde_json::from_str(&std::fs::read_to_string(std::env::var("BH3_TEST_SAVED").unwrap()).unwrap()).unwrap();
+        let shot = saved.shots.first().expect("a watched shot");
+        let cast = Cast {
+            who: std::env::var("BH3_TEST_WHO").unwrap_or_default(),
+            place: std::env::var("BH3_TEST_PLACE").unwrap_or_default(),
+            low: std::env::var("BH3_TEST_LOW").is_ok_and(|v| v == "1"),
+        };
+        let full = full_notes(shot);
+        let messages = adapt_messages(&full, &cast);
+        let out = serde_json::json!({"full": full, "messages": messages, "params": adapt_params()});
+        std::fs::write(std::env::var("BH3_TEST_OUT").unwrap(), serde_json::to_string_pretty(&out).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn full_notes_keep_the_steps_pose_beats_and_camera_for_the_prompt() {
+        let watched = SavedShot {
+            shot: 1,
+            start_s: 0.0,
+            end_s: 1.5,
+            text: "Look: a woman in a pink bikini.\nMotion: she sways.\nCamera: short camera.\nEnvironment: a lake.\n\
+                   Beats: 0.0-0.5 sways"
+                .into(),
+            beats: "From 0.00 to 0.50 s, Subject 1 sways her hips to the picture's left.\n\
+                    From 0.50 to 1.50 s, Subject 1 raises her right arm."
+                .into(),
+            pose: "At 0.00 s she faces the camera, arms down.\nAt 1.50 s her right arm is up.".into(),
+            camera: "Medium-full shot from head to knees, eye level; the camera arcs right.".into(),
+        };
+        let full = full_notes(&watched);
+        assert!(full.starts_with("Look: a woman in a pink bikini.\nPose: At 0.00 s she faces"), "{full}");
+        assert!(full.contains("Camera: Medium-full shot from head to knees"), "{full}");
+        assert!(full.contains("Beats: From 0.00 to 0.50 s, Subject 1 sways her hips"), "{full}");
+        assert!(!full.contains("short camera") && !full.contains("0.0-0.5 sways"), "the steps' own: {full}");
+        // The adapt request lists the Pose heading for these notes, and not for plain ones.
+        assert!(adapt_messages(&full, &Cast::default())[1].content.contains("(Look:, Pose:, Motion:"));
+        // Written for the picture, the prompt reads the sections back from the text.
+        let adapted = SavedShot { text: full.replace("a woman in a pink bikini", "a young man"), ..rich(&watched) };
+        let setup = video_prompt::Setup { picture: Some("p.jpg".into()), ..video_prompt::Setup::default() };
+        let request = video_prompt::request(&[adapted], &setup).expect("a request");
+        assert!(request.contains("Camera: Medium-full shot from head to knees"), "{request}");
+        assert!(request.contains("Start pose: At 0.00 s she faces the camera, arms down"), "{request}");
+        assert!(request.contains("Beats: From 0.00 to 0.50 s, Subject 1 sways her hips"), "{request}");
+        assert!(request.contains("End pose: At 1.50 s her right arm is up"), "{request}");
     }
 
     const ANSWER: &str = "Here is the plan:\nSTART: Subject 1 stands in profile, chest toward the picture's left, \

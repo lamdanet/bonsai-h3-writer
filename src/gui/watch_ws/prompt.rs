@@ -151,6 +151,16 @@ pub(super) fn ask_looks(st: &mut WatchState) {
 
 /// The ticked shots with their texts, when every one is written.
 pub(super) fn shots_of(st: &WatchState) -> Option<Vec<SavedShot>> {
+    let shots = watched(st)?;
+    // Motion transfer: each shot as written again for the picture's character and place, when it is.
+    match st.transfer && st.saved.copy.adapts() {
+        true => Some(shots.iter().map(|s| st.saved.copy.transfer_shot(s).unwrap_or_else(|| s.clone())).collect()),
+        false => Some(shots),
+    }
+}
+
+/// The ticked shots as watched (their texts, every one written).
+pub(super) fn watched(st: &WatchState) -> Option<Vec<SavedShot>> {
     match st.next() {
         // With the watching steps' own beats, poses and camera (not only the joined text).
         Next::Pieces(pieces) => Some(SavedShot::watched(&st.saved, &st.pieces, &pieces)),
