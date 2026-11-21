@@ -1592,18 +1592,23 @@ pub(super) fn player(
         Some(p) => first + (((now - p.since).max(0.0) * f64::from(f.fps)) as usize) % n,
         None => (first + last) / 2,
     };
+    let tip = if playing.is_some() { "Stop" } else { "Play the shot" };
+    let (slot, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let resp = resp.on_hover_text(tip);
+    // Off screen (a video of 125 shots): nothing is loaded. Every card's picture loaded at once
+    // went past the pictures kept, so they were let go and loaded again every frame - never shown.
+    if !ui.is_rect_visible(slot) {
+        return resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+    }
     let uri = match playing {
         Some(_) => smooth_frame(ui.ctx(), f, (first, last), at, shown),
         None => util::file_uri(&f.frame(at)),
     };
     remember(shown, &uri);
-    let img = egui::Image::new(uri)
-        .maintain_aspect_ratio(true)
-        .corner_radius(CornerRadius::same(5))
-        .sense(egui::Sense::click());
-    let tip = if playing.is_some() { "Stop" } else { "Play the shot" };
-    let resp = ui.add_sized(size, img).on_hover_text(tip);
-    let rect = resp.rect;
+    let img = egui::Image::new(uri).maintain_aspect_ratio(true).corner_radius(CornerRadius::same(5));
+    let fit = img.load_and_calc_size(ui, size).unwrap_or(size);
+    let rect = egui::Rect::from_center_size(slot.center(), fit);
+    img.paint_at(ui, rect);
     let painter = ui.painter();
     if playing.is_none() || resp.hovered() {
         let icon = if playing.is_some() { icons::PAUSE } else { icons::PLAY };

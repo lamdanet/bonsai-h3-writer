@@ -227,22 +227,30 @@ fn timeline(ui: &mut Ui, v: &mut Viewer, f: &PlayFrames, cuts: &Cuts, (a, b): (u
             painter.rect_filled(band, CornerRadius::ZERO, Palette::BLUE.gamma_multiply(0.18));
         }
     }
+    // A shot's number only where it does not run into the one before (125 cuts made a blur).
+    let mut last_label = f32::NEG_INFINITY;
     for (k, &c) in cuts.at.iter().enumerate() {
         if c <= a || c > b {
             continue;
         }
         let x = x_of(c as f32);
+        let label = x - last_label >= 24.0;
+        if label {
+            last_label = x;
+        }
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, track.bottom())],
             Stroke::new(2.0_f32, Palette::WARN),
         );
-        painter.text(
-            egui::pos2(x + 3.0, rect.top()),
-            Align2::LEFT_TOP,
-            format!("{}", k + 2),
-            FontId::proportional(9.5),
-            Palette::WARN,
-        );
+        if label {
+            painter.text(
+                egui::pos2(x + 3.0, rect.top()),
+                Align2::LEFT_TOP,
+                format!("{}", k + 2),
+                FontId::proportional(9.5),
+                Palette::WARN,
+            );
+        }
     }
     let px = x_of(v.pos);
     painter.line_segment(
