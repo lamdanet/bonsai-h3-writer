@@ -1289,6 +1289,12 @@ fn shots_tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut Acts) {
         }
         ui.add_space(6.0);
         let per_row = (((ui.available_width() + gap) / (outer + gap)).floor() as usize).max(1);
+        // `BH3_WATCH_PLAY=card`: the first shot plays by itself.
+        if card_checking() && st.play.is_none() {
+            if let Some(&(_, range)) = shots.first() {
+                acts.play = Some(range);
+            }
+        }
         for row in shots.chunks(per_row) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -1586,7 +1592,10 @@ pub(super) fn player(
         Some(p) => first + (((now - p.since).max(0.0) * f64::from(f.fps)) as usize) % n,
         None => (first + last) / 2,
     };
-    let uri = util::file_uri(&f.frame(at));
+    let uri = match playing {
+        Some(_) => smooth_frame(ui.ctx(), f, (first, last), at, shown),
+        None => util::file_uri(&f.frame(at)),
+    };
     remember(shown, &uri);
     let img = egui::Image::new(uri)
         .maintain_aspect_ratio(true)
@@ -1608,6 +1617,64 @@ pub(super) fn player(
         painter.rect_filled(bar, 0.0, theme::accent(ui.ctx()));
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// `BH3_WATCH_PLAY=card` (checking from scripts): the first shot's card plays, and the frames drawn
+/// and those not ready when due are written to `viewer_check.txt`.
+fn card_checking() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BH3_WATCH_PLAY").is_ok_and(|v| v == "card"))
+}
+
+fn card_check(ready: bool) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static DRAWN: AtomicU32 = AtomicU32::new(0);
+    static LATE: AtomicU32 = AtomicU32::new(0);
+    if !card_checking() {
+        return;
+    }
+    let drawn = DRAWN.fetch_add(1, Ordering::Relaxed) + 1;
+    let late = LATE.fetch_add(u32::from(!ready), Ordering::Relaxed) + u32::from(!ready);
+    if drawn % 30 == 1 {
+        let line = format!("card: {drawn} frames drawn while playing, {late} not ready when due\n");
+        let _ = std::fs::write(bh3::config::config_dir().join("viewer_check.txt"), line);
+    }
+}
+
+/// Frames loaded ahead of the one a playing shot shows.
+const PLAY_AHEAD: usize = 16;
+
+/// The frame to show for `at` while a shot plays: the next frames load meanwhile (round the shot),
+/// and while `at`'s picture is still loading the last ready one before it stays up - no loading
+/// flash between frames.
+fn smooth_frame(
+    ctx: &egui::Context,
+    f: &PlayFrames,
+    (first, last): (usize, usize),
+    at: usize,
+    shown: &mut VecDeque<String>,
+) -> String {
+    let n = last.saturating_sub(first) + 1;
+    let ready = |frame: usize| {
+        let uri = util::file_uri(&f.frame(frame));
+        let poll = ctx.try_load_texture(&uri, egui::TextureOptions::default(), egui::SizeHint::default());
+        (uri, matches!(poll, Ok(egui::load::TexturePoll::Ready { .. })))
+    };
+    for k in 1..=PLAY_AHEAD.min(n - 1) {
+        let (uri, _) = ready(first + (at - first + k) % n);
+        remember(shown, &uri);
+    }
+    let (uri, ok) = ready(at);
+    card_check(ok);
+    if ok {
+        return uri;
+    }
+    // The nearest ready frame just before (it was shown a moment ago).
+    (1..=PLAY_AHEAD.min(n - 1))
+        .map(|k| first + (at - first + n - k) % n)
+        .map(ready)
+        .find(|(_, ok)| *ok)
+        .map_or(uri, |(u, _)| u)
 }
 
 /// `uri` was just shown (moved to the newest).
