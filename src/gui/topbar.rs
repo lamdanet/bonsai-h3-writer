@@ -745,8 +745,8 @@ fn show_about(ctx: &egui::Context) {
         });
         ui.add_space(12.0);
         ui.label(
-            "Writes MiniMax H3 reference-to-video (r2v) prompts with a local model (Bonsai 2 27B or \
-             Qwen3.8 27B Q4) and checks them against the official H3 prompt guide.",
+            "Writes MiniMax H3 reference-to-video (r2v) prompts with a local model (Bonsai 2.5 27B) \
+             and checks them against the official H3 prompt guide.",
         );
         ui.add_space(4.0);
         ui.label(

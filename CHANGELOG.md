@@ -8,6 +8,23 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ## [Unreleased]
 
+### Changed
+
+- **Bonsai 2.5 27B Uncensored is the recommended model** - the catalog's `27b-ptq1` (Download
+  Bonsai, `bh3 models download 27b-ptq1`) is now AtomicChat's
+  [Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0](https://huggingface.co/AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF)
+  (5.99 GB, the same size and format as Bonsai 2 27B PTQ1_0) and is named "Bonsai 2.5 27B". Its
+  repo has no vision projector, so the projector comes from PrismML's Bonsai 2.5 repo (the same
+  file as Bonsai 2's); a catalog model can now take its projector from another repo.
+
+### Removed
+
+- **Qwen3.8 27B Q4 and Bonsai 2 27B PQ2_0** - both are gone from the catalog and the model
+  switch's notes, with Qwen's tuned launch (27 GPU layers, 8 threads, one slot, larger batches,
+  projector on the CPU). A Qwen file chosen by hand still starts, with the general settings. Bonsai 2
+  27B PTQ1_0 also left the catalog (Bonsai 2.5 replaces it); its file still works as a model on
+  this PC.
+
 ### Added
 
 - **Chat: edit a message, regenerate any answer, copy with attachments** - each of your messages

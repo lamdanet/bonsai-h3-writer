@@ -43,7 +43,7 @@ pub(super) enum ModelsCmd {
 
 #[derive(Debug, Args)]
 pub(super) struct DownloadArgs {
-    /// Catalog id (27b-ptq1, 27b-pq2, 9b-ptq1, 4b-ptq1, 2b-ptq1) or hf:<owner>/<repo>/<file.gguf>
+    /// Catalog id (27b-ptq1, 9b-ptq1, 4b-ptq1, 2b-ptq1) or hf:<owner>/<repo>/<file.gguf>
     #[arg(value_name = "ID|hf:REPO/FILE")]
     spec: String,
     /// Vision projector file of the same repo [default: the catalog's; none for others]; `none` = no projector
@@ -83,9 +83,9 @@ pub(super) struct UseArgs {
 const SWITCH_EXAMPLES: &str = "\
 Examples:
   bh3 models switch               list the choices (* = in use) with speed and memory notes
-  bh3 models switch qwen          Qwen3.8 27B Q4 (a unique start of a name is enough)
+  bh3 models switch \"bonsai 2.5\"  Bonsai 2.5 27B (a unique start of a name is enough)
   bh3 models switch bonsai        back to the Bonsai-demo folder
-  bh3 models switch qwen3.8-27b-q4 --wait
+  bh3 models switch 27b-ptq1 --wait
 The choices are \"Bonsai\" (the Bonsai-demo folder, when it is set and usable) and every model chosen
 before with `bh3 models use`, the app's Models area or the top bar (remembered in the config; one whose
 file is gone is not offered). A running model server is restarted with the new model (like `bh3 restart`);
@@ -93,7 +93,7 @@ a stopped one uses it on its next start.";
 
 #[derive(Debug, Args)]
 pub(super) struct SwitchArgs {
-    /// "bonsai", a name or catalog id from the list, a model file name, or a unique start of one ("qwen")
+    /// "bonsai", a name or catalog id from the list, a model file name, or a unique start of one ("bonsai 2.5")
     #[arg(value_name = "NAME")]
     name: Option<String>,
     /// When the running model is restarted: wait until the new model is loaded (exit 3 when the start fails)
@@ -617,8 +617,9 @@ fn switch_list(ctx: &Ctx) -> CliResult {
         lines.push(format!("{mark} {:<width$}  {}{id}", c.label, c.note));
     }
     lines.push(String::new());
-    lines
-        .push("Switch with `bh3 models switch <NAME>` (\"bonsai\", a name, an id or its start, e.g. \"qwen\").".into());
+    lines.push(
+        "Switch with `bh3 models switch <NAME>` (\"bonsai\", a name, an id or its start, e.g. \"bonsai 2.5\").".into(),
+    );
     print_line(&lines.join("\n"));
     Ok(EXIT_OK)
 }

@@ -156,15 +156,15 @@ Examples:
   bh3 lint --file prompt.txt --mode r2v --duration 6 --refs 2 --pinned=false
   bh3 history show last --field prompt | bh3 lint --json";
 
-/// Write and check MiniMax H3 video prompts with your local model (Bonsai or Qwen3.8 27B Q4).
+/// Write and check MiniMax H3 video prompts with your local model (Bonsai).
 #[derive(Debug, Parser)]
 #[command(
     name = "bh3",
     bin_name = "bh3",
     version,
     about = "H3 Writer: write and check MiniMax H3 video prompts with your local model",
-    long_about = "H3 Writer: write and check MiniMax H3 video prompts with your local model (Bonsai or Qwen3.8 27B \
-                  Q4, run by llama-server). Uses the settings and the chosen model of the H3 Writer app, starts the \
+    long_about = "H3 Writer: write and check MiniMax H3 video prompts with your local model (Bonsai, run by \
+                  llama-server). Uses the settings and the chosen model of the H3 Writer app, starts the \
                   model when a prompt needs it, never asks questions and prints stable JSON with --json.",
     arg_required_else_help = true,
     after_help = AFTER_HELP
@@ -200,7 +200,7 @@ struct GlobalArgs {
 enum Cmd {
     /// Server, install and GPU status (exit 0 when the model is ready, 3 otherwise)
     Status,
-    /// Start the chosen model (Bonsai or Qwen3.8 27B Q4) in the background (it keeps running after bh3 exits)
+    /// Start the chosen model (Bonsai) in the background (it keeps running after bh3 exits)
     Start(StartArgs),
     /// Stop the model (the llama-server on its port) to free the GPU, e.g. for ComfyUI
     Stop,
@@ -5106,10 +5106,10 @@ mod tests {
     #[test]
     fn empty_answers_explain_the_token_limit() {
         let off = GenParams::prompt_writer();
-        let (qwen, none) = (ModelName::new("Qwen3.8 27B Q4"), ModelName::default());
+        let (named, none) = (ModelName::new("Bonsai 2.5 27B"), ModelName::default());
         assert_eq!(
-            empty_answer_message("stop", &off, &qwen),
-            "Qwen3.8 27B Q4 returned an empty answer (finish_reason stop)"
+            empty_answer_message("stop", &off, &named),
+            "Bonsai 2.5 27B returned an empty answer (finish_reason stop)"
         );
         assert!(empty_answer_message("length", &off, &none).starts_with("The model returned an empty answer"));
         assert!(empty_answer_message("length", &off, &none).contains("raise --max-tokens (now 1500)"));

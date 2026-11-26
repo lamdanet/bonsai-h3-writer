@@ -2,7 +2,7 @@
 
 `bh3 mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server on
 stdin/stdout. Claude Code and other MCP clients then use H3 Writer as native tools: write
-a MiniMax H3 prompt with the local model (Bonsai 27B or Qwen3.8 27B Q4), check it, fix it, and start or
+a MiniMax H3 prompt with the local model (Bonsai 2.5 27B), check it, fix it, and start or
 stop the model. The tools do what the `bh3` commands do ([CLI.md](CLI.md)) and share the app's settings,
 chosen model (or Bonsai-demo folder), library texts and history. The server presents itself as
 `bonsai-h3-writer` (title "H3 Writer"); the tool names (`bonsai_status`, `start_bonsai`, `stop_bonsai`)

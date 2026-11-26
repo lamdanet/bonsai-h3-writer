@@ -1,10 +1,10 @@
 //! Model and runtime manager: run Bonsai without the Bonsai-demo folder.
 //!
-//! - **Catalog** of the Bonsai 2 GGUFs this app knows ([`CATALOG`], sizes and sha256 from the
+//! - **Catalog** of the Bonsai GGUFs this app knows ([`CATALOG`], sizes and sha256 from the
 //!   Hugging Face file list), plus any Hugging Face repo / file ([`ModelSource`]) or a local
 //!   `.gguf` that stays where it is (the config only stores its path).
-//! - **Server builds**: PrismML's llama.cpp fork (the Bonsai 2 formats PTQ1_0 / PQ2_0 do not load
-//!   in stock llama.cpp), release [`RELEASE_TAG`] from GitHub. [`choose_backend`] picks the build
+//! - **Server builds**: PrismML's llama.cpp fork (the Bonsai format PTQ1_0 does not load in stock
+//!   llama.cpp), release [`RELEASE_TAG`] from GitHub. [`choose_backend`] picks the build
 //!   like the demo's `setup.ps1`: `nvidia-smi` "CUDA Version: X.Y" >= 13.3 -> CUDA 13.3, >= 12.4 ->
 //!   CUDA 12.4, else Vulkan when `vulkaninfo` exists, else CPU. A CUDA build is the release zip +
 //!   the CUDA runtime zip, a Vulkan build the CPU zip + the Vulkan zip, extracted into one folder.
@@ -98,13 +98,15 @@ pub struct CatalogModel {
     /// `27b-ptq1`, ... (what `bh3 models download <id>` takes).
     pub id: &'static str,
     pub title: &'static str,
-    /// Short name for the model switch (`Qwen3.8 27B Q4`).
+    /// Short name for the model switch (`Bonsai 2.5 27B`).
     pub label: &'static str,
     /// One line on speed and memory for the model switch.
     pub brief: &'static str,
     /// Hugging Face repo (`owner/name`).
     pub repo: &'static str,
     pub model: CatalogFile,
+    /// Repo of the projector when it is not `repo`.
+    pub mmproj_repo: Option<&'static str>,
     /// The vision projector that pairs with it.
     pub mmproj: Option<CatalogFile>,
     /// The recommended model (Download Bonsai).
@@ -124,52 +126,39 @@ impl CatalogModel {
             repo: self.repo.to_string(),
             file: self.model.name.to_string(),
             mmproj: self.mmproj.map(|m| m.name.to_string()),
+            mmproj_repo: self.mmproj.and(self.mmproj_repo).map(str::to_string),
         }
     }
 }
 
-const REPO_27B: &str = "prism-ml/Ternary-Bonsai-2-27B-gguf";
+const REPO_27B: &str = "AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF";
+/// The uncensored repo has no projector: Bonsai 2.5's own (the same file as Bonsai 2's, sha256
+/// and size alike) comes from PrismML's repo.
+const MMPROJ_REPO_27B: &str = "prism-ml/Ternary-Bonsai-2.5-27B-GGUF";
 const MMPROJ_27B: CatalogFile = CatalogFile {
-    name: "Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf",
+    name: "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
     bytes: 629_246_976,
     sha256: "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903",
 };
 
-const REPO_QWEN38_27B: &str = "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF";
-
-/// The Bonsai 2 models (sizes and sha256 from the Hugging Face file lists, 2026-10-28) and
-/// Qwen3.8 27B abliterated Q4_K_M (2026-11-16), which writes better prompts but runs split
-/// between GPU and RAM ([`tuned_launch`]).
-pub const CATALOG: [CatalogModel; 6] = [
+/// Bonsai 2.5 27B Uncensored (AtomicChat, 2026-11-26) and the small Bonsai 2 models (sizes and
+/// sha256 from the Hugging Face file lists, 2026-10-28).
+pub const CATALOG: [CatalogModel; 4] = [
     CatalogModel {
         id: "27b-ptq1",
-        title: "Bonsai 2 27B PTQ1_0 (recommended)",
-        label: "Bonsai 2 27B",
+        title: "Bonsai 2.5 27B Uncensored PTQ1_0 (recommended)",
+        label: "Bonsai 2.5 27B",
         brief: "Fast: all on the 8 GB GPU (~7.7 GB VRAM)",
         repo: REPO_27B,
         model: CatalogFile {
-            name: "Ternary-Bonsai-2-27B-PTQ1_0.gguf",
-            bytes: 5_946_648_928,
-            sha256: "53107f530aa52eb00912263ab1ee29bd199261c87cd7b4ad4ca1318c1fe33ee3",
+            name: "Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf",
+            bytes: 5_993_834_848,
+            sha256: "f6b5f856c3981ff5ba1db1ce13cdf1ca85f2f701d26ce287e03983b659b681b4",
         },
+        mmproj_repo: Some(MMPROJ_REPO_27B),
         mmproj: Some(MMPROJ_27B),
         default: true,
-        note: "1.75 bits per weight, ~7.7 GB VRAM with 16k context: fits an 8 GB GPU",
-    },
-    CatalogModel {
-        id: "27b-pq2",
-        title: "Bonsai 2 27B PQ2_0",
-        label: "Bonsai 2 27B PQ2",
-        brief: "Faster prompt reading; needs more than 8 GB VRAM",
-        repo: REPO_27B,
-        model: CatalogFile {
-            name: "Ternary-Bonsai-2-27B-PQ2_0.gguf",
-            bytes: 7_206_168_928,
-            sha256: "3907dc1658db1f78a9826bf8d5bcb8dc65db0d466388937af57f2294fae62ec1",
-        },
-        mmproj: Some(MMPROJ_27B),
-        default: false,
-        note: "2.13 bits per weight, faster prompt processing; needs more than 8 GB VRAM",
+        note: "1.76 bits per weight, ~7.7 GB VRAM with 16k context: fits an 8 GB GPU",
     },
     CatalogModel {
         id: "9b-ptq1",
@@ -182,6 +171,7 @@ pub const CATALOG: [CatalogModel; 6] = [
             bytes: 1_997_486_976,
             sha256: "3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b",
         },
+        mmproj_repo: None,
         mmproj: Some(CatalogFile {
             name: "Ternary-Bonsai-2-9B-mmproj-Q8_0.gguf",
             bytes: 624_229_664,
@@ -201,6 +191,7 @@ pub const CATALOG: [CatalogModel; 6] = [
             bytes: 949_549_920,
             sha256: "56711263ec9a9ffeaa74a3a0e58dece8127cf9268404746c721113ca76994d60",
         },
+        mmproj_repo: None,
         mmproj: Some(CatalogFile {
             name: "Ternary-Bonsai-2-4B-mmproj-Q8_0.gguf",
             bytes: 366_894_624,
@@ -220,6 +211,7 @@ pub const CATALOG: [CatalogModel; 6] = [
             bytes: 429_183_456,
             sha256: "36061ad406df8a4903a6db005be350c50fabfaf717f9ef0acf4b76adcd9929fa",
         },
+        mmproj_repo: None,
         mmproj: Some(CatalogFile {
             name: "Ternary-Bonsai-2-2B-mmproj-Q8_0.gguf",
             bytes: 364_664_352,
@@ -228,86 +220,7 @@ pub const CATALOG: [CatalogModel; 6] = [
         default: false,
         note: "Tiny: for tests and very small machines",
     },
-    CatalogModel {
-        id: "qwen3.8-27b-q4",
-        title: "Qwen3.8 27B abliterated Q4_K_M (best prompts, slow)",
-        label: "Qwen3.8 27B Q4",
-        brief: "Best prompts but slower: about 8-11 min per prompt, ~9 GB of it in RAM",
-        repo: REPO_QWEN38_27B,
-        model: CatalogFile {
-            name: "Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf",
-            bytes: 16_551_316_384,
-            sha256: "0c7cfe3060493485bb9a6a51195897b0c1d347a49929206adb9a52170183ea03",
-        },
-        mmproj: Some(CatalogFile {
-            name: "mmproj-model-bf16.gguf",
-            bytes: 931_145_888,
-            sha256: "c9a09064683620bea3d3bfed5d4462e1a97a7d2fff7e5045d6862a0a85eeb5b5",
-        }),
-        default: false,
-        note: "Blind-reviewed better H3 prompts than Bonsai 27B, but on an 8 GB GPU about 9 GB sits in RAM: \
-               ~1.5-1.9 tokens/s, 8-11 min per prompt. Started with tuned settings automatically",
-    },
 ];
-
-/// llama-server settings tested best for a model that does not fit the GPU (the app applies them
-/// whenever that model is in use, over the general settings).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LaunchProfile {
-    /// What the profile is for, for the server log.
-    pub name: &'static str,
-    /// `-ngl`: the layers on the GPU (the rest run from RAM).
-    pub gpu_layers: u32,
-    /// `-t`: CPU threads for the layers in RAM.
-    pub threads: u32,
-    /// `-c`.
-    pub ctx: u32,
-    /// `-np`: one slot, so the whole context and KV memory serve one request.
-    pub parallel: u32,
-    /// `-ub` / `-b` (Qwen-VL's image tokens need not fit one micro-batch: 3,450 of them ran with
-    /// 512 on Bonsai).
-    pub ubatch: u32,
-    pub batch: u32,
-    /// `--image-max-tokens`: room for a picture described at full detail
-    /// ([`crate::gen::DESCRIBE_MAX_TOKENS`]). No `--image-min-tokens`: it would apply to every
-    /// video frame too (16 frames x 1,024 tokens overflow the context); the app enlarges small
-    /// pictures for a description instead ([`crate::gen::ImageAttachment::for_description`]).
-    pub image_max_tokens: u32,
-    /// `--no-mmproj-offload`: the vision projector runs on the CPU, leaving the GPU to the layers.
-    pub mmproj_cpu: bool,
-}
-
-/// Qwen3.8 27B on the RTX 4060 Laptop 8 GB / 16 GB RAM, measured 2026-11-16: Q4_K_M with 27 GPU
-/// layers fills 7.7 GB (28+ layers spill into shared memory and slow to a crawl); Q3_K takes 32
-/// with the 2048 micro-batch. 8 threads beat 4 (2.17 vs 2.06 tokens/s).
-const QWEN38_27B_Q4: LaunchProfile = LaunchProfile {
-    name: "Qwen3.8 27B Q4 (tuned for 8 GB VRAM)",
-    gpu_layers: 27,
-    threads: 8,
-    ctx: 16384,
-    parallel: 1,
-    ubatch: 1024,
-    batch: 2048,
-    image_max_tokens: crate::gen::DESCRIBE_MAX_TOKENS,
-    mmproj_cpu: true,
-};
-const QWEN38_27B_Q3: LaunchProfile =
-    LaunchProfile { name: "Qwen3.8 27B Q3 (tuned for 8 GB VRAM)", gpu_layers: 32, ..QWEN38_27B_Q4 };
-
-/// The tuned launch for `model` (by file name), `None` for models that fit the GPU (Bonsai).
-pub fn tuned_launch(model: &Path) -> Option<LaunchProfile> {
-    let name = file_name(model).to_ascii_lowercase();
-    if !name.contains("qwen3.8-27b") || name.contains("bonsai") || name.contains("ternary") {
-        return None;
-    }
-    if name.contains("q4_") || name.contains("iq4") {
-        Some(QWEN38_27B_Q4)
-    } else if name.contains("q3_") || name.contains("iq3") {
-        Some(QWEN38_27B_Q3)
-    } else {
-        None
-    }
-}
 
 /// The recommended model (27B PTQ1_0).
 pub fn default_model() -> &'static CatalogModel {
@@ -325,12 +238,14 @@ pub fn catalog_by_file(file_name: &str) -> Option<&'static CatalogModel> {
     CATALOG.iter().find(|m| m.model.name.eq_ignore_ascii_case(file_name))
 }
 
-/// Known size and sha256 of a file in a catalog repo.
+/// Known size and sha256 of a file in a catalog repo (a model, or a projector of its repo).
 fn catalog_file(repo: &str, file: &str) -> Option<CatalogFile> {
-    CATALOG
-        .iter()
-        .filter(|m| m.repo.eq_ignore_ascii_case(repo))
-        .find_map(|m| std::iter::once(m.model).chain(m.mmproj).find(|f| f.name.eq_ignore_ascii_case(file)))
+    let is = |r: &str| r.eq_ignore_ascii_case(repo);
+    CATALOG.iter().find_map(|m| {
+        let model = is(m.repo).then_some(m.model);
+        let mmproj = m.mmproj.filter(|_| is(m.mmproj_repo.unwrap_or(m.repo)));
+        model.into_iter().chain(mmproj).find(|f| f.name.eq_ignore_ascii_case(file))
+    })
 }
 
 /// A model on Hugging Face: repo, GGUF and optional vision projector.
@@ -341,6 +256,9 @@ pub struct ModelSource {
     /// File in the repo (may contain `/`).
     pub file: String,
     pub mmproj: Option<String>,
+    /// Repo of `mmproj` when it is not `repo` (a catalog model whose repo has no projector).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmproj_repo: Option<String>,
 }
 
 impl ModelSource {
@@ -373,10 +291,11 @@ impl ModelSource {
             if !file.to_ascii_lowercase().ends_with(".gguf") {
                 bail!("'{file}' is not a .gguf file");
             }
-            ModelSource { repo: format!("{}/{}", parts[0], parts[1]), file, mmproj: None }
+            ModelSource { repo: format!("{}/{}", parts[0], parts[1]), file, mmproj: None, mmproj_repo: None }
         };
         if let Some(mmproj) = mmproj.map(str::trim).filter(|m| !m.is_empty()) {
             source.mmproj = if mmproj.eq_ignore_ascii_case("none") { None } else { Some(mmproj.to_string()) };
+            source.mmproj_repo = None;
         }
         if source.repo.split('/').count() != 2 || source.repo.contains("..") || source.file.contains("..") {
             bail!("'{}' is not a valid Hugging Face repo / file", spec);
@@ -966,8 +885,6 @@ fn remove_file_if_exists(path: &Path, removed: &mut Vec<PathBuf>) -> anyhow::Res
 /// Load time of a model that fits the GPU (Bonsai 27B from the Bonsai-demo folder took 10-22 s
 /// on the 8 GB laptop).
 const LOAD_SECS_GPU: u32 = 15;
-/// Load time of a model with a [`tuned_launch`] (Qwen3.8 27B Q4: 31-32 s).
-const LOAD_SECS_TUNED: u32 = 35;
 
 /// How a [`ModelChoice`] starts its model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -982,13 +899,13 @@ pub enum ChoiceStart {
 /// One entry of the model switch (top bar, Models area, `bh3 models switch`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelChoice {
-    /// Short name: "Bonsai" for the folder, the catalog label (`Qwen3.8 27B Q4`) or the file stem.
+    /// Short name: "Bonsai" for the folder, the catalog label (`Bonsai 2.5 27B`) or the file stem.
     pub label: String,
     /// One line on speed and memory.
     pub note: String,
     #[serde(flatten)]
     pub start: ChoiceStart,
-    /// Catalog id of the model file (`qwen3.8-27b-q4`).
+    /// Catalog id of the model file (`27b-ptq1`).
     pub catalog_id: Option<&'static str>,
     /// What the next start uses.
     pub active: bool,
@@ -1102,26 +1019,17 @@ pub fn model_choices(cfg: &AppConfig) -> Vec<ModelChoice> {
 fn file_choice(model: PathBuf, mmproj: Option<PathBuf>, active: bool, usable: bool) -> ModelChoice {
     let name = file_name(&model);
     let catalog = catalog_by_file(&name);
-    let tuned = tuned_launch(&model).is_some();
     let label = model_file_label(&name);
     let note = if !usable {
         format!("File not found: {}", model.display())
     } else if let Some(c) = catalog {
         c.brief.to_string()
-    } else if tuned {
-        "Slower: about 8-11 min per prompt, part of it runs from RAM (tuned settings)".to_string()
     } else {
         let size = fs::metadata(&model).map(|m| fmt_bytes(m.len())).unwrap_or_default();
         let vision = if mmproj.is_some() { "with vision" } else { "no vision" };
         format!("{size} GGUF, {vision}")
     };
-    let load_secs = if tuned {
-        Some(LOAD_SECS_TUNED)
-    } else if catalog.is_some() {
-        Some(LOAD_SECS_GPU)
-    } else {
-        None
-    };
+    let load_secs = catalog.map(|_| LOAD_SECS_GPU);
     ModelChoice {
         label,
         note,
@@ -1134,7 +1042,7 @@ fn file_choice(model: PathBuf, mmproj: Option<PathBuf>, active: bool, usable: bo
 }
 
 /// The choice `name` means (any case): "bonsai", a label, a catalog id, a file stem or name, a
-/// path of a remembered model, else the one choice whose name starts with it ("qwen").
+/// path of a remembered model, else the one choice whose name starts with it ("bonsai 2.5").
 pub fn find_choice<'a>(choices: &'a [ModelChoice], name: &str) -> Result<&'a ModelChoice, String> {
     let key = name.trim().to_lowercase();
     let names = || choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>().join(", ");
@@ -1177,7 +1085,7 @@ pub fn apply_choice(cfg: &mut AppConfig, choice: &ModelChoice) {
     }
 }
 
-/// The short name texts use for the model the app talks to: "Bonsai", "Qwen3.8 27B Q4", a file
+/// The short name texts use for the model the app talks to: "Bonsai", "Bonsai 2.5 27B", a file
 /// stem, or "The model" when none is known. `Display` gives the form that starts a sentence;
 /// [`mid`](Self::mid) the one inside a sentence ("Start the model").
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1218,9 +1126,9 @@ impl std::fmt::Display for ModelName {
     }
 }
 
-/// The short name of a model file: its catalog label ("Qwen3.8 27B Q4"), the label of the
-/// catalog file it is an uncensored version of ("Ternary-Bonsai-2-27B-Uncensored-Heretic-PQ2_0"
-/// is "Bonsai 2 27B PQ2"), or its file stem.
+/// The short name of a model file: its catalog label ("Bonsai 2.5 27B"), the label of the
+/// catalog file it is an uncensored version of ("Ternary-Bonsai-2-9B-Uncensored-Heretic-PTQ1_0"
+/// is "Bonsai 2 9B"), or its file stem.
 pub fn model_file_label(file_name: &str) -> String {
     match catalog_by_file(file_name).or_else(|| catalog_by_file(&without_uncensored_tags(file_name))) {
         Some(c) => c.label.to_string(),
@@ -1244,8 +1152,8 @@ fn without_uncensored_tags(file_name: &str) -> String {
 /// The name texts use for the model the app talks to (GUI, CLI and service). The running
 /// server's model (`running`: its `/props` `model_path`) is the truth when the server is up: a
 /// Bonsai model inside the Bonsai-demo folder while the folder is chosen is "Bonsai" (a file the
-/// catalog does not know there too), any other is named by [`model_file_label`] (a Qwen file kept
-/// in that folder is still Qwen). Else the chosen one: the app's runtime model (`runtime.model`)
+/// catalog does not know there too), any other is named by [`model_file_label`] (a non-Bonsai file
+/// kept in that folder keeps its own name). Else the chosen one: the app's runtime model (`runtime.model`)
 /// by its label, the Bonsai-demo folder as "Bonsai", none: [`ModelName::UNKNOWN`]. Reads only
 /// the config (no disk), so it is cheap enough for every frame.
 pub fn model_name(cfg: &AppConfig, running: Option<&str>) -> ModelName {
@@ -2142,38 +2050,46 @@ fn download_model(
 ) -> anyhow::Result<TaskOutcome> {
     let models = models_dir(cfg);
     let token = hf_token(cfg);
-    let mut wanted: Vec<(&str, PathBuf)> = vec![(src.file.as_str(), src.model_path(&models))];
+    // (repo, file, destination): the model, then its projector (from its own repo when set).
+    let mut wanted: Vec<(&str, &str, PathBuf)> = vec![(src.repo.as_str(), src.file.as_str(), src.model_path(&models))];
     if let (Some(mmproj), Some(dest)) = (&src.mmproj, src.mmproj_path(&models)) {
-        wanted.push((mmproj.as_str(), dest));
+        wanted.push((src.mmproj_repo.as_deref().unwrap_or(&src.repo), mmproj.as_str(), dest));
     }
     let mut notes = Vec::new();
     // Sizes and checksums: the catalog, else the repo's file list.
-    let known: Vec<Option<CatalogFile>> = wanted.iter().map(|(file, _)| catalog_file(&src.repo, file)).collect();
-    let mut listed: Vec<RemoteFile> = Vec::new();
-    if known.iter().any(Option::is_none) {
-        let url = format!("{}/api/models/{}/tree/main?recursive=true", endpoints.hf, src.repo);
-        match get_json_text(&url, token.as_deref(), TREE_TRIES).and_then(|t| parse_hf_tree(&t)) {
-            Ok(files) => listed = files,
-            Err(e) => {
-                notes.push(format!("The file list of {} did not load ({e:#}): checksums are not verified", src.repo))
+    let known: Vec<Option<CatalogFile>> = wanted.iter().map(|(repo, file, _)| catalog_file(repo, file)).collect();
+    // File lists per repo (only repos with a file the catalog does not know).
+    let mut listed: Vec<(&str, Vec<RemoteFile>)> = Vec::new();
+    for (i, (repo, file, _)) in wanted.iter().enumerate() {
+        if known[i].is_some() {
+            continue;
+        }
+        if !listed.iter().any(|(r, _)| r == repo) {
+            let url = format!("{}/api/models/{}/tree/main?recursive=true", endpoints.hf, repo);
+            match get_json_text(&url, token.as_deref(), TREE_TRIES).and_then(|t| parse_hf_tree(&t)) {
+                Ok(files) => listed.push((repo, files)),
+                Err(e) => {
+                    notes.push(format!("The file list of {repo} did not load ({e:#}): checksums are not verified"));
+                    listed.push((repo, Vec::new()));
+                }
             }
         }
-        for (i, (file, _)) in wanted.iter().enumerate() {
-            if known[i].is_none() && !listed.is_empty() && !listed.iter().any(|f| f.path.eq_ignore_ascii_case(file)) {
-                bail!(
-                    "{} has no file {file} - check the name (`bh3 models download` takes hf:<owner>/<repo>/<file>)",
-                    src.repo
-                );
-            }
+        let files = listed.iter().find(|(r, _)| r == repo).map(|(_, f)| f.as_slice()).unwrap_or_default();
+        if !files.is_empty() && !files.iter().any(|f| f.path.eq_ignore_ascii_case(file)) {
+            bail!("{repo} has no file {file} - check the name (`bh3 models download` takes hf:<owner>/<repo>/<file>)");
         }
     }
     let specs: Vec<Download> = wanted
         .iter()
         .enumerate()
-        .map(|(i, (file, dest))| {
-            let listed = listed.iter().find(|f| f.path.eq_ignore_ascii_case(file));
+        .map(|(i, (repo, file, dest))| {
+            let listed = listed
+                .iter()
+                .filter(|(r, _)| r == repo)
+                .flat_map(|(_, files)| files)
+                .find(|f| f.path.eq_ignore_ascii_case(file));
             Download {
-                url: format!("{}/{}/resolve/main/{}", endpoints.hf, src.repo, file),
+                url: format!("{}/{}/resolve/main/{}", endpoints.hf, repo, file),
                 dest: dest.clone(),
                 size: known[i].map(|k| k.bytes).or_else(|| listed.and_then(|f| f.size)),
                 sha256: known[i].map(|k| k.sha256.to_string()).or_else(|| listed.and_then(|f| f.sha256.clone())),
@@ -2772,10 +2688,14 @@ mod tests {
     /// An uncensored remake of a catalog model is named like it; others by their file stem.
     #[test]
     fn uncensored_remakes_get_the_catalog_label() {
-        assert_eq!(model_file_label("Ternary-Bonsai-2-27B-Uncensored-Heretic-PQ2_0.gguf"), "Bonsai 2 27B PQ2");
-        assert_eq!(model_file_label("Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf"), "Bonsai 2 27B");
-        assert_eq!(model_file_label("Ternary-Bonsai-2-27B-Uncensored-Heretic-v2-PQ2_0.gguf"), "Bonsai 2 27B PQ2");
-        assert_eq!(model_file_label("Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf"), "Qwen3.8 27B Q4");
+        assert_eq!(model_file_label("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf"), "Bonsai 2.5 27B");
+        assert_eq!(model_file_label("Ternary-Bonsai-2-9B-Uncensored-Heretic-PTQ1_0.gguf"), "Bonsai 2 9B");
+        assert_eq!(model_file_label("Ternary-Bonsai-2-4B-Uncensored-Heretic-v2-PTQ1_0.gguf"), "Bonsai 2 4B");
+        assert_eq!(
+            model_file_label("Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf"),
+            "Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0",
+            "Bonsai 2 27B is no longer in the catalog"
+        );
         assert_eq!(model_file_label("other-model.gguf"), "other-model");
     }
 
@@ -3076,7 +2996,12 @@ mod tests {
         let src = ModelSource::parse("27B-PTQ1", None).unwrap();
         assert_eq!(src.repo, REPO_27B);
         assert_eq!(src.mmproj.as_deref(), Some(MMPROJ_27B.name));
+        assert_eq!(src.mmproj_repo.as_deref(), Some(MMPROJ_REPO_27B), "the projector from PrismML's repo");
         assert!(src.catalog().is_some());
+        assert_eq!(catalog_file(MMPROJ_REPO_27B, MMPROJ_27B.name), Some(MMPROJ_27B));
+        assert_eq!(catalog_file(REPO_27B, MMPROJ_27B.name), None, "not in the uncensored repo");
+        let own = ModelSource::parse("27b-ptq1", Some("x-mmproj.gguf")).unwrap();
+        assert_eq!((own.mmproj.as_deref(), own.mmproj_repo), (Some("x-mmproj.gguf"), None), "a projector of the repo");
         let custom = ModelSource::parse(
             "hf:someone/Ternary-Bonsai-2-27B-Uncensored-Heretic-gguf/Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf",
             Some("Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"),
@@ -3091,7 +3016,7 @@ mod tests {
         assert!(ModelSource::parse("no-such-id", None).is_err());
         assert!(ModelSource::parse("hf:a/b/readme.md", None).is_err());
         assert_eq!(ModelSource::parse("27b-ptq1", Some("none")).unwrap().mmproj, None);
-        assert_eq!(repo_from_dir_name("prism-ml--Ternary-Bonsai-2-27B-gguf").as_deref(), Some(REPO_27B));
+        assert_eq!(repo_from_dir_name("AtomicChat--Ternary-Bonsai-2.5-27B-Uncensored-GGUF").as_deref(), Some(REPO_27B));
         let tree = r#"[{"type":"file","path":"a.gguf","size":5,"lfs":{"oid":"abc"}},{"type":"file","path":"README.md","size":2},{"type":"directory","path":"x"}]"#;
         let files = parse_hf_tree(tree).unwrap();
         assert_eq!(files.len(), 2);
@@ -3108,12 +3033,12 @@ mod tests {
     fn models_scan_pair_and_remove() {
         let dir = temp_dir("scan");
         let models = dir.join("models");
-        let repo = models.join("prism-ml--Ternary-Bonsai-2-27B-gguf");
+        let repo = models.join("AtomicChat--Ternary-Bonsai-2.5-27B-Uncensored-GGUF");
         fs::create_dir_all(&repo).unwrap();
-        fs::write(repo.join("Ternary-Bonsai-2-27B-PTQ1_0.gguf"), b"m").unwrap();
-        fs::write(repo.join("Ternary-Bonsai-2-27B-PQ2_0.gguf"), b"mm").unwrap();
-        fs::write(repo.join("Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"), b"p").unwrap();
-        fs::write(repo.join("Ternary-Bonsai-2-27B-mmproj-BF16.gguf"), b"pp").unwrap();
+        fs::write(repo.join("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf"), b"m").unwrap();
+        fs::write(repo.join("Ternary-Bonsai-2.5-27B-Q2_0.gguf"), b"mm").unwrap();
+        fs::write(repo.join("Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"), b"p").unwrap();
+        fs::write(repo.join("Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf"), b"pp").unwrap();
         fs::write(repo.join("other.gguf.part"), b"x").unwrap();
         let local = models.join(LOCAL_MODELS_DIR);
         fs::create_dir_all(&local).unwrap();
@@ -3127,13 +3052,13 @@ mod tests {
         let ptq = find_model(&found, "27b-ptq1").unwrap();
         assert_eq!(ptq.repo.as_deref(), Some(REPO_27B));
         assert!(ptq.mmproj.as_ref().is_some_and(|p| file_name(p).contains("Q8_0")), "Q8_0 preferred");
-        assert!(find_model(&found, "Ternary-Bonsai-2-27B-PQ2_0.gguf").is_some());
+        assert!(find_model(&found, "Ternary-Bonsai-2.5-27B-Q2_0.gguf").is_some());
 
         // The projector stays while another model of the folder uses it.
         let removed = remove_model(ptq, &models).unwrap();
         assert_eq!(removed.len(), 1, "{removed:?}");
-        let pq2 = scan_models(&models).into_iter().find(|m| m.id.ends_with("PQ2_0")).unwrap();
-        let removed = remove_model(&pq2, &models).unwrap();
+        let q2 = scan_models(&models).into_iter().find(|m| m.id.ends_with("-Q2_0")).unwrap();
+        let removed = remove_model(&q2, &models).unwrap();
         assert_eq!(removed.len(), 2, "model + projector: {removed:?}");
         // Never a file outside the models folder.
         let outside = describe_model(&local.join("Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf"), Some(&repo));
@@ -3307,56 +3232,56 @@ mod tests {
         {
             touch(&folder.join(part));
         }
-        let qwen = touch(&dir.join("q").join("Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf"));
-        let qwen_mmproj = touch(&dir.join("q").join("mmproj-model-bf16.gguf"));
+        let b25 = touch(&dir.join("q").join("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf"));
+        let b25_mmproj = touch(&dir.join("q").join("Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"));
         let custom = touch(&dir.join("o").join("Bonsai-Custom.gguf"));
         let gone = dir.join("gone").join("Gone.gguf");
         let mut cfg = AppConfig { bonsai_dir: Some(folder.clone()), ..AppConfig::default() };
-        cfg.runtime.use_model(qwen.clone(), Some(qwen_mmproj.clone()));
+        cfg.runtime.use_model(b25.clone(), Some(b25_mmproj.clone()));
         cfg.runtime.remember(&custom, None);
         cfg.runtime.remember(&gone, None);
 
         let choices = model_choices(&cfg);
         let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["Bonsai", "Qwen3.8 27B Q4", "Bonsai-Custom"], "a missing file is left out");
+        assert_eq!(labels, ["Bonsai", "Bonsai 2.5 27B", "Bonsai-Custom"], "a missing file is left out");
         assert_eq!(choices.iter().map(|c| c.active).collect::<Vec<_>>(), [false, true, false]);
         assert!(choices.iter().all(|c| c.usable));
         let (bonsai, q, other) = (&choices[0], &choices[1], &choices[2]);
         assert!(bonsai.is_folder() && bonsai.note.contains("fast"), "{}", bonsai.note);
-        assert_eq!(q.catalog_id, Some("qwen3.8-27b-q4"));
-        assert!(q.note.contains("8-11 min") && q.note.contains("RAM"), "{}", q.note);
-        assert_eq!(q.load_text(), "it loads in about 35 s");
-        assert_eq!(q.start, ChoiceStart::Model { model: qwen.clone(), mmproj: Some(qwen_mmproj.clone()) });
+        assert_eq!(q.catalog_id, Some("27b-ptq1"));
+        assert!(q.note.contains("8 GB GPU"), "{}", q.note);
+        assert_eq!(q.load_text(), "it loads in about 15 s");
+        assert_eq!(q.start, ChoiceStart::Model { model: b25.clone(), mmproj: Some(b25_mmproj.clone()) });
         assert!(other.note.contains("no vision") && other.load_secs.is_none(), "{}", other.note);
 
         let name = |n: &str| find_choice(&choices, n).map(|c| c.label.clone());
         assert_eq!(name("BONSAI").unwrap(), "Bonsai", "the folder before the prefix of Bonsai-Custom");
-        assert_eq!(name("qwen").unwrap(), "Qwen3.8 27B Q4");
-        assert_eq!(name("qwen3.8-27b-q4").unwrap(), "Qwen3.8 27B Q4");
-        assert_eq!(name(" qwen3.8 27b q4 ").unwrap(), "Qwen3.8 27B Q4");
-        assert_eq!(name("Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf").unwrap(), "Qwen3.8 27B Q4");
+        assert_eq!(name("bonsai 2.5").unwrap(), "Bonsai 2.5 27B");
+        assert_eq!(name("27b-ptq1").unwrap(), "Bonsai 2.5 27B");
+        assert_eq!(name(" bonsai 2.5 27b ").unwrap(), "Bonsai 2.5 27B");
+        assert_eq!(name("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf").unwrap(), "Bonsai 2.5 27B");
         assert_eq!(name("bonsai-c").unwrap(), "Bonsai-Custom");
         assert_eq!(name(custom.to_str().unwrap()).unwrap(), "Bonsai-Custom");
         let unknown = name("llama").unwrap_err();
-        assert!(unknown.contains("Bonsai, Qwen3.8 27B Q4, Bonsai-Custom"), "{unknown}");
+        assert!(unknown.contains("Bonsai, Bonsai 2.5 27B, Bonsai-Custom"), "{unknown}");
         let many = name("bo").unwrap_err();
         assert!(many.contains("more than one") && many.contains("Bonsai-Custom"), "{many}");
         assert!(name("").is_err());
         assert!(find_choice(&[], "bonsai").unwrap_err().contains("bh3 models use"));
 
-        // To the folder and back: the runtime goes off, Qwen keeps its projector.
+        // To the folder and back: the runtime goes off, the model keeps its projector.
         apply_choice(&mut cfg, bonsai);
         assert!(!cfg.runtime.is_active() && cfg.runtime.mmproj.is_none());
         let back = model_choices(&cfg);
         assert_eq!(back.iter().map(|c| c.active).collect::<Vec<_>>(), [true, false, false]);
         apply_choice(&mut cfg, &back[1]);
-        assert_eq!((cfg.runtime.model.as_ref(), cfg.runtime.mmproj.as_ref()), (Some(&qwen), Some(&qwen_mmproj)));
+        assert_eq!((cfg.runtime.model.as_ref(), cfg.runtime.mmproj.as_ref()), (Some(&b25), Some(&b25_mmproj)));
         assert_eq!(cfg.runtime.remembered.len(), 3, "nothing added twice: {:?}", cfg.runtime.remembered);
 
         // A folder that is not usable is only listed while it is in use.
         cfg.bonsai_dir = Some(dir.join("no-folder"));
         let labels: Vec<String> = model_choices(&cfg).into_iter().map(|c| c.label).collect();
-        assert_eq!(labels, ["Qwen3.8 27B Q4", "Bonsai-Custom"]);
+        assert_eq!(labels, ["Bonsai 2.5 27B", "Bonsai-Custom"]);
         cfg.runtime.model = None;
         let folder_only = model_choices(&cfg);
         assert!(folder_only[0].is_folder() && folder_only[0].active && !folder_only[0].usable);
@@ -3377,7 +3302,7 @@ mod tests {
     #[test]
     fn model_name_for_texts() {
         let folder = PathBuf::from(r"D:\Bonsai-demo");
-        let qwen = PathBuf::from(r"D:\m\Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf");
+        let b25 = PathBuf::from(r"D:\m\Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf");
         let none = AppConfig::default();
         assert_eq!(model_name(&none, None).to_string(), "The model");
         assert_eq!(model_name(&none, None).mid(), "the model");
@@ -3392,20 +3317,26 @@ mod tests {
         let in_folder = r"D:\Bonsai-demo\models\bonsai2-gguf\27B\Ternary-Bonsai-2-27B-PTQ1_0.gguf";
         assert_eq!(model_name(&cfg, Some(in_folder)).to_string(), "Bonsai");
         assert_eq!(
-            model_name(&cfg, Some(qwen.to_str().unwrap())).to_string(),
-            "Qwen3.8 27B Q4",
+            model_name(&cfg, Some(b25.to_str().unwrap())).to_string(),
+            "Bonsai 2.5 27B",
             "the server is the truth"
         );
-        let qwen_in_folder = folder.join("models").join(qwen.file_name().unwrap());
-        assert_eq!(model_name(&cfg, qwen_in_folder.to_str()).to_string(), "Qwen3.8 27B Q4", "Qwen kept in the folder");
+        let b25_in_folder = folder.join("models").join(b25.file_name().unwrap());
+        assert_eq!(model_name(&cfg, b25_in_folder.to_str()).to_string(), "Bonsai", "a catalog Bonsai in the folder");
+        let other_model_in_folder = folder.join("models").join("Other-7B-Q4_K_M.gguf");
+        assert_eq!(model_name(&cfg, other_model_in_folder.to_str()).to_string(), "Bonsai", "the folder's model");
         let other_in_folder = folder.join("models").join("Bonsai-8B-Q1_0.gguf");
         assert_eq!(model_name(&cfg, other_in_folder.to_str()).to_string(), "Bonsai", "the folder's own model");
 
-        cfg.runtime.use_model(qwen.clone(), None);
+        cfg.runtime.use_model(b25.clone(), None);
         let name = model_name(&cfg, None);
-        assert_eq!((name.to_string(), name.mid()), ("Qwen3.8 27B Q4".to_string(), "Qwen3.8 27B Q4"));
-        assert_eq!(name.fill("Starting {model}..."), "Starting Qwen3.8 27B Q4...");
-        assert_eq!(model_name(&cfg, Some(in_folder)).to_string(), "Bonsai 2 27B", "the folder is not chosen");
-        assert_eq!(model_name(&cfg, Some("")).to_string(), "Qwen3.8 27B Q4");
+        assert_eq!((name.to_string(), name.mid()), ("Bonsai 2.5 27B".to_string(), "Bonsai 2.5 27B"));
+        assert_eq!(name.fill("Starting {model}..."), "Starting Bonsai 2.5 27B...");
+        assert_eq!(
+            model_name(&cfg, Some(in_folder)).to_string(),
+            "Ternary-Bonsai-2-27B-PTQ1_0",
+            "the folder is not chosen"
+        );
+        assert_eq!(model_name(&cfg, Some("")).to_string(), "Bonsai 2.5 27B");
     }
 }

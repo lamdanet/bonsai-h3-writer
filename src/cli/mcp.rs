@@ -39,8 +39,8 @@ const MAX_EARLY_CANCELS: usize = 32;
 const MAX_LIST_LIMIT: u64 = 200;
 
 /// `initialize` instructions for the agent.
-const INSTRUCTIONS: &str = "H3 Writer writes MiniMax H3 video prompts with the user's local model (Bonsai or \
-Qwen3.8 27B Q4, run by llama-server on this PC; bonsai_status names the one in use). write_prompt starts the model \
+const INSTRUCTIONS: &str = "H3 Writer writes MiniMax H3 video prompts with the user's local model (Bonsai 2.5 \
+27B, run by llama-server on this PC; bonsai_status names the one in use). write_prompt starts the model \
 when it is needed (loading takes about a minute) and \
 returns the prompt plus a check report against the official H3 format. For a picture the user gives, call \
 describe_image once (the model looks at it, about 18 s, cached afterwards) and put its text into the request as the \
@@ -705,7 +705,7 @@ fn tools() -> Vec<Tool> {
             name: "bonsai_status",
             title: "Model status",
             description:
-                "Is the user's local model (Bonsai or Qwen3.8 27B Q4, run by llama-server) ready? State (ready, \
+                "Is the user's local model (Bonsai, run by llama-server) ready? State (ready, \
                           loading, starting, stopped, failed), URL, model, context size, vision, the model files or \
                           Bonsai-demo folder, auto-start and the GPU \
                           (memory, temperature, other programs such as ComfyUI). Changes nothing.",
@@ -981,7 +981,7 @@ fn tools() -> Vec<Tool> {
             name: "start_bonsai",
             title: "Start the model",
             description: "Start the chosen model (Bonsai from the Bonsai-demo folder, or the app's own model such as \
-                          Qwen3.8 27B Q4; llama-server) hidden in the background; it keeps \
+                          Bonsai 2.5 27B; llama-server) hidden in the background; it keeps \
                           running. write_prompt, fix_prompt and chat start it by themselves, so this only loads it \
                           ahead. A start is refused while other programs (ComfyUI?) hold the GPU memory; force: true \
                           starts anyway - only when the user agrees, the model needs most of the 8 GB GPU (Bonsai \
@@ -1480,7 +1480,7 @@ fn tool_start(ctx: &mut Ctx, args: &ToolArgs<'_>) -> Result<ToolOutput, CliError
 
 fn tool_stop(ctx: &mut Ctx, _args: &ToolArgs<'_>) -> Result<ToolOutput, CliError> {
     let action = stop_server(ctx)?;
-    // The messages name the model ("Qwen3.8 27B Q4 stopped: ...").
+    // The messages name the model ("Bonsai 2.5 27B stopped: ...").
     let text = if action.stopped {
         format!("{} write_prompt starts it again when it is needed.", action.message)
     } else {
@@ -1756,8 +1756,8 @@ mod tests {
     #[test]
     fn cli_hints_become_tool_names() {
         assert_eq!(
-            tool_text("Qwen3.8 27B Q4 is not running at http://x (auto_start is off in the settings). Start it with `bh3 start --wait`."),
-            "Qwen3.8 27B Q4 is not running at http://x (auto_start is off in the settings). Start it with start_bonsai."
+            tool_text("Bonsai 2.5 27B is not running at http://x (auto_start is off in the settings). Start it with `bh3 start --wait`."),
+            "Bonsai 2.5 27B is not running at http://x (auto_start is off in the settings). Start it with start_bonsai."
         );
         assert!(tool_text("thinking used all 1500 tokens: use --thinking off or raise --max-tokens")
             .ends_with("use thinking \"off\" or raise max_tokens"));

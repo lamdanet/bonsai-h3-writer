@@ -553,15 +553,15 @@ mod tests {
         )
         .unwrap();
         let mut cfg = AppConfig::load_from(&path).unwrap();
-        let qwen =
+        let remembered =
             RememberedModel { model: PathBuf::from(r"D:\m\Q.gguf"), mmproj: Some(PathBuf::from(r"D:\m\mmproj.gguf")) };
-        assert_eq!(cfg.runtime.remembered, vec![qwen.clone()]);
+        assert_eq!(cfg.runtime.remembered, vec![remembered.clone()]);
         // Back to the folder: the model stays remembered, also through a save.
         cfg.runtime.model = None;
         cfg.runtime.mmproj = None;
         cfg.save_to(&path).unwrap();
         let mut cfg = AppConfig::load_from(&path).unwrap();
-        assert_eq!(cfg.runtime.remembered, vec![qwen.clone()]);
+        assert_eq!(cfg.runtime.remembered, vec![remembered.clone()]);
         cfg.runtime.use_model(PathBuf::from(r"E:\b\B.gguf"), None);
         cfg.runtime.use_model(PathBuf::from(r"d:\M\q.GGUF"), None);
         assert_eq!(cfg.runtime.remembered.len(), 2, "{:?}", cfg.runtime.remembered);

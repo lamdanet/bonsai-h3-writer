@@ -1159,7 +1159,7 @@ fn models_use_in_place_and_status_names_what_is_missing() {
     let installed = list["installed"].as_array().unwrap();
     assert_eq!(installed.len(), 1, "{list}");
     assert_eq!((installed[0]["active"].clone(), installed[0]["managed"].clone()), (json!(true), json!(false)));
-    assert_eq!(list["catalog"].as_array().unwrap().len(), 6, "five Bonsai 2 models and Qwen3.8 27B Q4");
+    assert_eq!(list["catalog"].as_array().unwrap().len(), 4, "Bonsai 2.5 27B and the small Bonsai 2 models");
 
     let status = dir.run(&["--url", DEAD_URL, "status", "--json"]);
     let status = status.expect(3).json();
@@ -1206,30 +1206,30 @@ fn models_switch_lists_matches_and_applies() {
     dir.run(&["install", "set", fake.to_str().unwrap()]).expect(0);
     let files = dir.path().join("elsewhere");
     std::fs::create_dir_all(&files).unwrap();
-    let qwen = files.join("Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf");
-    let mmproj = files.join("mmproj-model-bf16.gguf");
+    let b25 = files.join("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf");
+    let mmproj = files.join("Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf");
     let custom = dir.path().join("other").join("Bonsai-Custom.gguf");
     std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
-    for file in [&qwen, &mmproj, &custom] {
+    for file in [&b25, &mmproj, &custom] {
         std::fs::write(file, vec![1u8; 1024]).unwrap();
     }
     dir.run(&["models", "use", custom.to_str().unwrap()]).expect(0);
-    dir.run(&["models", "use", qwen.to_str().unwrap()]).expect(0);
+    dir.run(&["models", "use", b25.to_str().unwrap()]).expect(0);
 
     let list = dir.run(&["models", "switch", "--json"]).expect(0).json();
-    assert_eq!(list["active"], "Qwen3.8 27B Q4", "{list}");
+    assert_eq!(list["active"], "Bonsai 2.5 27B", "{list}");
     let choices = list["choices"].as_array().unwrap();
     let labels: Vec<&str> = choices.iter().map(|c| c["label"].as_str().unwrap()).collect();
-    assert_eq!(labels, ["Bonsai", "Bonsai-Custom", "Qwen3.8 27B Q4"], "in the order first used");
+    assert_eq!(labels, ["Bonsai", "Bonsai-Custom", "Bonsai 2.5 27B"], "in the order first used");
     assert_eq!(choices[0]["kind"], "folder");
     assert_eq!(choices[2]["kind"], "model");
-    assert_eq!(choices[2]["catalog_id"], "qwen3.8-27b-q4");
+    assert_eq!(choices[2]["catalog_id"], "27b-ptq1");
     assert_eq!(choices[2]["mmproj"], json!(mmproj));
-    assert!(choices[2]["note"].as_str().unwrap().contains("8-11 min"), "{list}");
+    assert!(choices[2]["note"].as_str().unwrap().contains("8 GB GPU"), "{list}");
     let text = dir.run(&["models", "switch"]).expect(0).stdout.clone();
-    assert!(text.lines().any(|l| l.starts_with("* Qwen3.8 27B Q4")), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("* Bonsai 2.5 27B")), "{text}");
 
-    // To the folder: the runtime goes off, Qwen stays remembered; the server is not running.
+    // To the folder: the runtime goes off, Bonsai 2.5 stays remembered; the server is not running.
     let switched = dir.run(&["--url", DEAD_URL, "models", "switch", "BONSAI", "--json"]).expect(0).json();
     assert_eq!((switched["changed"].clone(), switched["restarted"].clone()), (json!(true), json!(false)));
     assert_eq!(switched["choice"]["label"], "Bonsai");
@@ -1238,31 +1238,31 @@ fn models_switch_lists_matches_and_applies() {
     let status = dir.run(&["--url", DEAD_URL, "status"]);
     assert!(status.stdout.starts_with("Model    Bonsai: Stopped"), "{}", status.stdout);
     // Back by a unique start of its name, with its projector.
-    let back = dir.run(&["--url", DEAD_URL, "models", "switch", "qwen"]);
+    let back = dir.run(&["--url", DEAD_URL, "models", "switch", "bonsai 2"]);
     back.expect(0);
-    assert!(back.stdout.contains("Switched to Qwen3.8 27B Q4"), "{}", back.stdout);
-    assert_eq!(PathBuf::from(dir.run(&["config", "get", "runtime.model"]).stdout.trim()), qwen);
+    assert!(back.stdout.contains("Switched to Bonsai 2.5 27B"), "{}", back.stdout);
+    assert_eq!(PathBuf::from(dir.run(&["config", "get", "runtime.model"]).stdout.trim()), b25);
     assert_eq!(PathBuf::from(dir.run(&["config", "get", "runtime.mmproj"]).stdout.trim()), mmproj);
     // Messages name the chosen model, not always Bonsai.
     let status = dir.run(&["--url", DEAD_URL, "status"]);
     status.expect(3);
-    assert!(status.stdout.starts_with("Model    Qwen3.8 27B Q4: Stopped"), "{}", status.stdout);
-    assert!(status.stdout.contains("`bh3 write` starts Qwen3.8 27B Q4 when needed"), "{}", status.stdout);
+    assert!(status.stdout.starts_with("Model    Bonsai 2.5 27B: Stopped"), "{}", status.stdout);
+    assert!(status.stdout.contains("`bh3 write` starts Bonsai 2.5 27B when needed"), "{}", status.stdout);
     let chat = dir.run(&["--url", DEAD_URL, "chat", "--message", "hi", "--no-auto-start"]);
     chat.expect(3);
-    assert!(chat.stderr.contains("Qwen3.8 27B Q4 is not running at"), "{}", chat.stderr);
-    let again = dir.run(&["--url", DEAD_URL, "models", "switch", "qwen3.8-27b-q4", "--json"]).expect(0).json();
+    assert!(chat.stderr.contains("Bonsai 2.5 27B is not running at"), "{}", chat.stderr);
+    let again = dir.run(&["--url", DEAD_URL, "models", "switch", "27b-ptq1", "--json"]).expect(0).json();
     assert_eq!((again["changed"].clone(), again["restarted"].clone()), (json!(false), json!(false)));
     assert!(again["message"].as_str().unwrap().contains("already in use"), "{again}");
 
     // Unknown and ambiguous names are usage errors and change nothing.
     let unknown = dir.run(&["--url", DEAD_URL, "models", "switch", "llama"]);
     unknown.expect(2);
-    assert!(unknown.stderr.contains("Bonsai, Bonsai-Custom, Qwen3.8 27B Q4"), "{}", unknown.stderr);
+    assert!(unknown.stderr.contains("Bonsai, Bonsai-Custom, Bonsai 2.5 27B"), "{}", unknown.stderr);
     let many = dir.run(&["--url", DEAD_URL, "models", "switch", "bo"]);
     many.expect(2);
     assert!(many.stderr.contains("more than one"), "{}", many.stderr);
-    assert_eq!(PathBuf::from(dir.run(&["config", "get", "runtime.model"]).stdout.trim()), qwen);
+    assert_eq!(PathBuf::from(dir.run(&["config", "get", "runtime.model"]).stdout.trim()), b25);
 
     // A model whose file is gone is no longer offered (it stays in the config).
     std::fs::remove_file(&custom).unwrap();

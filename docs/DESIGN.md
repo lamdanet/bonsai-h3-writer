@@ -1,14 +1,14 @@
 # H3 Writer - design
 
 Desktop app (Rust, eframe/egui 0.31) + CLI (`bh3`, also an MCP server) that drives the user's local
-model - **Bonsai 27B** (llama.cpp `llama-server` from the Bonsai-demo repo) or **Qwen3.8 27B Q4**
-(the app's own runtime) - to write **MiniMax H3** video prompts that follow the official guides. It
+model - **Bonsai** (llama.cpp `llama-server` from the Bonsai-demo repo, or Bonsai 2.5 27B
+Uncensored in the app's own runtime) - to write **MiniMax H3** video prompts that follow the official guides. It
 replaces the model's web UI for this job and manages the server. The app was called Bonsai H3 Writer
 before; the crate, the binaries, `bh3`, `%APPDATA%\BonsaiH3Writer`, the `BONSAI_*` variables and
 the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
 - Texts name the model the app talks to with `runtime::model_name` (a `ModelName`: the running
   server's `/props` model while it is up, else the chosen one - "Bonsai" for the Bonsai-demo folder,
-  a catalog label such as "Qwen3.8 27B Q4" or a file stem - else "The model"; `mid()` is the form
+  a catalog label such as "Bonsai 2.5 27B" or a file stem - else "The model"; `mid()` is the form
   inside a sentence, `fill("{model} ...")` fills templates). The GUI asks `AppState::model_name`, the
   service fills `{model}` in its phases and errors, the CLI asks `Ctx::model_name`.
 

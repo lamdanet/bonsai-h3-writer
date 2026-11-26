@@ -1032,9 +1032,14 @@ fn custom_form(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             );
         });
     };
-    field(ui, "Repo", &mut st.hf_repo, "owner/name, e.g. prism-ml/Ternary-Bonsai-2-27B-gguf");
-    field(ui, "Model file", &mut st.hf_file, "e.g. Ternary-Bonsai-2-27B-PTQ1_0.gguf");
-    field(ui, "Vision projector", &mut st.hf_mmproj, "optional, e.g. Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf");
+    field(ui, "Repo", &mut st.hf_repo, "owner/name, e.g. AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF");
+    field(ui, "Model file", &mut st.hf_file, "e.g. Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf");
+    field(
+        ui,
+        "Vision projector",
+        &mut st.hf_mmproj,
+        "optional, a file of the same repo, e.g. Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
+    );
     let spec = format!("hf:{}/{}", st.hf_repo.trim().trim_matches('/'), st.hf_file.trim());
     let mmproj = st.hf_mmproj.trim();
     let parsed = (!st.hf_repo.trim().is_empty() && !st.hf_file.trim().is_empty())

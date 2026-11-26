@@ -1,7 +1,7 @@
 # H3 Writer
 
-Write **MiniMax H3** video prompts with your local model - **Bonsai 27B** or **Qwen3.8 27B Q4** -
-in a modern dark desktop app or from the command line.
+Write **MiniMax H3** video prompts with your local model - **Bonsai 2.5 27B** (uncensored) - in a
+modern dark desktop app or from the command line.
 
 H3 Writer runs the model's `llama-server` itself - from model files on your PC, from a download,
 or from your [Bonsai-demo](https://github.com/PrismML-Eng/Bonsai-demo) install. You describe a clip in plain
@@ -59,7 +59,7 @@ prompt is needed, checks the result, and stops the model again so ComfyUI gets t
   again after 10 idle minutes and when the app closes (if the app started it), refuses to start
   while ComfyUI holds the VRAM, and has a **Free GPU for ComfyUI** button. A power switch at the
   top right turns the model on or off at any time, and the **Model** menu next to it switches between
-  Bonsai and the other models you used (e.g. Qwen3.8 27B Q4) in one click. It only stops the
+  Bonsai and the other models you used (e.g. Bonsai 2.5 27B) in one click. It only stops the
   model server on its own address (port 8080), never another program's `llama-server`.
 - **Replaces the model's web UI**: chat with pictures, videos and text files (long pastes become
   file chips), thinking levels, sampling settings, a context usage bar, the live server log and a
@@ -487,11 +487,11 @@ the config folder, reset and About.
 ## Requirements
 
 - **Windows 10 or 11**, 64-bit.
-- **Bonsai** (Qwen3.8 27B Q4 can be added later in **Model > Models**), one of:
-  - **model files on your PC** - a Bonsai 2 `.gguf` (and its `*mmproj*.gguf` for pictures), used
+- **Bonsai**, one of:
+  - **model files on your PC** - a Bonsai 2.5 or Bonsai 2 `.gguf` (and its `*mmproj*.gguf` for pictures), used
     where they are; the app downloads the matching `llama-server` build (see
     [Run without Bonsai-demo](#run-without-bonsai-demo)),
-  - **a download** from the app (server build + Bonsai 2 27B, about 6.7 GB), or
+  - **a download** from the app (server build + Bonsai 2.5 27B Uncensored, about 6.6 GB), or
   - **a working Bonsai-demo folder** ([PrismML-Eng/Bonsai-demo](https://github.com/PrismML-Eng/Bonsai-demo))
     with:
     - `scripts\start_llama_server.ps1`, the official launcher (the app starts Bonsai through it),
@@ -541,8 +541,10 @@ The **Setup** dialog opens on the first start. It offers three ways:
 
 - **Model files on this PC** - pick your `.gguf`; it stays where it is (see
   [New PC without Bonsai-demo](#new-pc-without-bonsai-demo)).
-- **Download Bonsai** - the server build for your GPU plus Bonsai 2 27B PTQ1_0 and its vision
-  projector (about 6.7 GB), with the total size and the free disk space shown first.
+- **Download Bonsai** - the server build for your GPU plus Bonsai 2.5 27B Uncensored PTQ1_0
+  ([AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF))
+  and its vision projector (from [prism-ml/Ternary-Bonsai-2.5-27B-GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF),
+  the same file as Bonsai 2's; about 6.6 GB), with the total size and the free disk space shown first.
 - **Bonsai-demo folder** - as before:
 
 1. It lists the Bonsai-demo installs it finds (for example `D:\Bonsai-demo`, `C:\Bonsai-demo`,
@@ -572,8 +574,8 @@ chosen). Where the files come from is up to you, and they can be mixed:
 | Vision projector (`*mmproj*.gguf`) | found next to the model, picked by hand, or downloaded with the model; without it image input is off |
 | Server (`llama-server.exe`) | downloaded by the app (PrismML's llama.cpp release `prism-b10787-73bfe6c`), any `llama-server.exe` of PrismML's fork on your PC, or a Bonsai-demo folder's `bin\cuda` |
 
-The Bonsai 2 formats (PTQ1_0, PQ2_0) only load in **PrismML's llama.cpp fork**, not in stock
-llama.cpp. The app picks the build like the demo's `setup.ps1`: NVIDIA driver with CUDA 13.3 or
+The Bonsai format PTQ1_0 (Bonsai 2.5 and Bonsai 2) only loads in **PrismML's llama.cpp fork**, not
+in stock llama.cpp. The app picks the build like the demo's `setup.ps1`: NVIDIA driver with CUDA 13.3 or
 newer (as `nvidia-smi` reports it) -> the CUDA 13.3 build (~545 MB with the CUDA runtime), 12.4 or
 newer -> CUDA 12.4, no NVIDIA driver -> Vulkan when `vulkaninfo` is on PATH, else CPU (slow). You can
 choose another one.
@@ -587,18 +589,17 @@ used. A gated or private repo needs a Hugging Face token (Settings > Model serve
 All of this is in **Model > Models** (the tab next to Log): what the model starts from, the downloads
 with speed and time left (Cancel / Resume), the server build for this PC, the models on this PC
 (**Set active** - applies on the next start, **Restart now** offered - and **Delete**, which asks
-first and only ever deletes files in the app's models folder), the catalog (27B PTQ1_0, 27B PQ2_0,
-9B, 4B, 2B) and a form for any Hugging Face model. Settings > Model server holds the paths and the
+first and only ever deletes files in the app's models folder), the catalog (Bonsai 2.5 27B Uncensored
+PTQ1_0; Bonsai 2 9B, 4B, 2B) and a form for any Hugging Face model. Settings > Model server holds the paths and the
 launch options (GPU layers, image tokens, 4-bit KV cache, extra arguments).
 
 **Switching models.** Every model you choose is remembered, so going back and forth is one click:
 the **Model: ...** menu in the top bar (next to the power switch) and the **Switch model** row at
 the top of Model > Models list **Bonsai** (the Bonsai-demo folder) and each model used before, with
-a note on speed and memory (Qwen3.8 27B Q4: better prompts, but about 8-11 min per prompt with
-~9 GB in RAM). Picking one while the model runs restarts it with the new model right away (Qwen loads in
-about 35 s); while it is off, the next start uses it. While a job runs (writing, describing, a fix,
+a note on speed and memory. Picking one while the model runs restarts it with the new model right
+away (Bonsai 2.5 27B loads in about 15 s); while it is off, the next start uses it. While a job runs (writing, describing, a fix,
 Watch, chat) the switch waits: finish or cancel the job first. A model whose file is gone is not
-offered. From the command line: `bh3 models switch` lists the choices, `bh3 models switch qwen` /
+offered. From the command line: `bh3 models switch` lists the choices, `bh3 models switch "bonsai 2.5"` /
 `bh3 models switch bonsai` switches (and restarts a running Bonsai).
 
 From the command line: `bh3 models list | download | import | use | switch | remove` and
@@ -825,7 +826,7 @@ MCP server, as described next.
 ## Use it from Claude Code (MCP)
 
 `bh3 mcp` is an [MCP](https://modelcontextprotocol.io) server: Claude Code (or another MCP client)
-starts it and gets tools to write, fix and check H3 prompts with your local model (Bonsai or Qwen3.8 27B Q4), using the
+starts it and gets tools to write, fix and check H3 prompts with your local model (Bonsai), using the
 app's model choice, settings and library. Add it once, with the path of your `bh3.exe`:
 
 ```powershell

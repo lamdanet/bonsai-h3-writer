@@ -2001,13 +2001,13 @@ mod tests {
 
         assert_eq!(idle_stop_notice(10), "{model} stopped after 10 idle minutes - GPU free for ComfyUI");
         assert_eq!(idle_stop_notice(1), "{model} stopped after 1 idle minute - GPU free for ComfyUI");
-        let qwen = runtime::ModelName::new("Qwen3.8 27B Q4");
+        let named = runtime::ModelName::new("Bonsai 2.5 27B");
         assert_eq!(
-            qwen.fill(&idle_stop_notice(1)),
-            "Qwen3.8 27B Q4 stopped after 1 idle minute - GPU free for ComfyUI"
+            named.fill(&idle_stop_notice(1)),
+            "Bonsai 2.5 27B stopped after 1 idle minute - GPU free for ComfyUI"
         );
-        assert_eq!(qwen.fill(phase::STARTING), "Starting Qwen3.8 27B Q4...");
-        assert!(phase::same(phase::STARTING, "Starting Qwen3.8 27B Q4..."));
+        assert_eq!(named.fill(phase::STARTING), "Starting Bonsai 2.5 27B...");
+        assert!(phase::same(phase::STARTING, "Starting Bonsai 2.5 27B..."));
         assert!(phase::same(phase::LOADING, phase::LOADING) && !phase::same(phase::STARTING, "Starting ..."));
         assert!(phase::is_waiting("Waiting for the model to stop...") && !phase::is_waiting(phase::THINKING));
 

@@ -1250,8 +1250,8 @@ fn about_page(ui: &mut Ui) {
             });
             ui.add_space(10.0);
             ui.label(
-                "Writes MiniMax H3 reference-to-video (r2v) prompts with a local model (Bonsai 2 27B or Qwen3.8 \
-                 27B Q4), checks them against the official guide, and starts and stops the model so ComfyUI gets \
+                "Writes MiniMax H3 reference-to-video (r2v) prompts with a local model (Bonsai 2.5 27B), checks \
+                 them against the official guide, and starts and stops the model so ComfyUI gets \
                  the GPU back.",
             );
         });

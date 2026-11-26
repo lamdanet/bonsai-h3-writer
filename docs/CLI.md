@@ -1,7 +1,7 @@
 # bh3 - command line reference
 
 `bh3.exe` is the command line tool of H3 Writer. It writes MiniMax H3 video prompts with
-your local model (Bonsai 27B or Qwen3.8 27B Q4), checks them against the official H3 format and manages the
+your local model (Bonsai 2.5 27B), checks them against the official H3 format and manages the
 model server,
 like the desktop app, for scripts and LLM agents (Claude Code and others).
 
@@ -1063,11 +1063,11 @@ bh3 models remove <ID> [--force]
 
   ```text
   * Bonsai          Bonsai-demo folder: fast, all on the GPU
-    Qwen3.8 27B Q4  Best prompts but slower: about 8-11 min per prompt, ~9 GB of it in RAM [qwen3.8-27b-q4]
+    Bonsai 2.5 27B  Fast: all on the 8 GB GPU (~7.7 GB VRAM) [27b-ptq1]
   ```
 
-  `NAME` is matched in any case against `bonsai`, a label, a catalog id (`qwen3.8-27b-q4`), a
-  model's file name (with or without `.gguf`) or path, else a unique start of one of them (`qwen`);
+  `NAME` is matched in any case against `bonsai`, a label, a catalog id (`27b-ptq1`), a
+  model's file name (with or without `.gguf`) or path, else a unique start of one of them (`"bonsai 2.5"`);
   an unknown or ambiguous name is exit 2 (the message lists the choices). The choice is saved like
   `use` / `use none`; when the model runs (or loads) on the server URL it is restarted with it at once
   (as `bh3 restart`; `--wait` waits until the new model is loaded, exit 3 when it fails), else it is
@@ -1076,8 +1076,9 @@ bh3 models remove <ID> [--force]
   "catalog_id", "active", "usable", "load_secs"}]}`; of a switch: `{"choice", "changed",
   "restarted", "server", "install", "message"}` (`server`: the restart as `bh3 restart --json`
   reports it, `null` when the model was not restarted).
-- `download` takes a catalog id - `27b-ptq1` (default for 8 GB GPUs, 5.5 GB + 600 MB projector),
-  `27b-pq2`, `9b-ptq1`, `4b-ptq1`, `2b-ptq1` - or any Hugging Face file as `hf:owner/repo/file.gguf`
+- `download` takes a catalog id - `27b-ptq1` (Bonsai 2.5 27B Uncensored, default for 8 GB GPUs,
+  5.6 GB + 600 MB projector from PrismML's Bonsai 2.5 repo), `9b-ptq1`, `4b-ptq1`, `2b-ptq1`
+  (Bonsai 2) - or any Hugging Face file as `hf:owner/repo/file.gguf`
   (also a pasted `https://huggingface.co/.../resolve/main/...` link), with an optional projector of
   the same repo (`--mmproj`). Sizes and sha256 come from the catalog or the repo's file list; a
   file is renamed into place only when its checksum matches. `--use` uses it afterwards.
@@ -1112,7 +1113,7 @@ puts that folder first on the model's PATH at every start, so a model server tha
 restart. `runtime show` says whether they are there; the app's other ffmpeg uses find them too.
 
 The server builds come from PrismML's llama.cpp fork, release `prism-b10787-73bfe6c` on GitHub
-(the Bonsai 2 formats PTQ1_0 / PQ2_0 do not load in stock llama.cpp). Without `--backend` the build
+(the Bonsai format PTQ1_0 does not load in stock llama.cpp). Without `--backend` the build
 is picked like the demo's `setup.ps1`: `nvidia-smi` reports CUDA 13.3 or newer -> `cuda-13.3`
 (release zip + CUDA runtime zip, ~545 MB), 12.4 or newer -> `cuda-12.4` (~675 MB), else `vulkan`
 when `vulkaninfo` is on PATH (CPU + Vulkan zips), else `cpu` (~19 MB, slow); without an NVIDIA

@@ -1,6 +1,6 @@
 # bh3 - guide for LLM agents
 
-`bh3` writes **MiniMax H3** video prompts with the user's local model - **Bonsai 27B** or **Qwen3.8 27B Q4**
+`bh3` writes **MiniMax H3** video prompts with the user's local model - **Bonsai 2.5 27B**
 (llama-server; `bh3 status` names the one in use) - and
 checks them against the official H3 format. Let the model write the prompt and `bh3` check it; do not
 hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <command> --help`.
