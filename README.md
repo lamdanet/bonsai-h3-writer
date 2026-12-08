@@ -1,10 +1,10 @@
 # H3 Writer
 
-Write **MiniMax H3** video prompts with your local model - **Bonsai 2.5 27B** (uncensored) - in a
+Write **MiniMax H3** video prompts with your local model - **Qwen4 35B A3B** (uncensored) - in a
 modern dark desktop app or from the command line.
 
 H3 Writer runs the model's `llama-server` itself - from model files on your PC, from a download,
-or from your [Bonsai-demo](https://github.com/PrismML-Eng/Bonsai-demo) install. You describe a clip in plain
+or from a [Bonsai-demo](https://github.com/PrismML-Eng/Bonsai-demo) install. You describe a clip in plain
 words ("Ref 1: a young woman in a red coat. Place: a rainy street at night. 6 s, one take: she
 turns to the camera and smiles"), and the model turns that into a prompt in the official H3 format,
 ready to paste into ComfyUI. The app replaces the model's web UI for this job: it starts the model when a
@@ -44,8 +44,8 @@ prompt is needed, checks the result, and stops the model again so ComfyUI gets t
   `subject_definitions`, `summary`, `retention_analysis`, `detailed_description`,
   `overall_soundscape` and `non_diegetic_music`.
 - **Describes your reference pictures once.** Pick a picture and the model's vision input writes
-  what it shows for its role (a person, a place, an outfit, the look) into the description, in
-  about 18 s. Prompts are then written from that text: fast, cache-friendly, and you can correct
+  what it shows for its role (a person, a place, an outfit, the look) into the description.
+  Prompts are then written from that text: fast, cache-friendly, and you can correct
   the description. The same picture is never described twice.
 - **Keeps your LoRA trigger words.** A LoRA only fires on its exact trigger words, so save each
   LoRA once with its triggers and add it to a request: the model is asked to write them word for
@@ -59,7 +59,7 @@ prompt is needed, checks the result, and stops the model again so ComfyUI gets t
   again after 10 idle minutes and when the app closes (if the app started it), refuses to start
   while ComfyUI holds the VRAM, and has a **Free GPU for ComfyUI** button. A power switch at the
   top right turns the model on or off at any time, and the **Model** menu next to it switches between
-  Bonsai and the other models you used (e.g. Bonsai 2.5 27B) in one click. It only stops the
+  the models you used (e.g. Qwen4 35B A3B, or a Bonsai-demo folder) in one click. It only stops the
   model server on its own address (port 8080), never another program's `llama-server`.
 - **Replaces the model's web UI**: chat with pictures, videos and text files (long pastes become
   file chips), thinking levels, sampling settings, a context usage bar, the live server log and a
@@ -487,11 +487,12 @@ the config folder, reset and About.
 ## Requirements
 
 - **Windows 10 or 11**, 64-bit.
-- **Bonsai**, one of:
-  - **model files on your PC** - a Bonsai 2.5 or Bonsai 2 `.gguf` (and its `*mmproj*.gguf` for pictures), used
-    where they are; the app downloads the matching `llama-server` build (see
+- **The model**, one of:
+  - **model files on your PC** - Qwen4 35B A3B (both parts of the split `.gguf`) or any other GGUF
+    that llama.cpp loads (and its `*mmproj*.gguf` for pictures), used where they are; the app
+    downloads the matching `llama-server` build (see
     [Run without Bonsai-demo](#run-without-bonsai-demo)),
-  - **a download** from the app (server build + Bonsai 2.5 27B Uncensored, about 6.6 GB), or
+  - **a download** from the app (server build + Qwen4 35B A3B Uncensored, about 58 GB of disk), or
   - **a working Bonsai-demo folder** ([PrismML-Eng/Bonsai-demo](https://github.com/PrismML-Eng/Bonsai-demo))
     with:
     - `scripts\start_llama_server.ps1`, the official launcher (the app starts Bonsai through it),
@@ -503,10 +504,11 @@ the config folder, reset and About.
 - The `llama-server` build needs the **Microsoft Visual C++ runtime** (2015-2022, x64). Most PCs
   have it; if not, the app says so and links to Microsoft's
   [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-- **An NVIDIA GPU is recommended.** Tested on an RTX 4060 Laptop GPU with 8 GB; Bonsai 27B then
-  uses about 7.7 GB of VRAM. Other llama.cpp backends work, more slowly.
-- Windows PowerShell 5.1 (part of Windows) runs the launcher. The GPU card uses `nvidia-smi`, which
-  comes with the NVIDIA driver.
+- **An NVIDIA GPU is recommended.** Tested on an RTX 4060 Laptop GPU with 8 GB and 16 GB of RAM;
+  Qwen4 35B A3B then uses about 7.9 GB of VRAM and keeps its experts in RAM, so RAM is the tight
+  spot: close other programs while it runs. Other llama.cpp backends work, more slowly.
+- Windows PowerShell 5.1 (part of Windows) runs a Bonsai-demo folder's launcher. The GPU card uses
+  `nvidia-smi`, which comes with the NVIDIA driver.
 - To render the prompts: MiniMax H3 in ComfyUI. The app itself does not need ComfyUI.
 
 ## Install
@@ -541,11 +543,15 @@ The **Setup** dialog opens on the first start. It offers three ways:
 
 - **Model files on this PC** - pick your `.gguf`; it stays where it is (see
   [New PC without Bonsai-demo](#new-pc-without-bonsai-demo)).
-- **Download Bonsai** - the server build for your GPU plus Bonsai 2.5 27B Uncensored PTQ1_0
-  ([AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF))
-  and its vision projector (from [prism-ml/Ternary-Bonsai-2.5-27B-GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF),
-  the same file as Bonsai 2's; about 6.6 GB), with the total size and the free disk space shown first.
-- **Bonsai-demo folder** - as before:
+- **Download the model** - the server build for your GPU plus Qwen4 35B A3B Uncensored Heretic v2
+  in ISTA-DASLab's GSQ-RCO IQ3_XXS format
+  ([OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF),
+  15.5 GB), the 41 GB BF16 n-gram table from
+  [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)
+  (saved as the model's second part) and its 0.9 GB vision projector - about 58 GB, with the total
+  size and the free disk space shown first.
+- **Bonsai-demo folder** - a [Bonsai-demo](https://github.com/PrismML-Eng/Bonsai-demo) install
+  still starts through its own launcher, with its own server build and Bonsai model:
 
 1. It lists the Bonsai-demo installs it finds (for example `D:\Bonsai-demo`, `C:\Bonsai-demo`,
    `%USERPROFILE%\Bonsai-demo`, `%USERPROFILE%\Documents\Bonsai-demo` or a `Bonsai-demo` folder
@@ -563,22 +569,31 @@ them, with "Move instead of copy") - optional: using the folder needs no copy.
 
 ## Run without Bonsai-demo
 
-The app can run Bonsai on its own: it starts PrismML's `llama-server.exe` directly with the flags
-the demo's `start_llama_server.ps1` passes for a Bonsai 2 model (`--jinja`, the model card's
-sampling, `-ngl`, `-fa on`, context, `--mmproj`, the image-token cap, the 4-bit KV cache when
-chosen). Where the files come from is up to you, and they can be mixed:
+The app runs the model on its own: it starts llama.cpp's `llama-server.exe` directly (`--jinja`,
+the model card's sampling - `--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.01` - `-ngl`, `-fa on`,
+context, `--mmproj`, the image-token cap, the 4-bit KV cache when chosen). Where the files come
+from is up to you, and they can be mixed:
 
 | Piece | From |
 |---|---|
-| Model (`.gguf`) | any file on your PC, used **in place** (nothing is copied) - or downloaded from Hugging Face (the catalog, or any `owner/repo` + file) - or imported from a Bonsai-demo folder |
+| Model (`.gguf`) | any file on your PC, used **in place** (nothing is copied) - or downloaded from Hugging Face (the catalog, or any `owner/repo` + file; a split `-00001-of-0000N.gguf` brings its other parts) - or imported from a Bonsai-demo folder |
 | Vision projector (`*mmproj*.gguf`) | found next to the model, picked by hand, or downloaded with the model; without it image input is off |
-| Server (`llama-server.exe`) | downloaded by the app (PrismML's llama.cpp release `prism-b10787-73bfe6c`), any `llama-server.exe` of PrismML's fork on your PC, or a Bonsai-demo folder's `bin\cuda` |
+| Server (`llama-server.exe`) | downloaded by the app (mainline llama.cpp, [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) release `b13056`), any `llama-server.exe` of llama.cpp on your PC, or a Bonsai-demo folder's `bin\cuda` |
 
-The Bonsai format PTQ1_0 (Bonsai 2.5 and Bonsai 2) only loads in **PrismML's llama.cpp fork**, not
-in stock llama.cpp. The app picks the build like the demo's `setup.ps1`: NVIDIA driver with CUDA 13.3 or
-newer (as `nvidia-smi` reports it) -> the CUDA 13.3 build (~545 MB with the CUDA runtime), 12.4 or
-newer -> CUDA 12.4, no NVIDIA driver -> Vulkan when `vulkaninfo` is on PATH, else CPU (slow). You can
-choose another one.
+Qwen4 needs llama.cpp **b12969 or newer**; PrismML's fork (the Bonsai-demo build) cannot load it.
+The app picks the build from the NVIDIA driver: CUDA 13.5 or newer (as `nvidia-smi` reports it) ->
+the CUDA 13.5 build (631 MB with the CUDA runtime), 12.4 or newer -> CUDA 12.4, no NVIDIA driver ->
+Vulkan when `vulkaninfo` is on PATH, else CPU (slow). You can choose another one.
+
+**Qwen4 35B A3B starts with a tuned launch** for the 8 GB GPU and 16 GB of RAM (any model file
+whose name contains `qwen4-35b-a3b`, on a GPU build): `-ngl 99` with the routed experts of all
+layers in RAM (`--n-cpu-moe 41`), a 256K context (`-c 262144`) with a Q8_0 KV cache, one slot
+(`-np 1`), `-t 8`, `-ub 1024 -b 2048` and `--image-max-tokens 3481`; its context, KV cache and
+image tokens replace the general launch options. llama.cpp reads the 41 GB n-gram table from the
+disk as needed. Measured on the RTX 4060 Laptop: it loads in about 16-20 s, uses about 7.9 GB of
+VRAM, writes 12-15 tokens/s once warm and reads the prompt at about 75 tokens/s. It is a
+mixture-of-experts model (35B in all, 3B active per token), so RAM is the tight spot: close other
+programs while it runs. Other models start with the general launch options.
 
 Downloads go to `%LOCALAPPDATA%\BonsaiH3Writer\runtime\` (`bin\<release>-<backend>\` for server
 builds, `models\<owner>--<repo>\` for models); Settings > Model server > **Models folder** puts the
@@ -589,31 +604,34 @@ used. A gated or private repo needs a Hugging Face token (Settings > Model serve
 All of this is in **Model > Models** (the tab next to Log): what the model starts from, the downloads
 with speed and time left (Cancel / Resume), the server build for this PC, the models on this PC
 (**Set active** - applies on the next start, **Restart now** offered - and **Delete**, which asks
-first and only ever deletes files in the app's models folder), the catalog (Bonsai 2.5 27B Uncensored
-PTQ1_0; Bonsai 2 9B, 4B, 2B) and a form for any Hugging Face model. Settings > Model server holds the paths and the
+first and only ever deletes files in the app's models folder; a split model is listed once, by its
+first part, and removing it removes all its parts), the catalog (Qwen4 35B A3B Uncensored Heretic
+v2) and a form for any Hugging Face model. Settings > Model server holds the paths and the
 launch options (GPU layers, image tokens, 4-bit KV cache, extra arguments).
 
 **Switching models.** Every model you choose is remembered, so going back and forth is one click:
 the **Model: ...** menu in the top bar (next to the power switch) and the **Switch model** row at
-the top of Model > Models list **Bonsai** (the Bonsai-demo folder) and each model used before, with
-a note on speed and memory. Picking one while the model runs restarts it with the new model right
-away (Bonsai 2.5 27B loads in about 15 s); while it is off, the next start uses it. While a job runs (writing, describing, a fix,
+the top of Model > Models list each model used before and **Bonsai** (the Bonsai-demo folder, when
+one is set), with a note on speed and memory. Picking one while the model runs restarts it with
+the new model right away (Qwen4 35B A3B loads in about 16-20 s); while it is off, the next start uses it. While a job runs (writing, describing, a fix,
 Watch, chat) the switch waits: finish or cancel the job first. A model whose file is gone is not
-offered. From the command line: `bh3 models switch` lists the choices, `bh3 models switch "bonsai 2.5"` /
-`bh3 models switch bonsai` switches (and restarts a running Bonsai).
+offered. From the command line: `bh3 models switch` lists the choices, `bh3 models switch qwen` /
+`bh3 models switch bonsai` switches (and restarts a running model).
 
 From the command line: `bh3 models list | download | import | use | switch | remove` and
 `bh3 runtime show | download | ffmpeg` (see [docs/CLI.md](docs/CLI.md#models)).
 
 ## New PC without Bonsai-demo
 
-You have `Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf` and
-`Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf` in some folder, and nothing else:
+You have `Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf`,
+`Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf` (the n-gram table) and
+`mmproj-Qwen4-35B-A3B-BF16.gguf` in some folder, and nothing else:
 
 1. Start `bonsai-h3-writer.exe`. The Setup dialog opens on **Model files on this PC**.
-2. Click **Browse...** and pick the model `.gguf`. A `*mmproj*.gguf` in the same folder is found by
+2. Click **Browse...** and pick the model's `-00001-of-00002.gguf` (llama.cpp loads the second part
+   from the same folder). A `*mmproj*.gguf` in the same folder is found by
    itself (else pick it with the second **Browse...**; without one, image input is off).
-3. **Server: Not installed** - click **Download server build (CUDA 13.3, 544 MB incl. CUDA
+3. **Server: Not installed** - click **Download server build (CUDA 13.5, 631 MB incl. CUDA
    runtime)**. The build is picked from `nvidia-smi`; without an NVIDIA driver the dialog says so
    and offers Vulkan / CPU. A progress bar shows the speed and the time left; Cancel keeps what was
    downloaded.
@@ -628,10 +646,10 @@ If Windows lacks the Visual C++ runtime the server needs (`VCRUNTIME140.dll`, `M
 The same from the command line:
 
 ```powershell
-bh3 models use "E:\Models\Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf"   # projector found next to it
-bh3 runtime download                                                            # the build for this GPU
-bh3 status                                                                      # says what is still missing
-bh3 write --mode r2v --request "..."                                            # starts the model when needed
+bh3 models use "E:\Models\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"   # projector found next to it
+bh3 runtime download                                                                                  # the build for this GPU
+bh3 status                                                                                            # says what is still missing
+bh3 write --mode r2v --request "..."                                                                  # starts the model when needed
 ```
 
 ## Quick start: write a prompt
@@ -642,7 +660,7 @@ bh3 write --mode r2v --request "..."                                            
    happens and pick the length (6, 10 or 15 s).
 3. Click **Write prompt** or press **Ctrl+Enter**. If the model is off, the app starts it and waits
    for the model to load; the model describes the pictures once, then writes and checks the prompt
-   (about 10-25 s with thinking off). When the check finds errors, one fix of them is sent by
+   (with thinking off). When the check finds errors, one fix of them is sent by
    itself.
 4. Look at the score and the **Check**. For more changes, **Fix...** opens the prompt in the Fix
    workspace: fixes are sent as follow-ups and cost only a few hundred tokens, because the model keeps
@@ -653,9 +671,9 @@ bh3 write --mode r2v --request "..."                                            
 
 Tips:
 
-- **The model describes each picture once** (~18 s) and the prompt is written from that text. Sending
-  the picture itself with every prompt costs about 1,100 tokens and 18 s each time on an 8 GB
-  laptop, and a good description works just as well. The picture order in the request must match the order of the reference images in ComfyUI.
+- **The model describes each picture once** and the prompt is written from that text. Sending
+  the picture itself with every prompt costs its image tokens and the time to read them each time
+  on an 8 GB laptop, and a good description works just as well. The picture order in the request must match the order of the reference images in ComfyUI.
 - **Real lengths** used in the prompts:
 
   | Requested | 3 s | 4 s | 5 s | 6 s | 8 s | 10 s | 15 s |
@@ -667,22 +685,23 @@ Tips:
 
 ## Why thinking is off by default
 
-Bonsai 27B is a reasoning model, but for this job the app switches thinking **off**
+Qwen4 35B A3B is a reasoning model, but for this job the app switches thinking **off**
 (`enable_thinking: false`) and uses **temperature 0.4**. That was measured, not guessed, on an
-RTX 4060 Laptop GPU (8 GB):
+RTX 4060 Laptop GPU (8 GB), with Bonsai 27B, the app's model before Qwen4:
 
-- With thinking on (`low` and `xhigh`), Bonsai spent 1,000-3,000 tokens reasoning without
+- With thinking on (`low` and `xhigh`), the model spent 1,000-3,000 tokens reasoning without
   writing the prompt.
 - With thinking off and temperature 0.4, every test run gave a valid prompt in 10-25 s.
 
 The system prompts already contain the rules and worked examples, so the model does not need to
-reason its way to the format. You can still choose per job in the **Generation** panel:
+reason its way to the format. You can still choose per job in the **Generation** panel (Qwen4's
+chat template takes `reasoning_effort` xhigh, high, low or off):
 
 | Thinking | Sent to the model | Use it for |
 |---|---|---|
 | **Off** (default) | `enable_thinking: false` | prompt writing: fastest and most reliable |
 | Low | `reasoning_effort: "low"` | some reasoning; can still use thousands of tokens |
-| Medium | `reasoning_effort: "medium"` | more reasoning, slower |
+| Medium | `reasoning_effort: "high"` | more reasoning, slower |
 | High | `reasoning_effort: "xhigh"` | full reasoning; slowest, may hit the token limit |
 
 Reasoning and answer share the **Max tokens** budget, so raise it when you turn thinking on.
@@ -700,7 +719,7 @@ with a thick black beard") pulls the answer back. So a fix goes one of two ways:
 - **One step**: one request after the conversation the prompt came from, thinking Low.
 
 Every fix ends with "Carry this fix through the whole prompt ...". Measured with "Change the man
-into a boy of about ten" on a prompt about a bearded man in his forties (8 GB laptop):
+into a boy of about ten" on a prompt about a bearded man in his forties (8 GB laptop, Bonsai 27B):
 
 | Way | Thinking | Time | Result |
 |---|---|---|---|
@@ -719,8 +738,8 @@ For chat: temperature 0.7 and max tokens 2048. Both can be changed in **Settings
 
 ## The model and ComfyUI share the GPU
 
-On an 8 GB GPU, Bonsai 27B (about 7.7 GB) and ComfyUI cannot run at the same time, so the app
-hands the GPU back and forth:
+On an 8 GB GPU, Qwen4 35B A3B (about 7.9 GB of VRAM, its experts in RAM) and ComfyUI cannot run
+at the same time, so the app hands the GPU back and forth:
 
 - **Auto-start** (on by default): Write prompt and chat messages start the model when it is not
   running. The start is refused while other programs use more than 1,500 MB of VRAM (the **VRAM
@@ -729,13 +748,14 @@ hands the GPU back and forth:
 - **Auto-stop** after 10 idle minutes (0 = never) and **stop on exit**: these only apply to a
   model that the app started, and they end only that launcher and its server. Auto-stop also
   waits while another client (the model's web UI, `bh3`, a script) is still getting an answer.
-- A Bonsai you started yourself (for example with `start_bonsai.bat`) is simply used and never
-  stopped automatically. **Stop** and **Free GPU for ComfyUI** stop it anyway: they end the
+- A model server you started yourself (for example a Bonsai-demo folder's `start_bonsai.bat`) is
+  simply used and never stopped automatically. **Stop** and **Free GPU for ComfyUI** stop it anyway: they end the
   `llama-server` on the app's server address (port 8080). A `llama-server` that another program
   runs on another port is never touched.
 - Launch options are passed to the launcher as environment variables: context size as
   `BONSAI_CTX`, "vision projector on CPU" as `BONSAI_MMPROJ_CPU=1` (frees about 0.9 GB of VRAM,
   images are encoded more slowly), plus any extra variables you add, such as `BONSAI_KV4=1`.
+  Qwen4 35B A3B's tuned launch sets its own context and Q8_0 KV cache instead.
 
 ## Closing the app
 
@@ -747,7 +767,7 @@ hands the GPU back and forth:
 
 ## Command line: bh3
 
-`bh3.exe` does the same work as the app, for scripts and LLM agents. It uses the Bonsai-demo folder,
+`bh3.exe` does the same work as the app, for scripts and LLM agents. It uses the model choice,
 settings, library texts and history of the app, starts the model when a prompt needs it, never asks
 questions, prints results on stdout and progress on stderr, and gives stable JSON with `--json`.
 
@@ -826,7 +846,7 @@ MCP server, as described next.
 ## Use it from Claude Code (MCP)
 
 `bh3 mcp` is an [MCP](https://modelcontextprotocol.io) server: Claude Code (or another MCP client)
-starts it and gets tools to write, fix and check H3 prompts with your local model (Bonsai), using the
+starts it and gets tools to write, fix and check H3 prompts with your local model (Qwen4 35B A3B), using the
 app's model choice, settings and library. Add it once, with the path of your `bh3.exe`:
 
 ```powershell
@@ -884,8 +904,10 @@ the app and delete the folder.
   holds the VRAM. Close it and try again, or change the VRAM busy threshold in **Model > Launch
   options**.
 - **The model does not start or stays at "Loading model..."**: read the log in the **Model**
-  workspace or `%APPDATA%\BonsaiH3Writer\server.log`. Check that `start_bonsai.bat` in your
-  Bonsai-demo folder works on its own. A slow disk can need longer than the default 300 s start
+  workspace or `%APPDATA%\BonsaiH3Writer\server.log`. Qwen4 35B A3B needs a
+  llama.cpp build b12969 or newer (the app downloads `b13056`) and keeps its experts in RAM, so
+  close other programs when RAM is full. With a Bonsai-demo folder, check that `start_bonsai.bat`
+  in it works on its own. A slow disk can need longer than the default 300 s start
   timeout (`start_timeout_secs` in `config.json`).
 - **Something else uses port 8080**: the launcher always serves on `127.0.0.1:8080` and does
   not start when another program answers there. Stop that program.
@@ -950,5 +972,5 @@ A short summary is built in: **Library > Guide - r2v (images)**.
 
 [MIT](LICENSE) - Copyright (c) 2026 H3 Writer contributors.
 
-Bonsai, llama.cpp and MiniMax H3 are separate projects with their own licenses; this app only
+Qwen4 (and its Heretic and GSQ-RCO builds), llama.cpp, Bonsai and MiniMax H3 are separate projects with their own licenses; this app only
 talks to a model server that you installed yourself.

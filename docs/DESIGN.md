@@ -1,26 +1,36 @@
 # H3 Writer - design
 
 Desktop app (Rust, eframe/egui 0.31) + CLI (`bh3`, also an MCP server) that drives the user's local
-model - **Bonsai** (llama.cpp `llama-server` from the Bonsai-demo repo, or Bonsai 2.5 27B
-Uncensored in the app's own runtime) - to write **MiniMax H3** video prompts that follow the official guides. It
+model - **Qwen4 35B A3B** Uncensored Heretic v2 (GSQ-RCO IQ3_XXS) on mainline llama.cpp
+`llama-server` in the app's own runtime, or a Bonsai-demo folder's launcher - to write **MiniMax H3** video prompts that follow the official guides. It
 replaces the model's web UI for this job and manages the server. The app was called Bonsai H3 Writer
 before; the crate, the binaries, `bh3`, `%APPDATA%\BonsaiH3Writer`, the `BONSAI_*` variables and
 the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
 - Texts name the model the app talks to with `runtime::model_name` (a `ModelName`: the running
   server's `/props` model while it is up, else the chosen one - "Bonsai" for the Bonsai-demo folder,
-  a catalog label such as "Bonsai 2.5 27B" or a file stem - else "The model"; `mid()` is the form
+  a catalog label such as "Qwen4 35B A3B" or a file stem - else "The model"; `mid()` is the form
   inside a sentence, `fill("{model} ...")` fills templates). The GUI asks `AppState::model_name`, the
   service fills `{model}` in its phases and errors, the CLI asks `Ctx::model_name`.
 
 ## Environment it is built for
-- Windows 11, RTX 4060 Laptop **8 GB**, 16 GB RAM. Bonsai-demo at `D:\Bonsai-demo`.
-- Bonsai is started by `scripts\start_llama_server.ps1` (127.0.0.1:**8080**, model
-  `models\bonsai2-gguf\27B\*-PTQ1_0.gguf` + mmproj, CUDA build `bin\cuda\llama-server.exe`, ctx 16384).
-  It needs ~7.7 GB VRAM, so **ComfyUI cannot run at the same time** -> the app auto-starts Bonsai
+- Windows 11, RTX 4060 Laptop **8 GB**, 16 GB RAM.
+- The model is the catalog's only entry, `qwen4-35b-heretic`: OS-Software's
+  `Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` (15.5 GB) + ISTA-DASLab's
+  BF16 n-gram table (41 GB, saved as the `-00002-of-00002` part; llama.cpp reads it from the disk as
+  needed) + `mmproj-Qwen4-35B-A3B-BF16.gguf` (0.9 GB). MoE, 35B total / 3B active. It runs on
+  mainline llama.cpp (release `b13056`; Qwen4 needs b12969+), started directly on
+  127.0.0.1:**8080** with the tuned launch (`runtime::tuned_launch`): `-ngl 99 --n-cpu-moe 41`,
+  `-c 262144` with a Q8_0 KV cache, `-np 1 -t 8 -ub 1024 -b 2048`, `--image-max-tokens 3481`.
+  Measured: loads in ~16-20 s, ~7.9 GB VRAM, 12-15 tok/s generated warm, ~75 tok/s prompt; RAM is
+  the tight spot. So **ComfyUI cannot run at the same time** -> the app auto-starts the model
   when a prompt is requested and auto-stops it after idle minutes to free the GPU.
+- A Bonsai-demo folder (`bonsai_dir`, e.g. `D:\Bonsai-demo`) still starts through its
+  `scripts\start_llama_server.ps1` with its own build and Bonsai model.
 - Tested generation settings: **thinking off** (`chat_template_kwargs: {"enable_thinking": false}`),
-  temperature 0.4 -> valid prompts in 10-25 s. Thinking `low`/`xhigh` burned 1-3k tokens without
-  answering. The system prompt is cached by llama-server when it stays byte-identical.
+  temperature 0.4 -> valid prompts in 10-25 s with Bonsai 27B (the earlier model). Thinking
+  `low`/`xhigh` burned 1-3k tokens without answering. Thinking levels map to Qwen4's
+  `reasoning_effort` (it takes xhigh/high/low/off): Low `low`, Medium `high`, High `xhigh`, Off
+  `enable_thinking: false`. The system prompt is cached by llama-server when it stays byte-identical.
 
 ## Crate layout
 | Path | What |
@@ -62,8 +72,17 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   without `server_exe` the newest build in `<runtime>\bin` is used, else `bonsai_dir`'s.
 - `BonsaiInstall::from_runtime` gives an install with `runtime: true` (root = the server's folder,
   `models` = the one model); `ServerManager` always starts it directly (`direct_args`: the
-  launcher's Bonsai 2 flags incl. sampling, `--webui-config-file` when imported, extra args last)
-  and re-checks the VC++ DLLs (`missing_dlls`) before each start.
+  launcher's essential flags, `runtime::default_sampling` - Qwen4's `--temp 1.0 --top-p 0.95
+  --top-k 20 --min-p 0.01` - `--webui-config-file` when imported, a `tuned_launch` profile's flags
+  via `apply_profile` when the model has one and the build is not CPU, extra args last) and
+  re-checks the VC++ DLLs (`missing_dlls`) before each start.
+- Catalog (`runtime::CATALOG`): a model may have more parts (`CatalogShard`, even from another
+  repo, saved under the split name), and its projector may come from another repo. A Hugging Face
+  download of a `-00001-of-0000N.gguf` brings its siblings; `scan_models` lists only the first part,
+  and removing a model removes all its parts.
+- Server builds (`runtime::RELEASE_TAG` `b13056`, ggml-org/llama.cpp): `choose_backend` picks CUDA
+  13.5 (driver CUDA >= 13.5), CUDA 12.4 (>= 12.4), else Vulkan when `vulkaninfo` exists, else CPU; a
+  CUDA build is the release zip + the CUDA runtime zip, Vulkan and CPU one zip each.
 - Launch options `gpu_layers`, `image_max_tokens`, `kv_cache_4bit` are passed as the launcher's
   `BONSAI_NGL` / `BONSAI_IMAGE_MAX_TOKENS` / `BONSAI_KV4` (both start paths read them);
   `extra_args` go last (to the launcher's `@args` in folder mode).
@@ -92,12 +111,12 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   task explicitly says so.
 
 ## Picture descriptions
-- A reference picture is described **once** by Bonsai's vision input (`describe::messages`: a fixed
+- A reference picture is described **once** by the model's vision input (`describe::messages`: a fixed
   system prompt, the role's instruction from `describe::instruction`, the picture as an
   `image_url` data URI; thinking off, temperature 0.2, max 220 tokens), cleaned to one paragraph
   (`clean_description`) and put into the ref's `description`; the prompt request then sends only
-  text. `RefImage::auto_description` keeps Bonsai's text: while `description` equals it, the text
-  is Bonsai's and may be replaced (re-describe, role change); once edited it is the user's and is
+  text. `RefImage::auto_description` keeps the model's text: while `description` equals it, the text
+  is the model's and may be replaced (re-describe, role change); once edited it is the user's and is
   never overwritten (`describe::apply`; a late description is offered instead).
 - Cache: `config_dir()\descriptions\<sha256 of the file bytes>-<role id>-<asked>.json` (`asked`:
   `describe::asked_tag`, a hash of the system prompt and instruction, so a changed instruction asks
@@ -108,7 +127,7 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   other jobs (a cache hit answers at once in `submit`, without a server); `Event::DescribeDone`
   carries the `Described`, routed by job id to the cards with that picture and role. Auto describe
   (`AppConfig::auto_describe`, default on; never with `BH3_DEMO=1`) runs when a picture is picked
-  for a Nodes card whose text is empty or Bonsai's. The Write page describes its pictures itself
+  for a Nodes card whose text is empty or the model's. The Write page describes its pictures itself
   when its button is pressed (every picture without a description for its role).
   Describe jobs are not "unsaved work" for the close dialog.
 - CLI `bh3 describe <image> --role R [--no-cache]`, `bh3 write --spec-file F --describe`; MCP
@@ -121,7 +140,7 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   line `<Video 1> (cut and pacing structure): weak_reference - ...`. `VideoRole::Motion` (another
   person's video: shots, camera, movement, body physics; the person from the pictures),
   `Recreate` (the person in the video is the subject), `Camera` (cut times and camera moves).
-- The video rules for Bonsai are their own library item (`LibraryItem::SystemR2vVideo`,
+- The video rules for the model are their own library item (`LibraryItem::SystemR2vVideo`,
   `system_r2v_video.txt`): `Library::system_prompt_for(mode, video)` adds them after the r2v system
   prompt only when `WriteJob::has_video` (check facts with a video, or a `Video 1:` line), so other
   requests do not spend ~265 words on them and the common part stays cached.
@@ -206,7 +225,7 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   listed), describes `Graph::used_aspects` without text (`JobKind::Describe`, cache per picture +
   role), then submits a `JobKind::Write` itself and streams it into the `NodeKind::Prompt` output
   node (score, History id; restored on failure or cancel). Running / failed nodes get a green /
-  red frame (`SnarlViewer::node_frame`). `Aspect::apply` keeps typed text (Bonsai's is offered).
+  red frame (`SnarlViewer::node_frame`). `Aspect::apply` keeps typed text (the model's is offered).
   Open in Write loads the History entry (or an unsaved one) with `write::open_entry`. The
   plain mouse wheel zooms: `App::raw_input_hook` adds Ctrl to wheel events over the canvas.
 - New `RefRole`s `Face`, `Hair`, `Body`, `Pose` (r2v only) with their own describe instructions.
@@ -232,7 +251,7 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   it), `open_entries` (History's chain via `parent_id`), paste.
   Way out: Use in Write = `write::show_fixed` (refused while Write is writing). Write sends one
   automatic fix of the check's errors itself; every other fix is made here.
-- Show Bonsai: `FixState::show` (`ShowState::of(source)`: the request's pictures with a file and
+- Show the model ("Show {model}"): `FixState::show` (`ShowState::of(source)`: the request's pictures with a file and
   its video; added ones). The video's stills come from a `ScanVideo` of Fix's own
   (`scan_shown_video`, the request's starts so stills made before are reused; an added video
   lets ffmpeg find the cuts), `video::stills_within` keeps the clip's shots. `start_fix` puts
@@ -285,7 +304,7 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   mode); `lora::find_trigger` matches word for word with any whitespace between words and word
   boundaries at the ends -> `lora-trigger-missing` (error) / `lora-trigger-altered` (case or
   apostrophes, warning). The messages are written as instructions, so `fix --from-lint` sends
-  them to Bonsai as they are.
+  them to the model as they are.
 
 ## Threading model (GUI)
 UI thread never blocks. `service::spawn` runs a control thread that owns `ServerManager`, polls status
@@ -345,7 +364,7 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
 - **Write** - job first, settings automatic (`gui/write.rs`; the state and the pure logic in
   `gui/write/model.rs`). Inputs only: **pictures** (drop / click; thumbnail, a role chip and
   remove; the role is guessed by `model::guess_roles` - one picture `PersonAndPlace`, else
-  `Person`, `Place`, then `SamePerson` - until picked by hand, which is kept; Bonsai's
+  `Person`, `Place`, then `SamePerson` - until picked by hand, which is kept; the model's
   description folded under it), **what happens** (one text) and the **length** (6 / 10 / 15 s,
   `config.default_duration` when it is one of them). `model::request_spec` makes the
   `RequestSpec`: r2v, `StylePreset::Natural`, `CameraPreset::Auto`, no pin, cuts from
@@ -356,7 +375,7 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   (`WriteJob::from_spec` with `GenParams::prompt_writer()`, never `config.writer_params`;
   sections on; saved to History) -> Fix (when the check has errors, one follow-up made by
   `writer::fix_from_report` through `prompt_common::followup_job`, `model::auto_fix`), streamed
-  into the result with one status line (phase + elapsed). Bonsai is started first when it is off
+  into the result with one status line (phase + elapsed). The model is started first when it is off
   and does not start by itself (`prompt_common::needs_start`; auto-start and its VRAM check are
   the service's). Result: the prompt (read-only, selectable, `monospace_prompts`), score badge,
   words, Copy, Save .txt, Fix... (`fix_ws::open_from_write` takes `write::handoff`), History id,
@@ -383,5 +402,5 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
 - **Settings** - UI scale, accent colour, monospace prompts, show reasoning, save history, default
   duration, server URL, default writer/chat generation settings, config folder, reset, About.
 - **Setup dialog** (first run / Model > Change folder): three ways - model files on this PC (in place;
-  server download when none is known), Download Bonsai (sizes, free space), Bonsai-demo folder
+  server download when none is known), Download the model (sizes, free space), Bonsai-demo folder
   (detected installs, Browse..., validation list, Use this folder, Import into the app); Skip.

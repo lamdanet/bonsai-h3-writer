@@ -1,7 +1,7 @@
 # bh3 - command line reference
 
 `bh3.exe` is the command line tool of H3 Writer. It writes MiniMax H3 video prompts with
-your local model (Bonsai 2.5 27B), checks them against the official H3 format and manages the
+your local model (Qwen4 35B A3B), checks them against the official H3 format and manages the
 model server,
 like the desktop app, for scripts and LLM agents (Claude Code and others).
 
@@ -93,7 +93,7 @@ JSON error example (`bh3 --url http://127.0.0.1:9 write ... --no-auto-start --js
 
 ```json
 {
-  "error": "Bonsai is not running at http://127.0.0.1:9 (--no-auto-start). Start it with `bh3 start --wait`.",
+  "error": "Qwen4 35B A3B is not running at http://127.0.0.1:9 (--no-auto-start). Start it with `bh3 start --wait`.",
   "exit_code": 3,
   "kind": "unavailable"
 }
@@ -110,11 +110,11 @@ bh3 status [--json]
 Server state, the model, the Bonsai-demo folder and the GPU. Exit 0 when the model is ready, 3 otherwise.
 
 ```text
-Model    Bonsai: Ready - http://127.0.0.1:8080
-File     Ternary-Bonsai-2-27B-PTQ1_0.gguf (PTQ1_0 - 1.75 bpw ternary (group 128))
-Server   context 16384, 4 slots, vision on, build b10787-73bfe6cc4
-Install  D:\Bonsai-demo (CUDA, usable, from the config)
-GPU      NVIDIA GeForce RTX 4060 Laptop GPU: 7.6 GB of 8.0 GB used (95%), 49 °C, load 0%
+Model    Qwen4 35B A3B: Ready - http://127.0.0.1:8080
+File     Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf (IQ3_XXS - 3.0625 bpw)
+Server   context 262144, 1 slot, vision on, build b13056-...
+Install  C:\Users\you\AppData\Local\BonsaiH3Writer\runtime\bin\b13056-cuda-13.5 (CUDA, usable, the app's own runtime)
+GPU      NVIDIA GeForce RTX 4060 Laptop GPU: 7.9 GB of 8.0 GB used (99%), 49 °C, load 0%
          PID 22240   llama-server.exe (llama.cpp)
 ```
 
@@ -129,35 +129,35 @@ JSON:
   "message": null,
   "llama_server_pids": [22240],
   "install": {
-    "root": "D:\\Bonsai-demo",
-    "source": "config",
+    "root": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\bin\\b13056-cuda-13.5",
+    "source": "runtime",
     "usable": true,
     "problems": [],
     "warnings": [],
-    "launcher": "D:\\Bonsai-demo\\scripts\\start_llama_server.ps1",
-    "server_exe": "D:\\Bonsai-demo\\bin\\cuda\\llama-server.exe",
+    "launcher": null,
+    "server_exe": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\bin\\b13056-cuda-13.5\\llama-server.exe",
     "backend": "CUDA",
-    "model": "D:\\Bonsai-demo\\models\\bonsai2-gguf\\27B\\Ternary-Bonsai-2-27B-PTQ1_0.gguf",
-    "models": ["D:\\Bonsai-demo\\models\\bonsai2-gguf\\27B\\Ternary-Bonsai-2-27B-PTQ1_0.gguf"],
-    "mmproj": "D:\\Bonsai-demo\\models\\bonsai2-gguf\\27B\\Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"
+    "model": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF\\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "models": ["C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF\\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"],
+    "mmproj": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF\\mmproj-Qwen4-35B-A3B-BF16.gguf"
   },
   "props": {
-    "model_path": "D:\\Bonsai-demo\\models\\bonsai2-gguf\\27B\\Ternary-Bonsai-2-27B-PTQ1_0.gguf",
-    "model_name": "Ternary-Bonsai-2-27B-PTQ1_0.gguf",
-    "model_ftype": "PTQ1_0 - 1.75 bpw ternary (group 128)",
-    "n_ctx": 16384,
-    "total_slots": 4,
+    "model_path": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF\\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "model_name": "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "model_ftype": "IQ3_XXS - 3.0625 bpw",
+    "n_ctx": 262144,
+    "total_slots": 1,
     "vision": true,
-    "build_info": "b10787-73bfe6cc4"
+    "build_info": "b13056-..."
   },
   "gpu": {
     "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
-    "mem_used_mb": 7775,
+    "mem_used_mb": 8090,
     "mem_total_mb": 8188,
     "temp_c": 49,
     "util_pct": 0,
     "processes": [{ "pid": 22240, "name": "llama-server.exe", "mem_mb": 0 }],
-    "mem_free_mb": 413,
+    "mem_free_mb": 98,
     "vram_used_by_others_mb": 0,
     "other_processes": [],
     "vram_busy_mb": 1500,
@@ -184,19 +184,20 @@ JSON:
 bh3 start [--wait] [--timeout SECS] [--force]
 ```
 
-Starts the chosen model (the app's own `runtime.model` directly, else Bonsai through
-`scripts\start_llama_server.ps1` of the Bonsai-demo folder), hidden, with the
+Starts the chosen model (the app's own `runtime.model` directly, else the Bonsai-demo folder's
+model through its `scripts\start_llama_server.ps1`), hidden, with the
 launch options from the config (`ctx_size` as `BONSAI_CTX`, `mmproj_cpu` as
-`BONSAI_MMPROJ_CPU=1`). The server keeps running after `bh3` exits; its console output goes to
+`BONSAI_MMPROJ_CPU=1`); Qwen4 35B A3B starts with its tuned launch instead (see
+[models](#models)). The server keeps running after `bh3` exits; its console output goes to
 `server.log` (`bh3 logs`).
 
 | Option | Meaning |
 |---|---|
-| `--wait` | Wait until the model is loaded (about a minute). Exit 3 when the start fails or times out. |
+| `--wait` | Wait until the model is loaded (Qwen4 35B A3B: about 16-20 s). Exit 3 when the start fails or times out. |
 | `--timeout SECS` | How long `--wait` waits. Default: `start_timeout_secs` (300). |
 | `--force` | Start even while other programs (ComfyUI's `python.exe`?) use more than `vram_busy_mb` of VRAM. Without it such a start is refused with exit 3 and the programs are named. |
 
-Already running: exit 0 and "Bonsai is already running" (the messages name the model in use). Already loading: exit 0 (with `--wait`:
+Already running: exit 0 and "Qwen4 35B A3B is already running" (the messages name the model in use). Already loading: exit 0 (with `--wait`:
 waits for it).
 
 ### stop
@@ -230,8 +231,8 @@ JSON of `start`, `stop` and `restart`:
   "stopped": false,
   "pid": 12345,
   "log": "C:\\Users\\you\\AppData\\Roaming\\BonsaiH3Writer\\server.log",
-  "install": "D:\\Bonsai-demo",
-  "message": "Bonsai is ready at http://127.0.0.1:8080 (48 s)."
+  "install": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\bin\\b13056-cuda-13.5",
+  "message": "Qwen4 35B A3B is ready at http://127.0.0.1:8080 (18 s)."
 }
 ```
 
@@ -294,7 +295,7 @@ and `--pinned` explicitly when a request text is ambiguous, and check
 
 | Option | Meaning |
 |---|---|
-| `--thinking off\|low\|medium\|high` | The model's reasoning. **Off** is tested best (valid prompts in 10-25 s); low/high burned 1-3k tokens without answering on the 8 GB laptop. Aliases: `none`, `xhigh`, `max`. |
+| `--thinking off\|low\|medium\|high` | The model's reasoning: low, medium and high send `reasoning_effort` `low`, `high` and `xhigh` (what Qwen4's template takes). **Off** is tested best (with Bonsai 27B, the app's earlier model: valid prompts in 10-25 s; low/high burned 1-3k tokens without answering on the 8 GB laptop). Aliases: `none`, `xhigh`, `max`. |
 | `--temperature T` | 0-2 |
 | `--max-tokens N` | new tokens, reasoning included |
 | `--top-p P`, `--top-k K`, `--min-p P` | sampling |
@@ -326,8 +327,8 @@ it refuses while other programs hold the GPU memory and tells you about `bh3 sta
 
 ```text
 Writing an r2v prompt (6 s = 6.58 s real, 2 pictures; thinking off, temperature 0.4)...
-Bonsai is writing...
-Done in 18.7 s: 1300 new + 672 cached prompt tokens, 482 generated at 31.4 tok/s.
+Qwen4 35B A3B is writing...
+Done in 52.1 s: 1300 new + 672 cached prompt tokens, 482 generated at 14.2 tok/s.
 Check: score 92 - 0 errors, 1 warning, 0 info (r2v, 6 s, 2 pictures)
   warning description-short (line 12): detailed_description has 157 words; aim for 350-500
 Saved to the history as 20261028-121637-817. To fix what the check found: bh3 fix --id 20261028-121637-817 --from-lint
@@ -460,7 +461,7 @@ time). It is what the app does when you pick a picture for a reference.
   small to tell: that line is left out). The description is then written again with those facts
   (kept only when it has 70% to 150% of the first one's words). The necklace comes from the whole
   picture. No face, or a picture that is a close-up already: no close-up. About 15 s more with
-  Bonsai on the GPU (about 30 s for a person in all).
+  Bonsai 27B, the app's earlier model, all on the GPU (about 30 s for a person in all).
 - The answer is cleaned: quotes, markdown, list marks and lead-ins such as "This image shows" are
   removed, so it starts with the subject ("a young woman in her twenties with ..."). A paragraph
   cut at the token limit loses its unfinished last sentence (a warning says so).
@@ -480,10 +481,10 @@ The description goes to stdout. With `--json`:
   "role": "place",
   "description": "an empty corner cafe with tall windows, light oak tables, rattan chairs and a white marble counter; soft morning daylight, warm beige and green tones, a calm quiet mood.",
   "cached": false,
-  "model": "Bonsai-2-27B-PTQ1_0.gguf",
+  "model": "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
   "created": "2026-10-28 14:03:12",
-  "elapsed_ms": 17950,
-  "timings": { "prompt_n": 1210, "cache_n": 0, "predicted_n": 64, "predicted_per_second": 31.2 },
+  "elapsed_ms": 20950,
+  "timings": { "prompt_n": 1210, "cache_n": 0, "predicted_n": 64, "predicted_per_second": 14.1 },
   "finish_reason": "stop",
   "started_server": false,
   "stopped_server": false,
@@ -583,7 +584,7 @@ has it as `edits`. **One step** (`--one-step`) sends the fix after the entry's r
 prompt in one conversation. Thinking: `fix_steps_thinking` (default `off`: the list is the
 reasoning) for two steps, `fix_thinking` (default `low`) for one; `fix_max_tokens` (8000, per
 request) for both. `--thinking` and `--max-tokens` override them for one fix. Measured with
-"Change the man into a boy of about ten":
+"Change the man into a boy of about ten" (8 GB laptop, Bonsai 27B, the app's earlier model):
 
 | Way | Thinking | Time | Result |
 |---|---|---|---|
@@ -612,7 +613,7 @@ changed one sentence and kept the other LoRA's six triggers. For a request with 
 video's shots (`--video` or a form with a video), `--lora` on `write` also adds the line that
 gives each shot one trigger phrase in turn (`Per shot, put its LoRA phrase ...: Shot 1 "..."; Shot
 2 "..."`), made again from every trigger of the request. Told to take out a LoRA's "trigger
-words", Bonsai had changed "breasts" to "chest" in every other trigger: the fix now speaks of the
+words", the model (Bonsai 27B then) had changed "breasts" to "chest" in every other trigger: the fix now speaks of the
 whole phrase and lists what stays.
 
 The check facts are the ones the entry was checked with (saved with it; for older entries its
@@ -1032,15 +1033,25 @@ it is usable with a `llama-server.exe` and a model (`*.gguf`) under `models\`. J
 
 ## models
 
-Bonsai without the Bonsai-demo folder: the app starts PrismML's `llama-server.exe` directly with
-the flags `start_llama_server.ps1` passes for a Bonsai 2 model. Files you choose stay where they
+The model without a Bonsai-demo folder: the app starts llama.cpp's `llama-server.exe` directly
+(`--jinja`, the model card's sampling `--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.01`, `-ngl`,
+`-fa on`, context, `--mmproj`, the image-token cap and the launch options). Files you choose stay where they
 are (only their paths are saved); downloads and imports go to the app's storage (`runtime.dir`,
 models to `runtime.models_dir`).
+
+Qwen4 35B A3B (a file name with `qwen4-35b-a3b`) starts with a **tuned launch** for the 8 GB
+RTX 4060 Laptop and 16 GB of RAM on any GPU build: `-ngl 99` with the routed experts of all
+layers in RAM (`--n-cpu-moe 41`), `-c 262144` with a Q8_0 KV cache (`--cache-type-k q8_0
+--cache-type-v q8_0`), `-np 1`, `-t 8`, `-ub 1024 -b 2048` and `--image-max-tokens 3481`; these
+replace `ctx_size`, `gpu_layers`, `image_max_tokens`, `mmproj_cpu` and `kv_cache_4bit`, and `extra_args` still
+go last. The log names it (`tuned launch: ...`). Measured: it loads in about 16-20 s, uses about
+7.9 GB of VRAM, generates 12-15 tok/s warm and reads prompts at about 75 tok/s; RAM is the tight
+spot, so close other programs. llama.cpp reads the 41 GB n-gram table from the disk as needed.
 
 ```text
 bh3 models list                                     # models in the app's folder + the one in use, and the catalog
 bh3 models use <ID | FILE.gguf | none> [--mmproj FILE|none] [--server EXE]
-bh3 models switch [NAME] [--wait]                   # one step between Bonsai and the models used before
+bh3 models switch [NAME] [--wait]                   # one step between the models used before (and a Bonsai-demo folder)
 bh3 models download <ID | hf:OWNER/REPO/FILE.gguf> [--mmproj FILE|none] [--use]
 bh3 models import <BONSAI_DEMO_DIR> [--move] [--no-use]
 bh3 models remove <ID> [--force]
@@ -1062,12 +1073,12 @@ bh3 models remove <ID> [--force]
   with a short note on speed and memory:
 
   ```text
-  * Bonsai          Bonsai-demo folder: fast, all on the GPU
-    Bonsai 2.5 27B  Fast: all on the 8 GB GPU (~7.7 GB VRAM) [27b-ptq1]
+    Bonsai         Bonsai-demo folder: fast, all on the GPU
+  * Qwen4 35B A3B  Experts split between the 8 GB GPU and RAM, the n-gram table read from the disk [qwen4-35b-heretic]
   ```
 
-  `NAME` is matched in any case against `bonsai`, a label, a catalog id (`27b-ptq1`), a
-  model's file name (with or without `.gguf`) or path, else a unique start of one of them (`"bonsai 2.5"`);
+  `NAME` is matched in any case against `bonsai`, a label, a catalog id (`qwen4-35b-heretic`), a
+  model's file name (with or without `.gguf`) or path, else a unique start of one of them (`qwen`);
   an unknown or ambiguous name is exit 2 (the message lists the choices). The choice is saved like
   `use` / `use none`; when the model runs (or loads) on the server URL it is restarted with it at once
   (as `bh3 restart`; `--wait` waits until the new model is loaded, exit 3 when it fails), else it is
@@ -1076,22 +1087,24 @@ bh3 models remove <ID> [--force]
   "catalog_id", "active", "usable", "load_secs"}]}`; of a switch: `{"choice", "changed",
   "restarted", "server", "install", "message"}` (`server`: the restart as `bh3 restart --json`
   reports it, `null` when the model was not restarted).
-- `download` takes a catalog id - `27b-ptq1` (Bonsai 2.5 27B Uncensored, default for 8 GB GPUs,
-  5.6 GB + 600 MB projector from PrismML's Bonsai 2.5 repo), `9b-ptq1`, `4b-ptq1`, `2b-ptq1`
-  (Bonsai 2) - or any Hugging Face file as `hf:owner/repo/file.gguf`
+- `download` takes a catalog id - `qwen4-35b-heretic` (Qwen4 35B A3B Uncensored Heretic v2, the
+  only one: OS-Software's `Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf`,
+  15.5 GB, plus ISTA-DASLab's BF16 n-gram table `ngram/Qwen4-35B-A3B-ngram-BF16.gguf`, 41 GB,
+  saved as its `-00002-of-00002.gguf` part, and the 0.9 GB projector `mmproj-Qwen4-35B-A3B-BF16.gguf`;
+  about 58 GB) - or any Hugging Face file as `hf:owner/repo/file.gguf`
   (also a pasted `https://huggingface.co/.../resolve/main/...` link), with an optional projector of
-  the same repo (`--mmproj`). Sizes and sha256 come from the catalog or the repo's file list; a
+  the same repo (`--mmproj`). A split model's `-00001-of-0000N.gguf` brings its other parts. Sizes and sha256 come from the catalog or the repo's file list; a
   file is renamed into place only when its checksum matches. `--use` uses it afterwards.
 - `import` copies the Bonsai-demo folder's llama-server build (`bin\<backend>\llama-server.exe` and
   its DLLs, no other tools), the model the launcher would pick and its projector, and
   `scripts\webui-config.json` into the app's storage, then uses them (`--no-use`: only copy).
   `--move` moves them out of the folder instead. Files already in the app are skipped.
-- `remove` deletes a model of the app's models folder (and its projector when no other model there
-  uses it). Files outside that folder are never deleted (exit 2: not found there). The model in use
+- `remove` deletes a model of the app's models folder (all parts of a split model, and its
+  projector when no other model there uses it). `list` shows a split model once, by its first part. Files outside that folder are never deleted (exit 2: not found there). The model in use
   needs `--force` (the setting is then cleared).
 
 Downloads print progress on stderr (one updated line on a terminal, else a line every 5 s:
-`Downloading <file> (1/2): 42% 2.3 GB of 5.5 GB · 38.0 MB/s · 1m 25s left`). The first Ctrl+C
+`Downloading <file> (1/3): 42% 6.5 GB of 15.5 GB · 38.0 MB/s · 4m 2s left`). The first Ctrl+C
 cancels (exit 130) and keeps `<file>.part`: the same command continues where it stopped (HTTP
 Range). Errors are clear: `not found (404)`, `access denied (401/403) ... set a Hugging Face token`,
 `not enough disk space ...`, `checksum mismatch ...` (the damaged file is deleted). JSON of
@@ -1102,7 +1115,7 @@ Range). Errors are clear: `not found (404)`, `access denied (401/403) ... set a 
 
 ```text
 bh3 runtime show                                          # server build in use, builds in the app, the build for this PC, storage
-bh3 runtime download [--backend cuda-13.3|cuda-12.4|vulkan|cpu] [--no-use]
+bh3 runtime download [--backend cuda-13.5|cuda-12.4|vulkan|cpu] [--no-use]
 bh3 runtime ffmpeg [--force]                              # ffmpeg + ffprobe for the model's video input
 ```
 
@@ -1112,11 +1125,12 @@ llama-server decodes video input (the Watch page's clips) with them, found on it
 puts that folder first on the model's PATH at every start, so a model server that runs already needs a
 restart. `runtime show` says whether they are there; the app's other ffmpeg uses find them too.
 
-The server builds come from PrismML's llama.cpp fork, release `prism-b10787-73bfe6c` on GitHub
-(the Bonsai format PTQ1_0 does not load in stock llama.cpp). Without `--backend` the build
-is picked like the demo's `setup.ps1`: `nvidia-smi` reports CUDA 13.3 or newer -> `cuda-13.3`
-(release zip + CUDA runtime zip, ~545 MB), 12.4 or newer -> `cuda-12.4` (~675 MB), else `vulkan`
-when `vulkaninfo` is on PATH (CPU + Vulkan zips), else `cpu` (~19 MB, slow); without an NVIDIA
+The server builds come from mainline llama.cpp
+([ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)), release `b13056` on GitHub (Qwen4
+needs b12969 or newer; PrismML's fork cannot load it). Without `--backend` the build
+is picked from the NVIDIA driver: `nvidia-smi` reports CUDA 13.5 or newer -> `cuda-13.5`
+(release zip + CUDA runtime zip, ~631 MB), 12.4 or newer -> `cuda-12.4` (~733 MB), else `vulkan`
+when `vulkaninfo` is on PATH (one zip, ~37 MB), else `cpu` (~24 MB, slow); without an NVIDIA
 driver the reason says so. Only `llama-server.exe` and its DLLs are kept, in
 `<runtime.dir>\bin\<release>-<backend>\`, and it is used (`runtime.server_exe`) unless `--no-use`.
 If Windows lacks the Visual C++ runtime the build needs (`VCRUNTIME140.dll`, `MSVCP140.dll`,
@@ -1126,7 +1140,7 @@ https://aka.ms/vs/17/release/vc_redist.x64.exe.
 New PC without the Bonsai-demo folder:
 
 ```powershell
-bh3 models use "E:\Models\Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf"
+bh3 models use "E:\Models\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
 bh3 runtime download
 bh3 status            # exit 3 and install.problems while something is missing
 ```

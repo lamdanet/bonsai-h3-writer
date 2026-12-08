@@ -2,7 +2,7 @@
 
 `bh3 mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server on
 stdin/stdout. Claude Code and other MCP clients then use H3 Writer as native tools: write
-a MiniMax H3 prompt with the local model (Bonsai 2.5 27B), check it, fix it, and start or
+a MiniMax H3 prompt with the local model (Qwen4 35B A3B), check it, fix it, and start or
 stop the model. The tools do what the `bh3` commands do ([CLI.md](CLI.md)) and share the app's settings,
 chosen model (or Bonsai-demo folder), library texts and history. The server presents itself as
 `bonsai-h3-writer` (title "H3 Writer"); the tool names (`bonsai_status`, `start_bonsai`, `stop_bonsai`)
@@ -59,7 +59,8 @@ The client starts `bh3 mcp` itself; it runs until the client closes its stdin (e
 | `stop_bonsai` | - | like `bh3 stop`: ends the `llama-server.exe` on the model's port and frees the GPU |
 | `chat` | `message`; optional `system` (`none`, `r2v` or your own text), `thinking`, `temperature`, `max_tokens`, `auto_start` | one question to the model, nothing saved |
 
-`thinking` is `off` (the tested default, valid prompts in 10-25 s), `low`, `medium` or `high`.
+`thinking` is `off` (the tested default), `low`, `medium` or `high` (sent as Qwen4's `reasoning_effort`
+`low`, `high` and `xhigh`).
 The check facts of `write_prompt` are read from the request like `bh3 write` does; pass
 `duration_s`, `refs` and `first_frame_pinned` when the text is ambiguous (ages such as "in her
 20s"). A fix keeps the facts its entry was checked with. The first-frame mode (f2v) was removed:
@@ -118,9 +119,9 @@ the whole prompt again, complete.
 
 - `write_prompt`, `describe_image`, `fix_prompt` and `chat` start the model when it is not running and auto-start is
   on (the app's `auto_start`; the `auto_start` argument overrides it for one call). Loading takes
-  about a minute; the call waits up to `start_timeout_secs` (300 s).
+  about 16-20 s for Qwen4 35B A3B; the call waits up to `start_timeout_secs` (300 s).
 - A start is refused while other programs (ComfyUI's `python.exe`?) hold more than
-  `vram_busy_mb` of GPU memory: the model needs most of the 8 GB (Bonsai about 7.7 GB). `start_bonsai` with
+  `vram_busy_mb` of GPU memory: the model needs most of the 8 GB (Qwen4 35B A3B about 7.9 GB, with its experts in RAM). `start_bonsai` with
   `force: true` starts anyway; do that only when the user agrees.
 - No tool except `stop_bonsai` stops the model, and it keeps running when the client exits. The
   app's idle auto-stop only covers a model the app started.
@@ -131,10 +132,10 @@ the whole prompt again, complete.
 
 - Notes and progress go to stderr; clients keep them in their MCP logs. The server log of
   llama-server: `bh3 logs`.
-- "Bonsai is not running ... (auto_start is off in the settings)" (the message names the model in use):
+- "Qwen4 35B A3B is not running ... (auto_start is off in the settings)" (the message names the model in use):
   call `start_bonsai`, pass
   `auto_start: true`, or turn it on with `bh3 config set auto_start true`.
-- "Not starting Bonsai: python.exe (ComfyUI?) uses ...": close ComfyUI, or `start_bonsai` with
+- "Not starting Qwen4 35B A3B: python.exe (ComfyUI?) uses ..." (the message names the model in use): close ComfyUI, or `start_bonsai` with
   `force: true`.
 - No model or Bonsai-demo folder found: `bh3 models use <file.gguf>`, `bh3 install set D:\Bonsai-demo`, or
   add `--bonsai-dir` before `mcp`.

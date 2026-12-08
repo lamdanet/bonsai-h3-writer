@@ -66,7 +66,7 @@ Do this once, in the project folder (`D:\project\bonsai-h3-writer`).
    - **With the GitHub CLI** (creates the repo, adds `origin` and pushes):
 
      ```powershell
-     gh repo create bonsai-h3-writer --public --source . --remote origin --push --description "Write MiniMax H3 video prompts with a local Bonsai 27B"
+     gh repo create bonsai-h3-writer --public --source . --remote origin --push --description "Write MiniMax H3 video prompts with a local model"
      ```
 
      Use `--private` instead of `--public` if you want; release downloads are then only visible

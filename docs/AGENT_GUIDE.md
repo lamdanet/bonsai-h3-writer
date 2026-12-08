@@ -1,6 +1,6 @@
 # bh3 - guide for LLM agents
 
-`bh3` writes **MiniMax H3** video prompts with the user's local model - **Bonsai 2.5 27B**
+`bh3` writes **MiniMax H3** video prompts with the user's local model - **Qwen4 35B A3B**
 (llama-server; `bh3 status` names the one in use) - and
 checks them against the official H3 format. Let the model write the prompt and `bh3` check it; do not
 hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <command> --help`.
@@ -13,24 +13,24 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   --strict` exit 1 (the prompt has check errors), `install show` exit 1 (`.problems`), and a
   `--out` file that cannot be written (exit 1; the prompt was written and saved, the problem is in
   `.warnings`: do not write it again).
-- Leave thinking at its defaults: **off** for `write` (thinking burned 1,000-3,000 tokens of the
-  1,500 without answering; off writes a valid prompt in 10-25 s). `fix` goes in two steps by
-  default (the model lists what to change in the prompt alone, then writes it; ~50 s, thinking off)
+- Leave thinking at its defaults: **off** for `write` (in tests thinking burned 1,000-3,000 tokens of the
+  1,500 without answering; off writes a valid prompt). `fix` goes in two steps by
+  default (the model lists what to change in the prompt alone, then writes it; thinking off)
   and returns the list as `edits`. Do not pass `--thinking` unless the user asks; never
   `--thinking high` (it ran out of tokens in every test).
 - Describe the pictures **in words** in the request. When the user gives a picture file, run
-  `bh3 describe <file> --role person|place|outfit|style|first-frame|... --json` once (~18 s, cached
+  `bh3 describe <file> --role person|place|outfit|style|first-frame|... --json` once (cached
   afterwards) and put `.description` into the request as that picture's line. `--image` sends the
-  picture with every prompt (~1,100 tokens and ~18 s each time) and is rarely better.
+  picture with every prompt (its image tokens and their time, each time) and is rarely better.
 - A **video** whose shots, cuts, camera and movement the clip should follow (r2v, `<Video 1>`):
   `bh3 write --mode r2v --video <file> --video-role motion|recreate|camera --describe ...` - ffmpeg
-  finds its shots and the model describes them (framing and movement, ~35 s each, cached); the request gets them with
+  finds its shots and the model describes them (framing and movement, cached); the request gets them with
   their cut times. `motion`: the person comes from the pictures (give a `Ref 1 ... (person)` line)
   and the one in the video never appears; `recreate`: the person in the video is the subject;
   `camera`: only cut times and camera moves. Ask for the clip length `bh3 video <file> --json`
   gives as `.suggested_duration`.
-- Use `--stop-after` when the user renders in ComfyUI next: it stops the model (frees the VRAM, ~7.7 GB
-  for Bonsai) if your command started it. A model that was already running is left alone.
+- Use `--stop-after` when the user renders in ComfyUI next: it stops the model (frees the VRAM, ~7.9 GB
+  for Qwen4 35B A3B) if your command started it. A model that was already running is left alone.
 - Do not run `bh3 stop`, `bh3 restart` or `bh3 start --force` unless the user asks: `stop` ends every
   `llama-server.exe` on the PC, and a forced start runs out of GPU memory while ComfyUI is open.
 - Fix with follow-ups (`bh3 fix`), not by editing the prompt. If an answer is badly wrong (wrong
@@ -130,15 +130,15 @@ She says "Good morning."
 | `lengths` | requested seconds -> frames, real length, max cuts, laptop size |
 | `chat --message TEXT [--system r2v]` | a free question to the model |
 | `tokens`, `gpu`, `logs`, `config`, `install` | diagnostics and settings |
-| `models list \| use FILE.gguf \| download ID`, `runtime show \| download` | Bonsai without the Bonsai-demo folder: model files in place, server build, downloads |
+| `models list \| use FILE.gguf \| download ID`, `runtime show \| download` | the model without a Bonsai-demo folder: model files in place, server build, downloads |
 | `mcp` | the same functions as MCP tools (see below) |
 
 ## When the model is not set up
 
 `bh3 status --json` names what is missing in `install.problems` (exit 3). Without a Bonsai-demo
-folder: `bh3 models use <file.gguf>` (the file stays where it is; a `*mmproj*.gguf` next to it is
-found), then `bh3 runtime download` (the llama-server build for this GPU, ~545 MB for CUDA), then
-write as usual. Do not download models (5-7 GB) unless the user asks for it. Downloads print
+folder: `bh3 models use <file.gguf>` (the file stays where it is, a split model by its
+`-00001-of-0000N.gguf`; a `*mmproj*.gguf` next to it is found), then `bh3 runtime download` (the llama.cpp llama-server build for this GPU, ~631 MB for CUDA 13.5), then
+write as usual. Do not download models (Qwen4 35B A3B is about 58 GB) unless the user asks for it. Downloads print
 progress on stderr; Ctrl+C keeps the `.part` and the same command continues. A missing Visual C++
 runtime is reported with Microsoft's link - the user has to install it.
 

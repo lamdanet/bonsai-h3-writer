@@ -10,6 +10,31 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Changed
 
+- **Qwen4 35B A3B Uncensored is the model** - the catalog's only entry, `qwen4-35b-heretic`
+  (Download the model, `bh3 models download qwen4-35b-heretic`), is OS-Software's
+  [Qwen4-35B-A3B Uncensored Heretic v2](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF)
+  in ISTA-DASLab's GSQ-RCO IQ3_XXS format (15.5 GB), with ISTA-DASLab's 41 GB BF16 n-gram table
+  saved as its second part and its 0.9 GB vision projector. It is a mixture-of-experts model (3B
+  active): it starts with a tuned launch - every layer's routed experts in RAM (`--n-cpu-moe 41`;
+  the 256K context fills the 8 GB GPU), a 256K context with a Q8_0 KV cache, one slot - and
+  llama.cpp reads the n-gram table from the disk as needed. It loads in about 20 s and writes
+  12-15 tokens/s.
+- **Server builds come from mainline llama.cpp** (release `b13056`) instead of PrismML's fork,
+  which has no Qwen4 support: CUDA 13.5 (driver with CUDA 13.5 or newer), CUDA 12.4, Vulkan (one
+  zip now) or CPU.
+- **Split models** - a catalog model can have parts from another repo, a Hugging Face download of
+  a `-00001-of-0000N.gguf` file brings its other parts, the later parts are not listed as models
+  of their own, and removing a model removes all its parts.
+- **Thinking "Medium"** sends `reasoning_effort: high` (Qwen4's template takes xhigh, high, low or
+  off).
+
+### Removed
+
+- **Bonsai** - Bonsai 2.5 27B Uncensored and the small Bonsai 2 models (9B, 4B, 2B) left the
+  catalog, with their sampling defaults; a Bonsai-demo folder still starts as before.
+
+### Changed
+
 - **Bonsai 2.5 27B Uncensored is the recommended model** - the catalog's `27b-ptq1` (Download
   Bonsai, `bh3 models download 27b-ptq1`) is now AtomicChat's
   [Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0](https://huggingface.co/AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF)
