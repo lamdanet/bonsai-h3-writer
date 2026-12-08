@@ -13,11 +13,12 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   --strict` exit 1 (the prompt has check errors), `install show` exit 1 (`.problems`), and a
   `--out` file that cannot be written (exit 1; the prompt was written and saved, the problem is in
   `.warnings`: do not write it again).
-- Leave thinking at its defaults: **off** for `write` (in tests thinking burned 1,000-3,000 tokens of the
-  1,500 without answering; off writes a valid prompt). `fix` goes in two steps by
-  default (the model lists what to change in the prompt alone, then writes it; thinking off)
-  and returns the list as `edits`. Do not pass `--thinking` unless the user asks; never
-  `--thinking high` (it ran out of tokens in every test).
+- Leave thinking at its defaults: **high** (sent as `reasoning_effort: xhigh`) for `write`,
+  `fix`, `chat` and `describe`, with 32768 tokens for the reasoning and the answer. In tests it
+  wrote the best prompts (all scored 100) but took 5.5-18 minutes per prompt, so allow for long
+  calls. `fix` goes in two steps by default (the model lists what to change in the prompt alone,
+  then writes it) and returns the list as `edits`. Do not pass `--thinking` unless the user asks;
+  `--thinking off` is much faster but less careful.
 - Describe the pictures **in words** in the request. When the user gives a picture file, run
   `bh3 describe <file> --role person|place|outfit|style|first-frame|... --json` once (cached
   afterwards) and put `.description` into the request as that picture's line. `--image` sends the
@@ -29,8 +30,8 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   and the one in the video never appears; `recreate`: the person in the video is the subject;
   `camera`: only cut times and camera moves. Ask for the clip length `bh3 video <file> --json`
   gives as `.suggested_duration`.
-- Use `--stop-after` when the user renders in ComfyUI next: it stops the model (frees the VRAM, ~7.9 GB
-  for Qwen4 35B A3B) if your command started it. A model that was already running is left alone.
+- Use `--stop-after` when the user renders in ComfyUI next: it stops the model (frees the VRAM, ~5.7 GB
+  for Qwen4 35B A3B at its default 128K context) if your command started it. A model that was already running is left alone.
 - Do not run `bh3 stop`, `bh3 restart` or `bh3 start --force` unless the user asks: `stop` ends every
   `llama-server.exe` on the PC, and a forced start runs out of GPU memory while ComfyUI is open.
 - Fix with follow-ups (`bh3 fix`), not by editing the prompt. If an answer is badly wrong (wrong
@@ -149,7 +150,7 @@ instead of running commands: `claude mcp add bonsai-h3 -- "<path>\bh3.exe" mcp`.
 `bonsai_status`, `write_prompt`, `describe_image`, `scan_video`, `fix_prompt`, `lint_prompt`,
 `clip_length`, `get_guide`, `list_templates`, `list_loras`, `list_history`, `get_history_entry`,
 `start_bonsai`, `stop_bonsai`, `chat` (`write_prompt`, `fix_prompt` and `lint_prompt` take `loras` /
-`triggers`; `write_prompt` takes a reference `video` with its `video_role`). The rules above apply: thinking off, describe the pictures in words (`describe_image` for a
+`triggers`; `write_prompt` takes a reference `video` with its `video_role`). The rules above apply: thinking at its default (high), describe the pictures in words (`describe_image` for a
 picture file), fix with `fix_prompt` (`from_lint:
 true` or `fix`; a pasted prompt goes in `prompt`), give the user the prompt unchanged, and call `stop_bonsai` only when the user wants
 the GPU back. A failed call is a result with `isError: true` and the reason. See `docs/MCP.md`.

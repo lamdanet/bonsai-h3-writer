@@ -44,10 +44,10 @@ The client starts `bh3 mcp` itself; it runs until the client closes its stdin (e
 | Tool | Arguments | What it does |
 |---|---|---|
 | `bonsai_status` | - | state (`ready`, `loading`, `starting`, `stopped`, `failed`), URL, model, context, slots, vision, the Bonsai-demo folder, `auto_start`, GPU memory and temperature, other programs on the GPU. Changes nothing |
-| `write_prompt` | `request`; optional `mode` (`r2v`, the only one and the default; `f2v` is an error), `duration_s`, `refs`, `first_frame_pinned`, `loras` (saved LoRA names), `triggers`, `images` (absolute paths), `video` (a reference video, absolute path), `video_role` (`motion` default, `recreate`, `camera`), `describe_video` (default true), `one_call` (default false: a motion request with a video is written section by section, setting `video_sections`), `thinking`, `temperature`, `max_tokens` (256-16384), `auto_start`, `save_history` | writes, cleans, checks and saves a prompt, like `bh3 write`; with `video` ffmpeg finds its shots, the model describes them and they go into the request with their cut times |
+| `write_prompt` | `request`; optional `mode` (`r2v`, the only one and the default; `f2v` is an error), `duration_s`, `refs`, `first_frame_pinned`, `loras` (saved LoRA names), `triggers`, `images` (absolute paths), `video` (a reference video, absolute path), `video_role` (`motion` default, `recreate`, `camera`), `describe_video` (default true), `one_call` (default false: a motion request with a video is written section by section, setting `video_sections`), `thinking`, `temperature`, `max_tokens` (256-32768), `auto_start`, `save_history` | writes, cleans, checks and saves a prompt, like `bh3 write`; with `video` ffmpeg finds its shots, the model describes them and they go into the request with their cut times |
 | `describe_image` | `path` (absolute); optional `role` (`person` default, `same-person`, `face`, `hair`, `body`, `pose`, `place`, `person-and-place`, `outfit`, `prop`, `style`, `first-frame`, `keyframe`, `storyboard`), `no_cache`, `auto_start` | The model looks at the picture once and writes one paragraph for its role, like `bh3 describe`; the same picture and role comes from the cache without the model. Put the text into `write_prompt`'s request (`Ref 1: <description>`) instead of sending `images` with every prompt. Fails (`failure`) when the model has no vision projector |
 | `scan_video` | `path` (absolute); optional `role` (`motion` default, `recreate`, `camera`), `cuts` (shot starts in seconds, instead of finding them), `threshold` (0.05-0.95, default 0.3), `describe` (default true), `no_cache`, `auto_start` | a reference video for r2v (`<Video 1>`), like `bh3 video`: ffmpeg finds the shots (cut times from scene changes), each becomes one still of three frames that the model describes for the role (motion: framing, camera and movement, not the person's looks; the framing is picked from fixed choices on big frames, ~35 s per shot). Gives the shots, `suggested_duration` (the longest clip whose real H3 length fits the video) and `video` (for a request form). Needs ffmpeg (setting `ffmpeg_path`, `BH3_FFMPEG` or the PATH) |
-| `fix_prompt` | `fix` or `from_lint: true` (or only `loras` / `remove_loras`); optional `history_id` (default `last`) or `prompt` (a prompt that is not saved, maybe cut off) with `mode` (`r2v`), `duration_s`, `refs`, `first_frame_pinned`, `video_role`, `video_cuts`, `loras` (LoRAs to add), `remove_loras` (saved names or trigger phrases to take out), `triggers`, `two_steps`, `thinking`, `temperature`, `max_tokens`, `auto_start`, `save_history` | follow-up fix of a saved or a pasted prompt, saved as a new entry, like `bh3 fix`: by default in two steps (the model lists what to change in the prompt alone, then writes it; ~50 s), `two_steps: false` for one request |
+| `fix_prompt` | `fix` or `from_lint: true` (or only `loras` / `remove_loras`); optional `history_id` (default `last`) or `prompt` (a prompt that is not saved, maybe cut off) with `mode` (`r2v`), `duration_s`, `refs`, `first_frame_pinned`, `video_role`, `video_cuts`, `loras` (LoRAs to add), `remove_loras` (saved names or trigger phrases to take out), `triggers`, `two_steps`, `thinking`, `temperature`, `max_tokens`, `auto_start`, `save_history` | follow-up fix of a saved or a pasted prompt, saved as a new entry, like `bh3 fix`: by default in two steps (the model lists what to change in the prompt alone, then writes it), `two_steps: false` for one request |
 | `lint_prompt` | `prompt`; optional `mode` (`r2v`), `duration_s`, `refs`, `first_frame_pinned`, `video_role`, `video_cuts` (the video's cut times in seconds), `loras`, `triggers` | checks any prompt without the model, like `bh3 lint`; with the video facts also one `[Shot N]` per shot of the video at its cut and the person rules |
 | `clip_length` | `seconds` | frames, real length (`6.58` for 6 s), suggested most cuts, laptop size limit |
 | `get_guide` | optional `mode` (`r2v`, the default, or `video`) | the short H3 guide of the mode and the official guide's URL; `video`: how to build a motion prompt from a reference video |
@@ -59,8 +59,12 @@ The client starts `bh3 mcp` itself; it runs until the client closes its stdin (e
 | `stop_bonsai` | - | like `bh3 stop`: ends the `llama-server.exe` on the model's port and frees the GPU |
 | `chat` | `message`; optional `system` (`none`, `r2v` or your own text), `thinking`, `temperature`, `max_tokens`, `auto_start` | one question to the model, nothing saved |
 
-`thinking` is `off` (the tested default), `low`, `medium` or `high` (sent as Qwen4's `reasoning_effort`
-`low`, `high` and `xhigh`).
+`thinking` is `off`, `low`, `medium` or `high` (sent as Qwen4's `reasoning_effort` `low`, `high`
+and `xhigh`). Left out, it is the app's setting: `writer.thinking` for `write_prompt`,
+`fix_steps_thinking` / `fix_thinking` for `fix_prompt`, `chat.thinking` for `chat` - all `high` by
+default. `describe_image` has no `thinking` argument and describes at High too. High wrote the best prompts in
+the tests but takes 5-18 minutes per prompt (3,000-8,800 tokens with the reasoning); `off` is much
+faster and less careful.
 The check facts of `write_prompt` are read from the request like `bh3 write` does; pass
 `duration_s`, `refs` and `first_frame_pinned` when the text is ambiguous (ages such as "in her
 20s"). A fix keeps the facts its entry was checked with. The first-frame mode (f2v) was removed:
@@ -121,7 +125,7 @@ the whole prompt again, complete.
   on (the app's `auto_start`; the `auto_start` argument overrides it for one call). Loading takes
   about 16-20 s for Qwen4 35B A3B; the call waits up to `start_timeout_secs` (300 s).
 - A start is refused while other programs (ComfyUI's `python.exe`?) hold more than
-  `vram_busy_mb` of GPU memory: the model needs most of the 8 GB (Qwen4 35B A3B about 7.9 GB, with its experts in RAM). `start_bonsai` with
+  `vram_busy_mb` of GPU memory: the model needs most of the 8 GB (Qwen4 35B A3B about 5.7 GB at its default 128K context, with its experts in RAM). `start_bonsai` with
   `force: true` starts anyway; do that only when the user agrees.
 - No tool except `stop_bonsai` stops the model, and it keeps running when the client exits. The
   app's idle auto-stop only covers a model the app started.

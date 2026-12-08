@@ -15,10 +15,17 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   [Qwen4-35B-A3B Uncensored Heretic v2](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF)
   in ISTA-DASLab's GSQ-RCO IQ3_XXS format (15.5 GB), with ISTA-DASLab's 41 GB BF16 n-gram table
   saved as its second part and its 0.9 GB vision projector. It is a mixture-of-experts model (3B
-  active): it starts with a tuned launch - every layer's routed experts in RAM (`--n-cpu-moe 41`;
-  the 256K context fills the 8 GB GPU), a 256K context with a Q8_0 KV cache, one slot - and
-  llama.cpp reads the n-gram table from the disk as needed. It loads in about 20 s and writes
-  12-15 tokens/s.
+  active): it starts with a tuned launch - every layer's routed experts in RAM (`--n-cpu-moe 41`),
+  a 128K context with a Q8_0 KV cache, one slot - and llama.cpp reads the n-gram table from the
+  disk as needed. It loads in about 20 s and writes 12-15 tokens/s.
+- **Context size applies to Qwen4** - Auto is its 128K; Settings and the Model page offer 8K to
+  256K and show the measured VRAM and RAM for the choice (128K: 5.7 + 7.2 GB; 256K: 7.9 +
+  10.4 GB, which left 0.3 GB of RAM free on a 16 GB PC and slowed to a third when Windows swapped).
+- **Thinking High (xhigh) by default** - for prompt writing, chat, both fix methods and picture
+  descriptions, with 32,768 tokens for the reasoning and the answer. Qwen4 wrote the best prompts
+  of the tests with it (5-18 minutes each). Off and the other levels are still a click away.
+- **Write page: a Thinking switch (High | Off)** under Length - the prompt-writing setting, also
+  used for the page's picture descriptions. The page used to write with thinking off always.
 - **Server builds come from mainline llama.cpp** (release `b13056`) instead of PrismML's fork,
   which has no Qwen4 support: CUDA 13.5 (driver with CUDA 13.5 or newer), CUDA 12.4, Vulkan (one
   zip now) or CPU.

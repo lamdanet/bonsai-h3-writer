@@ -20,17 +20,26 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   needed) + `mmproj-Qwen4-35B-A3B-BF16.gguf` (0.9 GB). MoE, 35B total / 3B active. It runs on
   mainline llama.cpp (release `b13056`; Qwen4 needs b12969+), started directly on
   127.0.0.1:**8080** with the tuned launch (`runtime::tuned_launch`): `-ngl 99 --n-cpu-moe 41`,
-  `-c 262144` with a Q8_0 KV cache, `-np 1 -t 8 -ub 1024 -b 2048`, `--image-max-tokens 3481`.
-  Measured: loads in ~16-20 s, ~7.9 GB VRAM, 12-15 tok/s generated warm, ~75 tok/s prompt; RAM is
-  the tight spot. So **ComfyUI cannot run at the same time** -> the app auto-starts the model
+  `-c 131072` with a Q8_0 KV cache, `-np 1 -t 8 -ub 1024 -b 2048`, `--image-max-tokens 3481`.
+  `ctx_size` / `BONSAI_CTX` resizes it (`LaunchProfile::sized`; Settings offers Auto = 128K, 8K,
+  16K, 32K, 64K, 128K, 192K, 256K), the experts stay in RAM at every size. Measured (VRAM + RAM,
+  `LaunchProfile::measured`, straight lines in between for `memory_mb`): 32K 3.9 + 5.4 GB, 128K
+  5.7 + 7.2 GB, 256K 7.9 + 10.4 GB; at 256K Windows swapped (4.7 tok/s instead of ~12). Loads in
+  ~16-20 s, 12-15 tok/s generated warm, ~75 tok/s prompt; RAM is the tight spot. So **ComfyUI cannot run at the same time** -> the app auto-starts the model
   when a prompt is requested and auto-stops it after idle minutes to free the GPU.
 - A Bonsai-demo folder (`bonsai_dir`, e.g. `D:\Bonsai-demo`) still starts through its
   `scripts\start_llama_server.ps1` with its own build and Bonsai model.
-- Tested generation settings: **thinking off** (`chat_template_kwargs: {"enable_thinking": false}`),
-  temperature 0.4 -> valid prompts in 10-25 s with Bonsai 27B (the earlier model). Thinking
-  `low`/`xhigh` burned 1-3k tokens without answering. Thinking levels map to Qwen4's
-  `reasoning_effort` (it takes xhigh/high/low/off): Low `low`, Medium `high`, High `xhigh`, Off
-  `enable_thinking: false`. The system prompt is cached by llama-server when it stays byte-identical.
+- Generation defaults: **thinking High** (`gen::DEFAULT_THINKING`, sent as `reasoning_effort:
+  "xhigh"`) for every job the user can set - prompt writing (`writer.thinking`: Write, Watch,
+  Nodes, `bh3 write`, MCP), chat, one- and two-step fixes, picture descriptions - with
+  `gen::THINKING_MAX_TOKENS` 32768 for `writer`, `chat` and `fix_max_tokens`; prompts at
+  temperature 0.4. Measured with Qwen4 35B A3B (four scenarios through `bh3 write --spec-file
+  --describe`, 2026-12-08): 5.5-18 minutes and 3,000-8,800 tokens per prompt, all scored 100, the
+  best prompts of any model tested. Off is much faster but less careful. (Bonsai 27B, the earlier
+  model, gave valid prompts in 10-25 s with thinking off and burned 1-3k tokens without answering
+  with it on.) Thinking levels map to Qwen4's `reasoning_effort` (it takes xhigh/high/low/off): Low
+  `low`, Medium `high`, High `xhigh`, Off `enable_thinking: false`. The system prompt is cached by
+  llama-server when it stays byte-identical.
 
 ## Crate layout
 | Path | What |
@@ -113,14 +122,16 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
 ## Picture descriptions
 - A reference picture is described **once** by the model's vision input (`describe::messages`: a fixed
   system prompt, the role's instruction from `describe::instruction`, the picture as an
-  `image_url` data URI; thinking off, temperature 0.2, max 220 tokens), cleaned to one paragraph
+  `image_url` data URI; `describe::Look::default()`: thinking High, temperature 0.2, max 340 tokens
+  plus 8,000 of thinking room; the cache key of a High look ends in `-high-t0.20`, while thinking
+  off at 0.2 keeps the untagged key of descriptions cached before), cleaned to one paragraph
   (`clean_description`) and put into the ref's `description`; the prompt request then sends only
   text. `RefImage::auto_description` keeps the model's text: while `description` equals it, the text
   is the model's and may be replaced (re-describe, role change); once edited it is the user's and is
   never overwritten (`describe::apply`; a late description is offered instead).
 - Cache: `config_dir()\descriptions\<sha256 of the file bytes>-<role id>-<asked>.json` (`asked`:
   `describe::asked_tag`, a hash of the system prompt and instruction, so a changed instruction asks
-  again)
+  again), then `Look::tag` (`-high-t0.20` for the default look; empty for thinking off at 0.2)
   (`{description, model, created}`); a re-describe skips it. A server without a projector
   (`ServerProps::vision` false) fails with `describe::NO_VISION`.
 - GUI: `JobKind::Describe { image, role, use_cache }` runs through the same queue and auto-start as
@@ -208,8 +219,10 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   other lines (outfit, notes, an action) go to every request as "Also asked". The result is one
   `ChatResult` (time and tokens of all requests) for `writer::finish`. The service runs it as
   `write_by_sections` (each request a phase, nothing streamed), the CLI in `run_job`.
-- Measured on the test clip (thinking off): score 98, 517 words, her figure kept, no outfit in the
-  shots, ~40 s. Thinking on took over 10 minutes and heated the GPU to 88 C, so it stays off.
+- Measured on the test clip with Bonsai 27B, the earlier model (thinking off): score 98, 517
+  words, her figure kept, no outfit in the shots, ~40 s; thinking on took over 10 minutes and
+  heated the GPU to 88 C. Each request thinks at the job's thinking (High by default), with the
+  job's `max_tokens` added as room for it (`sections::params_for`).
 
 ## Nodes workspace
 - `bh3::nodes` is canvas-free: `NodeKind` (Picture with `Aspect`s per `RefRole`, Person / Place /
@@ -366,14 +379,18 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   remove; the role is guessed by `model::guess_roles` - one picture `PersonAndPlace`, else
   `Person`, `Place`, then `SamePerson` - until picked by hand, which is kept; the model's
   description folded under it), **what happens** (one text) and the **length** (6 / 10 / 15 s,
-  `config.default_duration` when it is one of them). `model::request_spec` makes the
+  `config.default_duration` when it is one of them), plus a **Thinking** panel under Length
+  (**High | Off**, `config.writer_params.thinking`, the same setting as Settings > Prompt writing >
+  Thinking shared with Watch, Nodes, `bh3` and MCP, saved at once; Low / Medium set there are
+  named in the panel). `model::request_spec` makes the
   `RequestSpec`: r2v, `StylePreset::Natural`, `CameraPreset::Auto`, no pin, cuts from
   `model::auto_cuts` (0 for "one take" / "continuous" / "single shot", else steps - 1, steps split
   at `;`, " then " and sentence ends, clamped to `lengths::suggested_max_cuts`). One button,
   **Write prompt** (Ctrl+Enter; Cancel / Esc): a `Run` goes Describe (`JobKind::Describe`, cached,
-  for each picture without a description for its role; once) -> Write
-  (`WriteJob::from_spec` with `GenParams::prompt_writer()`, never `config.writer_params`;
-  sections on; saved to History) -> Fix (when the check has errors, one follow-up made by
+  for each picture without a description for its role; once; `write::page_look`: the default look
+  with the page's thinking) -> Write (`WriteJob::from_spec` with `write::page_params`:
+  `GenParams::prompt_writer()` - temperature 0.4, 32768 tokens - with only the thinking taken from
+  `config.writer_params`; sections on; saved to History) -> Fix (when the check has errors, one follow-up made by
   `writer::fix_from_report` through `prompt_common::followup_job`, `model::auto_fix`), streamed
   into the result with one status line (phase + elapsed). The model is started first when it is off
   and does not start by itself (`prompt_common::needs_start`; auto-start and its VRAM check are

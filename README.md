@@ -24,7 +24,7 @@ prompt is needed, checks the result, and stops the model again so ComfyUI gets t
 - [Run without Bonsai-demo](#run-without-bonsai-demo)
 - [New PC without Bonsai-demo](#new-pc-without-bonsai-demo)
 - [Quick start: write a prompt](#quick-start-write-a-prompt)
-- [Why thinking is off by default](#why-thinking-is-off-by-default)
+- [Thinking: High by default](#thinking-high-by-default)
 - [The model and ComfyUI share the GPU](#the-model-and-comfyui-share-the-gpu)
 - [Closing the app](#closing-the-app)
 - [Command line: bh3](#command-line-bh3)
@@ -90,14 +90,21 @@ Pictures and a few words in, a checked prompt out: everything else is set for yo
   what the length suits. The line under the text says what it found.
 - **Length**: 6, 10 or 15 s (Settings > Default duration when it is one of them); the line under
   it gives the length H3 really renders.
+- **Thinking**: **High | Off**. High (the default) lets the model reason before it writes
+  (`xhigh`): the best prompts in the tests, but 5-18 minutes each; Off writes at once, much faster
+  and less careful. The page's picture descriptions use it too. It is the same setting as
+  Settings > Prompt writing > Thinking (`writer.thinking`, shared with Watch, Nodes, `bh3` and
+  MCP); when that is Low or Medium, the panel names it. See [Thinking: High by
+  default](#thinking-high-by-default).
 - **Write prompt** (Ctrl+Enter; **Cancel** or Esc stops it) does everything: it starts the model
   when it is off and does not start by itself (Settings > Auto-start, with its VRAM check), has
   the model describe each picture that has no description for its role yet (once; descriptions are
   cached by picture and role in `descriptions\`), writes the prompt (streamed in, saved to
   History), checks it and, when the check finds errors, sends **one** follow-up fix of them by
   itself and shows the fixed prompt. One status line says what runs and for how long.
-- **Set for you**: the tested writing settings (thinking off, temperature 0.4; Settings > Prompt
-  writing is for Nodes, Watch, `bh3` and MCP), r2v, the natural look, the camera left to the model,
+- **Set for you**: the tested writing settings (temperature 0.4, 32768 max tokens with the
+  thinking included; the rest of Settings > Prompt writing is for Nodes, Watch, `bh3` and MCP),
+  r2v, the natural look, the camera left to the model,
   no first-frame pin and no LoRAs.
 - **Result** (right; under the inputs in a narrow window): the prompt (read-only and selectable,
   monospace when Settings says so), its score and word count, **Copy**, **Save .txt**, **Fix...**
@@ -196,8 +203,8 @@ Fix a prompt step by step: every fix becomes a version, so nothing a fix changed
   and warns when a fix with this Max tokens may not fit the model's context. Nothing is ticked at
   first.
 - **Right**: the version's check with **Fix from check**, the library's fixes as buttons and a
-  field for your own, **One step | Two steps** with the thinking for it (see [Why thinking is off
-  by default](#why-thinking-is-off-by-default)); **Fix vN** (Ctrl+Enter in the field) makes a new
+  field for your own, **One step | Two steps** with the thinking for it (see [Thinking: High by
+  default](#thinking-high-by-default)); **Fix vN** (Ctrl+Enter in the field) makes a new
   version from the one selected. A two-step fix shows what it found to change while it runs and
   keeps the list with the version (*What the model changed*). The fixes before it go along with the new fix, so a version written again whole
   (after a fix came back cut off) keeps them.
@@ -505,8 +512,8 @@ the config folder, reset and About.
   have it; if not, the app says so and links to Microsoft's
   [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 - **An NVIDIA GPU is recommended.** Tested on an RTX 4060 Laptop GPU with 8 GB and 16 GB of RAM;
-  Qwen4 35B A3B then uses about 7.9 GB of VRAM and keeps its experts in RAM, so RAM is the tight
-  spot: close other programs while it runs. Other llama.cpp backends work, more slowly.
+  Qwen4 35B A3B then uses about 5.7 GB of VRAM and 7.2 GB of RAM at its default 128K context
+  (its experts stay in RAM), so RAM is the tight spot: close other programs while it runs. Other llama.cpp backends work, more slowly.
 - Windows PowerShell 5.1 (part of Windows) runs a Bonsai-demo folder's launcher. The GPU card uses
   `nvidia-smi`, which comes with the NVIDIA driver.
 - To render the prompts: MiniMax H3 in ComfyUI. The app itself does not need ComfyUI.
@@ -587,13 +594,27 @@ Vulkan when `vulkaninfo` is on PATH, else CPU (slow). You can choose another one
 
 **Qwen4 35B A3B starts with a tuned launch** for the 8 GB GPU and 16 GB of RAM (any model file
 whose name contains `qwen4-35b-a3b`, on a GPU build): `-ngl 99` with the routed experts of all
-layers in RAM (`--n-cpu-moe 41`), a 256K context (`-c 262144`) with a Q8_0 KV cache, one slot
-(`-np 1`), `-t 8`, `-ub 1024 -b 2048` and `--image-max-tokens 3481`; its context, KV cache and
-image tokens replace the general launch options. llama.cpp reads the 41 GB n-gram table from the
-disk as needed. Measured on the RTX 4060 Laptop: it loads in about 16-20 s, uses about 7.9 GB of
-VRAM, writes 12-15 tokens/s once warm and reads the prompt at about 75 tokens/s. It is a
-mixture-of-experts model (35B in all, 3B active per token), so RAM is the tight spot: close other
-programs while it runs. Other models start with the general launch options.
+layers in RAM (`--n-cpu-moe 41`), a 128K context (`-c 131072`) with a Q8_0 KV cache, one slot
+(`-np 1`), `-t 8`, `-ub 1024 -b 2048` and `--image-max-tokens 3481`; its KV cache and image
+tokens replace the general launch options. llama.cpp reads the 41 GB n-gram table from the disk as
+needed. Measured on the RTX 4060 Laptop: it loads in about 16-20 s, writes 12-15 tokens/s once warm
+and reads the prompt at about 75 tokens/s. It is a mixture-of-experts model (35B in all, 3B active
+per token), so RAM is the tight spot: close other programs while it runs. Other models start with
+the general launch options.
+
+**Context size** (Settings > Launch Options, or Launch options on the Model page; `ctx_size` /
+`BONSAI_CTX`) applies to the tuned launch too: **Auto** (the tuned 128K), 8K, 16K, 32K, 64K, 128K,
+192K or 256K. All experts stay in RAM at every size. Measured memory (VRAM + llama-server's RAM):
+
+| Context | VRAM | RAM |
+|---|---|---|
+| 32K | 3.9 GB | 5.4 GB |
+| 128K (default) | 5.7 GB | 7.2 GB |
+| 256K | 7.9 GB | 10.4 GB |
+
+Settings and the Model page show these for the chosen size (sizes in between on a straight line),
+in the warning colour when the RAM passes 9 GB or the VRAM 7.5 GB. At 256K only 0.3 GB of RAM was
+left on the 16 GB laptop and Windows swapped: 4.7 tokens/s instead of about 12.
 
 Downloads go to `%LOCALAPPDATA%\BonsaiH3Writer\runtime\` (`bin\<release>-<backend>\` for server
 builds, `models\<owner>--<repo>\` for models); Settings > Model server > **Models folder** puts the
@@ -660,8 +681,8 @@ bh3 write --mode r2v --request "..."                                            
    happens and pick the length (6, 10 or 15 s).
 3. Click **Write prompt** or press **Ctrl+Enter**. If the model is off, the app starts it and waits
    for the model to load; the model describes the pictures once, then writes and checks the prompt
-   (with thinking off). When the check finds errors, one fix of them is sent by
-   itself.
+   (with thinking High: several minutes; set **Thinking** to Off for a fast draft). When the check
+   finds errors, one fix of them is sent by itself.
 4. Look at the score and the **Check**. For more changes, **Fix...** opens the prompt in the Fix
    workspace: fixes are sent as follow-ups and cost only a few hundred tokens, because the model keeps
    the system prompt cached.
@@ -683,28 +704,35 @@ Tips:
 - If an answer goes badly wrong, write it again instead of piling up fixes: long conversations
   fill the model's context.
 
-## Why thinking is off by default
+## Thinking: High by default
 
-Qwen4 35B A3B is a reasoning model, but for this job the app switches thinking **off**
-(`enable_thinking: false`) and uses **temperature 0.4**. That was measured, not guessed, on an
-RTX 4060 Laptop GPU (8 GB), with Bonsai 27B, the app's model before Qwen4:
+Qwen4 35B A3B is a reasoning model, and every job you can set thinks at **High** by default (sent
+as `reasoning_effort: "xhigh"`): prompt writing (Write, Watch, Nodes, `bh3 write`, MCP), chat,
+fixes in one or two steps and picture descriptions. Prompts are written at **temperature 0.4**.
+Measured on the RTX 4060 Laptop GPU (8 GB) with four scenarios through `bh3 write --spec-file
+--describe`:
 
-- With thinking on (`low` and `xhigh`), the model spent 1,000-3,000 tokens reasoning without
-  writing the prompt.
-- With thinking off and temperature 0.4, every test run gave a valid prompt in 10-25 s.
+- Each prompt took 5.5-18 minutes and generated 3,000-8,800 tokens, reasoning included.
+- All four scored 100 on the check, and they were the best prompts of any model tested: they kept
+  details the earlier models lost.
 
-The system prompts already contain the rules and worked examples, so the model does not need to
-reason its way to the format. You can still choose per job in the **Generation** panel (Qwen4's
-chat template takes `reasoning_effort` xhigh, high, low or off):
+**Off** writes at once and is much faster, but less careful. (With Bonsai 27B, the app's earlier
+model, thinking off gave valid prompts in 10-25 s and thinking burned its tokens without answering;
+those numbers do not apply to Qwen4.) The Write page's **Thinking** panel switches between High
+and Off; Low and Medium can be chosen in Settings, the Chat **Generation** panel, the Fix
+workspace and with `--thinking`. Qwen4's chat template takes `reasoning_effort` xhigh, high, low
+or off:
 
 | Thinking | Sent to the model | Use it for |
 |---|---|---|
-| **Off** (default) | `enable_thinking: false` | prompt writing: fastest and most reliable |
+| Off | `enable_thinking: false` | fastest; less careful |
 | Low | `reasoning_effort: "low"` | some reasoning; can still use thousands of tokens |
 | Medium | `reasoning_effort: "high"` | more reasoning, slower |
-| High | `reasoning_effort: "xhigh"` | full reasoning; slowest, may hit the token limit |
+| **High** (default) | `reasoning_effort: "xhigh"` | full reasoning: the best prompts, 5-18 minutes each |
 
-Reasoning and answer share the **Max tokens** budget, so raise it when you turn thinking on.
+Reasoning and answer share the **Max tokens** budget: 32768 by default for prompts, chat and
+fixes. A picture description at High gets 8,000 tokens of thinking room on top of its own limit,
+and is cached apart from descriptions made with thinking off.
 
 **Fixes are different.** A fix that changes who someone is has to change every section that
 describes them - a man made into a boy also loses his beard - but the original request ("a man
@@ -714,31 +742,34 @@ with a thick black beard") pulls the answer back. So a fix goes one of two ways:
   came from. First the model reads only the prompt, the fix, the fixes before it and the problems
   the check finds, and lists every place to change ("subject_definitions: "a man in his forties
   with a thick black beard ..." -> "a boy of about ten ..."); then, under the H3 system prompt,
-  it writes the prompt again with that list. The list itself is the reasoning, so no thinking is
-  needed; the Fix workspace shows it with the version.
-- **One step**: one request after the conversation the prompt came from, thinking Low.
+  it writes the prompt again with that list. The Fix workspace shows the list with the version.
+- **One step**: one request after the conversation the prompt came from.
 
-Every fix ends with "Carry this fix through the whole prompt ...". Measured with "Change the man
-into a boy of about ten" on a prompt about a bearded man in his forties (8 GB laptop, Bonsai 27B):
+Both ways think at High by default, with 32768 tokens per request (`fix_max_tokens`). Every fix
+ends with "Carry this fix through the whole prompt ...". Measured earlier with Bonsai 27B, the
+app's earlier model, with "Change the man into a boy of about ten" on a prompt about a bearded
+man in his forties (8 GB laptop, at most 8,000 tokens per request); fixes with Qwen4 at High were
+not timed:
 
 | Way | Thinking | Time | Result |
 |---|---|---|---|
-| **Two steps** (default) | **Off** (default) | 47 s | every place changed - even "the lines around his eyes" |
+| Two steps | Off | 47 s | every place changed - even "the lines around his eyes" |
 | Two steps | Low / High | ~5 min | step 1 thought until it ran out of 8,000 tokens and listed nothing |
 | Two steps | Medium | 4.7 min | every place changed |
 | One step | Off | 26 s | beard gone, but broad shoulders, deep voice and grey-streaked hair kept |
-| One step | **Low** (default) | 64 s | a boy everywhere: small frame, short dark hair, small footsteps |
+| One step | Low | 64 s | a boy everywhere: small frame, short dark hair, small footsteps |
 | One step | High | 5 min | thought 4,000+ words, cut off at 8,000 tokens, grey-streaked hair kept |
 
 Choose the way and its thinking in the Fix workspace's **Your fix** card or in Settings > Prompt
 writing > Fixes (`fix_method`, `fix_steps_thinking`, `fix_thinking`, `fix_max_tokens`);
 `bh3 fix --one-step` / `--two-steps` for one fix.
-Default settings for prompts: temperature 0.4, top-p 0.95, top-k 20, min-p 0.05, max tokens 1500.
-For chat: temperature 0.7 and max tokens 2048. Both can be changed in **Settings**.
+Default settings for prompts: thinking High, temperature 0.4, top-p 0.95, top-k 20, min-p 0.05,
+max tokens 32768. For chat: thinking High, temperature 0.7 and max tokens 32768. Both can be
+changed in **Settings**.
 
 ## The model and ComfyUI share the GPU
 
-On an 8 GB GPU, Qwen4 35B A3B (about 7.9 GB of VRAM, its experts in RAM) and ComfyUI cannot run
+On an 8 GB GPU, Qwen4 35B A3B (about 5.7 GB of VRAM at 128K, its experts in RAM) and ComfyUI cannot run
 at the same time, so the app hands the GPU back and forth:
 
 - **Auto-start** (on by default): Write prompt and chat messages start the model when it is not
@@ -755,7 +786,8 @@ at the same time, so the app hands the GPU back and forth:
 - Launch options are passed to the launcher as environment variables: context size as
   `BONSAI_CTX`, "vision projector on CPU" as `BONSAI_MMPROJ_CPU=1` (frees about 0.9 GB of VRAM,
   images are encoded more slowly), plus any extra variables you add, such as `BONSAI_KV4=1`.
-  Qwen4 35B A3B's tuned launch sets its own context and Q8_0 KV cache instead.
+  Qwen4 35B A3B's tuned launch takes the context size too (Auto = its 128K) and sets its own
+  Q8_0 KV cache.
 
 ## Closing the app
 

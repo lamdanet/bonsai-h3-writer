@@ -112,9 +112,9 @@ Server state, the model, the Bonsai-demo folder and the GPU. Exit 0 when the mod
 ```text
 Model    Qwen4 35B A3B: Ready - http://127.0.0.1:8080
 File     Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf (IQ3_XXS - 3.0625 bpw)
-Server   context 262144, 1 slot, vision on, build b13056-...
+Server   context 131072, 1 slot, vision on, build b13056-...
 Install  C:\Users\you\AppData\Local\BonsaiH3Writer\runtime\bin\b13056-cuda-13.5 (CUDA, usable, the app's own runtime)
-GPU      NVIDIA GeForce RTX 4060 Laptop GPU: 7.9 GB of 8.0 GB used (99%), 49 °C, load 0%
+GPU      NVIDIA GeForce RTX 4060 Laptop GPU: 5.7 GB of 8.0 GB used (71%), 49 °C, load 0%
          PID 22240   llama-server.exe (llama.cpp)
 ```
 
@@ -145,19 +145,19 @@ JSON:
     "model_path": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF\\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
     "model_name": "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
     "model_ftype": "IQ3_XXS - 3.0625 bpw",
-    "n_ctx": 262144,
+    "n_ctx": 131072,
     "total_slots": 1,
     "vision": true,
     "build_info": "b13056-..."
   },
   "gpu": {
     "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
-    "mem_used_mb": 8090,
+    "mem_used_mb": 5830,
     "mem_total_mb": 8188,
     "temp_c": 49,
     "util_pct": 0,
     "processes": [{ "pid": 22240, "name": "llama-server.exe", "mem_mb": 0 }],
-    "mem_free_mb": 98,
+    "mem_free_mb": 2358,
     "vram_used_by_others_mb": 0,
     "other_processes": [],
     "vram_busy_mb": 1500,
@@ -187,8 +187,8 @@ bh3 start [--wait] [--timeout SECS] [--force]
 Starts the chosen model (the app's own `runtime.model` directly, else the Bonsai-demo folder's
 model through its `scripts\start_llama_server.ps1`), hidden, with the
 launch options from the config (`ctx_size` as `BONSAI_CTX`, `mmproj_cpu` as
-`BONSAI_MMPROJ_CPU=1`); Qwen4 35B A3B starts with its tuned launch instead (see
-[models](#models)). The server keeps running after `bh3` exits; its console output goes to
+`BONSAI_MMPROJ_CPU=1`); Qwen4 35B A3B starts with its tuned launch at the chosen `ctx_size`
+instead (see [models](#models)). The server keeps running after `bh3` exits; its console output goes to
 `server.log` (`bh3 logs`).
 
 | Option | Meaning |
@@ -290,12 +290,12 @@ such as `in her 20s`, `3 sisters`). Scripts and agents should pass `--duration`,
 and `--pinned` explicitly when a request text is ambiguous, and check
 `lint_context` with `--dry-run` first.
 
-**Generation** (defaults: `writer.*` in the config - thinking off, temperature 0.4, max tokens
-1500, top-p 0.95, top-k 20, min-p 0.05, random seed):
+**Generation** (defaults: `writer.*` in the config - thinking high, temperature 0.4, max tokens
+32768, top-p 0.95, top-k 20, min-p 0.05, random seed):
 
 | Option | Meaning |
 |---|---|
-| `--thinking off\|low\|medium\|high` | The model's reasoning: low, medium and high send `reasoning_effort` `low`, `high` and `xhigh` (what Qwen4's template takes). **Off** is tested best (with Bonsai 27B, the app's earlier model: valid prompts in 10-25 s; low/high burned 1-3k tokens without answering on the 8 GB laptop). Aliases: `none`, `xhigh`, `max`. |
+| `--thinking off\|low\|medium\|high` | The model's reasoning: low, medium and high send `reasoning_effort` `low`, `high` and `xhigh` (what Qwen4's template takes). **High** is the default: with Qwen4 35B A3B it wrote the best prompts of the tests (four scenarios through `--spec-file --describe`: all scored 100, 5.5-18 minutes and 3,000-8,800 tokens each). **Off** is much faster but less careful. Aliases: `none`, `xhigh`, `max`. |
 | `--temperature T` | 0-2 |
 | `--max-tokens N` | new tokens, reasoning included |
 | `--top-p P`, `--top-k K`, `--min-p P` | sampling |
@@ -326,9 +326,10 @@ it refuses while other programs hold the GPU memory and tells you about `bh3 sta
 **Output.** Plain: the prompt on stdout; progress, speed and the check summary on stderr:
 
 ```text
-Writing an r2v prompt (6 s = 6.58 s real, 2 pictures; thinking off, temperature 0.4)...
+Writing an r2v prompt (6 s = 6.58 s real, 2 pictures; thinking high, temperature 0.4)...
+note: thinking high: Full reasoning (xhigh), the default. Best prompts in the test; 5-18 min each.
 Qwen4 35B A3B is writing...
-Done in 52.1 s: 1300 new + 672 cached prompt tokens, 482 generated at 14.2 tok/s.
+Done in 435.1 s: 1300 new + 672 cached prompt tokens, 5480 generated at 12.7 tok/s.
 Check: score 92 - 0 errors, 1 warning, 0 info (r2v, 6 s, 2 pictures)
   warning description-short (line 12): detailed_description has 157 words; aim for 350-500
 Saved to the history as 20261028-121637-817. To fix what the check found: bh3 fix --id 20261028-121637-817 --from-lint
@@ -340,7 +341,7 @@ JSON (`--json`): the fields of the written result, the mode and what the run did
 {
   "mode": "r2v",
   "prompt": "subject_definitions:\n<Subject 1> is the woman in <Picture 1>, ...",
-  "reasoning": "",
+  "reasoning": "The request gives two pictures: ...",
   "lint": {
     "mode": "r2v",
     "ok": true,
@@ -368,19 +369,19 @@ JSON (`--json`): the fields of the written result, the mode and what the run did
   },
   "result": {
     "content": "subject_definitions:\n...",
-    "reasoning": "",
+    "reasoning": "The request gives two pictures: ...",
     "finish_reason": "stop",
     "timings": {
       "prompt_n": 1300,
       "cache_n": 672,
       "prompt_ms": 3299.6,
       "prompt_per_second": 393.99,
-      "predicted_n": 482,
-      "predicted_ms": 15311.73,
-      "predicted_per_second": 31.41
+      "predicted_n": 5480,
+      "predicted_ms": 431496.06,
+      "predicted_per_second": 12.7
     },
-    "usage": { "prompt_tokens": 1972, "completion_tokens": 482, "total_tokens": 2454, "cached_tokens": 672 },
-    "elapsed_ms": 18710,
+    "usage": { "prompt_tokens": 1972, "completion_tokens": 5480, "total_tokens": 7452, "cached_tokens": 672 },
+    "elapsed_ms": 435100,
     "cancelled": false
   },
   "history_id": "20261028-121637-817",
@@ -410,7 +411,7 @@ JSON (`--json`): the fields of the written result, the mode and what the run did
   "request": "Ref 1: a young woman in a red coat. ...",
   "parent_id": null,
   "lint_context": { "mode": "r2v", "duration_s": 6.0, "ref_count": 2, "first_frame_pinned": false },
-  "params": { "thinking": "off", "temperature": 0.4, "top_p": 0.95, "top_k": 20, "min_p": 0.05, "max_tokens": 1500, "seed": null, "stream": true },
+  "params": { "thinking": "high", "temperature": 0.4, "top_p": 0.95, "top_k": 20, "min_p": 0.05, "max_tokens": 32768, "seed": null, "stream": true },
   "images": 0,
   "messages": 2,
   "save_history": true
@@ -434,15 +435,16 @@ time). It is what the app does when you pick a picture for a reference.
 | `IMAGE` | the picture: png, jpg, webp, gif or bmp (bigger than 1024 px: scaled down before sending) |
 | `--role ROLE` | what the picture gives the video, and so what is described [default: `person`]: `person` / `same-person` (age range, face, hair, skin, build, clothing with colours and materials, accessories, pose), `face` (only the face: age range, eyes, lips, skin, makeup, expression), `hair` (only the hairstyle), `body` (only the build), `pose` (only the pose, in fixed lines: body position, turn, head and gaze, each hand, legs, expression; not who it is), `place` (setting, light, time of day, key objects, colours, mood; no people), `person-and-place`, `outfit` (the garments only), `prop` (the object only), `style` (colour grade, light, lens and film look; not the content), `first-frame` / `keyframe` (exactly what the frame shows: who, framing, camera angle, setting, then the pose), `storyboard`. Also accepted: `background`, `object`, `look`, `identity`, `figure`, `first`, `last` (a keyframe), and `_` instead of `-` |
 | `--no-cache` | ask the model again even when this picture and role were described before |
-| `--thinking LEVEL` | `off` (default), `low`, `medium` or `high`: the model reasons before it describes, with 3,000 / 5,000 / 8,000 more tokens for it; much slower and the GPU runs hot |
+| `--thinking LEVEL` | `high` (default), `medium`, `low` or `off`: how much the model reasons before it describes, with 8,000 / 5,000 / 3,000 / no more tokens for it; `off` is much faster |
 | `--temperature T` | 0-2 [default: 0.2] |
 | `--max-tokens N` | most new tokens, thinking included, 64-16384 [default: 340, plus the thinking room] |
 | `--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy` | as for `write` |
 
-- Settings of the request: thinking off, temperature 0.2, at most 340 new tokens (plus the
-  thinking room with `--thinking`); a fixed system prompt (cached by llama-server), the role's
-  instruction and the picture. A description made with other thinking or temperature is cached
-  apart from the default one.
+- Settings of the request: thinking high (`xhigh`), temperature 0.2, at most 340 new tokens plus
+  8,000 of thinking room; a fixed system prompt (cached by llama-server), the role's instruction
+  and the picture. A description made with other thinking or temperature is cached apart: the
+  default's cache key ends in `-high-t0.20`, while descriptions made with thinking off (the default
+  before 2026-12-08) keep their untagged key and are still found with `--thinking off`.
 - **The pose is a question of its own:** for `person`, `same-person`, `person-and-place`,
   `first-frame` and `keyframe` the description leaves the pose out, and a second request (the same
   conversation, so llama-server reuses the picture: about 4 s) asks for it in fixed lines - body
@@ -581,18 +583,19 @@ boy kept the man's beard). Step 1 sends only the prompt, the fix, the fixes befo
 problems the check finds, and the model lists every place to change; step 2 sends the prompt and
 that list under the H3 system prompt, and the model writes it. stderr shows the list; `--json`
 has it as `edits`. **One step** (`--one-step`) sends the fix after the entry's request and
-prompt in one conversation. Thinking: `fix_steps_thinking` (default `off`: the list is the
-reasoning) for two steps, `fix_thinking` (default `low`) for one; `fix_max_tokens` (8000, per
-request) for both. `--thinking` and `--max-tokens` override them for one fix. Measured with
-"Change the man into a boy of about ten" (8 GB laptop, Bonsai 27B, the app's earlier model):
+prompt in one conversation. Thinking: `fix_steps_thinking` for two steps and `fix_thinking` for
+one, both `high` (`xhigh`) by default; `fix_max_tokens` (32768, per request, reasoning included)
+for both. `--thinking` and `--max-tokens` override them for one fix. Measured earlier with "Change
+the man into a boy of about ten" (8 GB laptop, Bonsai 27B, the app's earlier model, at most 8,000
+tokens per request; fixes with Qwen4 at High were not timed):
 
 | Way | Thinking | Time | Result |
 |---|---|---|---|
-| **Two steps** (default) | **Off** (default) | 47 s | every place changed - even "the lines around his eyes" |
+| Two steps | Off | 47 s | every place changed - even "the lines around his eyes" |
 | Two steps | Low / High | ~5 min | step 1 thought until it ran out of 8,000 tokens and listed nothing |
 | Two steps | Medium | 4.7 min | every place changed |
 | One step | Off | 26 s | beard gone, but broad shoulders, deep voice and grey-streaked hair kept |
-| One step | **Low** (default) | 64 s | a boy everywhere: small frame, short dark hair, small footsteps |
+| One step | Low | 64 s | a boy everywhere: small frame, short dark hair, small footsteps |
 | One step | High | 5 min | thought 4,000+ words, cut off at 8,000 tokens, grey-streaked hair kept |
 
 | Option | Meaning |
@@ -607,7 +610,7 @@ request) for both. `--thinking` and `--max-tokens` override them for one fix. Me
 | `--remove-lora NAME` | take a LoRA out, repeatable (alone or with the others): a saved LoRA's name or one trigger phrase. The fix asks the model to find the exact phrase and rewrite only the sentence that holds it, and names the triggers of the LoRAs that stay word for word; the new prompt is no longer checked for the removed ones |
 
 LoRAs: `bh3 fix --last --lora "Slop bounce"` adds one, `bh3 fix --last --remove-lora "Slop bounce"`
-takes it out again. Tested on a 6-shot motion prompt (two steps, thinking off, ~60 s each):
+takes it out again. Tested on a 6-shot motion prompt (Bonsai 27B, two steps, thinking off, ~60 s each):
 adding both jiggle LoRAs put their triggers into every shot (+58 words, score 98); removing one
 changed one sentence and kept the other LoRA's six triggers. For a request with a reference
 video's shots (`--video` or a form with a video), `--lora` on `write` also adds the line that
@@ -799,8 +802,8 @@ bh3 chat (--message TEXT | --message-file FILE | --stdin) [--system none|r2v|fil
 ```
 
 One message to the model, like its web UI. `--system r2v` uses the H3 prompt writer's system prompt,
-`file:PATH` your own. Generation defaults are `chat.*` in the config (thinking off,
-temperature 0.7, max tokens 2048). The server and output options of `write` work the same
+`file:PATH` your own. Generation defaults are `chat.*` in the config (thinking high,
+temperature 0.7, max tokens 32768 with the reasoning). The server and output options of `write` work the same
 (`--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy`). Chats are not
 saved.
 
@@ -907,9 +910,9 @@ With `--json` (or `--field json`): the whole entry as saved:
   "title": "Ref 1: a young woman in her late twenties with...",
   "request": "Ref 1: ...",
   "output": "subject_definitions:\n...",
-  "reasoning": "",
-  "params": { "thinking": "off", "temperature": 0.4, "top_p": 0.95, "top_k": 20, "min_p": 0.05, "max_tokens": 1500, "seed": null, "stream": true },
-  "timings": { "prompt_n": 1300, "cache_n": 672, "prompt_ms": 3299.6, "prompt_per_second": 393.99, "predicted_n": 482, "predicted_ms": 15311.73, "predicted_per_second": 31.41 },
+  "reasoning": "The request gives two pictures: ...",
+  "params": { "thinking": "high", "temperature": 0.4, "top_p": 0.95, "top_k": 20, "min_p": 0.05, "max_tokens": 32768, "seed": null, "stream": true },
+  "timings": { "prompt_n": 1300, "cache_n": 672, "prompt_ms": 3299.6, "prompt_per_second": 393.99, "predicted_n": 5480, "predicted_ms": 431496.06, "predicted_per_second": 12.7 },
   "lint_score": 92,
   "lint_errors": 0,
   "duration_s": 6,
@@ -989,7 +992,7 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | `auto_stop_idle_minutes` | number | 10 | the app stops the model after this many idle minutes if it started it (0 = never) |
 | `stop_on_exit` | true/false | true | the app stops the model when it closes, if it started it |
 | `vram_busy_mb` | number | 1500 | refuse a start (not forced) while other programs use more VRAM (0 = never refuse) |
-| `ctx_size` | number | 0 | context size for the launcher (`BONSAI_CTX`, 0 = launcher default) |
+| `ctx_size` | number | 0 | context size (`BONSAI_CTX`; 0 = automatic: Qwen4 35B A3B's tuned 128K, else the launcher's default). Settings offers 8K, 16K, 32K, 64K, 128K, 192K and 256K |
 | `mmproj_cpu` | true/false | false | vision projector in system RAM (`BONSAI_MMPROJ_CPU=1`, frees ~0.9 GB VRAM) |
 | `gpu_layers` | number, or `auto` | auto | layers on the GPU (`BONSAI_NGL`; auto = all, 0 for the CPU build) |
 | `image_max_tokens` | number, or `auto` | auto | image token cap (`BONSAI_IMAGE_MAX_TOKENS`; auto = none with CUDA, 1024 otherwise; 0 = no cap) |
@@ -1001,17 +1004,17 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | `auto_describe` | true/false | true | the app describes a picture picked for a reference once with the model (see [describe](#describe)) |
 | `video_sections` | true/false | true | a motion request with a reference video is written section by section (see `write --one-call`) |
 | `ffmpeg_path` | a path or `none` | none | ffmpeg.exe that finds a reference video's shots ([video](#video)); none: `BH3_FFMPEG`, the PATH or a usual install folder |
-| `writer.thinking` | off/low/medium/high | off | prompt writing: thinking |
+| `writer.thinking` | off/low/medium/high | high | prompt writing: thinking (also the Write page's **Thinking** panel, its picture descriptions, Watch and Nodes) |
 | `writer.temperature` | 0-2 | 0.4 | prompt writing: temperature |
-| `writer.max_tokens` | number | 1500 | prompt writing: max new tokens |
+| `writer.max_tokens` | number | 32768 | prompt writing: max new tokens, reasoning included |
 | `writer.top_p` / `writer.min_p` | 0-1 | 0.95 / 0.05 | prompt writing: sampling |
 | `writer.top_k` | 0-1000 | 20 | prompt writing: sampling |
 | `writer.seed` | number, or `none` | none | prompt writing: fixed seed |
 | `fix_method` | one_step/two_steps | two_steps | how fixes (`bh3 fix`, MCP `fix_prompt`, the Fix workspace) are sent |
-| `fix_steps_thinking` | off/low/medium/high | off | two-step fixes: thinking of both requests |
-| `fix_thinking` | off/low/medium/high | low | one-step fixes: thinking |
-| `fix_max_tokens` | number | 8000 | fixes: max new tokens per request, reasoning included |
-| `chat.*` | as `writer.*` | thinking off, temperature 0.7, max tokens 2048 | chat defaults |
+| `fix_steps_thinking` | off/low/medium/high | high | two-step fixes: thinking of both requests |
+| `fix_thinking` | off/low/medium/high | high | one-step fixes: thinking |
+| `fix_max_tokens` | number | 32768 | fixes: max new tokens per request, reasoning included |
+| `chat.*` | as `writer.*` | thinking high, temperature 0.7, max tokens 32768 | chat defaults |
 
 Booleans also take `yes`/`no`, `on`/`off`, `1`/`0`. Keys ignore case, and `writer_params.` /
 `chat_params.` work as prefixes too. An unknown key or a bad value is exit 2.
@@ -1041,12 +1044,24 @@ models to `runtime.models_dir`).
 
 Qwen4 35B A3B (a file name with `qwen4-35b-a3b`) starts with a **tuned launch** for the 8 GB
 RTX 4060 Laptop and 16 GB of RAM on any GPU build: `-ngl 99` with the routed experts of all
-layers in RAM (`--n-cpu-moe 41`), `-c 262144` with a Q8_0 KV cache (`--cache-type-k q8_0
+layers in RAM (`--n-cpu-moe 41`), `-c 131072` with a Q8_0 KV cache (`--cache-type-k q8_0
 --cache-type-v q8_0`), `-np 1`, `-t 8`, `-ub 1024 -b 2048` and `--image-max-tokens 3481`; these
-replace `ctx_size`, `gpu_layers`, `image_max_tokens`, `mmproj_cpu` and `kv_cache_4bit`, and `extra_args` still
-go last. The log names it (`tuned launch: ...`). Measured: it loads in about 16-20 s, uses about
-7.9 GB of VRAM, generates 12-15 tok/s warm and reads prompts at about 75 tok/s; RAM is the tight
-spot, so close other programs. llama.cpp reads the 41 GB n-gram table from the disk as needed.
+replace `gpu_layers`, `image_max_tokens`, `mmproj_cpu` and `kv_cache_4bit`, and `extra_args` still
+go last. `ctx_size` (`BONSAI_CTX`) still applies: 0 keeps the tuned 128K, any other size replaces
+it, and the experts stay in RAM at every size. The log names it (`tuned launch: ...`). Measured:
+it loads in about 16-20 s, generates 12-15 tok/s warm and reads prompts at about 75 tok/s; RAM is
+the tight spot, so close other programs. llama.cpp reads the 41 GB n-gram table from the disk as
+needed. Memory by context (VRAM + llama-server's RAM, Q8_0 KV cache):
+
+| Context | VRAM | RAM |
+|---|---|---|
+| 32K (`32768`) | 3.9 GB | 5.4 GB |
+| 128K (`131072`, default) | 5.7 GB | 7.2 GB |
+| 256K (`262144`) | 7.9 GB | 10.4 GB |
+
+Other sizes lie in between on a straight line; Settings and the Model page show the estimate for
+the chosen size, in the warning colour above 9 GB of RAM or 7.5 GB of VRAM. At 256K only 0.3 GB
+of RAM was free on the 16 GB laptop and Windows swapped (4.7 tok/s instead of about 12).
 
 ```text
 bh3 models list                                     # models in the app's folder + the one in use, and the catalog
