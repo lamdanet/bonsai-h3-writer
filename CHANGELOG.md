@@ -28,6 +28,10 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Changed
 
+- **Thinking levels are named after what they send** - Off, Low, High and **xhigh** (was Off,
+  Low, Medium, High) in the Chat Generation panel and Settings; xhigh, the default, is
+  `reasoning_effort: "xhigh"`. `--thinking` and `config.json` keep their values (`medium` sends
+  high, `high` / `xhigh` send xhigh).
 - **Qwen4 35B A3B Uncensored is the model** - the catalog's only entry, `qwen4-35b-heretic`
   (Download the model, `bh3 models download qwen4-35b-heretic`), is OS-Software's
   [Qwen4-35B-A3B Uncensored Heretic v2](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF)

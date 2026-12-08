@@ -24,7 +24,7 @@ prompt is needed, checks the result, and stops the model again so ComfyUI gets t
 - [Run without Bonsai-demo](#run-without-bonsai-demo)
 - [New PC without Bonsai-demo](#new-pc-without-bonsai-demo)
 - [Quick start: write a prompt](#quick-start-write-a-prompt)
-- [Thinking: High by default](#thinking-high-by-default)
+- [Thinking: xhigh by default](#thinking-xhigh-by-default)
 - [The model and ComfyUI share the GPU](#the-model-and-comfyui-share-the-gpu)
 - [Closing the app](#closing-the-app)
 - [Command line: bh3](#command-line-bh3)
@@ -532,9 +532,9 @@ Tips:
 - If an answer goes badly wrong, write it again instead of piling up fixes: long conversations
   fill the model's context.
 
-## Thinking: High by default
+## Thinking: xhigh by default
 
-Qwen4 35B A3B is a reasoning model, and every job you can set thinks at **High** by default (sent
+Qwen4 35B A3B is a reasoning model, and every job you can set thinks at **xhigh** by default (sent
 as `reasoning_effort: "xhigh"`): prompt writing (Watch, Nodes, `bh3 write`, MCP), chat,
 fixes in one or two steps and picture descriptions. The steps inside a job think at xhigh too:
 Watch's watching of each part, its merges and camera lines, motion texts, `bh3 new-action`, Copy motion,
@@ -551,16 +551,16 @@ Measured on the RTX 4060 Laptop GPU (8 GB) with four scenarios through `bh3 writ
 
 **Off** writes at once and is much faster, but less careful. (With Bonsai 27B, the app's earlier
 model, thinking off gave valid prompts in 10-25 s and thinking burned its tokens without answering;
-those numbers do not apply to Qwen4.) Off, Low and Medium can be chosen in Settings, the Chat
-**Generation** panel and with `--thinking`. Qwen4's chat template takes `reasoning_effort` xhigh, high, low
-or off:
+those numbers do not apply to Qwen4.) The app names the levels after what they send - **Off**,
+**Low**, **High** and **xhigh** - in Settings and the Chat **Generation** panel. Qwen4's chat
+template takes `reasoning_effort` xhigh, high, low or off:
 
-| Thinking | Sent to the model | Use it for |
-|---|---|---|
-| Off | `enable_thinking: false` | fastest; less careful |
-| Low | `reasoning_effort: "low"` | some reasoning; can still use thousands of tokens |
-| Medium | `reasoning_effort: "high"` | more reasoning, slower |
-| **High** (default) | `reasoning_effort: "xhigh"` | full reasoning: the best prompts, 5-18 minutes each |
+| In the app | `--thinking` / `config.json` | Sent to the model | Use it for |
+|---|---|---|---|
+| Off | `off` | `enable_thinking: false` | fastest; less careful |
+| Low | `low` | `reasoning_effort: "low"` | some reasoning; can still use thousands of tokens |
+| High | `medium` | `reasoning_effort: "high"` | more reasoning, slower |
+| **xhigh** (default) | `high` (or `xhigh`) | `reasoning_effort: "xhigh"` | full reasoning: the best prompts, 5-18 minutes each |
 
 Reasoning and answer share the **Max tokens** budget: 32768 by default for prompts, chat and
 fixes. A picture description at High gets 8,000 tokens of thinking room on top of its own limit,
