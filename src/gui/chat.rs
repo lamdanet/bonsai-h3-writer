@@ -1860,13 +1860,7 @@ fn system_panel(
 
 fn generation_panel(ui: &mut Ui, params: &mut GenParams, defaults: &GenParams, actions: &mut PanelActions) {
     ui.label(RichText::new("Thinking").color(Palette::TEXT_DIM));
-    let medium = if ui.available_width() < 250.0 { "Med" } else { "Medium" };
-    let options = [
-        (ThinkingMode::Off, "Off"),
-        (ThinkingMode::Low, "Low"),
-        (ThinkingMode::Medium, medium),
-        (ThinkingMode::High, "High"),
-    ];
+    let options = ThinkingMode::all().map(|m| (m, m.label()));
     widgets::enum_buttons(ui, &mut params.thinking, &options);
     hint(ui, params.thinking.hint());
     ui.add_space(4.0);

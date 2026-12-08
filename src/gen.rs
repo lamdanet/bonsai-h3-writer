@@ -89,12 +89,13 @@ impl ThinkingMode {
             ThinkingMode::High => "high",
         }
     }
+    /// The name shown in the app: the `reasoning_effort` it sends (Medium sends high, High xhigh).
     pub fn label(&self) -> &'static str {
         match self {
             ThinkingMode::Off => "Off",
             ThinkingMode::Low => "Low",
-            ThinkingMode::Medium => "Medium",
-            ThinkingMode::High => "High",
+            ThinkingMode::Medium => "High",
+            ThinkingMode::High => "xhigh",
         }
     }
     /// Value for the template's `reasoning_effort`, `None` when thinking is off.
@@ -111,8 +112,10 @@ impl ThinkingMode {
         match self {
             ThinkingMode::Off => "No reasoning. Fastest.",
             ThinkingMode::Low => "Some reasoning. Can still use thousands of tokens.",
-            ThinkingMode::Medium => "More reasoning, slower.",
-            ThinkingMode::High => "Full reasoning (xhigh), the default. Best prompts in the test; 5-18 min each.",
+            ThinkingMode::Medium => "More reasoning (reasoning_effort high), slower.",
+            ThinkingMode::High => {
+                "Full reasoning (reasoning_effort xhigh), the default. Best prompts in the test; 5-18 min each."
+            }
         }
     }
 }

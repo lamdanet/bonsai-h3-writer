@@ -969,7 +969,7 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
             "Fixes (bh3 fix, MCP fix_prompt). Two steps (default): the model first lists every \
              place the fix touches in the prompt alone, without the request it came from, then writes the prompt \
              with that list. One step: one request after the conversation the prompt came from. Both think at \
-             High (xhigh) by default; Off is much faster. Thinking and the answer share Max tokens.",
+             xhigh by default; Off is much faster. Thinking and the answer share Max tokens.",
         );
     });
     widgets::panel(ui, "settings-writer-requests", "Requests", true, |ui| {
@@ -1298,7 +1298,7 @@ fn about_page(ui: &mut Ui) {
     });
     widgets::panel(ui, "settings-tested", "Why These Defaults", true, |ui| {
         let lines = [
-            "Thinking High (xhigh): Qwen4 35B A3B wrote the best prompts of the tests with it, 5-18 minutes each.",
+            "Thinking xhigh: Qwen4 35B A3B wrote the best prompts of the tests with it, 5-18 minutes each.",
             "Off writes at once and is much faster, but less careful.",
             "The system prompt stays byte-identical, so llama-server keeps it cached and only the new request is processed.",
             "Prompts: temperature 0.4, top-p 0.95, top-k 20, min-p 0.05, 32768 max tokens (thinking included). Chat: temperature 0.7.",
