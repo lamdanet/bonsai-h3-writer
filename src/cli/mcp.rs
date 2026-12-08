@@ -549,7 +549,7 @@ fn gen_args(args: &ToolArgs<'_>) -> Result<GenArgs, CliError> {
     Ok(GenArgs {
         thinking,
         temperature: args.number("temperature", 0.0, 2.0)?.map(|t| t as f32),
-        max_tokens: args.integer("max_tokens", 256, 16_384)?.map(|n| n as u32),
+        max_tokens: args.integer("max_tokens", 256, 32_768)?.map(|n| n as u32),
         ..GenArgs::default()
     })
 }
@@ -638,7 +638,7 @@ fn tools() -> Vec<Tool> {
     let temperature =
         |default: &str| number(0.0, 2.0, &format!("Sampling temperature [default: the app's setting, {default}]"));
     let max_tokens = |default: &str| {
-        integer(256, 16_384, &format!("Most new tokens, reasoning included [default: the app's setting, {default}]"))
+        integer(256, 32_768, &format!("Most new tokens, reasoning included [default: the app's setting, {default}]"))
     };
     let auto_start = || {
         boolean(
@@ -760,7 +760,7 @@ fn tools() -> Vec<Tool> {
                                      [default: false]"),
                 "thinking": thinking(),
                 "temperature": temperature("0.4"),
-                "max_tokens": max_tokens("1500"),
+                "max_tokens": max_tokens("32768"),
                 "auto_start": auto_start(),
                 "save_history": save_history(),
             }),
@@ -861,7 +861,7 @@ fn tools() -> Vec<Tool> {
                 "triggers": triggers(" (with fix: also asked for in it)"),
                 "thinking": thinking(),
                 "temperature": temperature("0.4"),
-                "max_tokens": max_tokens("1500"),
+                "max_tokens": max_tokens("32768"),
                 "auto_start": auto_start(),
                 "save_history": save_history(),
             }),
@@ -1023,7 +1023,7 @@ fn tools() -> Vec<Tool> {
                 ),
                 "thinking": thinking(),
                 "temperature": temperature("0.7"),
-                "max_tokens": max_tokens("2048"),
+                "max_tokens": max_tokens("32768"),
                 "auto_start": auto_start(),
             }),
             required: &["message"],
