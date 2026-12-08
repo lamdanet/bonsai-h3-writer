@@ -67,6 +67,8 @@ const DEMO_INPUT: &str = "Good. Now make it 10 s: add a slow push-in while she t
 
 const ROW_SELECTED: Color32 = Color32::from_rgb(36, 54, 98);
 const ROW_HOVER: Color32 = Color32::from_rgb(29, 32, 39);
+/// A chat picked (Ctrl / Shift+click) but not the open one.
+const ROW_PICKED: Color32 = Color32::from_rgb(30, 42, 70);
 const CARD_USER: Color32 = Color32::from_rgb(31, 38, 56);
 const CARD_ASSISTANT: Color32 = Color32::from_rgb(25, 28, 34);
 const CARD_SYSTEM: Color32 = Color32::from_rgb(20, 22, 27);
@@ -462,6 +464,8 @@ struct Rename {
 #[derive(Clone)]
 enum Confirm {
     Delete(String),
+    /// Several chats (the picked ones, or all).
+    DeleteMany(Vec<String>),
     Clear(String),
 }
 
@@ -503,6 +507,8 @@ pub struct ChatState {
     /// The message box before and after the last chip click put a name in it (a double-click
     /// to rename takes it out again).
     last_mention: Option<(String, String)>,
+    /// Chats picked with Ctrl / Shift+click in the list (to delete together).
+    picked: Vec<String>,
 }
 
 /// A text file of the message box being renamed: its name now, and the new name typed so far.
@@ -1288,37 +1294,96 @@ fn duplicate(app: &mut AppState, id: &str) {
     select(app, new_id);
 }
 
-fn delete_conversation(app: &mut AppState, id: &str) {
-    if app.chat.is_running_in(id) {
-        if let Some(run) = app.chat.running.take() {
-            app.cancel(run.job);
+/// Delete the chats `ids` (files and list rows; an answer running in one stops). The open chat,
+/// if deleted, gives way to the one after it (or a new chat when none are left).
+fn delete_conversations(app: &mut AppState, ids: &[String]) {
+    let dir = chats_dir();
+    let mut deleted = 0;
+    let mut next_after = None;
+    for id in ids {
+        if app.chat.is_running_in(id) {
+            if let Some(run) = app.chat.running.take() {
+                app.cancel(run.job);
+            }
+            if app.activity.as_deref().is_some_and(|a| a.starts_with("Chat:")) {
+                app.activity = None;
+            }
         }
-        if app.activity.as_deref().is_some_and(|a| a.starts_with("Chat:")) {
-            app.activity = None;
+        if let Err(e) = delete_conversation_file(&dir, id) {
+            app.toast(ToastKind::Error, format!("Could not delete the chat: {e:#}"));
+            continue;
+        }
+        let Some(pos) = app.chat.index_of(id) else {
+            continue;
+        };
+        app.chat.convs.remove(pos);
+        deleted += 1;
+        if app.chat.dirty.as_ref().is_some_and(|(d, _)| d == id) {
+            app.chat.dirty = None;
+        }
+        if app.chat.rename.as_ref().is_some_and(|r| &r.id == id) {
+            app.chat.rename = None;
+        }
+        if app.chat.selected.as_deref() == Some(id.as_str()) {
+            app.chat.selected = None;
+            next_after = Some(pos);
         }
     }
-    if let Err(e) = delete_conversation_file(&chats_dir(), id) {
-        app.toast(ToastKind::Error, format!("Could not delete the chat: {e:#}"));
-        return;
+    app.chat.picked.retain(|p| !ids.contains(p));
+    if app.chat.picked.len() < 2 {
+        app.chat.picked.clear();
     }
-    let Some(pos) = app.chat.index_of(id) else {
-        return;
-    };
-    app.chat.convs.remove(pos);
-    if app.chat.dirty.as_ref().is_some_and(|(d, _)| d == id) {
-        app.chat.dirty = None;
-    }
-    if app.chat.rename.as_ref().is_some_and(|r| r.id == id) {
-        app.chat.rename = None;
-    }
-    if app.chat.selected.as_deref() == Some(id) {
-        app.chat.selected = None;
+    if let Some(pos) = next_after {
         match app.chat.convs.get(pos).or_else(|| app.chat.convs.last()).map(|c| c.id.clone()) {
             Some(next) => select(app, next),
             None => new_chat(app),
         }
     }
-    app.toast(ToastKind::Info, "Chat deleted.");
+    match deleted {
+        0 => {}
+        1 => app.toast(ToastKind::Info, "Chat deleted."),
+        n => app.toast(ToastKind::Info, format!("{n} chats deleted.")),
+    }
+}
+
+/// The chats a delete applies to: the picked ones when `id` is among them, else `id` alone.
+fn delete_target(chat: &ChatState, id: &str) -> Confirm {
+    if chat.picked.len() > 1 && chat.picked.iter().any(|p| p == id) {
+        Confirm::DeleteMany(chat.picked.clone())
+    } else {
+        Confirm::Delete(id.to_string())
+    }
+}
+
+/// `picked` after a click on `id` with Ctrl (`toggle`) or Shift (`range`, from the open chat
+/// `anchor` to `id` in list order `order`). The open chat counts as picked when the picking starts.
+fn pick(picked: &[String], order: &[String], anchor: Option<&str>, id: &str, toggle: bool, range: bool) -> Vec<String> {
+    let mut out: Vec<String> = picked.to_vec();
+    if out.is_empty() {
+        out.extend(anchor.map(str::to_string));
+    }
+    if range {
+        let at = |x: &str| order.iter().position(|o| o == x);
+        let (Some(a), Some(b)) = (anchor.and_then(at), at(id)) else {
+            return out;
+        };
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        for o in &order[a..=b] {
+            if !out.contains(o) {
+                out.push(o.clone());
+            }
+        }
+    } else if toggle {
+        match out.iter().position(|p| p == id) {
+            Some(i) => {
+                out.remove(i);
+            }
+            None => out.push(id.to_string()),
+        }
+    }
+    // Keep list order.
+    out.sort_by_key(|p| order.iter().position(|o| o == p).unwrap_or(usize::MAX));
+    out
 }
 
 fn clear_conversation(app: &mut AppState, id: &str) {
@@ -1402,9 +1467,17 @@ fn shortcuts(app: &mut AppState, ctx: &egui::Context) {
         _ => false,
     };
     if over_list && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
-        if let Some(id) = app.chat.selected.clone() {
+        if app.chat.picked.len() > 1 {
+            app.chat.confirm = Some(Confirm::DeleteMany(app.chat.picked.clone()));
+        } else if let Some(id) = app.chat.selected.clone() {
             app.chat.confirm = Some(Confirm::Delete(id));
         }
+    }
+    if over_list && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+        app.chat.picked = app.chat.convs.iter().map(|c| c.id.clone()).collect();
+    }
+    if !app.chat.picked.is_empty() && app.esc_free && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        app.chat.picked.clear();
     }
 }
 
@@ -1421,6 +1494,16 @@ struct RowInfo {
 
 enum ListAction {
     Select(String),
+    /// Ctrl+click (toggle) or Shift+click (range).
+    Pick {
+        id: String,
+        toggle: bool,
+        range: bool,
+    },
+    PickAll,
+    ClearPicks,
+    AskDeletePicked,
+    AskDeleteAll,
     StartRename(String),
     CommitRename,
     CancelRename,
@@ -1435,12 +1518,48 @@ fn conversation_list(app: &mut AppState, ui: &mut Ui) {
         new_chat(app);
     }
     ui.add_space(8.0);
+    let mut actions = Vec::new();
     ui.horizontal(|ui| {
         widgets::section_label(ui, "Conversations");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.menu_button(RichText::new(icons::MORE).color(Palette::TEXT_DIM), |ui| {
+                ui.set_min_width(190.0);
+                if ui.add(egui::Button::new("Select all").shortcut_text("Ctrl+A")).clicked() {
+                    actions.push(ListAction::PickAll);
+                    ui.close_menu();
+                }
+                ui.separator();
+                let all = ui.add_enabled(
+                    !app.chat.convs.is_empty(),
+                    egui::Button::new(RichText::new("Delete all chats...").color(Palette::ERR)),
+                );
+                if all.clicked() {
+                    actions.push(ListAction::AskDeleteAll);
+                    ui.close_menu();
+                }
+            })
+            .response
+            .on_hover_text("Select all, delete all. Ctrl+click picks chats one by one, Shift+click a run of them.");
             ui.label(RichText::new(app.chat.convs.len().to_string()).small().color(Palette::TEXT_FAINT));
         });
     });
+    let picked = app.chat.picked.len();
+    if picked > 1 {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{picked} picked")).color(Palette::TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Cancel").on_hover_text("Unpick them (Esc)").clicked() {
+                    actions.push(ListAction::ClearPicks);
+                }
+                let delete = ui
+                    .button(RichText::new(format!("{} Delete...", icons::TRASH)).color(Palette::ERR))
+                    .on_hover_text("Delete the picked chats (Del)");
+                if delete.clicked() {
+                    actions.push(ListAction::AskDeletePicked);
+                }
+            });
+        });
+    }
     ui.add_space(2.0);
 
     let rows: Vec<RowInfo> = app
@@ -1460,37 +1579,69 @@ fn conversation_list(app: &mut AppState, ui: &mut Ui) {
         })
         .collect();
     let selected = app.chat.selected.clone();
-    let mut actions = Vec::new();
     egui::ScrollArea::vertical().id_salt("chat-list-scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         for row in &rows {
             let is_selected = selected.as_deref() == Some(row.id.as_str());
+            let is_picked = picked > 1 && app.chat.picked.contains(&row.id);
             let rename = app.chat.rename.as_mut().filter(|r| r.id == row.id);
-            actions.extend(conversation_row(ui, row, is_selected, rename));
+            actions.extend(conversation_row(ui, row, is_selected, is_picked, picked, rename));
         }
     });
     for action in actions {
         match action {
-            ListAction::Select(id) => select(app, id),
+            ListAction::Select(id) => {
+                app.chat.picked.clear();
+                select(app, id);
+            }
+            ListAction::Pick { id, toggle, range } => {
+                let order: Vec<String> = app.chat.convs.iter().map(|c| c.id.clone()).collect();
+                let anchor = app.chat.selected.clone();
+                app.chat.picked = pick(&app.chat.picked, &order, anchor.as_deref(), &id, toggle, range);
+            }
+            ListAction::PickAll => app.chat.picked = app.chat.convs.iter().map(|c| c.id.clone()).collect(),
+            ListAction::ClearPicks => app.chat.picked.clear(),
+            ListAction::AskDeletePicked => app.chat.confirm = Some(Confirm::DeleteMany(app.chat.picked.clone())),
+            ListAction::AskDeleteAll => {
+                app.chat.confirm = Some(Confirm::DeleteMany(app.chat.convs.iter().map(|c| c.id.clone()).collect()));
+            }
             ListAction::StartRename(id) => start_rename(app, &id),
             ListAction::CommitRename => commit_rename(app),
             ListAction::CancelRename => app.chat.rename = None,
             ListAction::Duplicate(id) => duplicate(app, &id),
-            ListAction::AskDelete(id) => app.chat.confirm = Some(Confirm::Delete(id)),
+            ListAction::AskDelete(id) => app.chat.confirm = Some(delete_target(&app.chat, &id)),
         }
     }
 }
 
-fn conversation_row(ui: &mut Ui, row: &RowInfo, selected: bool, rename: Option<&mut Rename>) -> Option<ListAction> {
+/// A row of the chat list; `picked` among `picks` chats picked to delete together (`picks` > 1).
+fn conversation_row(
+    ui: &mut Ui,
+    row: &RowInfo,
+    selected: bool,
+    picked: bool,
+    picks: usize,
+    rename: Option<&mut Rename>,
+) -> Option<ListAction> {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
     let fill = if selected {
         ROW_SELECTED
+    } else if picked {
+        ROW_PICKED
     } else if resp.hovered() {
         ROW_HOVER
     } else {
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
+    if picked {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            egui::Stroke::new(1.0_f32, Palette::BLUE),
+            egui::StrokeKind::Inside,
+        );
+    }
     let title_color = if selected { Color32::WHITE } else { Palette::TEXT };
     let detail_color = if selected { Color32::from_gray(200) } else { Palette::TEXT_DIM };
     let left = rect.left() + 8.0;
@@ -1542,8 +1693,11 @@ fn conversation_row(ui: &mut Ui, row: &RowInfo, selected: bool, rename: Option<&
     }
 
     let resp = if elided { resp.on_hover_text(&row.title) } else { resp };
-    if resp.double_clicked() {
+    let (toggle, range) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+    if resp.double_clicked() && !toggle && !range {
         action = Some(ListAction::StartRename(row.id.clone()));
+    } else if resp.clicked() && (toggle || range) {
+        action = Some(ListAction::Pick { id: row.id.clone(), toggle, range });
     } else if resp.clicked() {
         action = Some(ListAction::Select(row.id.clone()));
     }
@@ -1561,7 +1715,8 @@ fn conversation_row(ui: &mut Ui, row: &RowInfo, selected: bool, rename: Option<&
             ui.close_menu();
         }
         ui.separator();
-        if ui.add(egui::Button::new(RichText::new("Delete...").color(Palette::ERR)).shortcut_text("Del")).clicked() {
+        let label = if picked { format!("Delete {picks} picked...") } else { "Delete...".to_string() };
+        if ui.add(egui::Button::new(RichText::new(label).color(Palette::ERR)).shortcut_text("Del")).clicked() {
             action = Some(ListAction::AskDelete(row.id.clone()));
             ui.close_menu();
         }
@@ -2986,7 +3141,18 @@ fn confirm_dialog(app: &mut AppState, ctx: &egui::Context) {
                     plural(count)
                 )
             };
-            (id, format!("Delete \u{201c}{}\u{201d}?", ellipsize(&name, 48)), body, "Delete")
+            (id.clone(), format!("Delete \u{201c}{}\u{201d}?", ellipsize(&name, 48)), body, "Delete")
+        }
+        Confirm::DeleteMany(ids) => {
+            let messages: usize = ids.iter().filter_map(|id| app.chat.conv(id)).map(|c| c.messages.len()).sum();
+            let all = ids.len() == app.chat.convs.len();
+            let title =
+                if all { format!("Delete all {} chats?", ids.len()) } else { format!("Delete {} chats?", ids.len()) };
+            let body = format!(
+                "They and their {messages} message{} are removed from the chats folder. This cannot be undone.",
+                plural(messages)
+            );
+            (String::new(), title, body, "Delete")
         }
         Confirm::Clear(id) => {
             let (name, count) = app.chat.conv(id).map(|c| (c.title.clone(), c.messages.len())).unwrap_or_default();
@@ -2994,15 +3160,16 @@ fn confirm_dialog(app: &mut AppState, ctx: &egui::Context) {
                 "All {count} message{} are removed; the title and settings stay. This cannot be undone.",
                 plural(count)
             );
-            (id, format!("Clear \u{201c}{}\u{201d}?", ellipsize(&name, 48)), body, "Clear")
+            (id.clone(), format!("Clear \u{201c}{}\u{201d}?", ellipsize(&name, 48)), body, "Clear")
         }
     };
     match confirm_popup(ctx, "chat-confirm", &title, &body, label) {
         Some(true) => {
             app.chat.confirm = None;
             match &confirm {
-                Confirm::Delete(_) => delete_conversation(app, id),
-                Confirm::Clear(_) => clear_conversation(app, id),
+                Confirm::Delete(_) => delete_conversations(app, &[id]),
+                Confirm::DeleteMany(ids) => delete_conversations(app, ids),
+                Confirm::Clear(_) => clear_conversation(app, &id),
             }
         }
         Some(false) => app.chat.confirm = None,
@@ -3323,6 +3490,25 @@ mod tests {
         // A lone picture is sent as before.
         assert_eq!(messages[0].content, "this one");
         assert_eq!(last.images.len(), 3, "two shots, then the picture");
+    }
+
+    #[test]
+    fn ctrl_and_shift_clicks_pick_chats_in_list_order() {
+        let order: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // Ctrl+click with "b" open: the open one and the clicked one.
+        let picked = pick(&[], &order, Some("b"), "d", true, false);
+        assert_eq!(picked, s(&["b", "d"]));
+        // Ctrl+click again takes it off; another adds it, in list order.
+        assert_eq!(pick(&picked, &order, Some("b"), "d", true, false), s(&["b"]));
+        assert_eq!(pick(&picked, &order, Some("b"), "a", true, false), s(&["a", "b", "d"]));
+        // Shift+click: the run from the open chat, either way.
+        assert_eq!(pick(&[], &order, Some("d"), "b", false, true), s(&["b", "c", "d"]));
+        assert_eq!(pick(&s(&["a", "d"]), &order, Some("d"), "e", false, true), s(&["a", "d", "e"]));
+        // A delete from the menu of a picked row takes them all; of another row, that one.
+        let chat = ChatState { picked: s(&["a", "c"]), ..ChatState::default() };
+        assert!(matches!(delete_target(&chat, "c"), Confirm::DeleteMany(ids) if ids == s(&["a", "c"])));
+        assert!(matches!(delete_target(&chat, "b"), Confirm::Delete(id) if id == "b"));
     }
 
     #[test]
