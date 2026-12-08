@@ -41,7 +41,7 @@ const MAX_LIST_LIMIT: u64 = 200;
 /// `initialize` instructions for the agent.
 const INSTRUCTIONS: &str = "H3 Writer writes MiniMax H3 video prompts with the user's local model (Qwen4 35B \
 A3B, run by llama-server on this PC; bonsai_status names the one in use). write_prompt starts the model \
-when it is needed (loading takes about a minute) and \
+when it is needed (loading takes about 20 s) and \
 returns the prompt plus a check report against the official H3 format. For a picture the user gives, call \
 describe_image once (the model looks at it, about 18 s, cached afterwards) and put its text into the request as the \
 picture's description instead of sending the picture with every prompt. Fix problems with fix_prompt (from_lint: true, \
@@ -642,7 +642,7 @@ fn tools() -> Vec<Tool> {
     };
     let auto_start = || {
         boolean(
-            "Start the model when it is not running (loading takes about a minute) [default: the app's \
+            "Start the model when it is not running (loading takes about 20 s) [default: the app's \
              auto_start setting]",
         )
     };
@@ -722,7 +722,7 @@ fn tools() -> Vec<Tool> {
             description:
                 "Write a MiniMax H3 video prompt with the local model from a request in plain words, clean it, \
                           check it against the official H3 format and save it to the history. Starts the model when it is not \
-                          running (loading takes about a minute) and leaves it running. Describe the pictures in \
+                          running (loading takes about 20 s) and leaves it running. Describe the pictures in \
                           words (\"Ref 1: ...\"), the length (\"6 s\"), the cuts, the action, camera, style and \
                           dialogue in quotes. The check reads the length and picture facts from the request; pass \
                           duration_s / refs / first_frame_pinned when \
@@ -986,7 +986,7 @@ fn tools() -> Vec<Tool> {
                           ahead. A start is refused while other programs (ComfyUI?) hold the GPU memory; force: true \
                           starts anyway - only when the user agrees, the model needs most of the 8 GB GPU.",
             properties: json!({
-                "wait": boolean("Return when the model is loaded, about a minute [default: true]"),
+                "wait": boolean("Return when the model is loaded, about 20 s [default: true]"),
                 "force": boolean("Start even while other programs hold the GPU memory [default: false]"),
                 "timeout_s": integer(1, 86_400, "Seconds to wait with wait [default: the app's setting, 300]"),
             }),

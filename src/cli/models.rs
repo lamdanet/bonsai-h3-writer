@@ -618,7 +618,7 @@ fn switch_list(ctx: &Ctx) -> CliResult {
     }
     lines.push(String::new());
     lines.push(
-        "Switch with `bh3 models switch <NAME>` (\"bonsai\", a name, an id or its start, e.g. \"bonsai 2.5\").".into(),
+        "Switch with `bh3 models switch <NAME>` (\"bonsai\", a name, an id or its start, e.g. \"qwen4\").".into(),
     );
     print_line(&lines.join("\n"));
     Ok(EXIT_OK)

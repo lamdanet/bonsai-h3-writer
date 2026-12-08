@@ -442,8 +442,8 @@ fn intro(ui: &mut Ui, idle_minutes: u32) {
     job.append("The app runs ", 0.0, normal.clone());
     job.append("a local AI model", 0.0, strong.clone());
     job.append(
-        " that writes the prompts, by itself: a model file (.gguf, ~6 GB) and the small server \
-         program that runs it (llama-server). New here? Pick Download Bonsai. The model and ComfyUI ",
+        " that writes the prompts, by itself: the model files (.gguf, about 58 GB) and the small server \
+         program that runs it (llama-server). New here? Pick Download the model. The model and ComfyUI ",
         0.0,
         normal.clone(),
     );
@@ -811,7 +811,7 @@ fn server_block(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
     }
 }
 
-// --- Download Bonsai ----------------------------------------------------------------------
+// --- Download the model --------------------------------------------------------------------
 
 /// What "Download and use" would fetch: the server build when none is in the app, the model when
 /// it is not downloaded yet.

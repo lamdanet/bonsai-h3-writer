@@ -37,7 +37,7 @@
 //! Stop = kill our powershell child's process tree and the `llama-server.exe` that listens on the
 //! server URL's port (`netstat -ano`, image name checked with `tasklist`), also one started by
 //! start_bonsai.bat. Other llama-server processes (another port, another app) are never touched.
-//! The model needs ~7.7 GB of the 8 GB GPU, so ComfyUI must not run at the same time.
+//! The model needs ~7.9 GB of the 8 GB GPU, so ComfyUI must not run at the same time.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
