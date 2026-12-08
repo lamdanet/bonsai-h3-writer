@@ -41,7 +41,7 @@ pub struct ParamRanges {
 }
 
 /// Ranges of `config.writer_params` (Settings > Prompt writing > Generation).
-pub const WRITER_RANGES: ParamRanges = ParamRanges { temperature: 0.0..=1.5, max_tokens: 64..=16_384, top_k: 0..=200 };
+pub const WRITER_RANGES: ParamRanges = ParamRanges { temperature: 0.0..=1.5, max_tokens: 64..=32_768, top_k: 0..=200 };
 /// Ranges of `config.chat_params`, as in the Chat workspace's Generation panel ("Use as default").
 pub const CHAT_RANGES: ParamRanges = ParamRanges { temperature: 0.0..=2.0, max_tokens: 16..=32_768, top_k: 0..=500 };
 
@@ -518,6 +518,8 @@ fn server_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
     });
 
     let model = app.model_name();
+    // The active model's tuned launch (Qwen4 35B A3B): its context and measured memory.
+    let tuned = app.config.runtime.model.as_deref().and_then(bh3::runtime::tuned_launch);
     let c = &mut app.config;
     widgets::panel(ui, "settings-start-stop", "Start and Stop", true, |ui| {
         widgets::prop_row(ui, "Auto-start", |ui| {
@@ -577,10 +579,9 @@ fn server_page(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
             Palette::INFO,
         );
         widgets::prop_row(ui, "Context size", |ui| {
-            let options = [(0, "Auto"), (8192, "8192"), (16384, "16384"), (32768, "32768"), (65536, "65536")];
-            widgets::enum_buttons(ui, &mut c.ctx_size, &options);
+            ui.horizontal_wrapped(|ui| widgets::enum_buttons(ui, &mut c.ctx_size, &CONTEXT_OPTIONS));
         });
-        context_note(ui, c.ctx_size);
+        context_note(ui, c.ctx_size, tuned);
         widgets::prop_row(ui, "Vision projector", |ui| {
             ui.checkbox(&mut c.mmproj_cpu, "Run on the CPU")
                 .on_hover_text("BONSAI_MMPROJ_CPU=1: frees about 0.9 GB of VRAM; reading images gets slower");
@@ -817,14 +818,51 @@ fn url_field(ui: &mut Ui, st: &mut SettingsState, app: &mut AppState) {
     }
 }
 
-fn context_note(ui: &mut Ui, ctx_size: u32) {
+/// Settings > Launch Options > Context size (0 = automatic).
+const CONTEXT_OPTIONS: [(u32, &str); 8] = [
+    (0, "Auto"),
+    (8192, "8K"),
+    (16384, "16K"),
+    (32768, "32K"),
+    (65536, "64K"),
+    (131_072, "128K"),
+    (196_608, "192K"),
+    (262_144, "256K"),
+];
+
+/// Free RAM on a 16 GB PC gets short when llama-server holds more than this (MB).
+const TIGHT_RAM_MB: u32 = 9_000;
+
+fn context_note(ui: &mut Ui, ctx_size: u32, tuned: Option<bh3::runtime::LaunchProfile>) {
+    if let Some(profile) = tuned {
+        let sized = profile.sized(Some(ctx_size));
+        let k = sized.ctx / 1024;
+        let auto = if ctx_size == 0 { format!("Auto: {k}K, the tuned default. ") } else { String::new() };
+        let (text, color) = match sized.memory_mb() {
+            Some((vram, ram)) => {
+                let mut text = format!(
+                    "{auto}{k}K tokens: about {:.1} GB of VRAM and {:.1} GB of RAM for the model (measured).",
+                    f64::from(vram) / 1000.0,
+                    f64::from(ram) / 1000.0
+                );
+                let tight = ram > TIGHT_RAM_MB || vram > 7_500;
+                if tight {
+                    text.push_str(" Leaves little free memory on an 8 GB GPU / 16 GB PC: close other programs.");
+                }
+                (text, if tight { Palette::WARN } else { Palette::TEXT_DIM })
+            }
+            None => (format!("{auto}{k}K tokens."), Palette::TEXT_DIM),
+        };
+        hint_colored(ui, &text, color);
+        return;
+    }
     let (text, color) = match ctx_size {
         0 => {
             ("Auto: the launcher picks the context from your RAM (16384 on a 16 GB PC).".to_string(), Palette::TEXT_DIM)
         }
         n => {
             let gib = n as f64 * 64.0 / (1024.0 * 1024.0);
-            let custom = if [8192, 16384, 32768, 65536].contains(&n) { "" } else { " (custom value)" };
+            let custom = if CONTEXT_OPTIONS.iter().any(|(v, _)| *v == n) { "" } else { " (custom value)" };
             let mut text =
                 format!("{n} tokens{custom}: the KV cache takes about {gib:.1} GiB of VRAM (~64 KiB per token).");
             let color = if n >= 32768 {
@@ -930,9 +968,8 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
             ui,
             "Fixes (the Fix workspace, bh3 fix, MCP fix_prompt). Two steps (default): the model first lists every \
              place the fix touches in the prompt alone, without the request it came from, then writes the prompt \
-             with that list - tested best with thinking off (about 50 s). One step: one request after the \
-             conversation the prompt came from - thinking low (about a minute) so a man made into a boy also \
-             loses his beard. High ran out of tokens in the tests. Thinking and the answer share Max tokens.",
+             with that list. One step: one request after the conversation the prompt came from. Both think at \
+             High (xhigh) by default; Off is much faster. Thinking and the answer share Max tokens.",
         );
     });
     widgets::panel(ui, "settings-writer-requests", "Requests", true, |ui| {
@@ -1263,10 +1300,10 @@ fn about_page(ui: &mut Ui) {
     });
     widgets::panel(ui, "settings-tested", "Why These Defaults", true, |ui| {
         let lines = [
-            "Thinking off and temperature 0.4 gave valid prompts in 10-25 s on the RTX 4060 Laptop GPU (8 GB).",
-            "Thinking Low or High burned 1-3k reasoning tokens without answering, so thinking is off by default.",
+            "Thinking High (xhigh): Qwen4 35B A3B wrote the best prompts of the tests with it, 5-18 minutes each.",
+            "Off writes at once and is much faster, but less careful.",
             "The system prompt stays byte-identical, so llama-server keeps it cached and only the new request is processed.",
-            "Prompts: temperature 0.4, top-p 0.95, top-k 20, min-p 0.05, 1500 max tokens. Chat: temperature 0.7, 2048 max tokens.",
+            "Prompts: temperature 0.4, top-p 0.95, top-k 20, min-p 0.05, 32768 max tokens (thinking included). Chat: temperature 0.7.",
         ];
         for line in lines {
             ui.horizontal_top(|ui| {

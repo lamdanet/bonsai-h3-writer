@@ -199,18 +199,15 @@ pub struct AppConfig {
     pub ui_style: u32,
 }
 
-/// Thinking of fixes by default: low. Measured on the 8 GB laptop with "Change the man into a boy
-/// of about ten": off took 26 s but kept the man's broad shoulders, deep voice and grey hair; low
-/// took 64 s (~700 words of reasoning) and changed every section; high (xhigh) thought 4,000+
-/// words for 5 minutes, was cut off at 8,000 tokens and still kept the grey hair.
-pub const DEFAULT_FIX_THINKING: ThinkingMode = ThinkingMode::Low;
+/// Thinking of fixes by default: xhigh ([`crate::gen::DEFAULT_THINKING`], the user's choice for
+/// Qwen4 35B A3B, 2026-12-08). With Bonsai 27B, high thought 4,000+ words for 5 minutes and was
+/// cut off at 8,000 tokens: the limit is now [`crate::gen::THINKING_MAX_TOKENS`].
+pub const DEFAULT_FIX_THINKING: ThinkingMode = crate::gen::DEFAULT_THINKING;
 /// Most new tokens of a fix by default: room for the reasoning and a whole prompt.
-pub const DEFAULT_FIX_MAX_TOKENS: u32 = 8000;
-/// Thinking of a two-step fix by default: off. The numbered list of edits is the reasoning: with
-/// "man into a boy" two steps without thinking took 47 s and changed every place (even "the lines
-/// around his eyes"); with thinking low or high the first step thought until it ran out of 8,000
-/// tokens and listed nothing, medium took 4.7 minutes.
-pub const DEFAULT_FIX_STEPS_THINKING: ThinkingMode = ThinkingMode::Off;
+pub const DEFAULT_FIX_MAX_TOKENS: u32 = crate::gen::THINKING_MAX_TOKENS;
+/// Thinking of a two-step fix by default: xhigh too. (With Bonsai 27B, thinking low or high made
+/// the first step think until it ran out of 8,000 tokens and list nothing.)
+pub const DEFAULT_FIX_STEPS_THINKING: ThinkingMode = crate::gen::DEFAULT_THINKING;
 
 /// How a fix is sent to Bonsai (`crate::writer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -1988,7 +1988,7 @@ mod tests {
 
     #[test]
     fn job_error_messages() {
-        let off = GenParams::prompt_writer();
+        let off = GenParams { thinking: ThinkingMode::Off, ..GenParams::prompt_writer() };
         let high = GenParams { thinking: ThinkingMode::High, max_tokens: 1500, ..GenParams::prompt_writer() };
         assert_eq!(empty_answer_message("stop", &off), "{model} returned an empty answer (finish_reason stop)");
         assert_eq!(empty_answer_message(" ", &off), "{model} returned an empty answer (finish_reason none)");
@@ -2449,7 +2449,7 @@ mod tests {
         let mut job = WriteJob::from_text(
             Mode::R2v,
             "One woman in a red coat walks through light rain at night. 6 seconds, one shot.",
-            GenParams { max_tokens: 40, ..GenParams::prompt_writer() },
+            GenParams { thinking: ThinkingMode::Off, max_tokens: 40, ..GenParams::prompt_writer() },
         );
         job.save_history = false;
         svc.send(Command::Submit { id: 3, kind: JobKind::Write(job) });

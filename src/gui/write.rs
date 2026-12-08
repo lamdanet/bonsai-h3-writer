@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use bh3::describe::{Described, DescriptionCache, Look};
-use bh3::gen::{GenParams, Mode};
+use bh3::gen::{GenParams, Mode, ThinkingMode};
 use bh3::history::HistoryEntry;
 use bh3::lengths;
 use bh3::lint::{self, LintContext, LintIssue, Severity};
@@ -361,6 +361,17 @@ pub(super) fn picture_paths(app: &AppState) -> Vec<PathBuf> {
 /// file and role described before: no Bonsai job, and a changed action never describes again);
 /// "Describe again" asks Bonsai past the cache and its answer replaces the cached text. Starts
 /// Bonsai when it does not start by itself. The main button takes running describes over.
+/// The page's generation settings: the tested prompt-writing defaults with the thinking chosen
+/// on the page (Settings > Prompt writing's thinking, shared with Watch, Nodes and bh3).
+fn page_params(app: &AppState) -> GenParams {
+    GenParams { thinking: app.config.writer_params.thinking, ..GenParams::prompt_writer() }
+}
+
+/// How the page's pictures are described: the default look with the page's thinking.
+fn page_look(app: &AppState) -> Look {
+    Look { thinking: app.config.writer_params.thinking, ..Look::default() }
+}
+
 fn describe_picture(app: &mut AppState, index: usize) {
     if app.write.run.is_some() {
         return;
@@ -387,7 +398,7 @@ fn describe_picture(app: &mut AppState, index: usize) {
         app.send(Command::StartForJob);
     }
     app.write.describe_note = None;
-    let kind = JobKind::Describe { image: path.clone(), role, use_cache, look: Look::default() };
+    let kind = JobKind::Describe { image: path.clone(), role, use_cache, look: page_look(app) };
     let id = app.submit(kind);
     let now = app.time;
     app.write.background.push(Describing::new(id, path, role, now));
@@ -429,7 +440,7 @@ fn keep_edit(app: &mut AppState, index: usize) {
         created: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         ..Described::default()
     };
-    if let Err(e) = DescriptionCache::open().store(&described, Look::default()) {
+    if let Err(e) = DescriptionCache::open().store(&described, page_look(app)) {
         app.write.describe_note = Some(format!("The edit is used, but could not be saved for next time: {e:#}"));
     }
 }
@@ -516,10 +527,11 @@ fn advance(app: &mut AppState) {
         if let Some((path, _)) = todo.iter().find(|(path, _)| !path.is_file()) {
             return stop(app, format!("The picture is not found: {}", path.display()));
         }
+        let look = page_look(app);
         let jobs: Vec<Describing> = todo
             .into_iter()
             .map(|(path, role)| {
-                let kind = JobKind::Describe { image: path.clone(), role, use_cache: true, look: Look::default() };
+                let kind = JobKind::Describe { image: path.clone(), role, use_cache: true, look };
                 let now = app.time;
                 Describing::new(app.submit(kind), path, role, now)
             })
@@ -531,7 +543,7 @@ fn advance(app: &mut AppState) {
         return;
     }
     let spec = request_spec(&app.write.page);
-    let mut job = match WriteJob::from_spec(&spec, GenParams::prompt_writer()) {
+    let mut job = match WriteJob::from_spec(&spec, page_params(app)) {
         Ok(job) => job,
         Err(e) => return stop(app, format!("Could not read the pictures: {e:#}")),
     };
@@ -632,14 +644,8 @@ fn finished(app: &mut AppState, outcome: &WriteOutcome) {
         .then(|| format!("{} stopped at the {max_tokens} token limit: the prompt may be cut off", app.model_name()));
     if let Some(fix) = auto_fix(&outcome.lint, stage == Stage::Fix) {
         let w = &app.write.page.written;
-        let mut fix_job = common::followup_job(
-            w.sent.as_ref(),
-            &w.prompt,
-            ctx,
-            w.history_id.clone(),
-            fix.clone(),
-            GenParams::prompt_writer(),
-        );
+        let mut fix_job =
+            common::followup_job(w.sent.as_ref(), &w.prompt, ctx, w.history_id.clone(), fix.clone(), page_params(app));
         fix_job.save_history = app.config.save_history;
         let id = app.submit(JobKind::Write(fix_job.clone()));
         if let Some(run) = app.write.run.as_mut() {
@@ -791,6 +797,8 @@ struct Actions {
     save_txt: bool,
     open_fix: bool,
     open: Option<Workspace>,
+    /// The thinking switch was changed (saved to the config).
+    thinking_changed: bool,
 }
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
@@ -802,6 +810,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     }
     let bonsai = common::bonsai_view(app);
     let (monospace, now) = (app.config.monospace_prompts, app.time);
+    let thinking = &mut app.config.writer_params.thinking;
     let ws = &mut app.write;
     egui::CentralPanel::default().frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(14))).show(
         ctx,
@@ -812,7 +821,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
                     ScrollArea::vertical()
                         .id_salt("write-inputs")
                         .auto_shrink([false, false])
-                        .show(&mut cols[0], |ui| inputs(ui, ws, &bonsai, now, &mut acts));
+                        .show(&mut cols[0], |ui| inputs(ui, ws, thinking, &bonsai, now, &mut acts));
                     ScrollArea::vertical()
                         .id_salt("write-result")
                         .auto_shrink([false, false])
@@ -820,7 +829,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
                 });
             } else {
                 ScrollArea::vertical().id_salt("write-narrow").auto_shrink([false, false]).show(ui, |ui| {
-                    inputs(ui, ws, &bonsai, now, &mut acts);
+                    inputs(ui, ws, thinking, &bonsai, now, &mut acts);
                     ui.add_space(10.0);
                     result(ui, ws, monospace, &mut acts);
                 });
@@ -847,6 +856,9 @@ fn apply(app: &mut AppState, ctx: &egui::Context, mut acts: Actions) {
     let running = app.write.run.is_some();
     if acts.cancel {
         cancel(app);
+    }
+    if acts.thinking_changed {
+        app.save_config();
     }
     if acts.pick && !running {
         acts.dropped.extend(util::pick_images("Add pictures"));
@@ -909,7 +921,14 @@ fn apply(app: &mut AppState, ctx: &egui::Context, mut acts: Actions) {
 
 // --- Inputs ----------------------------------------------------------------------------------
 
-fn inputs(ui: &mut Ui, ws: &mut WriteState, bonsai: &BonsaiView, now: f64, acts: &mut Actions) {
+fn inputs(
+    ui: &mut Ui,
+    ws: &mut WriteState,
+    thinking: &mut ThinkingMode,
+    bonsai: &BonsaiView,
+    now: f64,
+    acts: &mut Actions,
+) {
     let running = ws.run.is_some();
     ui.add_enabled_ui(!running, |ui| {
         pictures_panel(ui, ws, now, acts);
@@ -941,6 +960,24 @@ fn inputs(ui: &mut Ui, ws: &mut WriteState, bonsai: &BonsaiView, now: f64, acts:
                 lengths::format_real(seconds),
                 lengths::frames_for_seconds(seconds)
             );
+            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+        });
+        widgets::panel(ui, "write-thinking", "Thinking", true, |ui| {
+            let before = *thinking;
+            ui.horizontal(|ui| {
+                ui.set_max_width(300.0);
+                widgets::enum_buttons(ui, thinking, &[(ThinkingMode::High, "High"), (ThinkingMode::Off, "Off")]);
+            });
+            acts.thinking_changed = *thinking != before;
+            let text = match *thinking {
+                ThinkingMode::High => format!(
+                    "{} reasons before it writes (xhigh): the best prompts, 5-18 minutes each. Pictures are \
+                     described with it too",
+                    model.mid()
+                ),
+                ThinkingMode::Off => format!("{} writes at once: much faster, less careful", model.mid()),
+                other => format!("Thinking {} (set in Settings > Prompt writing)", other.as_str()),
+            };
             ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
         });
     });

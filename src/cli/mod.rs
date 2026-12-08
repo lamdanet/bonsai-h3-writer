@@ -587,7 +587,7 @@ struct ContextArgs {
 #[derive(Debug, Clone, Default, Args)]
 #[command(next_help_heading = "Generation")]
 struct GenArgs {
-    /// Thinking level [default: from the config, off]. Off is tested best; never high on an 8 GB GPU
+    /// Thinking level [default: from the config, high]. High (xhigh) wrote the best prompts; off is fastest
     #[arg(long, value_enum)]
     thinking: Option<ThinkingArg>,
     /// Sampling temperature 0-2 [default: from the config, 0.4 for prompts, 0.7 for chat]
@@ -842,7 +842,7 @@ struct LogsArgs {
 /// `--thinking`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ThinkingArg {
-    /// No reasoning: fastest, valid prompts in ~10-25 s (tested best)
+    /// No reasoning: fastest
     #[value(aliases = ["none", "false", "no", "0"])]
     Off,
     /// Some reasoning; can still use thousands of tokens
@@ -2815,11 +2815,7 @@ fn run_job(
     };
     ctx.note(job_line(&job));
     if job.params.thinking != ThinkingMode::Off && job.focused.is_none() {
-        ctx.note(format!(
-            "note: thinking {}: {} Off is tested best for prompts.",
-            job.params.thinking,
-            job.params.thinking.hint()
-        ));
+        ctx.note(format!("note: thinking {}: {}", job.params.thinking, job.params.thinking.hint()));
     }
     if !job.images.is_empty() {
         ctx.note(format!(
@@ -5018,11 +5014,14 @@ mod tests {
         assert_eq!(cfg.writer_params.seed, Some(42));
         config_set(&mut cfg, "writer.seed", "random").unwrap();
         assert_eq!(cfg.writer_params.seed, None);
-        // Fixes think on their own setting, low by default.
-        assert_eq!((cfg.fix_thinking, cfg.fix_max_tokens), (ThinkingMode::Low, 8000));
+        // Fixes think on their own setting, high (xhigh) by default.
+        assert_eq!((cfg.fix_thinking, cfg.fix_max_tokens), (ThinkingMode::High, 32_768));
         config_set(&mut cfg, "fix_thinking", "off").unwrap();
         config_set(&mut cfg, "fix_max_tokens", "12000").unwrap();
-        assert_eq!((cfg.fix_params().thinking, cfg.fix_params().max_tokens), (ThinkingMode::Off, 12000));
+        assert_eq!(
+            (cfg.fix_params_for(FixMethod::OneStep).thinking, cfg.fix_params().max_tokens),
+            (ThinkingMode::Off, 12000)
+        );
         assert_eq!(cfg.fix_params().temperature, 0.3, "the rest is the writer's");
         assert!(config_set(&mut cfg, "fix_max_tokens", "0").is_err());
         assert_eq!(cfg.fix_method, FixMethod::TwoSteps);
@@ -5105,7 +5104,7 @@ mod tests {
 
     #[test]
     fn empty_answers_explain_the_token_limit() {
-        let off = GenParams::prompt_writer();
+        let off = GenParams { thinking: ThinkingMode::Off, max_tokens: 1500, ..GenParams::prompt_writer() };
         let (named, none) = (ModelName::new("Bonsai 2.5 27B"), ModelName::default());
         assert_eq!(
             empty_answer_message("stop", &off, &named),

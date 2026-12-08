@@ -66,7 +66,7 @@ impl FromStr for Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingMode {
-    /// `enable_thinking: false` - no reasoning tokens. Tested best for prompt writing.
+    /// `enable_thinking: false` - no reasoning tokens.
     #[default]
     Off,
     /// `reasoning_effort: "low"`.
@@ -109,10 +109,10 @@ impl ThinkingMode {
     /// One-line hint shown next to the setting.
     pub fn hint(&self) -> &'static str {
         match self {
-            ThinkingMode::Off => "No reasoning. Fastest; valid prompts in ~10-25 s.",
+            ThinkingMode::Off => "No reasoning. Fastest.",
             ThinkingMode::Low => "Some reasoning. Can still use thousands of tokens.",
             ThinkingMode::Medium => "More reasoning, slower.",
-            ThinkingMode::High => "Full reasoning (xhigh). Slowest; may hit the token limit.",
+            ThinkingMode::High => "Full reasoning (xhigh), the default. Best prompts in the test; 5-18 min each.",
         }
     }
 }
@@ -159,17 +159,24 @@ impl Default for GenParams {
     }
 }
 
+/// Thinking of every job the user can set (prompt writing, chat, fixes, picture descriptions) by
+/// default: xhigh. Qwen4 35B A3B wrote the best prompts of the tests with it (2026-12-08: four
+/// scenarios, 3,000-8,800 tokens each, 5-18 minutes); the user chose it as the default.
+pub const DEFAULT_THINKING: ThinkingMode = ThinkingMode::High;
+/// Most new tokens (reasoning + answer) of a job with thinking on by default: xhigh used up to
+/// 8,800 for one prompt; the 128K context has room for four times that.
+pub const THINKING_MAX_TOKENS: u32 = 32_768;
+
 impl GenParams {
-    /// Settings tested on the RTX 4060 laptop for writing H3 prompts:
-    /// thinking off + temperature 0.4 gave valid prompts every run.
+    /// Settings for writing H3 prompts: thinking [`DEFAULT_THINKING`], temperature 0.4.
     pub fn prompt_writer() -> Self {
         Self {
-            thinking: ThinkingMode::Off,
+            thinking: DEFAULT_THINKING,
             temperature: 0.4,
             top_p: 0.95,
             top_k: 20,
             min_p: 0.05,
-            max_tokens: 1500,
+            max_tokens: THINKING_MAX_TOKENS,
             seed: None,
             stream: true,
         }
@@ -178,12 +185,12 @@ impl GenParams {
     /// Defaults for free chat.
     pub fn chat() -> Self {
         Self {
-            thinking: ThinkingMode::Off,
+            thinking: DEFAULT_THINKING,
             temperature: 0.7,
             top_p: 0.95,
             top_k: 20,
             min_p: 0.05,
-            max_tokens: 2048,
+            max_tokens: THINKING_MAX_TOKENS,
             seed: None,
             stream: true,
         }
@@ -551,7 +558,7 @@ mod tests {
 
     #[test]
     fn thinking_off_disables_template_thinking() {
-        let p = GenParams::prompt_writer();
+        let p = GenParams { thinking: ThinkingMode::Off, ..GenParams::prompt_writer() };
         assert_eq!(p.chat_template_kwargs(), json!({ "enable_thinking": false }));
     }
 

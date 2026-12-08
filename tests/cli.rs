@@ -917,7 +917,7 @@ fn write_dry_run_shows_the_request_and_the_check_facts() {
     assert_eq!(dry["request"], request);
     assert_eq!(dry["messages"], 2);
     assert_eq!(dry["save_history"], true);
-    assert_eq!(dry["params"]["thinking"], "off");
+    assert_eq!(dry["params"]["thinking"], "high", "xhigh by default");
     assert_eq!(dry["params"]["temperature"], 0.4);
     assert_eq!(
         dry["lint_context"],

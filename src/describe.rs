@@ -227,7 +227,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { thinking: ThinkingMode::Off, temperature: TEMPERATURE, max_tokens: None }
+        Self { thinking: crate::gen::DEFAULT_THINKING, temperature: TEMPERATURE, max_tokens: None }
     }
 }
 
@@ -235,9 +235,17 @@ impl Default for Look {
 pub const LOOK_TOKENS: std::ops::RangeInclusive<u32> = 64..=16_384;
 
 impl Look {
-    /// Thinking off, temperature [`TEMPERATURE`] and the automatic token limit (a limit equal to
-    /// it counts as automatic).
+    /// Thinking [`crate::gen::DEFAULT_THINKING`], temperature [`TEMPERATURE`] and the automatic
+    /// token limit (a limit equal to it counts as automatic).
     pub fn is_default(&self) -> bool {
+        self.thinking == crate::gen::DEFAULT_THINKING
+            && self.temperature == TEMPERATURE
+            && self.own_max_tokens().is_none()
+    }
+
+    /// Thinking off, temperature [`TEMPERATURE`] and the automatic token limit: the only look
+    /// before looks existed (the default until 2026-12-08), whose cache key has no tag.
+    fn is_plain(&self) -> bool {
         self.thinking == ThinkingMode::Off && self.temperature == TEMPERATURE && self.own_max_tokens().is_none()
     }
 
@@ -262,10 +270,11 @@ impl Look {
         GenParams { thinking: self.thinking, temperature: self.temperature, max_tokens: self.max_tokens(), ..params() }
     }
 
-    /// The part of a cache key that tells this look apart: empty for the default (so descriptions
-    /// cached before looks existed still count), else `-low-t0.50` (`-m800` with its own limit).
+    /// The part of a cache key that tells this look apart: empty for thinking off at the default
+    /// temperature (so descriptions cached before looks existed still count), else `-high-t0.20`
+    /// (`-m800` with its own limit).
     pub fn tag(&self) -> String {
-        if self.is_default() {
+        if self.is_plain() {
             return String::new();
         }
         let limit = self.own_max_tokens().map(|n| format!("-m{n}")).unwrap_or_default();
@@ -275,7 +284,7 @@ impl Look {
     /// "Thinking low · 0.50 · 4000 tokens" (empty for the default).
     pub fn label(&self) -> String {
         let mut parts = Vec::new();
-        if self.thinking != ThinkingMode::Off {
+        if self.thinking != crate::gen::DEFAULT_THINKING {
             parts.push(format!("Thinking {}", self.thinking.as_str()));
         }
         if self.temperature != TEMPERATURE {
@@ -1677,9 +1686,9 @@ mod tests {
         std::fs::write(&copy, b"picture A").expect("copy");
         std::fs::write(&b, b"picture B").expect("b");
         let key = DescriptionCache::key(b"picture A", RefRole::Person, Look::default());
-        assert_eq!(key.len(), 64 + "-person-".len() + 8);
+        assert_eq!(key.len(), 64 + "-person-".len() + 8 + Look::default().tag().len());
         assert!(key.contains("-person-"));
-        assert!(key.ends_with(&asked_tag(RefRole::Person)));
+        assert!(key.ends_with(&format!("{}{}", asked_tag(RefRole::Person), Look::default().tag())));
         assert_ne!(asked_tag(RefRole::Person), asked_tag(RefRole::PersonAndPlace), "another instruction");
         assert_eq!(DescriptionCache::key_for_file(&a, RefRole::Person, Look::default()).expect("key"), key);
         assert_ne!(DescriptionCache::key(b"picture A", RefRole::Place, Look::default()), key);
@@ -1720,8 +1729,13 @@ mod tests {
     #[test]
     fn a_look_gives_thinking_room_and_its_own_cache_key() {
         let default = Look::default();
-        assert!(default.is_default() && default.tag().is_empty() && default.label().is_empty());
-        assert_eq!(default.params(), params(), "the default look is today's describe");
+        assert!(default.is_default() && default.label().is_empty());
+        assert_eq!(default.tag(), "-high-t0.20", "thinking high (the default) has its own cache entries");
+        assert_eq!(default.params().max_tokens, MAX_TOKENS + 8_000);
+        let plain = Look { thinking: ThinkingMode::Off, ..default };
+        assert!(plain.tag().is_empty(), "descriptions cached before looks existed still count");
+        assert_eq!(plain.label(), "Thinking off");
+        assert_eq!(plain.params(), params(), "thinking off is the plain describe");
         let low = Look { thinking: ThinkingMode::Low, temperature: 0.5, max_tokens: None };
         assert_eq!(low.tag(), "-low-t0.50");
         assert_eq!(low.label(), "Thinking low · 0.50");
@@ -1729,15 +1743,15 @@ mod tests {
         assert_eq!((p.thinking, p.temperature, p.max_tokens), (ThinkingMode::Low, 0.5, MAX_TOKENS + 3_000));
         assert_eq!((p.top_p, p.top_k), (params().top_p, params().top_k), "the rest stays");
         let warm = Look { temperature: 0.6, ..Look::default() };
-        assert_eq!((warm.label().as_str(), warm.params().max_tokens), ("Temperature 0.60", MAX_TOKENS));
+        assert_eq!((warm.label().as_str(), warm.params().max_tokens), ("Temperature 0.60", MAX_TOKENS + 8_000));
         let short = Look { max_tokens: Some(800), ..Look::default() };
         assert_eq!((short.label().as_str(), short.params().max_tokens), ("800 tokens", 800));
-        assert_eq!(short.tag(), "-off-t0.20-m800");
+        assert_eq!(short.tag(), "-high-t0.20-m800");
         let huge = Look { thinking: ThinkingMode::High, max_tokens: Some(1_000_000), ..Look::default() };
         assert_eq!(huge.params().max_tokens, *LOOK_TOKENS.end(), "clamped");
-        assert_eq!(huge.label(), "Thinking high · 16384 tokens");
-        let same = Look { max_tokens: Some(MAX_TOKENS), ..Look::default() };
-        assert!(same.is_default() && same.tag().is_empty() && same.label().is_empty(), "the auto limit by hand");
+        assert_eq!(huge.label(), "16384 tokens");
+        let same = Look { max_tokens: Some(MAX_TOKENS + 8_000), ..Look::default() };
+        assert!(same.is_default() && same.tag() == default.tag() && same.label().is_empty(), "the auto limit by hand");
         let parsed: Look = serde_json::from_str(r#"{"thinking":"low","temperature":0.5}"#).unwrap();
         assert_eq!(parsed, low, "a look saved before the token limit");
         assert_ne!(

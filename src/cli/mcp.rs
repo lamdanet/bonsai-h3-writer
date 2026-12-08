@@ -631,8 +631,8 @@ fn tools() -> Vec<Tool> {
     let thinking = || {
         choice(
             &["off", "low", "medium", "high"],
-            "The model's reasoning [default: the app's setting, off]. Off is tested best (valid prompts in 10-25 s); \
-             thinking used thousands of tokens without answering on the 8 GB GPU",
+            "The model's reasoning [default: the app's setting, high]. High (xhigh) wrote the best prompts in the \
+             tests but takes 5-18 minutes; off is much faster",
         )
     };
     let temperature =

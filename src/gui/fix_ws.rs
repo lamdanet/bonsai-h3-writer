@@ -1941,15 +1941,17 @@ fn thinking_settings(ui: &mut Ui, settings: FixSettings<'_>, model: &ModelName, 
     });
 }
 
-/// What a thinking level does for a fix sent with `method` (measured with "man into a boy").
+/// What a thinking level does for a fix sent with `method` (Off, Low and Medium measured with
+/// "man into a boy" on Bonsai 27B; High is the default since 2026-12-08, with 32,768 tokens).
 fn thinking_hint(method: FixMethod, thinking: ThinkingMode) -> (&'static str, Color32) {
     match (method, thinking) {
+        (_, ThinkingMode::High) => ("The default: thinks it through (xhigh), several minutes.", Palette::TEXT_FAINT),
         (FixMethod::TwoSteps, ThinkingMode::Off) => {
-            ("Tested best: about 50 s, every place changed.", Palette::TEXT_FAINT)
+            ("Fast: about 50 s, every place changed in the test.", Palette::TEXT_FAINT)
         }
-        (FixMethod::TwoSteps, ThinkingMode::Medium) => ("About 5 minutes; worked in the test.", Palette::WARN),
-        (FixMethod::TwoSteps, _) => {
-            ("Ran out of tokens thinking in the test, before it listed anything.", Palette::WARN)
+        (FixMethod::TwoSteps, ThinkingMode::Medium) => ("About 5 minutes; worked in the test.", Palette::TEXT_FAINT),
+        (FixMethod::TwoSteps, ThinkingMode::Low) => {
+            ("Ran out of tokens thinking in a test, before it listed anything.", Palette::WARN)
         }
         (FixMethod::OneStep, ThinkingMode::Off) => {
             ("Fastest (~25 s), but may change only the words the fix names.", Palette::WARN)
@@ -1958,7 +1960,6 @@ fn thinking_hint(method: FixMethod, thinking: ThinkingMode) -> (&'static str, Co
             ("Thinks the fix through first: about a minute.", Palette::TEXT_FAINT)
         }
         (FixMethod::OneStep, ThinkingMode::Medium) => ("Thinks longer: slower than Low.", Palette::TEXT_FAINT),
-        (FixMethod::OneStep, ThinkingMode::High) => ("Ran 5 minutes and was cut off in the test.", Palette::WARN),
     }
 }
 
@@ -2210,17 +2211,18 @@ mod tests {
         let mut fs = FixState::default();
         fs.start(PROMPT, ctx(), None, None);
         let mut config = AppConfig::default();
-        // Two steps by default, thinking off for both.
+        // Two steps by default, thinking high (xhigh) for both.
         let job = fix_job(&fs, &config, 0, "Make him a boy.".into());
         let focused = job.focused.as_ref().expect("two steps");
-        assert_eq!((job.params.thinking, focused.apply_params.thinking), (ThinkingMode::Off, ThinkingMode::Off));
+        assert_eq!((job.params.thinking, focused.apply_params.thinking), (ThinkingMode::High, ThinkingMode::High));
         assert!(job.needs_edits());
-        // One step thinks low.
+        // One step thinks high too, with room for it.
         config.fix_method = FixMethod::OneStep;
         let job = fix_job(&fs, &config, 0, "Make him a boy.".into());
         assert!(job.focused.is_none());
-        assert_eq!((job.params.thinking, job.params.max_tokens), (ThinkingMode::Low, 8000));
-        assert_eq!(thinking_hint(FixMethod::TwoSteps, ThinkingMode::High).1, Palette::WARN);
+        assert_eq!((job.params.thinking, job.params.max_tokens), (ThinkingMode::High, 32_768));
+        assert_eq!(thinking_hint(FixMethod::TwoSteps, ThinkingMode::Low).1, Palette::WARN);
+        assert_eq!(thinking_hint(FixMethod::OneStep, ThinkingMode::High).1, Palette::TEXT_FAINT);
     }
 
     #[test]
