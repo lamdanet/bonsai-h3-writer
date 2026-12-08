@@ -954,6 +954,10 @@ pub struct VideoScan {
     pub strips: Vec<PathBuf>,
     /// A frame of the person (the middle of the longest shot), for Recreate.
     pub person_frame: Option<PathBuf>,
+    /// What ComfyUI saved in the video when it is a render ([`render_info`]): its prompt and the
+    /// files it read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderInfo>,
 }
 
 /// Find the shots of `video` (ffmpeg's cut times, or `starts` when given) and make their stills
@@ -1002,12 +1006,14 @@ pub fn scan(
         let scale = if info.portrait() { format!("-2:{PERSON_FRAME_SIDE}") } else { format!("{PERSON_FRAME_SIDE}:-2") };
         picture(ffmpeg, video, middle, &format!("scale={scale}"), &person)?;
     }
-    Ok(VideoScan { video: video.to_path_buf(), info, starts, strips, person_frame: Some(person) })
+    let render = render_info(ffmpeg, video).ok().filter(RenderInfo::is_render);
+    Ok(VideoScan { video: video.to_path_buf(), info, starts, strips, person_frame: Some(person), render })
 }
 
 /// What ComfyUI saved in a render's metadata: the prompt text it was made from and the files it
 /// read (Load Image's picture, Load Video's motion video), when the workflow had them.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RenderInfo {
     pub prompt: Option<String>,
     /// The first picture (Load Image), and every picture the render read, in the workflow's order.
@@ -1015,6 +1021,52 @@ pub struct RenderInfo {
     pub pictures: Vec<String>,
     pub video: Option<String>,
     pub seed: Option<u64>,
+}
+
+impl RenderInfo {
+    /// ComfyUI saved a prompt or an input file in it: the video is a render.
+    pub fn is_render(&self) -> bool {
+        self.prompt.is_some() || self.picture.is_some() || !self.pictures.is_empty() || self.video.is_some()
+    }
+
+    /// Its pictures (the first one first, each once), as named in the workflow.
+    pub fn all_pictures(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for name in self.picture.iter().chain(&self.pictures) {
+            if !out.contains(&name.as_str()) {
+                out.push(name);
+            }
+        }
+        out
+    }
+}
+
+/// A render's inputs as lines to copy: the render, its seed, each picture and the motion video
+/// (full paths when found in ComfyUI's input folder, else the names it saved).
+pub fn render_inputs_text(render: &Path, info: &RenderInfo) -> String {
+    let at = |name: &str| {
+        render_input(render, name).map_or_else(|| format!("{name} (not found)"), |p| p.display().to_string())
+    };
+    let mut lines = vec![format!("Render: {}", render.display())];
+    if let Some(seed) = info.seed {
+        lines.push(format!("Seed: {seed}"));
+    }
+    for (i, picture) in info.all_pictures().into_iter().enumerate() {
+        lines.push(format!("Picture {}: {}", i + 1, at(picture)));
+    }
+    if let Some(motion) = &info.video {
+        lines.push(format!("Motion video: {}", at(motion)));
+    }
+    lines.join("\n")
+}
+
+/// A file a render read (a name in ComfyUI's input folder, or a full path): where it is now.
+pub fn render_input(render: &Path, name: &str) -> Option<PathBuf> {
+    let direct = PathBuf::from(name);
+    if direct.is_absolute() && direct.is_file() {
+        return Some(direct);
+    }
+    comfy_input_file(render, name)
 }
 
 /// Read a render's [`RenderInfo`] with ffmpeg (`-f ffmetadata`).
@@ -1390,6 +1442,20 @@ encoder=Lavf61
         let render = root.join("output").join("video").join("r.mp4");
         assert_eq!(comfy_input_file(&render, "dance.mp4"), Some(root.join("input").join("dance.mp4")));
         assert_eq!(comfy_input_file(&render, "missing.mp4"), None);
+
+        // Copy inputs: full paths when found, the saved name when not.
+        std::fs::write(root.join("input").join("her.jpg"), b"x").unwrap();
+        assert!(info.is_render() && !RenderInfo::default().is_render());
+        assert_eq!(info.all_pictures(), ["her.jpg", "place.jpg"], "the first picture once");
+        let text = render_inputs_text(&render, &info);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], format!("Render: {}", render.display()));
+        assert_eq!(lines[1], "Seed: 42");
+        assert_eq!(lines[2], format!("Picture 1: {}", root.join("input").join("her.jpg").display()));
+        assert_eq!(lines[3], "Picture 2: place.jpg (not found)");
+        assert_eq!(lines[4], "Motion video: dance (24fps).mp4 (not found)");
+        let absolute = root.join("input").join("dance.mp4");
+        assert_eq!(render_input(&render, &absolute.display().to_string()), Some(absolute), "a full path is used");
         let _ = std::fs::remove_dir_all(&root);
 
         let frames = PlayFrames { dir: PathBuf::from("d"), count: 277, fps: 24.0, length_s: 11.54 };

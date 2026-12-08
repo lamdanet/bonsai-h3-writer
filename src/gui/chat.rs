@@ -612,7 +612,12 @@ impl ChatState {
         }
         for (video, job) in copied.videos.iter().zip(ids) {
             if !self.videos.iter().any(|v| v.path == video.path) {
-                self.videos.push(attach::PendingVideo { path: video.path.clone(), job, ready: Some(video.clone()) });
+                self.videos.push(attach::PendingVideo {
+                    path: video.path.clone(),
+                    job,
+                    ready: Some(video.clone()),
+                    from_render: false,
+                });
             }
         }
     }
@@ -862,6 +867,15 @@ fn ensure_loaded(app: &mut AppState) {
         app.chat.files.push(ChatFile { name: "Pasted text 1.txt".to_string(), text: DEMO_PASTE.to_string() });
     }
     app.chat.scroll_to_bottom = true;
+}
+
+/// Open the Chat workspace on an empty chat with `render` attached: once scanned, its prompt, the
+/// pictures it read and its motion video come along ([`attach::add_render_inputs`]).
+pub fn open_render(app: &mut AppState, render: PathBuf) {
+    ensure_loaded(app);
+    new_chat(app);
+    attach::add_path(app, render);
+    app.workspace = super::app::Workspace::Chat;
 }
 
 /// Select (or create) an empty chat and focus the message box.

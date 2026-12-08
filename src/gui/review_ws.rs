@@ -106,6 +106,8 @@ pub struct ReviewState {
     parsed: Option<(String, Vec<variants::Shot>, Vec<Spec>)>,
     /// The newest video in ComfyUI's output folder (offered when no render is open).
     newest: Option<PathBuf>,
+    /// What ComfyUI saved in the open render (its prompt and input files), once read.
+    render_info: Option<RenderInfo>,
 }
 
 impl ReviewState {
@@ -321,6 +323,7 @@ fn poll_decodes(app: &mut AppState) {
         take_decode(m);
     }
     let Some(info) = rs.render.as_mut().and_then(take_decode).flatten() else { return };
+    rs.render_info = Some(info.clone());
     if rs.prompt.trim().is_empty() {
         if let Some(prompt) = info.prompt {
             rs.prompt = prompt;
@@ -443,6 +446,9 @@ fn fix_text(rs: &mut ReviewState) -> String {
 #[derive(Default)]
 struct Actions {
     open_render: Option<PathBuf>,
+    copy_prompt: bool,
+    copy_inputs: bool,
+    to_chat: bool,
     open_reference: Option<PathBuf>,
     remove_reference: bool,
     prompt_from_write: bool,
@@ -530,6 +536,27 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Actions) {
     if let Some(path) = acts.open_render {
         open_render(app, path);
     }
+    if acts.copy_prompt {
+        let prompt = app.review.prompt_text().trim().to_string();
+        if prompt.is_empty() {
+            app.toast(ToastKind::Warn, "No prompt to copy");
+        } else {
+            ctx.copy_text(prompt);
+            app.toast(ToastKind::Info, "Prompt copied to the clipboard");
+        }
+    }
+    if acts.copy_inputs {
+        if let Some(render) = app.review.render.as_ref().map(|m| m.path.clone()) {
+            let info = app.review.render_info.clone().unwrap_or_default();
+            ctx.copy_text(video::render_inputs_text(&render, &info));
+            app.toast(ToastKind::Info, "The render's inputs copied to the clipboard");
+        }
+    }
+    if acts.to_chat {
+        if let Some(render) = app.review.render.as_ref().map(|m| m.path.clone()) {
+            super::chat::open_render(app, render);
+        }
+    }
     if let Some(path) = acts.open_reference {
         open_reference(app, path);
         app.review.mark_dirty(app.time);
@@ -612,6 +639,28 @@ fn media_line(ui: &mut Ui, media: &Media) {
     }
 }
 
+/// Copy the open render's prompt or inputs, or take it all to a new chat.
+fn render_buttons(ui: &mut Ui, info: Option<&RenderInfo>, acts: &mut Actions) {
+    ui.horizontal_wrapped(|ui| {
+        let reading = info.is_none();
+        if ui.small_button(format!("{} Copy prompt", icons::COPY)).on_hover_text("The prompt below").clicked() {
+            acts.copy_prompt = true;
+        }
+        let tip = "The render, its seed, the pictures it read and its motion video, as lines of text";
+        if ui
+            .add_enabled(!reading, egui::Button::new(format!("{} Copy inputs", icons::COPY)).small())
+            .on_hover_text(tip)
+            .clicked()
+        {
+            acts.copy_inputs = true;
+        }
+        let tip = "A new chat with the render attached, and its prompt, pictures and motion video with it";
+        if ui.small_button(format!("{} Open in Chat", icons::CHAT)).on_hover_text(tip).clicked() {
+            acts.to_chat = true;
+        }
+    });
+}
+
 fn left_panel(ui: &mut Ui, rs: &mut ReviewState, now: f64, acts: &mut Actions) {
     ScrollArea::vertical().id_salt("review-left-scroll").auto_shrink([false, false]).show(ui, |ui| {
         widgets::panel(ui, "review-render", "Render", true, |ui| {
@@ -626,7 +675,10 @@ fn left_panel(ui: &mut Ui, rs: &mut ReviewState, now: f64, acts: &mut Actions) {
                 });
             });
             match &rs.render {
-                Some(m) => media_line(ui, m),
+                Some(m) => {
+                    media_line(ui, m);
+                    render_buttons(ui, rs.render_info.as_ref(), acts);
+                }
                 None => {
                     ui.label(
                         RichText::new(

@@ -7,12 +7,16 @@
 //! - A video is scanned by the service (`ScanVideo`: ffmpeg finds its shots and makes a still of
 //!   each, three frames in time order); the stills are cached in `video_frames` and sent as
 //!   pictures, after a line with the video's length and shot times.
+//! - A ComfyUI render (a video whose metadata holds the workflow it was made with) brings its
+//!   inputs along once scanned ([`add_render_inputs`]): its prompt as a text file that says what
+//!   it is, the pictures it read and its motion video, found in ComfyUI's input folder. Each is
+//!   its own chip, so any can be taken off before sending.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _};
 use bh3::service::{Command, Event, JobId};
-use bh3::video::{self, VideoScan};
+use bh3::video::{self, RenderInfo, VideoScan};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Margin, Rect, RichText, Sense, Ui};
 use serde::{Deserialize, Serialize};
 
@@ -129,6 +133,8 @@ pub struct PendingVideo {
     pub path: PathBuf,
     pub job: JobId,
     pub ready: Option<ChatVideo>,
+    /// Attached as a render's motion video: its own render inputs are not added.
+    pub from_render: bool,
 }
 
 /// Read a text file for a chat (UTF-8, no NUL bytes, at most 1 MiB).
@@ -212,12 +218,81 @@ pub fn add_path(app: &mut AppState, path: PathBuf) {
 }
 
 fn add_video(app: &mut AppState, path: PathBuf) {
+    scan_video(app, path, false);
+}
+
+fn scan_video(app: &mut AppState, path: PathBuf, from_render: bool) {
     if app.chat.videos.iter().any(|v| v.path == path) {
         return;
     }
     let job = app.new_job_id();
     app.send(Command::ScanVideo { id: job, video: path.clone(), starts: None, threshold: video::DEFAULT_THRESHOLD });
-    app.chat.videos.push(PendingVideo { path, job, ready: None });
+    app.chat.videos.push(PendingVideo { path, job, ready: None, from_render });
+}
+
+/// The text of a render's prompt chip: what the prompt is, then the prompt.
+pub fn render_prompt_text(render_name: &str, info: &RenderInfo, prompt: &str) -> String {
+    let mut inputs = Vec::new();
+    let pictures = info.all_pictures();
+    if !pictures.is_empty() {
+        inputs.push(format!("picture{} {}", plural(pictures.len()), pictures.join(", ")));
+    }
+    if let Some(motion) = &info.video {
+        inputs.push(format!("motion video {motion}"));
+    }
+    let mut head = format!("ComfyUI made the video {render_name} from this prompt");
+    if let Some(seed) = info.seed {
+        head.push_str(&format!(" (seed {seed})"));
+    }
+    if !inputs.is_empty() {
+        head.push_str(&format!(", with the {}", inputs.join(" and the ")));
+    }
+    format!("{head}.\n\n{}", prompt.trim())
+}
+
+/// Attach what `render` was made from: its prompt (a text chip), the pictures it read and its
+/// motion video, the files taken from ComfyUI's input folder next to its output folder.
+pub fn add_render_inputs(app: &mut AppState, render: &Path, info: &RenderInfo) {
+    let name = super::file_name(render);
+    let (mut added, mut missing) = (Vec::new(), Vec::new());
+    if let Some(prompt) = info.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
+        let file = ChatFile { name: format!("Prompt of {name}.txt"), text: render_prompt_text(&name, info, prompt) };
+        if !app.chat.files.iter().any(|f| f.name == file.name) {
+            app.chat.files.push(file);
+        }
+        added.push("its prompt".to_string());
+    }
+    let mut pictures = 0;
+    for picture in info.all_pictures() {
+        match video::render_input(render, picture) {
+            Some(path) => {
+                super::add_attachment(app, path);
+                pictures += 1;
+            }
+            None => missing.push(picture.to_string()),
+        }
+    }
+    if pictures > 0 {
+        added.push(format!("{pictures} picture{}", plural(pictures)));
+    }
+    if let Some(motion) = &info.video {
+        match video::render_input(render, motion) {
+            Some(path) => {
+                scan_video(app, path, true);
+                added.push("its motion video".to_string());
+            }
+            None => missing.push(motion.clone()),
+        }
+    }
+    if !added.is_empty() {
+        app.toast(ToastKind::Info, format!("{name} is a render: {} attached too.", added.join(", ")));
+    }
+    if !missing.is_empty() {
+        app.toast(
+            ToastKind::Warn,
+            format!("Not in ComfyUI's input folder any more: {} (attach it by hand).", missing.join(", ")),
+        );
+    }
 }
 
 /// Every file type the Attach dialog offers.
@@ -260,6 +335,8 @@ pub fn on_event(app: &mut AppState, ev: &Event) -> bool {
                 app.toast(ToastKind::Error, format!("No stills could be taken from {name}."));
                 return true;
             }
+            let render = scan.render.as_ref().filter(|_| !pending.from_render).cloned();
+            let path = pending.path.clone();
             if ready.dropped > 0 {
                 let text = format!(
                     "{} has {} shots: the first {MAX_VIDEO_SHOTS} are sent.",
@@ -270,6 +347,9 @@ pub fn on_event(app: &mut AppState, ev: &Event) -> bool {
                 app.toast(ToastKind::Warn, text);
             } else {
                 pending.ready = Some(ready);
+            }
+            if let Some(info) = render {
+                add_render_inputs(app, &path, &info);
             }
             true
         }
@@ -426,6 +506,25 @@ pub fn sent_videos(ui: &mut Ui, videos: &[ChatVideo]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renders_prompt_chip_says_what_it_is() {
+        let info = RenderInfo {
+            prompt: Some("subject_definitions:\n...".into()),
+            picture: Some("her.jpg".into()),
+            pictures: vec!["her.jpg".into(), "place.jpg".into()],
+            video: Some("dance.mp4".into()),
+            seed: Some(7),
+        };
+        let text = render_prompt_text("H3_00029_.mp4", &info, "  subject_definitions:\n...\n");
+        assert_eq!(
+            text,
+            "ComfyUI made the video H3_00029_.mp4 from this prompt (seed 7), with the pictures her.jpg, place.jpg \
+             and the motion video dance.mp4.\n\nsubject_definitions:\n..."
+        );
+        let bare = RenderInfo { prompt: Some("p".into()), ..RenderInfo::default() };
+        assert_eq!(render_prompt_text("r.mp4", &bare, "p"), "ComfyUI made the video r.mp4 from this prompt.\n\np");
+    }
 
     #[test]
     fn binary_files_are_not_text() {

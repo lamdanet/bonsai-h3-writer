@@ -433,6 +433,9 @@ pub(super) struct Acts {
     pub(super) use_as_fix: bool,
     /// Start the page from the render's prompt (v1).
     pub(super) start_from_prompt: bool,
+    copy_prompt: bool,
+    copy_inputs: bool,
+    to_chat: bool,
     /// Show the render in the centre (`true`) or the prompt again.
     pub(super) view: Option<bool>,
     tab: Option<Tab>,
@@ -470,6 +473,31 @@ pub(super) fn card(ui: &mut Ui, rc: &mut RenderCheck, current: &str, viewing: bo
         ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
     }
     made_with(ui, rc, current);
+    ui.horizontal_wrapped(|ui| {
+        let tip = "The prompt the render was made from";
+        if ui
+            .add_enabled(
+                !rc.prompt().trim().is_empty(),
+                egui::Button::new(format!("{} Copy prompt", icons::COPY)).small(),
+            )
+            .on_hover_text(tip)
+            .clicked()
+        {
+            acts.copy_prompt = true;
+        }
+        let tip = "The render, the pictures it read and its motion video, as lines of text";
+        if ui
+            .add_enabled(rc.info.is_none(), egui::Button::new(format!("{} Copy inputs", icons::COPY)).small())
+            .on_hover_text(tip)
+            .clicked()
+        {
+            acts.copy_inputs = true;
+        }
+        let tip = "A new chat with the render attached, and its prompt, pictures and motion video with it";
+        if ui.small_button(format!("{} Open in Chat", icons::CHAT)).on_hover_text(tip).clicked() {
+            acts.to_chat = true;
+        }
+    });
     let prompt = rc.prompt().trim();
     if !prompt.is_empty() && prompt != current.trim() {
         let b = ui.small_button("Start from its prompt (v1)");
@@ -885,11 +913,43 @@ pub(super) fn read_keys(ctx: &egui::Context, rc: &RenderCheck, acts: &mut Acts) 
     });
 }
 
+/// The render's inputs as lines to copy (as [`video::render_inputs_text`]): the render, each
+/// picture it read and its motion video.
+fn inputs_text(rc: &RenderCheck, render: &Path) -> String {
+    let mut lines = vec![format!("Render: {}", render.display())];
+    for (i, picture) in rc.pictures.iter().enumerate() {
+        lines.push(format!("Picture {}: {}", i + 1, picture.display()));
+    }
+    match (&rc.motion, &rc.motion_named) {
+        (Some(path), _) => lines.push(format!("Motion video: {}", path.display())),
+        (None, Some(name)) => lines.push(format!("Motion video: {name} (not found)")),
+        (None, None) => {}
+    }
+    lines.join("\n")
+}
+
 /// Carry out the render's acts (the Fix page does Use as the fix, the view and Start from its
 /// prompt).
 pub(super) fn apply(app: &mut AppState, ctx: &egui::Context, acts: &Acts) {
     let now = app.time;
     let ffmpeg = video::find_ffmpeg(app.config.ffmpeg_path.as_deref());
+    let render_path = app.fix.render.render.as_ref().map(|m| m.path.clone());
+    if acts.copy_prompt {
+        ctx.copy_text(app.fix.render.prompt().trim().to_string());
+        app.toast(ToastKind::Info, "The render's prompt copied to the clipboard");
+    }
+    if acts.copy_inputs {
+        if let Some(render) = &render_path {
+            ctx.copy_text(inputs_text(&app.fix.render, render));
+            app.toast(ToastKind::Info, "The render's inputs copied to the clipboard");
+        }
+    }
+    if acts.to_chat {
+        if let Some(render) = render_path.clone() {
+            crate::gui::chat::open_render(app, render);
+            return;
+        }
+    }
     if acts.choose_render {
         let start = app.fix.render.render.as_ref().map(|m| m.path.clone());
         let picked =
