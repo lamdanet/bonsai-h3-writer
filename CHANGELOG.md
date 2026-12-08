@@ -8,6 +8,16 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ## [Unreleased]
 
+### Added
+
+- **A render's prompt and inputs in Chat** - attach or drop a ComfyUI render in Chat and, once it
+  is scanned, its prompt (a text chip that says which video it made, the seed and the input
+  files), the pictures it read and its motion video are attached too, each its own chip; a toast
+  names inputs no longer in ComfyUI's input folder. **Open in Chat** on the Review page and Fix's
+  From a render card starts a new chat with it.
+- **Copy prompt / Copy inputs** for an open render on the Review page and Fix's From a render card:
+  its prompt, or the render, seed, pictures and motion video as lines with full paths.
+
 ### Changed
 
 - **Qwen4 35B A3B Uncensored is the model** - the catalog's only entry, `qwen4-35b-heretic`

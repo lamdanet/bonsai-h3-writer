@@ -129,6 +129,8 @@ newest video in ComfyUI's `output` folder.
 - **Open a render** (or drop it): ComfyUI saved the prompt it was made from and the files it read
   in the video, so the prompt fills in and the motion video is found in ComfyUI's `input` folder
   next to `output`. Either can be picked or pasted too (or *Take the Write page's prompt*).
+  Under the render: **Copy prompt**, **Copy inputs** (the render, its seed, its pictures and its
+  motion video as lines with full paths) and **Open in Chat** (see [Chat](#chat)).
 - **Player**: ffmpeg decodes both videos into small frames once; the reference follows the
   render's time. The timeline shows the prompt's shots and your notes - click or drag to seek;
   Space plays and pauses, Left / Right step one frame.
@@ -216,6 +218,7 @@ from the metadata: its pictures (thumbnails; also in **Show the model**, unticke
 video, or that it was made from the prompt alone. The video it copies is its motion video when
 Watch watched it; for a prompt Watch made without the video (or a motion video Watch never saw),
 the video Watch made the prompt from, found by the prompt; or **Choose the video it copies**.
+**Copy prompt**, **Copy inputs** and **Open in Chat** under its name work as on the Review page.
 
 - **Show the render**: the centre shows **Side by side** (the video and the render play
   together: click or Space, Left / Right a frame, speed, Loop; the video from where the prompt's
@@ -321,6 +324,13 @@ Talk to the model directly, as in its web UI.
   - **Videos** (mp4, mov, webm ...): ffmpeg finds the shots and each shot goes to the model as one
     picture of three frames in time order, with the video's length and shot times (at most 12
     shots, ~1,100 tokens each). Needs ffmpeg, as for reference videos.
+  - **ComfyUI renders** (a video ComfyUI saved its workflow in): once scanned, what it was made
+    from comes along, each as its own chip you can take off before sending - its **prompt** as a
+    text chip ("Prompt of H3_00029_.mp4.txt", which tells the model which video it made, the seed
+    and the input files), the **pictures** it read and its **motion video** (as a video), found
+    in ComfyUI's `input` folder next to `output`; a toast names any that are gone. Then ask about
+    the render, compare it with its motion video, or have the model change the prompt. **Open in
+    Chat** on the Review page and Fix's From a render card starts a new chat this way.
 - Right panel: system prompt (none, H3 r2v or your own; **Load from a text file...**
   makes a .txt your own), generation settings, a context usage bar (prompt tokens of the context
   size, and what the attachments add), regenerate and clear.
