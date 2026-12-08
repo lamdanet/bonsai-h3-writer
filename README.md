@@ -331,6 +331,13 @@ Talk to the model directly, as in its web UI.
     in ComfyUI's `input` folder next to `output`; a toast names any that are gone. Then ask about
     the render, compare it with its motion video, or have the model change the prompt. **Open in
     Chat** on the Review page and Fix's From a render card starts a new chat this way.
+  - **Say which attachment you mean:** click a chip (a text file, a video's still or a picture
+    tile), or drag it into the message box, and its name goes in as `@[name]` - at the cursor, or
+    where you let go. The message then tells the model that `@[name]` is the attachment with that
+    name. **Double-click a text file's chip to rename it**, so two pastes can be `@[prompt]` and
+    `@[format]` ("Fix @[prompt] so it follows @[format]"); its `@[name]`s in the message change
+    with it. With more than one attachment the model is also told each picture's file name
+    ("Picture 4 is cat.png").
 - Right panel: system prompt (none, H3 r2v or your own; **Load from a text file...**
   makes a .txt your own), generation settings, a context usage bar (prompt tokens of the context
   size, and what the attachments add), regenerate and clear.

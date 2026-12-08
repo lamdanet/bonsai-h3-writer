@@ -10,6 +10,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Name an attachment in a Chat message** - click an attachment's chip (or drag it into the
+  message box) to put `@[name]` in the message, at the cursor or where it is dropped; the message
+  tells the model what `@[name]` means. Double-click a text file's chip to rename it (its
+  mentions follow), so two pasted texts can be `@[prompt]` and `@[format]`. A message with more
+  than one attachment also names each picture to the model ("Picture 4 is cat.png").
 - **A render's prompt and inputs in Chat** - attach or drop a ComfyUI render in Chat and, once it
   is scanned, its prompt (a text chip that says which video it made, the seed and the input
   files), the pictures it read and its motion video are attached too, each its own chip; a toast
