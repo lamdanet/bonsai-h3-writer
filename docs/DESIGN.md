@@ -32,7 +32,12 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
 - Generation defaults: **thinking High** (`gen::DEFAULT_THINKING`, sent as `reasoning_effort:
   "xhigh"`) for every job the user can set - prompt writing (`writer.thinking`: Write, Watch,
   Nodes, `bh3 write`, MCP), chat, one- and two-step fixes, picture descriptions - with
-  `gen::THINKING_MAX_TOKENS` 32768 for `writer`, `chat` and `fix_max_tokens`; prompts at
+  `gen::THINKING_MAX_TOKENS` 32768 for `writer`, `chat` and `fix_max_tokens`. Every step inside a
+  job thinks at xhigh too (`gen::thinking_step`: `DEFAULT_THINKING` plus
+  `gen::STEP_THINKING_ROOM` 12,000 tokens on the step's own answer limit): Watch (`watch::params`),
+  motion texts and their combine, New action's camera lines and writing (it takes the given
+  params' thinking), Copy motion, frame details, improve's comparison, Fix plans and the plan's
+  writing step, subject details, the pose/box/head/framing questions; prompts at
   temperature 0.4. Measured with Qwen4 35B A3B (four scenarios through `bh3 write --spec-file
   --describe`, 2026-12-08): 5.5-18 minutes and 3,000-8,800 tokens per prompt, all scored 100, the
   best prompts of any model tested. Off is much faster but less careful. (Bonsai 27B, the earlier

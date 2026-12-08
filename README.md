@@ -447,7 +447,7 @@ greyed. The middle follows along: **Shots**, **What the model saw** and **Prompt
 
 How the model watches: its video input looks at only a few frames of a clip, so a shot longer than
 the **part length** (3 s by default, 2 to 5 s) is watched in parts. Each part takes three requests
-(thinking off): its **clip** (made from the decoded frames) - what the subject does: every body
+(thinking xhigh, so each takes minutes): its **clip** (made from the decoded frames) - what the subject does: every body
 part, weight shifts, steps, leg crossings, what it does to the clothing, body and hair. llama-server
 takes a clip's frames at a fixed rate, so the clip plays slower (**clip speed** ½ by default;
 normal or ⅓) for the model to see more of them, and the times of its answer are put back to normal
@@ -708,7 +708,12 @@ Tips:
 
 Qwen4 35B A3B is a reasoning model, and every job you can set thinks at **High** by default (sent
 as `reasoning_effort: "xhigh"`): prompt writing (Write, Watch, Nodes, `bh3 write`, MCP), chat,
-fixes in one or two steps and picture descriptions. Prompts are written at **temperature 0.4**.
+fixes in one or two steps and picture descriptions. The steps inside a job think at xhigh too:
+Watch's watching of each part, its merges and camera lines, motion texts, New action, Copy motion,
+frame details, a Fix plan and the writing of its steps, character details and the picture checks
+(pose, framing, head). Each such step gets 12,000 tokens of room for the thinking on top of its
+answer's own limit, so a video with many shots takes a long time (minutes per request).
+Prompts are written at **temperature 0.4**.
 Measured on the RTX 4060 Laptop GPU (8 GB) with four scenarios through `bh3 write --spec-file
 --describe`:
 

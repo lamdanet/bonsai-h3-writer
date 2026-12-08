@@ -24,6 +24,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 - **Thinking High (xhigh) by default** - for prompt writing, chat, both fix methods and picture
   descriptions, with 32,768 tokens for the reasoning and the answer. Qwen4 wrote the best prompts
   of the tests with it (5-18 minutes each). Off and the other levels are still a click away.
+- **Every step inside a job thinks at xhigh too** - Watch's watching of each part, its merges and
+  camera lines, motion texts, New action, Copy motion, frame details, the improve comparison, Fix
+  plans and the writing of a plan's steps, character details and the pose / framing / head
+  questions about a picture. Each step gets 12,000 tokens of room for the thinking on top of its
+  own answer limit. Watching a video with many shots now takes a long time.
 - **Write page: a Thinking switch (High | Off)** under Length - the prompt-writing setting, also
   used for the page's picture descriptions. The page used to write with thinking off always.
 - **Server builds come from mainline llama.cpp** (release `b13056`) instead of PrismML's fork,
