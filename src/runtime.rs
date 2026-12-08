@@ -2521,25 +2521,60 @@ pub struct LaunchProfile {
     pub image_max_tokens: u32,
     /// `--no-mmproj-offload`: the vision projector runs on the CPU, leaving the GPU to the model.
     pub mmproj_cpu: bool,
+    /// Measured memory by context: (context, VRAM MB, llama-server's RAM MB), smallest first.
+    pub measured: &'static [(u32, u32, u32)],
 }
 
 /// Qwen4 35B A3B GSQ-RCO IQ3_XXS on the RTX 4060 Laptop 8 GB / 16 GB RAM (2026-12-08): 15.5 GB of
 /// weights, the 41 GB n-gram table read from the disk (llama.cpp's `--lazy-mode auto`). Only 10 of
-/// its 41 layers keep a KV cache (2 KV heads), yet the 256K context with its compute buffers fills
-/// the GPU (7.9 GB measured): every layer's experts stay in RAM (`--n-cpu-moe 30` spilled 3.7 GB
-/// into shared GPU memory). 13-15 tok/s generated warm, 75 tok/s prompt, ~20 s load.
+/// its 41 layers keep a KV cache (2 KV heads); every layer's experts stay in RAM. Measured with
+/// the KV cache in Q8_0 (VRAM / llama-server's RAM): 32K 3.9 / 5.4 GB, 128K 5.7 / 7.2 GB, 256K
+/// 7.9 / 10.4 GB - at 256K only 0.3 GB of RAM was left and Windows swapped (4.7 tok/s instead of
+/// 12), and `--n-cpu-moe 30` spilled 3.7 GB into shared GPU memory. At 128K, six layers' experts
+/// on the GPU (`--n-cpu-moe 35`) gave 15.5 tok/s against 14 but took 1.6 GB more RAM. 128K by
+/// default (the user's choice); Settings > Context size picks another ([`LaunchProfile::sized`]).
+/// 12-15 tok/s generated warm, 75 tok/s prompt, ~20 s load.
 const QWEN4_35B_A3B: LaunchProfile = LaunchProfile {
     name: "Qwen4 35B A3B (tuned for 8 GB VRAM)",
     cpu_moe_layers: 41,
     threads: 8,
-    ctx: 262_144,
+    ctx: 131_072,
     kv_cache: "q8_0",
     parallel: 1,
     ubatch: 1024,
     batch: 2048,
     image_max_tokens: crate::gen::DESCRIBE_MAX_TOKENS,
     mmproj_cpu: false,
+    measured: &[(32_768, 3_900, 5_400), (131_072, 5_700, 7_200), (262_144, 7_900, 10_400)],
 };
+
+impl LaunchProfile {
+    /// This profile with the context the user chose (Settings > Context size, `BONSAI_CTX`);
+    /// `None` or 0 keeps the profile's own.
+    pub fn sized(self, ctx: Option<u32>) -> LaunchProfile {
+        LaunchProfile { ctx: ctx.filter(|&n| n > 0).unwrap_or(self.ctx), ..self }
+    }
+
+    /// VRAM and RAM (MB) at this profile's context: [`LaunchProfile::measured`], straight lines
+    /// between the measured contexts (and on past the ends); `None` without measurements.
+    pub fn memory_mb(&self) -> Option<(u32, u32)> {
+        let points = self.measured;
+        if points.is_empty() {
+            return None;
+        }
+        if points.len() == 1 {
+            return Some((points[0].1, points[0].2));
+        }
+        let x = f64::from(self.ctx);
+        let i = points.windows(2).position(|w| x <= f64::from(w[1].0)).unwrap_or(points.len() - 2);
+        let (a, b) = (points[i], points[i + 1]);
+        let at = |ya: u32, yb: u32| {
+            let slope = (f64::from(yb) - f64::from(ya)) / (f64::from(b.0) - f64::from(a.0));
+            (f64::from(ya) + slope * (x - f64::from(a.0))).max(0.0).round() as u32
+        };
+        Some((at(a.1, b.1), at(a.2, b.2)))
+    }
+}
 
 /// The tuned launch for `model` (by file name): Qwen4 35B A3B; `None` for other models.
 pub fn tuned_launch(model: &Path) -> Option<LaunchProfile> {
@@ -3334,6 +3369,22 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"x").unwrap();
         path.to_path_buf()
+    }
+
+    /// Qwen4 starts at 128K unless another context is chosen; its memory comes from the
+    /// measurements, in between them on a straight line.
+    #[test]
+    fn a_tuned_launch_takes_the_chosen_context() {
+        let p = tuned_launch(Path::new("Qwen4-35B-A3B-X-00001-of-00002.gguf")).expect("profile");
+        assert_eq!((p.ctx, p.sized(None).ctx, p.sized(Some(0)).ctx), (131_072, 131_072, 131_072));
+        assert_eq!(p.sized(Some(262_144)).ctx, 262_144);
+        assert_eq!(p.sized(Some(262_144)).cpu_moe_layers, p.cpu_moe_layers, "experts stay in RAM");
+        assert_eq!(p.memory_mb(), Some((5_700, 7_200)));
+        assert_eq!(p.sized(Some(262_144)).memory_mb(), Some((7_900, 10_400)));
+        assert_eq!(p.sized(Some(65_536)).memory_mb(), Some((4_500, 6_000)));
+        assert_eq!(p.sized(Some(16_384)).memory_mb(), Some((3_600, 5_100)), "past the smallest measurement");
+        let none = LaunchProfile { measured: &[], ..p };
+        assert_eq!(none.memory_mb(), None);
     }
 
     /// The switch offers the usable Bonsai-demo folder and the remembered models whose files are

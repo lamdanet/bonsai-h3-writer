@@ -895,14 +895,13 @@ impl ServerManager {
         let build = crate::runtime::build_kind(exe).unwrap_or_default();
         let is_cpu_build = build == "cpu";
         let kv4 = env_value(opts, "BONSAI_KV4").is_some_and(|v| v.trim() == "1");
+        // Settings > Context size (0 = automatic: the tuned profile's or the default).
+        let chosen_ctx = env_value(opts, "BONSAI_CTX").and_then(|v| v.trim().parse::<u32>().ok()).filter(|&n| n > 0);
         let mut settings = DirectLaunch {
             model,
             mmproj: self.install.mmproj.as_deref().filter(|_| !vision_off),
             port: port_from_url(self.client.base_url()).unwrap_or(DEFAULT_PORT),
-            ctx: env_value(opts, "BONSAI_CTX")
-                .map(|v| v.trim().to_string())
-                .filter(|v| v.parse::<u32>().is_ok_and(|n| n > 0))
-                .unwrap_or_else(|| DIRECT_DEFAULT_CTX.to_string()),
+            ctx: chosen_ctx.map_or_else(|| DIRECT_DEFAULT_CTX.to_string(), |n| n.to_string()),
             ngl: env_value(opts, "BONSAI_NGL")
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
@@ -924,8 +923,9 @@ impl ServerManager {
             tuned: Vec::new(),
             extra_args: opts.extra_args.clone(),
         };
-        // A model that does not fit the GPU always starts with its tested settings.
-        let profile = crate::runtime::tuned_launch(model).filter(|_| !is_cpu_build);
+        // A model that does not fit the GPU always starts with its tested settings, at the context
+        // chosen in the settings.
+        let profile = crate::runtime::tuned_launch(model).filter(|_| !is_cpu_build).map(|p| p.sized(chosen_ctx));
         if let Some(p) = &profile {
             apply_profile(&mut settings, p);
         }

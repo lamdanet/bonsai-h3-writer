@@ -29,8 +29,9 @@ use super::widgets::{self, icons};
 const FACT_LABEL_W: f32 = 74.0;
 /// Below this centre width the status and GPU cards stack instead of sitting side by side.
 const TWO_CARDS_MIN_W: f32 = 760.0;
-/// Context sizes offered for `BONSAI_CTX` (0 = the launcher's RAM-based default).
-const CTX_CHOICES: [u32; 5] = [0, 8192, 16384, 32768, 65536];
+/// Context sizes offered for `BONSAI_CTX` (0 = the launcher's RAM-based default, or a tuned
+/// model's own).
+const CTX_CHOICES: [u32; 8] = [0, 8192, 16384, 32768, 65536, 131_072, 196_608, 262_144];
 /// KV cache of the 27B per context token (FP16): 64 KiB, so 16k tokens ~ 1 GiB.
 const KV_KIB_PER_TOKEN: u64 = 64;
 /// VRAM llama-server needs besides weights and KV cache (compute buffers), measured on the 4060.
@@ -533,6 +534,8 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     let gpu_total_mb = app.status.gpu.as_ref().map(|g| g.mem_total_mb).filter(|&t| t > 0);
     let run_env = app.server_ws.run.as_ref().map(|run| run.env.clone());
     let model = app.model_name();
+    // The active model's tuned launch (Qwen4 35B A3B): its context and measured memory.
+    let tuned = app.config.runtime.model.as_deref().and_then(bh3::runtime::tuned_launch);
 
     widgets::panel(ui, "srv-launch", "Launch options", true, |ui| {
         let cfg = &mut app.config;
@@ -573,14 +576,14 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             let before = cfg.ctx_size;
             egui::ComboBox::from_id_salt("srv-ctx")
                 .width(ui.available_width())
-                .selected_text(ctx_label(cfg.ctx_size))
+                .selected_text(ctx_label(cfg.ctx_size, tuned))
                 .show_ui(ui, |ui| {
                     let mut choices = CTX_CHOICES.to_vec();
                     if !choices.contains(&cfg.ctx_size) {
                         choices.push(cfg.ctx_size);
                     }
                     for choice in choices {
-                        ui.selectable_value(&mut cfg.ctx_size, choice, ctx_label(choice));
+                        ui.selectable_value(&mut cfg.ctx_size, choice, ctx_label(choice, tuned));
                     }
                 })
                 .response
@@ -589,21 +592,47 @@ fn launch_panel(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
                 );
             save |= cfg.ctx_size != before;
         });
+        // A tuned model: its measured memory at the chosen context (the estimate below counts
+        // every weight on the GPU).
+        let env = cfg.launcher_env();
+        let set_ctx = env_value(&env, "BONSAI_CTX").and_then(|v| v.trim().parse::<u32>().ok());
+        if let Some((sized, (vram, ram))) = tuned.map(|p| p.sized(set_ctx)).and_then(|p| p.memory_mb().map(|m| (p, m)))
+        {
+            widgets::prop_row(ui, "", |ui| {
+                let tight = vram > 7_500 || ram > 9_000;
+                let note = format!(
+                    "{}K: ≈ {:.1} GB of VRAM + {:.1} GB of RAM (measured; experts in RAM){}",
+                    sized.ctx / 1024,
+                    f64::from(vram) / 1000.0,
+                    f64::from(ram) / 1000.0,
+                    if tight { " - close other programs" } else { "" }
+                );
+                let color = if tight { Palette::WARN } else { Palette::TEXT_DIM };
+                ui.add(egui::Label::new(RichText::new(note).small().color(color)).wrap()).on_hover_text(
+                    "Measured on the RTX 4060 Laptop 8 GB / 16 GB RAM with a Q8_0 KV cache: 32K 3.9 + 5.4 GB, \
+                     128K 5.7 + 7.2 GB, 256K 7.9 + 10.4 GB (other contexts in between).\n\
+                     At 256K only 0.3 GB of RAM was left and Windows swapped: about 3 times slower.",
+                );
+            });
+        }
         // What the launcher gets decides the estimate (extra env wins over the options above).
-        let need = vram_need(weights_mb.unwrap_or_default(), &cfg.launcher_env(), running_ctx);
-        widgets::prop_row(ui, "", |ui| {
-            let note = if need.auto_ctx {
-                "Auto: 16k with 12-23 GB RAM".to_string()
-            } else {
-                let kv = if need.kv4 { " (q4_0)" } else { "" };
-                format!("≈ {:.1} GiB of VRAM for the context{kv}", need.context as f64 / 1024.0)
-            };
-            ui.add(egui::Label::new(RichText::new(note).small().color(Palette::TEXT_DIM)).wrap()).on_hover_text(
-                "The KV cache takes ~64 KiB of VRAM per token: 16k ≈ 1 GiB, 32k ≈ 2 GiB.\n\
-                 Auto lets the launcher choose by RAM (≤11 GB: 8k, 12-23 GB: 16k, 24-35 GB: 32k).",
-            );
-        });
-        if let (Some(_), Some(total)) = (weights_mb, gpu_total_mb) {
+        let need = vram_need(weights_mb.unwrap_or_default(), &env, running_ctx);
+        let estimate = tuned.is_none();
+        if estimate {
+            widgets::prop_row(ui, "", |ui| {
+                let note = if need.auto_ctx {
+                    "Auto: 16k with 12-23 GB RAM".to_string()
+                } else {
+                    let kv = if need.kv4 { " (q4_0)" } else { "" };
+                    format!("≈ {:.1} GiB of VRAM for the context{kv}", need.context as f64 / 1024.0)
+                };
+                ui.add(egui::Label::new(RichText::new(note).small().color(Palette::TEXT_DIM)).wrap()).on_hover_text(
+                    "The KV cache takes ~64 KiB of VRAM per token: 16k ≈ 1 GiB, 32k ≈ 2 GiB.\n\
+                     Auto lets the launcher choose by RAM (≤11 GB: 8k, 12-23 GB: 16k, 24-35 GB: 32k).",
+                );
+            });
+        }
+        if let (Some(_), Some(total), true) = (weights_mb, gpu_total_mb, estimate) {
             let total = u64::from(total);
             // With BONSAI_NGL some layers may stay in RAM: the estimate is only an upper bound.
             let too_big = need.total > total && !need.ngl_set;
@@ -834,9 +863,12 @@ fn committed(r: &egui::Response) -> bool {
     (r.changed() && !r.dragged()) || r.drag_stopped()
 }
 
-fn ctx_label(ctx: u32) -> String {
+fn ctx_label(ctx: u32, tuned: Option<bh3::runtime::LaunchProfile>) -> String {
     match ctx {
-        0 => "Auto (launcher)".into(),
+        0 => match tuned {
+            Some(p) => format!("Auto ({}k)", p.ctx / 1024),
+            None => "Auto (launcher)".into(),
+        },
         n if n.is_multiple_of(1024) => format!("{} ({}k)", fmt_int(u64::from(n)), n / 1024),
         n => format!("{} (custom)", fmt_int(u64::from(n))),
     }
@@ -1741,9 +1773,12 @@ mod tests {
 
     #[test]
     fn context_labels_and_memory() {
-        assert_eq!(ctx_label(0), "Auto (launcher)");
-        assert_eq!(ctx_label(16384), "16,384 (16k)");
-        assert_eq!(ctx_label(12000), "12,000 (custom)");
+        assert_eq!(ctx_label(0, None), "Auto (launcher)");
+        assert_eq!(ctx_label(16384, None), "16,384 (16k)");
+        assert_eq!(ctx_label(12000, None), "12,000 (custom)");
+        let qwen4 = bh3::runtime::tuned_launch(Path::new("Qwen4-35B-A3B-X-00001-of-00002.gguf"));
+        assert_eq!(ctx_label(0, qwen4), "Auto (128k)", "a tuned model's own context");
+        assert_eq!(ctx_label(262_144, qwen4), "262,144 (256k)");
         assert_eq!(kv_mb(16384), 1024);
         assert_eq!(fmt_mb(5671), "5.5 GB");
         assert_eq!(fmt_mb(600), "600 MB");
