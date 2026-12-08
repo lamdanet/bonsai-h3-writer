@@ -14,8 +14,7 @@ use eframe::egui::{self, Align, Color32, Key, Layout, RichText};
 use super::theme::{self, Palette};
 use super::widgets::{self, icons};
 use super::{
-    camera_ws, chat, fix_ws, history_ws, library_ws, lora_panel, models_ws, nodes_ws, review_ws, server_ws, settings,
-    setup, statusbar, topbar, write,
+    chat, history_ws, library_ws, lora_panel, models_ws, nodes_ws, server_ws, settings, setup, statusbar, topbar,
 };
 
 /// Area id of the toasts (a foreground layer that does not take Esc).
@@ -24,17 +23,10 @@ const TOASTS_ID: &str = "bh3-toasts";
 /// The workspaces (icons in the sidebar).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Workspace {
-    /// Pictures, what happens and a length: one button writes the prompt.
-    Write,
-    Review,
-    Camera,
     Nodes,
-    Fix,
     History,
     Chat,
     Library,
-    /// LoRA trigger phrases: a message for Bonsai's chat that adds them to a prompt.
-    Loras,
     /// A ComfyUI input copy of a video (24 fps, small, a part, with sound).
     Convert,
     /// A video to its prompt: Bonsai watches it shot by shot (its video input and still frames),
@@ -48,28 +40,20 @@ pub enum Workspace {
     /// A watched video's motion on another subject WITH the video as <Video 1>, the ticked shots
     /// made into ComfyUI's input video (Watch's video and watching, shared).
     MotionTransfer,
-    /// A prompt that works, written again with a new action.
-    NewAction,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 16] {
+    pub fn all() -> [Workspace; 10] {
         [
             Workspace::Watch,
             Workspace::MotionTransfer,
             Workspace::CopyMotion,
-            Workspace::Write,
-            Workspace::NewAction,
-            Workspace::Review,
-            Workspace::Camera,
             Workspace::Nodes,
-            Workspace::Fix,
             Workspace::History,
             Workspace::Chat,
             Workspace::Library,
-            Workspace::Loras,
             Workspace::Convert,
             Workspace::Server,
             Workspace::Settings,
@@ -77,19 +61,13 @@ impl Workspace {
     }
     pub fn label(&self) -> &'static str {
         match self {
-            Workspace::Write => "Write",
-            Workspace::Review => "Review",
-            Workspace::Camera => "Camera",
             Workspace::Nodes => "Nodes",
-            Workspace::Fix => "Fix",
             Workspace::Chat => "Chat",
             Workspace::Library => "Library",
-            Workspace::Loras => "LoRAs",
             Workspace::Convert => "Convert",
             Workspace::Watch => "Watch",
             Workspace::CopyMotion => "Copy motion",
             Workspace::MotionTransfer => "Motion transfer",
-            Workspace::NewAction => "New action",
             Workspace::History => "History",
             Workspace::Server => "Model",
             Workspace::Settings => "Settings",
@@ -98,19 +76,13 @@ impl Workspace {
     pub fn icon(&self) -> &'static str {
         use super::widgets::icons;
         match self {
-            Workspace::Write => icons::WRITE,
-            Workspace::Review => icons::REVIEW,
-            Workspace::Camera => icons::CAMERA,
             Workspace::Nodes => icons::NODES,
-            Workspace::Fix => icons::FIX,
             Workspace::Chat => icons::CHAT,
             Workspace::Library => icons::LIBRARY,
-            Workspace::Loras => icons::LORAS,
             Workspace::Convert => icons::FILM_STRIP,
             Workspace::Watch => icons::WATCH,
             Workspace::CopyMotion => icons::COPY_MOTION,
             Workspace::MotionTransfer => icons::MOTION_TRANSFER,
-            Workspace::NewAction => icons::NEW_ACTION,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
             Workspace::Settings => icons::SETTINGS,
@@ -120,20 +92,14 @@ impl Workspace {
     /// model the app talks to.
     pub fn subtitle(&self, model: &ModelName) -> String {
         let text = match self {
-            Workspace::Write => "Pictures and what happens: one button writes and checks the H3 prompt",
-            Workspace::Review => "A render beside its reference video: what each shot got wrong",
-            Workspace::Camera => "Each shot's camera in 3D: where it stands, how high, how it moves",
             Workspace::Nodes => "Build a prompt as a graph of pictures, people and a shot",
-            Workspace::Fix => "Fix a prompt, also from a render of it: every fix becomes a version",
             Workspace::Chat => "Talk with {model}",
             Workspace::Library => "System prompts, templates, fixes and guides",
-            Workspace::Loras => "Your LoRAs, their trigger phrases, and rules to paste into the chat",
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Watch => "A video to its prompt, step by step: {model} watches it, you change what you like",
             Workspace::CopyMotion => {
                 "A video's movements done by the subject of a picture: no video in ComfyUI, each movement given time"
             }
-            Workspace::NewAction => "A prompt that works, written again with another action in your words",
             Workspace::MotionTransfer => "Make the subject of your picture move like a video",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The model server: which model runs, its files and the GPU",
@@ -141,24 +107,17 @@ impl Workspace {
         };
         model.fill(text)
     }
-    /// From a name like `write`, `chat`, `model` / `server` (`bonsai`: the page's old name).
+    /// From a name like `watch`, `chat`, `model` / `server` (`bonsai`: the page's old name). The
+    /// removed pages (Write, New action, Review, Camera, Fix, LoRAs) give none: Watch opens.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            // The Motion page is gone: a saved `motion` opens Write.
-            "write" | "motion" => Some(Workspace::Write),
-            "review" => Some(Workspace::Review),
-            "camera" | "cameras" | "3d" => Some(Workspace::Camera),
             "nodes" | "node" => Some(Workspace::Nodes),
-            "fix" => Some(Workspace::Fix),
             "chat" => Some(Workspace::Chat),
             "library" => Some(Workspace::Library),
-            "loras" | "lora" => Some(Workspace::Loras),
             "convert" | "prep" => Some(Workspace::Convert),
             "watch" => Some(Workspace::Watch),
             "copy motion" | "copy" | "copy-motion" => Some(Workspace::CopyMotion),
             "motion transfer" | "transfer" | "motion-transfer" => Some(Workspace::MotionTransfer),
-            "new action" | "action" | "new-action" => Some(Workspace::NewAction),
-            "improve" => Some(Workspace::Fix),
             "history" => Some(Workspace::History),
             "server" | "model" | "bonsai" | "models" => Some(Workspace::Server),
             "settings" => Some(Workspace::Settings),
@@ -218,28 +177,16 @@ pub struct AppState {
     pub show_setup: bool,
     pub setup: setup::SetupState,
     pub settings: settings::SettingsState,
-    /// The Write page: pictures, what happens, length and its prompt.
-    pub write: write::WriteState,
-    /// The LoRAs ComfyUI has and the saved ones (the Nodes LoRA picker, the LoRAs page).
+    /// The LoRAs ComfyUI has and the saved ones (the Nodes LoRA picker).
     pub loras: lora_panel::LoraLibrary,
     /// The Nodes canvas.
     pub nodes: nodes_ws::NodesState,
-    /// The versions of the prompt being fixed.
-    pub fix: fix_ws::FixState,
-    /// A render, its reference video and the notes on it.
-    pub review: review_ws::ReviewState,
-    /// The prompt whose cameras the Camera workspace shows.
-    pub camera: camera_ws::CameraState,
     pub chat: chat::ChatState,
     pub history: history_ws::HistoryState,
     pub library_ws: library_ws::LibraryState,
-    /// The LoRAs workspace.
-    pub loras_ws: super::loras_ws::LorasState,
     /// The Convert workspace.
     pub convert: super::convert_ws::ConvertState,
     pub watch: super::watch_ws::WatchState,
-    /// The New action workspace.
-    pub action: super::action_ws::ActionState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -497,19 +444,13 @@ impl BonsaiApp {
             show_setup,
             setup: setup::SetupState::default(),
             settings: settings::SettingsState::default(),
-            write: write::WriteState::default(),
             loras: lora_panel::LoraLibrary::default(),
             nodes: nodes_ws::NodesState::default(),
-            fix: fix_ws::FixState::default(),
-            review: review_ws::ReviewState::default(),
-            camera: camera_ws::CameraState::default(),
             chat: chat::ChatState::default(),
             history: history_ws::HistoryState::default(),
             library_ws: library_ws::LibraryState::default(),
-            loras_ws: Default::default(),
             convert: Default::default(),
             watch: Default::default(),
-            action: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -524,9 +465,6 @@ impl BonsaiApp {
         if let Some(warning) = config_warning {
             state.toast(ToastKind::Warn, warning);
         }
-        // The Write page of the last session (or the demo) before any workspace is shown.
-        write::init(&mut state);
-
         // The page shown last (Watch the first time).
         if let Some(ws) = Workspace::from_name(&state.config.last_workspace) {
             state.workspace = ws;
@@ -577,15 +515,10 @@ impl BonsaiApp {
                 Event::Error(text) => self.state.toast(ToastKind::Error, text),
                 Event::ShutdownComplete => {}
                 other => {
-                    write::on_event(&mut self.state, &other);
                     nodes_ws::on_event(&mut self.state, &other);
-                    fix_ws::on_event(&mut self.state, &other);
-                    review_ws::on_event(&mut self.state, &other);
                     chat::on_event(&mut self.state, &other);
                     library_ws::on_event(&mut self.state, &other);
-                    super::loras_ws::on_event(&mut self.state, &other);
                     super::watch_ws::on_event(&mut self.state, &other);
-                    super::action_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);
@@ -766,8 +699,6 @@ impl eframe::App for BonsaiApp {
         let dialog_keys = self.close_confirm && take_dialog_keys(ctx);
         self.state.apply_theme_if_changed(ctx);
         self.route_events();
-        // The elapsed time of a running prompt counts on every workspace.
-        write::update_activity(&mut self.state);
         chat::refresh_activity(&mut self.state);
         // Launch settings of the running server and library files changed on disk, on any workspace.
         server_ws::track_run(&mut self.state);
@@ -779,19 +710,13 @@ impl eframe::App for BonsaiApp {
         topbar::show(&mut self.state, ctx);
         statusbar::show(&mut self.state, ctx);
         match self.state.workspace {
-            Workspace::Write => write::show(&mut self.state, ctx),
-            Workspace::Review => review_ws::show(&mut self.state, ctx),
-            Workspace::Camera => camera_ws::show(&mut self.state, ctx),
             Workspace::Nodes => nodes_ws::show(&mut self.state, ctx),
-            Workspace::Fix => fix_ws::show(&mut self.state, ctx),
             Workspace::Chat => chat::show(&mut self.state, ctx),
             Workspace::Library => library_ws::show(&mut self.state, ctx),
-            Workspace::Loras => super::loras_ws::show(&mut self.state, ctx),
             Workspace::Convert => super::convert_ws::show(&mut self.state, ctx),
             Workspace::Watch => super::watch_ws::show(&mut self.state, ctx),
             Workspace::CopyMotion => super::watch_ws::show_copy(&mut self.state, ctx),
             Workspace::MotionTransfer => super::watch_ws::show_transfer(&mut self.state, ctx),
-            Workspace::NewAction => super::action_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),
             Workspace::Settings => settings::show(&mut self.state, ctx),
@@ -804,7 +729,6 @@ impl eframe::App for BonsaiApp {
         self.guard_close(ctx, dialog_keys);
         self.show_toasts(ctx);
         self.handle_screenshot(ctx);
-        write::autosave(&mut self.state, false);
         nodes_ws::autosave(&mut self.state, false);
         self.focus_last_frame = ctx.memory(|m| m.focused().is_some());
         // Status (server state, GPU, idle timer) changes without input: refresh twice a second.
@@ -817,7 +741,6 @@ impl eframe::App for BonsaiApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        write::autosave(&mut self.state, true);
         nodes_ws::autosave(&mut self.state, true);
         chat::flush_pending(&mut self.state);
         super::watch_ws::flush(&mut self.state);

@@ -1,11 +1,11 @@
 //! The LoRAs ComfyUI has and the saved ones ([`LoraLibrary`], `AppState::loras`), for the Nodes
-//! LoRA node's picker and the LoRAs workspace.
+//! LoRA node's picker.
 //!
 //! - The choices are the LoRA files in ComfyUI's folders ([`bh3::lora_scan`]), each with the
 //!   saved LoRA that belongs to it (`loras.json`), plus saved LoRAs without a file found
 //!   ([`choices`]).
 //! - A LoRA's state in one line ([`state_line`]): what it puts in, that it needs nothing, or that
-//!   it has no usable trigger yet (then the LoRAs workspace edits it).
+//!   it has no usable trigger yet (then `bh3 loras` edits it).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -144,13 +144,13 @@ pub fn state_line(l: &Lora) -> (String, egui::Color32) {
     } else if usable > 0 {
         (plural_phrases(usable), Palette::TEXT_DIM)
     } else if !l.clean_triggers().is_empty() {
-        ("its trigger is a whole description: edit it on the LoRAs page".to_string(), Palette::WARN)
+        ("its trigger is a whole description: edit it with bh3 loras".to_string(), Palette::WARN)
     } else {
-        ("no trigger words yet: add them on the LoRAs page".to_string(), Palette::WARN)
+        ("no trigger words yet: add them with bh3 loras".to_string(), Palette::WARN)
     }
 }
 
-/// Read the saved LoRAs once (the LoRAs workspace).
+/// Read the saved LoRAs once.
 pub fn load_saved(app: &mut AppState) {
     if let Some(err) = app.loras.load() {
         app.toast(ToastKind::Error, err);

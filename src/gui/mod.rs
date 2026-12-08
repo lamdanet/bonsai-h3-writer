@@ -2,21 +2,16 @@
 //! title and the Bonsai switch, editor areas with headers, side regions with collapsible cards,
 //! and a status bar.
 
-pub mod action_ws;
 pub mod app;
-pub mod camera_ws;
 pub mod chat;
 pub mod convert_ws;
-pub mod fix_ws;
 pub mod history_ws;
 pub mod library_ws;
 pub mod lora_panel;
-pub mod loras_ws;
 pub mod markdown;
 pub mod models_ws;
 pub mod nodes_ws;
 pub mod prompt_common;
-pub mod review_ws;
 pub mod server_ws;
 pub mod settings;
 pub mod setup;
@@ -28,6 +23,5 @@ pub mod util;
 pub mod video_panel;
 pub mod watch_ws;
 pub mod widgets;
-pub mod write;
 
 pub use app::BonsaiApp;

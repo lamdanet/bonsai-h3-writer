@@ -363,7 +363,6 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
     }
     let mut parts = vec![Part::Text("Ready".to_string(), Palette::TEXT_DIM)];
     let hints: &[(&str, &str)] = match app.workspace {
-        Workspace::Write => &[("Ctrl+Enter", "Write prompt"), ("Esc", "Cancel")],
         Workspace::Nodes => &[
             ("Double-click", "Search nodes"),
             ("Middle-drag", "Pan"),
@@ -371,18 +370,13 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
             ("Delete", "Remove"),
             ("Ctrl+Enter", "Run"),
         ],
-        Workspace::Fix => &[("Ctrl+Enter", "Fix"), ("Esc", "Cancel")],
-        Workspace::Camera => &[("Drag", "Turn the view"), ("Scroll", "Zoom"), ("Double-click", "Reset")],
-        Workspace::Review => &[("Space", "Play / pause"), ("Left / Right", "One frame"), ("Enter", "Add the note")],
         Workspace::Chat => &[("Enter", "Send"), ("Shift+Enter", "New line"), ("Esc", "Stop")],
         Workspace::Library => &[("Ctrl+S", "Save")],
         Workspace::History
-        | Workspace::Loras
         | Workspace::Convert
         | Workspace::Watch
         | Workspace::CopyMotion
         | Workspace::MotionTransfer
-        | Workspace::NewAction
         | Workspace::Server
         | Workspace::Settings => &[],
     };

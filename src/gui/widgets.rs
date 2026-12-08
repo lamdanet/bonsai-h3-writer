@@ -16,10 +16,7 @@ pub mod icons {
     use egui_phosphor::regular as ph;
 
     pub const WRITE: &str = ph::PENCIL_SIMPLE_LINE;
-    pub const REVIEW: &str = ph::MONITOR_PLAY;
-    pub const CAMERA: &str = ph::VIDEO_CAMERA;
     pub const SKIP_BACK: &str = ph::SKIP_BACK;
-    pub const SKIP_FORWARD: &str = ph::SKIP_FORWARD;
     pub const LEFT: &str = ph::CARET_LEFT;
     pub const NODES: &str = ph::GRAPH;
     pub const FIX: &str = ph::BANDAIDS;
@@ -51,13 +48,11 @@ pub mod icons {
     pub const FRAMES: &str = ph::FRAME_CORNERS;
     pub const WATCH: &str = ph::EYE;
     pub const COPY_MOTION: &str = ph::PERSON_SIMPLE_RUN;
-    pub const NEW_ACTION: &str = ph::SHUFFLE;
     pub const MOTION_TRANSFER: &str = ph::USER_SWITCH;
     pub const VISION_ON: &str = ph::EYE;
     pub const VISION_OFF: &str = ph::EYE_SLASH;
     pub const PAPERCLIP: &str = ph::PAPERCLIP;
     pub const TUNE: &str = ph::SLIDERS_HORIZONTAL;
-    pub const LORAS: &str = ph::SPARKLE;
     pub const THINK: &str = ph::LIGHTBULB;
     pub const SEARCH: &str = ph::MAGNIFYING_GLASS;
     pub const NOTE: &str = ph::NOTE_PENCIL;
@@ -79,7 +74,6 @@ pub mod icons {
     pub const PASTE: &str = ph::CLIPBOARD_TEXT;
     pub const SELECT_ALL: &str = ph::SELECTION_ALL;
     pub const EDIT: &str = ph::PENCIL_SIMPLE;
-    pub const ARROW_RIGHT: &str = ph::ARROW_RIGHT;
 }
 
 /// Colour for a lint severity / toast kind name.

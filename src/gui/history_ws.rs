@@ -20,7 +20,7 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 
-use super::app::{AppState, ToastKind, Workspace};
+use super::app::{AppState, ToastKind};
 use super::chat::{came_back, confirm_popup};
 use super::theme::Palette;
 use super::util;
@@ -260,7 +260,6 @@ fn speed(entry: &HistoryEntry) -> f64 {
 enum Action {
     Select(String),
     Open(String),
-    OpenFix(String),
     ToggleStar(String),
     CopyPrompt(String),
     CopyRequest(String),
@@ -270,15 +269,13 @@ enum Action {
     Sort(SortBy),
     Refresh,
     ClearFilter,
-    GoWrite,
     OpenFolder,
 }
 
 fn apply(app: &mut AppState, ctx: &egui::Context, action: Action) {
     match action {
         Action::Select(id) => app.history.selected = Some(id),
-        Action::Open(id) => open_in_write(app, &id),
-        Action::OpenFix(id) => open_in_fix(app, &id),
+        Action::Open(id) => open_in_chat(app, &id),
         Action::ToggleStar(id) => toggle_star(app, &id),
         Action::CopyPrompt(id) => {
             if let Some(entry) = app.history.entry(&id) {
@@ -310,7 +307,6 @@ fn apply(app: &mut AppState, ctx: &egui::Context, action: Action) {
             app.toast(ToastKind::Info, format!("History reloaded: {n} prompt{}.", if n == 1 { "" } else { "s" }));
         }
         Action::ClearFilter => app.history.clear_filter(),
-        Action::GoWrite => app.workspace = Workspace::Write,
         Action::OpenFolder => {
             let dir = app.history.dir.clone().unwrap_or_else(history::history_dir);
             if let Err(e) = util::open_path(&dir) {
@@ -320,27 +316,27 @@ fn apply(app: &mut AppState, ctx: &egui::Context, action: Action) {
     }
 }
 
-fn open_in_write(app: &mut AppState, id: &str) {
-    let Some(entry) = app.history.entry(id).cloned() else {
+/// A new chat with the entry's prompt attached as a text file.
+fn open_in_chat(app: &mut AppState, id: &str) {
+    let Some(entry) = app.history.entry(id) else {
         return;
     };
-    super::write::open_entry(app, &entry);
+    let name = format!("{}.txt", chat_file_stem(&shown_title(entry)));
+    let text = entry.output.clone();
+    super::chat::open_text(app, &name, &text);
 }
 
-/// The entry and the fixes before it (its parents that History still has) become the versions of
-/// the Fix workspace.
-fn open_in_fix(app: &mut AppState, id: &str) {
-    let mut chain: Vec<HistoryEntry> = Vec::new();
-    let mut at = Some(id.to_string());
-    while let Some(entry) = at.as_deref().and_then(|i| app.history.entry(i)) {
-        if chain.iter().any(|c| c.id == entry.id) {
-            break;
-        }
-        at = entry.parent_id.clone();
-        chain.push(entry.clone());
+/// `title` as a short file name (no characters a file name cannot have).
+fn chat_file_stem(title: &str) -> String {
+    let clean: String =
+        title.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { ' ' } else { c }).collect();
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    let stem = ellipsize(&words.join(" "), 48);
+    if stem.is_empty() {
+        "Prompt".to_string()
+    } else {
+        stem
     }
-    chain.reverse();
-    super::fix_ws::open_entries(app, &chain);
 }
 
 fn toggle_star(app: &mut AppState, id: &str) {
@@ -541,7 +537,7 @@ fn filter_panel(app: &mut AppState, ui: &mut Ui) {
         widgets::panel(ui, "history-keys", "Keys", false, |ui| {
             egui::Grid::new("history-keys-grid").num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
                 for (key, what) in [
-                    ("Double-click, Enter", "Open in Write"),
+                    ("Double-click, Enter", "Open in Chat"),
                     ("Up, Down", "Select"),
                     ("Ctrl+C", "Copy the prompt"),
                     ("S", "Star"),
@@ -580,9 +576,9 @@ fn list_area(app: &mut AppState, ui: &mut Ui) {
         empty_list(
             ui,
             "No prompts yet",
-            "Prompts written in the Write workspace are saved here.",
-            "Go to Write",
-            Action::GoWrite,
+            "Prompts written by Watch, Motion transfer, Copy motion, Nodes and bh3 are saved here.",
+            "Reload",
+            Action::Refresh,
             &mut actions,
         );
     } else if shown == 0 {
@@ -784,8 +780,7 @@ fn row_menu(ui: &mut Ui, entry: &HistoryEntry, actions: &mut Vec<Action>) {
     ui.set_min_width(180.0);
     let id = entry.id.clone();
     let items = [
-        ("Open in Write", "Enter", Action::Open(id.clone())),
-        ("Open in Fix", "", Action::OpenFix(id.clone())),
+        ("Open in Chat", "Enter", Action::Open(id.clone())),
         ("Copy prompt", "Ctrl+C", Action::CopyPrompt(id.clone())),
         ("Copy request", "", Action::CopyRequest(id.clone())),
         (if entry.starred { "Unstar" } else { "Star" }, "S", Action::ToggleStar(id.clone())),
@@ -814,7 +809,6 @@ fn preview_area(app: &mut AppState, ui: &mut Ui) {
     let st = &app.history;
     let entry = st.selected_entry();
     let has = entry.is_some();
-    let page = "Write";
     let starred = entry.is_some_and(|e| e.starred);
     let id = entry.map(|e| e.id.clone()).unwrap_or_default();
     widgets::area_header(ui, "Preview", |ui| {
@@ -830,15 +824,9 @@ fn preview_area(app: &mut AppState, ui: &mut Ui) {
         if export.clicked() {
             actions.push(Action::Export(id.clone()));
         }
-        let fix = ui
-            .add_enabled(has, egui::Button::new(format!("{} Open in Fix", icons::FIX)))
-            .on_hover_text("Fix it in the Fix workspace: it and the fixes before it become versions");
-        if fix.clicked() {
-            actions.push(Action::OpenFix(id.clone()));
-        }
-        let open = ui
-            .add_enabled(has, egui::Button::new(format!("{} Open in {page}", icons::WRITE)))
-            .on_hover_text(format!("Edit the request or fix the prompt on the {page} page (Enter or double-click)"));
+        let open = ui.add_enabled(has, egui::Button::new(format!("{} Open in Chat", icons::CHAT))).on_hover_text(
+            "A new chat with this prompt attached, to ask about it or change it (Enter or double-click)",
+        );
         if open.clicked() {
             actions.push(Action::Open(id.clone()));
         }
@@ -979,8 +967,7 @@ fn meta_line(ui: &mut Ui, entry: &HistoryEntry, parent_title: Option<&str>, acti
         }
         if entry.spec.is_some() {
             dot(ui);
-            ui.label(dim("builder form saved".to_string()))
-                .on_hover_text("Open in Write restores its pictures, what happens and the length");
+            ui.label(dim("builder form saved".to_string()));
         }
         if let Some(parent) = &entry.parent_id {
             dot(ui);

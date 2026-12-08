@@ -226,7 +226,7 @@ enum Cmd {
     /// A video Watch watched, as the Copy motion page makes it: the shots' movements without times
     /// (found with the model when missing) and the prompt without the video
     CopyMotion(CopyMotionArgs),
-    /// A prompt that works, written again with a new action (the New action page)
+    /// A prompt that works, written again with a new action
     NewAction(NewActionArgs),
     /// List the request templates
     Templates(TemplatesArgs),

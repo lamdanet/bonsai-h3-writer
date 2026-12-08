@@ -29,7 +29,7 @@ use eframe::egui::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::app::{AppState, ToastKind, Workspace};
+use super::app::{AppState, ToastKind};
 use super::text_menu;
 use super::theme::{self, Palette};
 use super::util;
@@ -66,6 +66,8 @@ const DEMO_PASTE: &str = "subject_definitions:\n<Subject 1> is the woman in <Pic
 const DEMO_INPUT: &str = "Good. Now make it 10 s: add a slow push-in while she turns the page, keep the rain sound.";
 
 const ROW_SELECTED: Color32 = Color32::from_rgb(36, 54, 98);
+/// The prompt lengths of the Write the H3 prompt template (seconds asked for).
+const PROMPT_LENGTHS: [u32; 3] = [6, 10, 15];
 const ROW_HOVER: Color32 = Color32::from_rgb(29, 32, 39);
 /// A chat picked (Ctrl / Shift+click) but not the open one.
 const ROW_PICKED: Color32 = Color32::from_rgb(30, 42, 70);
@@ -889,12 +891,12 @@ fn ensure_loaded(app: &mut AppState) {
     app.chat.scroll_to_bottom = true;
 }
 
-/// Open the Chat workspace on an empty chat with `render` attached: once scanned, its prompt, the
-/// pictures it read and its motion video come along ([`attach::add_render_inputs`]).
-pub fn open_render(app: &mut AppState, render: PathBuf) {
+/// Open the Chat workspace on an empty chat with the text file `name` (a prompt) attached.
+pub fn open_text(app: &mut AppState, name: &str, text: &str) {
     ensure_loaded(app);
     new_chat(app);
-    attach::add_path(app, render);
+    app.chat.files.push(ChatFile { name: name.to_string(), text: text.to_string() });
+    app.chat.focus_input = true;
     app.workspace = super::app::Workspace::Chat;
 }
 
@@ -1732,7 +1734,6 @@ fn conversation_row(
 struct PanelActions {
     use_as_default: bool,
     reset: bool,
-    open_write: bool,
     /// A system prompt file could not be read.
     error: Option<String>,
 }
@@ -1782,11 +1783,6 @@ fn n_panel(app: &mut AppState, ui: &mut Ui) {
     }
     if let Some(error) = actions.error.take() {
         app.toast(ToastKind::Error, error);
-    }
-    if actions.open_write {
-        // `show` stops running once Write is shown: save the preset just picked now.
-        flush_pending(app);
-        app.workspace = Workspace::Write;
     }
 }
 
@@ -1842,10 +1838,7 @@ fn system_panel(
                     fmt_int(words)
                 ),
             );
-            hint(ui, "To write prompts, use the Write workspace: pictures and what happens, then one button writes and checks.");
-            if ui.link("Open the Write workspace").clicked() {
-                actions.open_write = true;
-            }
+            hint(ui, "Templates > 2. Write the H3 prompt sends the request the writer sends.");
         }
         SystemChoice::Custom(text) => {
             let id = Id::new("chat-system-custom");
@@ -2885,7 +2878,7 @@ fn edit_banner(app: &AppState, ui: &mut Ui) -> bool {
 fn templates_menu(ui: &mut Ui, picked: &mut Option<Template>) {
     ui.menu_button(format!("{} Templates", icons::NOTE), |ui| {
         let describe = ui.button("1. Describe a picture").on_hover_text(
-            "A new chat that describes a picture with the words and settings of the Write page: \
+            "A new chat that describes a picture with the words and settings the writer uses: \
              attach the picture and send. Its answer is the description for step 2.",
         );
         if describe.clicked() {
@@ -2893,9 +2886,9 @@ fn templates_menu(ui: &mut Ui, picked: &mut Option<Template>) {
             ui.close_menu();
         }
         ui.menu_button("2. Write the H3 prompt", |ui| {
-            for seconds in super::write::LENGTHS {
+            for seconds in PROMPT_LENGTHS {
                 let length = ui.button(format!("{seconds} s")).on_hover_text(
-                    "A new chat with the H3 r2v writer prompt and the request the Write page sends. The \
+                    "A new chat with the H3 r2v writer prompt and the request the writer sends. The \
                      description of the describe chat you are in is filled in; replace [what happens] \
                      with the action and send.",
                 );
@@ -2921,7 +2914,7 @@ fn vision_toggle(ui: &mut Ui, on: bool, model: &ModelName) -> Option<bool> {
     } else {
         model.fill(
             "{model} runs without its vision projector: pictures cannot be read.\nClick to restart it with \
-             the projector (Describe and the Write page need it).",
+             the projector (Describe and Watch need it).",
         )
     };
     ui.selectable_label(on, format!("{icon} {text}")).on_hover_text(hover).clicked().then_some(!on)

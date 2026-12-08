@@ -966,7 +966,7 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         });
         hint(
             ui,
-            "Fixes (the Fix workspace, bh3 fix, MCP fix_prompt). Two steps (default): the model first lists every \
+            "Fixes (bh3 fix, MCP fix_prompt). Two steps (default): the model first lists every \
              place the fix touches in the prompt alone, without the request it came from, then writes the prompt \
              with that list. One step: one request after the conversation the prompt came from. Both think at \
              High (xhigh) by default; Off is much faster. Thinking and the answer share Max tokens.",
@@ -995,8 +995,7 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
         });
         widgets::prop_row(ui, "Pictures", |ui| {
             ui.checkbox(&mut c.auto_describe, "Describe pictures automatically").on_hover_text(
-                "Nodes: when you pick a video for a Video node, the model describes its shots that have no text \
-                 (the Write page always describes its pictures when you press Write prompt)",
+                "Nodes: when you pick a video for a Video node, the model describes its shots that have no text",
             );
         });
         hint(
@@ -1008,8 +1007,7 @@ fn writing_page(ui: &mut Ui, app: &mut AppState) {
             ui.checkbox(&mut c.video_sections, "Write motion prompts section by section").on_hover_text(
                 "A motion request with a reference video: the model writes the subjects, then each shot alone (its \
                  notes, cut and LoRA phrase); the app writes the summary, the retention lines, the style sentence \
-                 and the cut times. Off: the whole prompt in one request. The Write page always writes \
-                 section by section; this is for Nodes, bh3 and MCP",
+                 and the cut times. Off: the whole prompt in one request. For Nodes, bh3 and MCP",
             );
         });
         hint(

@@ -8,8 +8,8 @@
 //! [`Graph::whole_person`]; the description cache answers pictures seen before, like ComfyUI's
 //! cached nodes), then writes the
 //! prompt into the Prompt node, streaming, with its check score. The running node has a green
-//! outline, a failed one a red one; Cancel stops the run. The Prompt node's Open in Write loads
-//! the result into Write for checking and fixes.
+//! outline, a failed one a red one; Cancel stops the run. The Prompt node's Open in Chat starts
+//! a chat with the result attached.
 //!
 //! Widgets sit in the nodes (picture, names and notes, the Shot's length, cuts, action, camera
 //! and look, a saved-LoRA picker, the prompt). The right panel holds the selected node's
@@ -26,8 +26,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bh3::describe;
-use bh3::gen::Mode;
-use bh3::history::HistoryEntry;
 use bh3::lora::Lora;
 use bh3::nodes::{
     self, Compiled, Graph, GraphNode, NodeKind, PictureNode, Pin, PromptNode, ShotNode, SubjectNode, VideoNode, Wire,
@@ -212,7 +210,7 @@ enum Act {
     Remove(Vec<NodeId>),
     Run,
     Cancel,
-    OpenInWrite(NodeId),
+    OpenInChat(NodeId),
     Fit,
     /// What a Video node's card (or its Choose button) asked for.
     Video(NodeId, Vec<VideoEvent>),
@@ -796,8 +794,8 @@ impl SnarlViewer<NodeKind> for Viewer<'_> {
                 ui.separator();
             }
             NodeKind::Prompt(p) if !p.prompt.trim().is_empty() => {
-                if ui.button("Open in Write").clicked() {
-                    self.acts.push(Act::OpenInWrite(node));
+                if ui.button("Open in Chat").clicked() {
+                    self.acts.push(Act::OpenInChat(node));
                     ui.close_menu();
                 }
                 ui.separator();
@@ -1028,7 +1026,7 @@ fn lora_list(ui: &mut Ui, l: &mut Lora, choices: &[Lora]) {
     }
 }
 
-/// The Prompt node: the run's status, the prompt with its score, Copy and Open in Write.
+/// The Prompt node: the run's status, the prompt with its score, Copy and Open in Chat.
 fn prompt_widgets(ui: &mut Ui, node: NodeId, p: &PromptNode, writing: Option<&str>, scale: f32) -> Option<Act> {
     let width = 320.0 * scale;
     let mut act = None;
@@ -1073,10 +1071,10 @@ fn prompt_widgets(ui: &mut Ui, node: NodeId, p: &PromptNode, writing: Option<&st
                 ui.ctx().copy_text(p.prompt.clone());
             }
             let open = ui
-                .add_enabled(ready, egui::Button::new(format!("{} Open in Write", icons::WRITE)))
-                .on_hover_text("Check and fix it in Write");
+                .add_enabled(ready, egui::Button::new(format!("{} Open in Chat", icons::CHAT)))
+                .on_hover_text("A new chat with this prompt attached, to ask about it or change it");
             if open.clicked() {
-                act = Some(Act::OpenInWrite(node));
+                act = Some(Act::OpenInChat(node));
             }
         });
     });
@@ -1564,8 +1562,8 @@ fn properties(
                 widgets::code_view(ui, "nodes-prompt-text", &mut text, 14, false);
                 ui.horizontal(|ui| {
                     widgets::copy_button(ui, &p.prompt, "Copy prompt");
-                    if ui.button(format!("{} Open in Write", icons::WRITE)).clicked() {
-                        acts.push(Act::OpenInWrite(node));
+                    if ui.button(format!("{} Open in Chat", icons::CHAT)).clicked() {
+                        acts.push(Act::OpenInChat(node));
                     }
                 });
                 if let Some(id) = &p.history_id {
@@ -1845,7 +1843,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, acts: Vec<Act>, selected: &[No
             Act::Video(node, events) => video_panel::apply_events(app, VideoSlot::Node(node), events),
             Act::Run => start_run(app),
             Act::Cancel => cancel_run(app),
-            Act::OpenInWrite(node) => open_in_write(app, node),
+            Act::OpenInChat(node) => open_in_chat(app, node),
             Act::Fit => app.nodes.fit = Fit::Requested,
             Act::Flow(flow) => workflow(app, flow),
         }
@@ -1928,20 +1926,14 @@ fn pick_picture(app: &mut AppState, ctx: &egui::Context, node: NodeId) {
     ns.failed.remove(&node);
 }
 
-/// Load the result of a Prompt node into Write (its History entry when it was saved).
-fn open_in_write(app: &mut AppState, node: NodeId) {
+/// A new chat with the result of a Prompt node attached.
+fn open_in_chat(app: &mut AppState, node: NodeId) {
     let Some(NodeKind::Prompt(p)) = app.nodes.snarl.get_node(node) else { return };
     if p.prompt.trim().is_empty() {
         return;
     }
-    let entry = p.history_id.as_deref().and_then(|id| bh3::history::load(id).ok()).unwrap_or_else(|| {
-        let mut entry = HistoryEntry::new(Mode::R2v, &p.request, &p.prompt);
-        entry.id = String::new();
-        entry.lint_context = p.lint_ctx.clone();
-        entry.spec = p.spec.clone();
-        entry
-    });
-    super::write::open_entry(app, &entry);
+    let text = p.prompt.clone();
+    super::chat::open_text(app, "Nodes prompt.txt", &text);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2059,7 +2051,7 @@ fn advance(app: &mut AppState) {
         ns.run_error = Some(RunError { title: "The graph cannot run yet".to_string(), problems: compiled.problems });
         return;
     }
-    // The form: History keeps it, and Open in Write opens its pictures, action and length.
+    // The form: History keeps it.
     let mut job = match WriteJob::from_spec(&compiled.spec, app.config.writer_params.clone()) {
         Ok(job) => job,
         Err(e) => {

@@ -546,7 +546,7 @@ impl RequestSpec {
             if r.description.trim().is_empty() && !r.send_image {
                 out.push(format!(
                     "{name} has no description: describe the picture in words or let the model describe it once \
-                     (Describe now on the Write page, `bh3 describe`), or turn on send_image"
+                     (`bh3 describe`), or turn on send_image"
                 ));
             }
             if r.send_image && r.image_path.is_none() {
