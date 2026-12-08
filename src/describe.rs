@@ -308,7 +308,8 @@ pub fn thinking_room(thinking: ThinkingMode) -> u32 {
     }
 }
 
-/// Generation settings of a describe request: thinking off, temperature 0.2, [`MAX_TOKENS`].
+/// The plain settings of a describe request: thinking off, temperature 0.2, [`MAX_TOKENS`] (a
+/// [`Look`] sets the thinking; the default look thinks at xhigh).
 pub fn params() -> GenParams {
     GenParams {
         thinking: ThinkingMode::Off,
@@ -384,9 +385,10 @@ pub fn pose_messages(mut asked: Vec<ChatMessage>, description: &str) -> Vec<Chat
     asked
 }
 
-/// Generation settings of the pose question: thinking off, temperature 0, seven short lines.
+/// Generation settings of the pose question: thinking xhigh with room for it, temperature 0,
+/// seven short lines.
 pub fn pose_params() -> GenParams {
-    GenParams { temperature: 0.0, max_tokens: POSE_MAX_TOKENS, ..params() }
+    crate::gen::thinking_step(GenParams { temperature: 0.0, max_tokens: POSE_MAX_TOKENS, ..params() })
 }
 
 /// The pose answer as one sentence: "Pose: standing bent forward, facing the camera; head:
@@ -585,14 +587,16 @@ pub fn looks_closer(role: RefRole) -> bool {
     matches!(role, RefRole::Person | RefRole::SamePerson | RefRole::PersonAndPlace)
 }
 
-/// Generation settings of the box question: thinking off, temperature 0, a few tokens.
+/// Generation settings of the box question: thinking xhigh with room for it, temperature 0, a
+/// few tokens.
 pub fn box_params() -> GenParams {
-    GenParams { temperature: 0.0, max_tokens: BOX_MAX_TOKENS, ..params() }
+    crate::gen::thinking_step(GenParams { temperature: 0.0, max_tokens: BOX_MAX_TOKENS, ..params() })
 }
 
-/// Generation settings of the head question: thinking off, temperature 0, eight short lines.
+/// Generation settings of the head question: thinking xhigh with room for it, temperature 0,
+/// eight short lines.
 pub fn head_params() -> GenParams {
-    GenParams { temperature: 0.0, max_tokens: HEAD_MAX_TOKENS, ..params() }
+    crate::gen::thinking_step(GenParams { temperature: 0.0, max_tokens: HEAD_MAX_TOKENS, ..params() })
 }
 
 /// The lines of [`HEAD_QUESTION`]'s answer that it asked for, as "hair: black, ponytail" (in the
@@ -821,9 +825,10 @@ pub fn framing_messages(frames: Vec<ImageAttachment>) -> Vec<ChatMessage> {
     ]
 }
 
-/// Generation settings of the framing question: thinking off, temperature 0, a few tokens.
+/// Generation settings of the framing question: thinking xhigh with room for it, temperature 0,
+/// a few tokens.
 pub fn framing_params() -> GenParams {
-    GenParams { temperature: 0.0, max_tokens: FRAMING_MAX_TOKENS, ..params() }
+    crate::gen::thinking_step(GenParams { temperature: 0.0, max_tokens: FRAMING_MAX_TOKENS, ..params() })
 }
 
 /// The letters of each answer line that has any (`1: C F J`, `C, F, J`): the first size, facing
@@ -1580,7 +1585,11 @@ mod tests {
         assert_eq!(parts[0]["type"], "image_url", "the picture first");
         assert_eq!(parts[1]["text"], MIDDLE_QUESTION);
         assert_eq!(body["temperature"], 0.0);
-        assert_eq!(body["max_tokens"], FRAMING_MAX_TOKENS);
+        assert_eq!(
+            body["max_tokens"],
+            FRAMING_MAX_TOKENS + crate::gen::STEP_THINKING_ROOM,
+            "short, after the thinking"
+        );
 
         let body = crate::gen::build_chat_body(
             &framing_messages(vec![img.clone(), img.clone(), img]),

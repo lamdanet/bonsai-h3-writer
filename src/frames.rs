@@ -23,7 +23,7 @@ use anyhow::Context;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::gen::{ChatMessage, GenParams, ImageAttachment, Role, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams, ImageAttachment, Role};
 use crate::video::{self, PlayFrames, VideoInfo};
 
 /// Longest side (px) of the frames shown to Bonsai.
@@ -679,14 +679,13 @@ pub fn decode(ffmpeg: &Path, video: &Path, side: u32) -> anyhow::Result<(VideoIn
 }
 
 /// The sampling for a request of `full` frames with details and `changes` with only their
-/// change (thinking off: it is many requests).
+/// change: thinking xhigh with room for it ([`crate::gen::thinking_step`]).
 pub fn params(full: usize, changes: usize) -> GenParams {
-    GenParams {
-        thinking: ThinkingMode::Off,
+    crate::gen::thinking_step(GenParams {
         temperature: TEMPERATURE,
         max_tokens: TOKENS_PER_FRAME * full as u32 + TOKENS_PER_CHANGE * changes as u32 + 120,
         ..GenParams::default()
-    }
+    })
 }
 
 /// A pixel step bigger than this (of 255, grey) counts as changed.
@@ -1237,7 +1236,10 @@ mod tests {
         assert!(text.contains("Frame 4 (0.10 s)\nCharacter: each person"));
         assert!(text.contains("Frame 6 (0.17 s)\nCharacter: only what each person moved"));
         assert!(text.contains("Use the long form for frame 4; the short form for frame 6, 9."));
-        assert_eq!(params(1, 2).max_tokens, TOKENS_PER_FRAME + 2 * TOKENS_PER_CHANGE + 120);
+        assert_eq!(
+            params(1, 2).max_tokens,
+            TOKENS_PER_FRAME + 2 * TOKENS_PER_CHANGE + 120 + crate::gen::STEP_THINKING_ROOM
+        );
     }
 
     #[test]

@@ -166,6 +166,16 @@ pub const DEFAULT_THINKING: ThinkingMode = ThinkingMode::High;
 /// Most new tokens (reasoning + answer) of a job with thinking on by default: xhigh used up to
 /// 8,800 for one prompt; the 128K context has room for four times that.
 pub const THINKING_MAX_TOKENS: u32 = 32_768;
+/// New tokens a step of a job (watching a shot, a camera line, a plan...) may think before its
+/// answer, on top of the answer's own limit: xhigh used up to 8,800 tokens for a whole prompt.
+pub const STEP_THINKING_ROOM: u32 = 12_000;
+
+/// `answer`'s settings with thinking [`DEFAULT_THINKING`] and room for it: every step of every
+/// job thinks at xhigh (the user, 2026-12-08). `answer.max_tokens` is the answer's own limit.
+pub fn thinking_step(answer: GenParams) -> GenParams {
+    let room = if DEFAULT_THINKING == ThinkingMode::Off { 0 } else { STEP_THINKING_ROOM };
+    GenParams { thinking: DEFAULT_THINKING, max_tokens: answer.max_tokens + room, ..answer }
+}
 
 impl GenParams {
     /// Settings for writing H3 prompts: thinking [`DEFAULT_THINKING`], temperature 0.4.

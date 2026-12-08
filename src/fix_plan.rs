@@ -17,7 +17,7 @@
 //! - [`revise_messages`]: the conversation so far, the option the user picked and what to
 //!   change; [`reread_messages`] when the user says in their own words what they mean.
 
-use crate::gen::{ChatMessage, GenParams, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams};
 
 /// The fix planner's rules.
 pub const SYSTEM: &str = "You help a user fix a prompt for the MiniMax H3 video model, like a film director. The user \
@@ -89,11 +89,11 @@ pub struct FixPlan {
     pub question: String,
 }
 
-/// Generation settings of a plan: thinking off - the answer thinks it through in its own lines
-/// (SCENE, MEANING, then the steps) - with room for a plan of 5 steps. With low thinking a plan
-/// spent all 5,000 tokens thinking (170 s, the GPU at 89 °C) and gave no plan.
+/// Generation settings of a plan: thinking xhigh with room for it ([`crate::gen::thinking_step`];
+/// with Bonsai 27B, low thinking spent all of a 5,000-token limit and gave no plan), and room for a
+/// plan of 5 steps written out in its own lines (SCENE, MEANING, then the steps).
 pub fn params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Off, temperature: 0.4, max_tokens: 2500, ..GenParams::prompt_writer() }
+    crate::gen::thinking_step(GenParams { temperature: 0.4, max_tokens: 2500, ..GenParams::prompt_writer() })
 }
 
 /// The first request: the rules, the prompt and the fix.

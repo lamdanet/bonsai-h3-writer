@@ -23,7 +23,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::frames::frame_time;
-use crate::gen::{ChatMessage, GenParams, ImageAttachment, Role, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams, ImageAttachment, Role};
 use crate::motion_text::{self, SavedCombined};
 
 /// A shot longer than this is split into pieces about this long (seconds).
@@ -168,11 +168,12 @@ impl Step {
     }
 }
 
-/// Sampling: thinking off, a little warmth for smooth sentences (less for the clip).
+/// Sampling: thinking xhigh with room for it ([`crate::gen::thinking_step`]), a little warmth
+/// for smooth sentences (less for the clip).
 pub fn params(step: Step) -> GenParams {
     let max_tokens = if step == Step::Merge { MERGE_MAX_TOKENS } else { MAX_TOKENS };
     let temperature = if step == Step::Body { BODY_TEMPERATURE } else { TEMPERATURE };
-    GenParams { thinking: ThinkingMode::Off, temperature, max_tokens, ..GenParams::default() }
+    crate::gen::thinking_step(GenParams { temperature, max_tokens, ..GenParams::default() })
 }
 
 /// `Video: x.mp4. Shot 2 of 5, 3.07 to 4.67 s of the video (part 1 of 2 of the shot).`

@@ -38,7 +38,7 @@ pub fn fill(template: Template, current: Option<&Conversation>) -> Filled {
     match template {
         Template::Describe => Filled {
             system: SystemChoice::Custom(describe::SYSTEM_PROMPT.to_string()),
-            params: describe::params(),
+            params: describe::Look::default().params(),
             input: describe_text(),
         },
         Template::Prompt(seconds) => {
@@ -103,7 +103,7 @@ mod tests {
     fn the_describe_template_asks_what_write_asks() {
         let filled = fill(Template::Describe, None);
         assert_eq!(filled.system, SystemChoice::Custom(describe::SYSTEM_PROMPT.to_string()));
-        assert_eq!(filled.params, describe::params());
+        assert_eq!(filled.params, describe::Look::default().params());
         assert!(filled.input.starts_with("In up to 150 words, describe the person first"), "{}", filled.input);
         assert!(filled.input.contains("Then the place around them"), "{}", filled.input);
         assert!(filled.input.ends_with("Leave out the pose and the expression."), "{}", filled.input);

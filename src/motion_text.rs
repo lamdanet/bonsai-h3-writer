@@ -18,7 +18,7 @@ use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::gen::{ChatMessage, GenParams, Role, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams, Role};
 
 /// Frames in one part at most, and the notes' characters at most (~7,000 tokens: with the
 /// answer it stays well inside Bonsai's 16k context).
@@ -200,9 +200,10 @@ pub fn parts(doc: &FramesDoc, max_frames: usize) -> Vec<Part> {
     out
 }
 
-/// Sampling: thinking off (several requests), a little warmth for smooth sentences.
+/// Sampling: thinking xhigh with room for it ([`crate::gen::thinking_step`]), a little warmth
+/// for smooth sentences.
 pub fn params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Off, temperature: TEMPERATURE, max_tokens: MAX_TOKENS, ..GenParams::default() }
+    crate::gen::thinking_step(GenParams { temperature: TEMPERATURE, max_tokens: MAX_TOKENS, ..GenParams::default() })
 }
 
 /// The request for `part` of `doc`; `before` is the text written for the part before it in the
@@ -422,9 +423,13 @@ pub fn shot_parts<'a>(parts: &'a [Part], texts: &'a [Option<String>], shot: usiz
     parts.iter().zip(texts).filter(|(p, _)| p.shot == shot).map(|(p, t)| t.as_deref().map(|t| (p, t))).collect()
 }
 
-/// Sampling for a combine request: thinking off, room for a whole video's text.
+/// Sampling for a combine request: as [`params`], room for a whole video's text.
 pub fn combine_params() -> GenParams {
-    GenParams { max_tokens: COMBINE_MAX_TOKENS, ..params() }
+    crate::gen::thinking_step(GenParams {
+        temperature: TEMPERATURE,
+        max_tokens: COMBINE_MAX_TOKENS,
+        ..GenParams::default()
+    })
 }
 
 /// The request that merges a shot's parts (in order) into one smooth text of the shot.
@@ -859,7 +864,7 @@ mod tests {
             "--- Part 1 (0.00 to 1.33 s) ---\nCharacter: A.\n\n--- Part 2 (1.33 to 2.67 s) ---\nCharacter: B."
         ));
         assert!(text.contains("Camera: one paragraph of the camera from 0.00 to 2.67 s"));
-        assert_eq!(combine_params().max_tokens, COMBINE_MAX_TOKENS);
+        assert_eq!(combine_params().max_tokens, COMBINE_MAX_TOKENS + crate::gen::STEP_THINKING_ROOM);
     }
 
     #[test]

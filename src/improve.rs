@@ -24,7 +24,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::frames::frame_time;
-use crate::gen::{ChatMessage, GenParams, Role, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams, Role};
 use crate::video_prompt::section;
 use crate::watch::{self, Piece, SavedPiece, Step};
 
@@ -376,9 +376,9 @@ pub fn best_watch_match(prompt: &str, candidates: &[watch::Saved]) -> Option<usi
         .map(|(i, _)| i)
 }
 
-/// Sampling of the comparison: thinking off, little warmth (an exact list).
+/// Sampling of the comparison: thinking xhigh with room for it, little warmth (an exact list).
 pub fn compare_params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Off, temperature: 0.2, max_tokens: 2500, ..GenParams::default() }
+    crate::gen::thinking_step(GenParams { temperature: 0.2, max_tokens: 2500, ..GenParams::default() })
 }
 
 /// The request that compares the render's notes with the reference's, piece by piece, with the

@@ -25,7 +25,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::gen::{ChatMessage, GenParams, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams};
 use crate::lengths;
 use crate::motion_text;
 use crate::variants;
@@ -276,12 +276,12 @@ pub fn adapt_key(shot: &SavedShot, cast: &Cast) -> String {
 }
 
 pub fn params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Off, temperature: TEMPERATURE, max_tokens: MAX_TOKENS, ..GenParams::default() }
+    crate::gen::thinking_step(GenParams { temperature: TEMPERATURE, max_tokens: MAX_TOKENS, ..GenParams::default() })
 }
 
 /// The rewrite is as long as the watched text: room for it.
 pub fn adapt_params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Off, temperature: TEMPERATURE, max_tokens: 3_000, ..GenParams::default() }
+    crate::gen::thinking_step(GenParams { temperature: TEMPERATURE, max_tokens: 3_000, ..GenParams::default() })
 }
 
 /// Ask for the plan of `shot` (`of`: the shots ticked): `START:`, `PART a-b:` with `CAM:`, and

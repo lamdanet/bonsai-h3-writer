@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use crate::gen::{ChatMessage, GenParams, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams};
 use crate::lora::{clean_trigger, Lora};
 
 /// What each earlier shot with the same trigger takes off its fit ([`shot_plan`]): six swaying
@@ -309,7 +309,12 @@ pub const ASK_MAX_TOKENS: u32 = 8_000;
 /// phrase is for what in many ways, and reading it right matters more than speed), temperature
 /// 0.2, room for the thinking.
 pub fn ask_params() -> GenParams {
-    GenParams { thinking: ThinkingMode::High, temperature: 0.2, max_tokens: ASK_MAX_TOKENS, ..GenParams::default() }
+    GenParams {
+        thinking: crate::gen::DEFAULT_THINKING,
+        temperature: 0.2,
+        max_tokens: ASK_MAX_TOKENS,
+        ..GenParams::default()
+    }
 }
 
 /// Why an answer to [`ask_messages`] has nothing to read: the thinking used every token.
@@ -548,6 +553,7 @@ pub fn chosen(lora: &Lora, action: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gen::ThinkingMode;
 
     fn lora(name: &str, triggers: &[&str]) -> Lora {
         Lora::new(name, triggers.iter().map(|t| t.to_string()).collect(), "")

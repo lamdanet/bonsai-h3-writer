@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::gen::{ChatMessage, GenParams, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams};
 use crate::request::RefRole;
 use crate::video_prompt::{Setup, Source};
 
@@ -155,8 +155,8 @@ pub fn correct_messages(texts: &[(String, String)], correction: &str) -> Vec<Cha
 }
 
 pub fn correct_params() -> GenParams {
-    // Room for the thinking and every description written out again.
-    GenParams { thinking: ThinkingMode::Low, temperature: 0.2, max_tokens: 6_000, ..GenParams::default() }
+    // Room for the thinking (xhigh) and every description written out again.
+    crate::gen::thinking_step(GenParams { temperature: 0.2, max_tokens: 3_000, ..GenParams::default() })
 }
 
 /// The corrected descriptions from the answer (only keys that were asked; an empty text is left

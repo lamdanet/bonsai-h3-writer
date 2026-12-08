@@ -568,7 +568,7 @@ fn look_menu(
             let default = look.is_default();
             let reset = ui
                 .add_enabled(!default, egui::Button::new("Reset"))
-                .on_hover_text("Thinking off, temperature 0.2, tokens auto")
+                .on_hover_text("Thinking high, temperature 0.2, tokens auto")
                 .on_disabled_hover_text("These are the default settings");
             if reset.clicked() {
                 *look = bh3::describe::Look::default();
@@ -592,7 +592,7 @@ fn look_menu(
         );
     });
     menu.response.on_hover_text(if label.is_empty() {
-        format!("Describe settings of {what}: thinking off, temperature 0.2, tokens auto")
+        format!("Describe settings of {what}: thinking high, temperature 0.2, tokens auto")
     } else {
         format!("Describe settings of {what}: {label}")
     });

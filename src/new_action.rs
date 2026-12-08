@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::gen::{ChatMessage, GenParams, Mode, ThinkingMode};
+use crate::gen::{ChatMessage, GenParams, Mode};
 use crate::lengths;
 use crate::lint::LintContext;
 use crate::variants;
@@ -50,7 +50,7 @@ pub fn camera_messages(prompt: &str) -> Option<Vec<ChatMessage>> {
 }
 
 pub fn camera_params() -> GenParams {
-    GenParams { thinking: ThinkingMode::Off, temperature: 0.2, max_tokens: 1_500, ..GenParams::default() }
+    crate::gen::thinking_step(GenParams { temperature: 0.2, max_tokens: 1_500, ..GenParams::default() })
 }
 
 /// The `SHOT N:` lines of the answer, by shot number.
@@ -117,11 +117,9 @@ pub fn instruction(action: &str) -> String {
 /// The writing job: `stubbed` ([`stub`]) followed up with [`instruction`], checked as an r2v
 /// prompt (of `duration_s` when known).
 ///
-/// Thinking is off whatever `params` say: with Fix's thinking a four-shot prompt spent all 32,000
-/// tokens thinking and wrote nothing, low thinking did the same, and off is what tested best for
-/// writing prompts.
+/// With `params`' thinking (xhigh by default since 2026-12-08; with Bonsai 27B, thinking spent
+/// all 32,000 tokens on a four-shot prompt and wrote nothing).
 pub fn job(stubbed: &str, action: &str, duration_s: Option<f32>, params: GenParams) -> WriteJob {
-    let params = GenParams { thinking: ThinkingMode::Off, ..params };
     let lint_ctx = LintContext { mode: Mode::R2v, duration_s, ..LintContext::default() };
     WriteJob::fix_of_prompt(stubbed, instruction(action), lint_ctx, params)
 }
@@ -187,6 +185,7 @@ pub fn keep_looks(original: &str, written: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gen::ThinkingMode;
 
     const OLD: &str = "subject_definitions:\n<Subject 1> is the woman from <Picture 1>, with long dark hair.\n\
         <Subject 2> is the beach.\n\nsummary:\n[reference generation] A woman sways.\n\nretention_analysis:\n\
@@ -241,11 +240,13 @@ mod tests {
     }
 
     #[test]
-    fn the_instruction_takes_the_action_as_written_and_the_job_thinks_not() {
+    fn the_instruction_takes_the_action_as_written_and_the_job_thinks_as_asked() {
         let text = instruction("  she does a cartwheel  ");
         assert!(text.starts_with("New action: she does a cartwheel\n"));
         assert!(text.contains("exactly as written"));
         let job = job(OLD, "she jumps", None, GenParams { thinking: ThinkingMode::Medium, ..GenParams::default() });
-        assert_eq!(job.params.thinking, ThinkingMode::Off);
+        assert_eq!(job.params.thinking, ThinkingMode::Medium);
+        assert_eq!(camera_params().thinking, ThinkingMode::High, "xhigh with room for it");
+        assert_eq!(camera_params().max_tokens, 1_500 + crate::gen::STEP_THINKING_ROOM);
     }
 }

@@ -1044,7 +1044,7 @@ fn params_header(ui: &mut Ui, params: &mut GenParams, defaults: &GenParams, rese
             let tip = if is_default {
                 "Already at the defaults"
             } else {
-                "Thinking off, temperature, sampling and max tokens"
+                "Thinking high, temperature, sampling and max tokens"
             };
             if ui.add_enabled(!is_default, button).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
                 *params = defaults.clone();
