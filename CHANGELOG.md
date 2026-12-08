@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Delete several chats at once** - in Chat's conversation list, Ctrl+click picks chats,
+  Shift+click a run of them, Ctrl+A all; a bar shows how many with Delete... and Cancel (Esc), and
+  Del or a picked row's menu deletes them together. The list's ... menu has Select all and
+  Delete all chats... . Each delete asks once.
+- **Open in Chat** in History and on the Nodes Prompt node: a new chat with the prompt attached as
+  a text file.
 - **Name an attachment in a Chat message** - click an attachment's chip (or drag it into the
   message box) to put `@[name]` in the message, at the cursor or where it is dropped; the message
   tells the model what `@[name]` means. Double-click a text file's chip to rename it (its
@@ -18,10 +24,7 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 - **A render's prompt and inputs in Chat** - attach or drop a ComfyUI render in Chat and, once it
   is scanned, its prompt (a text chip that says which video it made, the seed and the input
   files), the pictures it read and its motion video are attached too, each its own chip; a toast
-  names inputs no longer in ComfyUI's input folder. **Open in Chat** on the Review page and Fix's
-  From a render card starts a new chat with it.
-- **Copy prompt / Copy inputs** for an open render on the Review page and Fix's From a render card:
-  its prompt, or the render, seed, pictures and motion video as lines with full paths.
+  names inputs no longer in ComfyUI's input folder.
 
 ### Changed
 
@@ -57,6 +60,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Removed
 
+- **The Write, New action, Review, Camera, Fix and LoRAs pages** - the app keeps Watch, Motion
+  transfer, Copy motion, Nodes, History, Chat, Library, Convert, Model and Settings. Their work
+  stays on the command line and MCP: `bh3 write`, `bh3 new-action`, `bh3 fix`, `bh3 loras`,
+  `bh3 describe`. History's and Nodes' Open in Write / Open in Fix became Open in Chat; the saved
+  Write page (`write.json`) is no longer read.
 - **Bonsai** - Bonsai 2.5 27B Uncensored and the small Bonsai 2 models (9B, 4B, 2B) left the
   catalog, with their sampling defaults; a Bonsai-demo folder still starts as before.
 

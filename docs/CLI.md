@@ -769,7 +769,7 @@ best plus every one-word keyword. The request lines, the per-shot plan and the c
 words is never used word for word.
 
 A LoRA loaded next to H3 in ComfyUI only works when the prompt holds its trigger words word for
-word. Save a LoRA once (here or in the app's Write form, LoRAs panel; both use `loras.json` in
+word. Save a LoRA once (here; the app's Nodes LoRA picker reads the same `loras.json` in
 the config folder), then name it on `write`, `fix` or `lint` with `--lora NAME` (any case):
 
 - the request gets one line per LoRA, before the notes:
@@ -1004,13 +1004,13 @@ own copy over yours). A config.json that cannot be read is reported (exit 1), ne
 | `auto_describe` | true/false | true | the app describes a picture picked for a reference once with the model (see [describe](#describe)) |
 | `video_sections` | true/false | true | a motion request with a reference video is written section by section (see `write --one-call`) |
 | `ffmpeg_path` | a path or `none` | none | ffmpeg.exe that finds a reference video's shots ([video](#video)); none: `BH3_FFMPEG`, the PATH or a usual install folder |
-| `writer.thinking` | off/low/medium/high | high | prompt writing: thinking (also the Write page's **Thinking** panel, its picture descriptions, Watch and Nodes) |
+| `writer.thinking` | off/low/medium/high | high | prompt writing: thinking (also picture descriptions, Watch and Nodes) |
 | `writer.temperature` | 0-2 | 0.4 | prompt writing: temperature |
 | `writer.max_tokens` | number | 32768 | prompt writing: max new tokens, reasoning included |
 | `writer.top_p` / `writer.min_p` | 0-1 | 0.95 / 0.05 | prompt writing: sampling |
 | `writer.top_k` | 0-1000 | 20 | prompt writing: sampling |
 | `writer.seed` | number, or `none` | none | prompt writing: fixed seed |
-| `fix_method` | one_step/two_steps | two_steps | how fixes (`bh3 fix`, MCP `fix_prompt`, the Fix workspace) are sent |
+| `fix_method` | one_step/two_steps | two_steps | how fixes (`bh3 fix`, MCP `fix_prompt`) are sent |
 | `fix_steps_thinking` | off/low/medium/high | high | two-step fixes: thinking of both requests |
 | `fix_thinking` | off/low/medium/high | high | one-step fixes: thinking |
 | `fix_max_tokens` | number | 32768 | fixes: max new tokens per request, reasoning included |
@@ -1219,7 +1219,7 @@ fields get these defaults:
 | `refs[].image_path`, `refs[].send_image` | a picture file and whether to send its pixels to the model with the prompt (relative paths are relative to the spec file and saved to the history as absolute paths); `write --describe` fills an empty `description` from the picture instead |
 | `refs[].auto_description` | set by the app / `--describe`: the description the model wrote (while `description` equals it, it counts as the model's text and may be replaced by a new description) |
 | `duration_s`, `cuts` | requested seconds; 0 cuts = one take |
-| `cuts_auto` | `true`: the model decides the shots from `action` (the shots and camera moves it names, one take if it asks for one, else at most about one cut per 3 s) and `cuts` is not sent; the word budget then lists words per shot for each shot count. Default `false`. The Write page always sets it |
+| `cuts_auto` | `true`: the model decides the shots from `action` (the shots and camera moves it names, one take if it asks for one, else at most about one cut per 3 s) and `cuts` is not sent; the word budget then lists words per shot for each shot count. Default `false` |
 | `style` | `film35mm`, `natural`, `documentary`, `commercial`, `noir`, `anime`, `custom` (then `style_custom`) |
 | `camera` | `auto`, `static`, `push_in`, `pull_out`, `tracking`, `arc`, `handheld`, `close_side_view`, `custom` (then `camera_custom`) |
 | `first_frame_pinned` | Ref 1 is the exact first frame (First-frame pin on) |

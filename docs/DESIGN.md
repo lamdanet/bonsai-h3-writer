@@ -72,8 +72,7 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
 | `src/cli/models.rs` | `bh3 models ...` / `bh3 runtime ...` |
 | `src/gui/nodes_ws.rs` | Nodes workspace: the canvas, Properties, Run (describe, then write into the Prompt node) |
 | `src/gui/video_panel.rs` | the Reference video card (a Video node's Properties) and its jobs (`VideoWork` per `VideoSlot`) |
-| `src/gui/write.rs`, `src/gui/write/model.rs` | Write workspace: pictures, what happens, length; one button describes, writes, checks and fixes once (`model`: the state, the automatic settings, `write.json`) |
-| `src/gui/prompt_common.rs` | what Write, Fix and Nodes share: `SentRequest`, `Handoff`, `followup_job`, `bonsai_blocked` / `needs_start`, issue rows and score colours |
+| `src/gui/prompt_common.rs` | for Nodes: `bonsai_blocked` / `needs_start`, `paint_cover` |
 | `src/cli/loras.rs` | `bh3 loras ...` |
 | `src/cli/mcp.rs` | `bh3 mcp`: MCP server (JSON-RPC over stdin/stdout) whose tools run the CLI's code paths (docs/MCP.md) |
 | `src/main.rs`, `src/gui/*` | desktop app (bin `bonsai-h3-writer`) |
@@ -143,8 +142,7 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   other jobs (a cache hit answers at once in `submit`, without a server); `Event::DescribeDone`
   carries the `Described`, routed by job id to the cards with that picture and role. Auto describe
   (`AppConfig::auto_describe`, default on; never with `BH3_DEMO=1`) runs when a picture is picked
-  for a Nodes card whose text is empty or the model's. The Write page describes its pictures itself
-  when its button is pressed (every picture without a description for its role).
+  for a Nodes card whose text is empty or the model's.
   Describe jobs are not "unsaved work" for the close dialog.
 - CLI `bh3 describe <image> --role R [--no-cache]`, `bh3 write --spec-file F --describe`; MCP
   `describe_image`.
@@ -244,44 +242,19 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   role), then submits a `JobKind::Write` itself and streams it into the `NodeKind::Prompt` output
   node (score, History id; restored on failure or cancel). Running / failed nodes get a green /
   red frame (`SnarlViewer::node_frame`). `Aspect::apply` keeps typed text (the model's is offered).
-  Open in Write loads the History entry (or an unsaved one) with `write::open_entry`. The
+  Open in Chat starts a chat with the prompt attached (`chat::open_text`). The
   plain mouse wheel zooms: `App::raw_input_hook` adds Ctrl to wheel events over the canvas.
 - New `RefRole`s `Face`, `Hair`, `Body`, `Pose` (r2v only) with their own describe instructions.
 
 ## Fixing a pasted prompt
 - `WriteJob::fix_of_prompt`: a follow-up on a prompt that is not in History (placeholder
   request, the prompt as the earlier answer, no pictures, no parent); `bh3 fix --file/--stdin`,
-  MCP `fix_prompt` `prompt`. The GUI's pasted prompt already went through `fix_job` with no
-  `last_sent`; it is checked as an r2v prompt (the only kind since the f2v mode was removed).
+  MCP `fix_prompt` `prompt`; it is checked as an r2v prompt (the only kind since the f2v mode was
+  removed).
 - `lint` `prompt-cut-off`: the last section does not end a sentence (`.` `!` `?` `…`, maybe in
   quotes or `</d>`; `N/A` is fine; skipped when notes follow). `writer::fix_from_report` (CLI
-  `--from-lint`, GUI Fix from check and Write's automatic fix) asks for the whole prompt again when it finds that,
+  `--from-lint`, MCP) asks for the whole prompt again when it finds that,
   `missing-section` or `empty-section`, so the answer is not only the end.
-
-## Fix workspace
-- `gui/fix_ws.rs`: `FixState` holds the versions (`Version`: prompt, the fix that made it, the
-  parent version, its `LintContext` and report, History id, time, `at_limit`), the source request
-  (`prompt_common::SentRequest` with the fixes before v1; `None` for a pasted prompt) and one running
-  `FixJob`. A fix on version k: `prompt_common::followup_job(sent_of(k), ...)` where `sent_of` is the
-  source with the fixes of k's line (`line_of` follows `parent`), so branches keep only their own
-  line. `WriteDone` adds the new version (`writer::lint_context_for` for its facts).
-- Ways in: `open_from_write` (`write::handoff`; a prompt that is already a version selects
-  it), `open_entries` (History's chain via `parent_id`), paste.
-  Way out: Use in Write = `write::show_fixed` (refused while Write is writing). Write sends one
-  automatic fix of the check's errors itself; every other fix is made here.
-- Show the model ("Show {model}"): `FixState::show` (`ShowState::of(source)`: the request's pictures with a file and
-  its video; added ones). The video's stills come from a `ScanVideo` of Fix's own
-  (`scan_shown_video`, the request's starts so stills made before are reused; an added video
-  lets ffmpeg find the cuts), `video::stills_within` keeps the clip's shots. `start_fix` puts
-  `ShowState::shown` into `WriteJob::shown` (`writer::Shown`: label + image; pictures the request
-  sends already are skipped). `writer::with_shown` lists them after `SHOWN_LEAD` on the fix's own
-  message, pictures first (`images_first`); `locate_messages` does the same for a two-step fix,
-  whose second request gets none. Labels: `<Picture N> (role)` and `video::still_label`.
-- The prompt view is a read-only `TextEdit` with a layouter (`widgets::prompt_layout`) that
-  colours the section names and tags. **Changes**: `diff::word_diff` (words and whitespace,
-  common start/end cut, LCS of the rest) between `FixState::compared()` (the chosen version, else
-  the parent) and the selected one, cached per pair; `Version::delta` holds the word counts
-  against the parent for the timeline.
 
 ## Two-step fixes
 - `WriteJob::focused` (set by `WriteJob::focused(apply_params)` when `fix_method` is two steps):
@@ -291,23 +264,21 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   + `apply_message` (prompt + edits); no pictures, no original request, no conversation.
   `WriteOutcome::edits` keeps the list.
 - Runners: the service's `run_job` (phases `FIND_EDITS`, `APPLY_EDITS`; `stream_request` per
-  request) and the CLI's `run_job` (`find_edits`). The Fix workspace moves the streamed list into
-  `FixJob::plan` on `APPLY_EDITS` and stores it in `Version::edits`.
+  request) and the CLI's `run_job` (`find_edits`).
 
 ## Chains of fixes
 - A fix of a fix used to send only the original request, the latest prompt and the new fix: when
   a fix came back cut off and the next fix asked for the whole prompt again, Bonsai rebuilt it
   from the original request and the first fix was lost.
 - The History `request` of a follow-up now holds every fix of its chain (`split_fixes`; the
-  original is empty for a pasted prompt). `followup_of` and the GUI (`SentRequest::fixes`, also
-  for a pasted prompt) put them into `FollowUp::previous_request`. `build_messages` keeps only the
+  original is empty for a pasted prompt). `followup_of` puts them into `FollowUp::previous_request`. `build_messages` keeps only the
   original in the first turn (the cached prefix stays the same) and `fix_message` lists the latest
   four earlier fixes before the new one in the last turn.
 
 ## LoRA trigger words
 - A LoRA next to H3 only fires on its exact trigger words. `lora::Lora` = name, triggers, hint;
   `RequestSpec::loras` holds copies (History keeps them even when the saved one changes), the
-  saved ones are `LoraList` in `config_dir()\loras.json` (GUI LoRAs panel, `bh3 loras`, MCP
+  saved ones are `LoraList` in `config_dir()\loras.json` (the Nodes LoRA picker, `bh3 loras`, MCP
   `list_loras` / `loras`).
 - Request: one `lora::request_line` per LoRA before the notes; `lora::triggers_in_request` reads
   such lines back, so typed requests and edited text keep their triggers. Both system prompts
@@ -315,8 +286,7 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
 - A fix adds or removes LoRAs: `lora::change_lines` (removal lines - the exact phrase, only its
   sentence - then a keep line with the triggers that stay, then the request lines of the added
   ones) and `lora::changed_triggers` for the new version's `lora_triggers` (CLI `fix --lora` /
-  `--remove-lora`, MCP `loras` / `remove_loras`, the Fix workspace's LoRAs card via
-  `start_fix(.., Some(triggers))`). Told to take out a LoRA's "trigger words", Bonsai changed
+  `--remove-lora`, MCP `loras` / `remove_loras`). Told to take out a LoRA's "trigger words", Bonsai changed
   "breasts" in every other trigger; phrase + keep line: one sentence changed.
 - Check: `LintContext::lora_triggers` (saved with the history entry, kept when a fix flips the
   mode); `lora::find_trigger` matches word for word with any whitespace between words and word
@@ -343,10 +313,8 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   UI, `bh3` or a script using the same server - and then waits instead of stopping mid-answer.
 
 ## Saved state and closing (GUI)
-- The Write workspace autosaves its page (`write.json`: pictures with roles and descriptions,
-  action, length, the last prompt with its check, request and History id) in the config folder,
-  atomically through a `.tmp` file, and restores it on the next start (a broken file is kept as
-  `write.json.bad`). The old `draft.json` / `motion_draft.json` are no longer read.
+- Watch keeps its answers per video (`watch\<key>.json`) and Nodes its graph; both come back on
+  the next start. `write.json` (the removed Write page) is no longer read.
 - Close confirmation: a close request (window X, File > Quit, Alt+F4) while a job is running or
   `LibraryState::has_unsaved()` is answered with `ViewportCommand::CancelClose` and a dialog that asks
   before the work is lost; only a confirmed close reaches `on_exit` (which sends `Shutdown`).
@@ -368,45 +336,19 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
 - 13 pt text, dim labels right-aligned in property rows, blue for selected widgets, the accent
   (violet by default; `AppConfig::ui_style` moves a config of the old look off its default
   orange once) for the active workspace, focused fields and the main action.
-- Every action reachable by mouse; important ones also by shortcut (Ctrl+Enter write/send,
+- Every action reachable by mouse; important ones also by shortcut (Ctrl+Enter run/send,
   Esc cancel, Ctrl+S save, Ctrl+C copy prompt when not editing). Global ones live in `gui/topbar.rs`:
   Ctrl+1..9 workspaces, Ctrl+PageDown/PageUp next/previous workspace, Ctrl+Plus/Minus/0 zoom (egui's
   own keyboard zoom is turned off; the app's zoom is saved as `ui_scale`, 0.75-2.0).
-- Screenshot check: `BH3_SCREENSHOT=out.png BH3_WORKSPACE=write cargo run` saves a PNG after ~45
+- Screenshot check: `BH3_SCREENSHOT=out.png BH3_WORKSPACE=watch cargo run` saves a PNG after ~45
   frames and exits (`BH3_SETUP=1` shows the setup dialog, `BH3_SETUP=0` hides it).
-  `BH3_REVIEW=render.mp4` opens a render in the Review workspace at start (with
-  `BH3_SCREENSHOT_FRAMES=260`, so its frames are decoded first). `BH3_WINDOW=1536x800` sets the
+  `BH3_SCREENSHOT_FRAMES=260` waits longer. `BH3_WINDOW=1536x800` sets the
   window size (a 1920x1080 laptop at 125 %).
 
 ### Workspaces
-- **Write** - job first, settings automatic (`gui/write.rs`; the state and the pure logic in
-  `gui/write/model.rs`). Inputs only: **pictures** (drop / click; thumbnail, a role chip and
-  remove; the role is guessed by `model::guess_roles` - one picture `PersonAndPlace`, else
-  `Person`, `Place`, then `SamePerson` - until picked by hand, which is kept; the model's
-  description folded under it), **what happens** (one text) and the **length** (6 / 10 / 15 s,
-  `config.default_duration` when it is one of them), plus a **Thinking** panel under Length
-  (**High | Off**, `config.writer_params.thinking`, the same setting as Settings > Prompt writing >
-  Thinking shared with Watch, Nodes, `bh3` and MCP, saved at once; Low / Medium set there are
-  named in the panel). `model::request_spec` makes the
-  `RequestSpec`: r2v, `StylePreset::Natural`, `CameraPreset::Auto`, no pin, cuts from
-  `model::auto_cuts` (0 for "one take" / "continuous" / "single shot", else steps - 1, steps split
-  at `;`, " then " and sentence ends, clamped to `lengths::suggested_max_cuts`). One button,
-  **Write prompt** (Ctrl+Enter; Cancel / Esc): a `Run` goes Describe (`JobKind::Describe`, cached,
-  for each picture without a description for its role; once; `write::page_look`: the default look
-  with the page's thinking) -> Write (`WriteJob::from_spec` with `write::page_params`:
-  `GenParams::prompt_writer()` - temperature 0.4, 32768 tokens - with only the thinking taken from
-  `config.writer_params`; sections on; saved to History) -> Fix (when the check has errors, one follow-up made by
-  `writer::fix_from_report` through `prompt_common::followup_job`, `model::auto_fix`), streamed
-  into the result with one status line (phase + elapsed). The model is started first when it is off
-  and does not start by itself (`prompt_common::needs_start`; auto-start and its VRAM check are
-  the service's). Result: the prompt (read-only, selectable, `monospace_prompts`), score badge,
-  words, Copy, Save .txt, Fix... (`fix_ws::open_from_write` takes `write::handoff`), History id,
-  and the check (`prompt_common::issue_row`, a click selects the line). History's and Nodes' Open
-  in Write: `write::open_entry` (`model::page_of_entry`: pictures with a file, their roles - kept
-  when not the guess - and descriptions, action, length snapped to 6 / 10 / 15, the prompt and
-  its `SentRequest`). Review and Camera take `write::latest_prompt`. A motion prompt from a video
-  is the Watch workspace's; a reference video, LoRAs and the rest of the form are Nodes'.
-- **Chat** - left: conversations (new, rename, delete; saved in `chats\*.json`). Centre: messages
+- **Chat** - left: conversations (new, rename, delete; saved in `chats\*.json`; Ctrl / Shift+click
+  pick several - `ChatState::picked`, `chat::pick` - for one `Confirm::DeleteMany`, as do Select all
+  and Delete all chats in the list's ... menu). Centre: messages
   (role, collapsible reasoning, copy), input (Enter send, Shift+Enter newline), attach images,
   Stop. Right: system prompt (None / H3 r2v / custom), generation settings, context usage
   bar (prompt tokens / n_ctx), regenerate, clear.
@@ -414,7 +356,8 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   built-in, Copy, token count (via service when Ready). Right: what the item does, parsed preview
   (templates list, fixes count, checklist items).
 - **History** - left: search, mode filter, starred only. Centre: table (star, date, mode, title,
-  score, tokens/s). Bottom/right: request + prompt preview, Copy, Open in Write, Export .txt, Delete, Star.
+  score, tokens/s). Bottom/right: request + prompt preview, Copy, Open in Chat (`chat::open_text`),
+  Export .txt, Delete, Star.
 - **Model** (server; `Workspace::Server`, called Bonsai before - `from_name` still takes `bonsai`) - left: Install (folder, change, detected parts with check marks), Launch
   options (auto-start, auto-stop minutes, stop on exit, VRAM busy threshold, context size, mmproj on
   CPU, extra env). Centre: status card (state, model, ftype, ctx, slots, vision, build, uptime, idle /

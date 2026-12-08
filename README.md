@@ -10,7 +10,7 @@ turns to the camera and smiles"), and the model turns that into a prompt in the 
 ready to paste into ComfyUI. The app replaces the model's web UI for this job: it starts the model when a
 prompt is needed, checks the result, and stops the model again so ComfyUI gets the GPU back.
 
-![H3 Writer - the Write workspace](docs/screenshot.png)
+![H3 Writer](docs/screenshot.png)
 
 <!-- docs/screenshot.png: refresh it with the recipe under "Build from source", with a fresh BH3_CONFIG_DIR. -->
 
@@ -48,13 +48,13 @@ prompt is needed, checks the result, and stops the model again so ComfyUI gets t
   Prompts are then written from that text: fast, cache-friendly, and you can correct
   the description. The same picture is never described twice.
 - **Keeps your LoRA trigger words.** A LoRA only fires on its exact trigger words, so save each
-  LoRA once with its triggers and add it to a request: the model is asked to write them word for
+  LoRA once with its triggers (`bh3 loras`) and add it to a request: the model is asked to write them word for
   word, and the check flags a trigger that is missing or was changed.
 - **Uses the real clip length.** H3 renders 24 fps on a 17k+5 frame grid, so a requested 6 s clip
   is really 6.58 s. Shot timestamps use the real length.
 - **Checks every prompt** against the guides: sections and their order, task tags, picture
   numbers, retention markers, shot timestamps, dialogue format and description length. You get a
-  score, a list of issues and one-click fixes.
+  score and a list of issues.
 - **Manages the model for you.** It starts the model when a prompt or chat message needs it, stops it
   again after 10 idle minutes and when the app closes (if the app started it), refuses to start
   while ComfyUI holds the VRAM, and has a **Free GPU for ComfyUI** button. A power switch at the
@@ -73,174 +73,6 @@ prompt is needed, checks the result, and stops the model again so ComfyUI gets t
   server, so Claude Code can use it as tools.
 
 ## Workspaces
-
-### Write
-
-Pictures and a few words in, a checked prompt out: everything else is set for you.
-
-- **Pictures** (left): drop them from Explorer or click **Add pictures** (up to 9). Each shows a
-  thumbnail, a small **role** chip and Remove. The role is guessed from the order - one picture
-  gives the person and the place; with more, the first gives the person, the second the place and
-  the others are more photos of the same person - until you pick one (Person + place, Person, Same
-  person, Place, Outfit, Face, Prop, Style). A role you pick is kept when pictures come and go;
-  **Guess for me** hands it back. The model's description of a picture appears under it, folded, once
-  made.
-- **What happens**: one text. The cuts come from it: "one take", "continuous" or "single shot"
-  means none; otherwise one cut between steps (split at `;`, "then" and sentence ends), at most
-  what the length suits. The line under the text says what it found.
-- **Length**: 6, 10 or 15 s (Settings > Default duration when it is one of them); the line under
-  it gives the length H3 really renders.
-- **Thinking**: **High | Off**. High (the default) lets the model reason before it writes
-  (`xhigh`): the best prompts in the tests, but 5-18 minutes each; Off writes at once, much faster
-  and less careful. The page's picture descriptions use it too. It is the same setting as
-  Settings > Prompt writing > Thinking (`writer.thinking`, shared with Watch, Nodes, `bh3` and
-  MCP); when that is Low or Medium, the panel names it. See [Thinking: High by
-  default](#thinking-high-by-default).
-- **Write prompt** (Ctrl+Enter; **Cancel** or Esc stops it) does everything: it starts the model
-  when it is off and does not start by itself (Settings > Auto-start, with its VRAM check), has
-  the model describe each picture that has no description for its role yet (once; descriptions are
-  cached by picture and role in `descriptions\`), writes the prompt (streamed in, saved to
-  History), checks it and, when the check finds errors, sends **one** follow-up fix of them by
-  itself and shows the fixed prompt. One status line says what runs and for how long.
-- **Set for you**: the tested writing settings (temperature 0.4, 32768 max tokens with the
-  thinking included; the rest of Settings > Prompt writing is for Nodes, Watch, `bh3` and MCP),
-  r2v, the natural look, the camera left to the model,
-  no first-frame pin and no LoRAs.
-- **Result** (right; under the inputs in a narrow window): the prompt (read-only and selectable,
-  monospace when Settings says so), its score and word count, **Copy**, **Save .txt**, **Fix...**
-  (the Fix workspace takes it with the request it came from; **Use in Write** there brings a
-  version back) and its History id. Below, the **Check**: its issues (click one to select its
-  line) and a note when the prompt was fixed by itself.
-- **Kept**: the pictures with their roles and descriptions, the text, the length and the last
-  prompt come back after a restart (`write.json` in the config folder; a broken file is kept as
-  `write.json.bad`). **Open in Write** in History and Nodes loads an entry's pictures, action,
-  length and prompt (an entry written with a reference video opens too, without its video).
-- A motion prompt from a video is the **Watch** page's job; a reference video with its shots,
-  LoRAs, dialogue and the rest of the request form are in **Nodes** (Video, LoRA and Shot nodes)
-  and `bh3 write`.
-
-### Review
-
-A render beside its reference video, shot by shot. The first visit opens the review of last time;
-without one, Write's prompt and the video of the newest History entry written with one wait for a
-render, and **Open the newest render** opens the
-newest video in ComfyUI's `output` folder.
-
-- **Open a render** (or drop it): ComfyUI saved the prompt it was made from and the files it read
-  in the video, so the prompt fills in and the motion video is found in ComfyUI's `input` folder
-  next to `output`. Either can be picked or pasted too (or *Take the Write page's prompt*).
-  Under the render: **Copy prompt**, **Copy inputs** (the render, its seed, its pictures and its
-  motion video as lines with full paths) and **Open in Chat** (see [Chat](#chat)).
-- **Player**: ffmpeg decodes both videos into small frames once; the reference follows the
-  render's time. The timeline shows the prompt's shots and your notes - click or drag to seek;
-  Space plays and pauses, Left / Right step one frame.
-- **Shots** (right): the camera each `[Shot N]` asks for (shot size, facing, height, move).
-  **Check shots with the model** makes a still of every shot of the render at the prompt's cut times
-  and the model reads its framing (about 15 s a shot, cached); each shot then says what differs
-  ("wider: full body instead of thighs up", "faces side instead of from behind", "eye level
-  instead of low angle"). The model needs the GPU: close ComfyUI first.
-- **Notes**: type what is wrong at the frame on screen (Enter adds it at that time). **Send to
-  Fix** turns the notes and the camera findings into one fix of the prompt in the Fix workspace.
-  The review (notes, prompt, reference, findings) is kept per render (`reviews` in the config
-  folder) and comes back when the render is opened again.
-
-### Camera
-
-Each shot's camera of a prompt in 3D, to see before rendering whether the words ask for the
-video's cameras. It follows the Write page's prompt and its real clip length;
-*Take Review's prompt* or a pasted one stops that. Cameras at the same place share one label
-("1·3·5").
-
-- The `[Shot N]` lines are read into cameras - shot size, facing, height, move - the same way the
-  Review workspace reads them, and drawn around a 1.65 m figure that faces the front: the shot size
-  sets the distance (close-up, waist up, thighs up, full body fill a 2:3 frame), the facing the
-  angle around her (front, three-quarter, side, behind), the height a low, eye-level or high
-  camera. A pull-back or push-in moves in the first part of the shot, an arc, pan or track across
-  it; moving cameras show their path.
-- Drag to turn the view, scroll to zoom, double-click to reset (Front, Side, Top, 3/4 presets).
-  The timeline plays the cameras through the clip; the inset shows what the camera of the moment
-  frames. A shot whose words name no camera stands at eye level in front - a hint to name it.
-
-### Fix
-
-Fix a prompt step by step: every fix becomes a version, so nothing a fix changed is lost.
-
-- **Plan first**: the model thinks your fix through with the whole prompt (its thinking shows live):
-  your fix spelled right, what the scene does now and what it will do. Then one plan: its steps
-  in order, each with its changes worked through the whole movement (the words now struck through,
-  the new words to edit, a tick to leave one out). When parts of the fix go against each other or
-  the prompt, or something is unclear, **the model asks** - and says which way it planned meanwhile:
-  write your answer and **Answer and plan on**, and it goes on with the plan, asking again only
-  when something still conflicts. Without a question, say what to change and **Plan again**.
-  **Fix with this plan** writes the steps in **one at a time**: each step's ticked changes, every
-  other word kept, become a new version, and the next step is made from it (the model makes one
-  change better than four at once, and each step can be compared or gone back to). A step that
-  fails, is cancelled or is cut off stops the rest. **Fix as I wrote it** skips the plan. Untick **Plan first** in Your fix to fix at once.
-- **Where the prompt comes from**: Write (**Fix...** under its prompt), History (**Open in Fix**:
-  the entry and the fixes before it that History still has become the versions) or pasted on the
-  empty page, also cut off.
-- **Timeline** on the left: v1, v2, v3 ... with their score rings, the fix that made each one,
-  how many words it added and removed, the time and "from v1" when a version was fixed from an
-  older one; the running fix at the end
-  with its step, time and Cancel. Click a version to see it.
-- **Centre**: the fix that made the version, then the prompt with its sections and the
-  `<Subject N>` / `<Picture N>` / `[Shot N]` tags coloured, or - with **Changes** - what the fix
-  changed: removed words struck through in red, added ones in green, against the version it was
-  made from or any other you pick; **Copy** and **Use in Write** (shows
-  it in Write with the request and fixes behind it; not while Write is writing).
-- **LoRAs of vN** (right): the LoRAs whose trigger words the version is checked for, each with
-  **Remove**, and your saved LoRAs to **Add**. Either sends a fix: the model puts the triggers into
-  the shots, tied to their movement, or rewrites only the sentences with the removed LoRA's
-  phrase and keeps the others word for word; the new version is checked for the new set.
-- **Show the model** (right): let the model look while it fixes. It lists the pictures (with a file) of
-  the request the prompt came from and its reference video; **+ Picture...** and **+ Video...**
-  add others (for a pasted prompt too; ffmpeg finds an added video's cuts). What you tick goes with
-  every fix: her picture as it is, the video as one still per shot of the clip (its start, middle
-  and end - stills made before are reused), each labelled for the model (`<Picture 1> (Person +
-  place)`, `<Video 1> shot 2 (00:03.036 to 00:04.605) ... the person in it is someone else`). They
-  go on the fix's own message, so the earlier turns stay the same; a two-step fix shows them to
-  the step that finds what to change. **Match the video** and **Match her picture** put a ready
-  fix into the field (every shot against its still; her definition against her picture). The
-  card says what it costs (about 500 tokens a still, 600-1,000 a picture, ~18 s per 1,100 tokens)
-  and warns when a fix with this Max tokens may not fit the model's context. Nothing is ticked at
-  first.
-- **Right**: the version's check with **Fix from check**, the library's fixes as buttons and a
-  field for your own, **One step | Two steps** with the thinking for it (see [Thinking: High by
-  default](#thinking-high-by-default)); **Fix vN** (Ctrl+Enter in the field) makes a new
-  version from the one selected. A two-step fix shows what it found to change while it runs and
-  keeps the list with the version (*What the model changed*). The fixes before it go along with the new fix, so a version written again whole
-  (after a fix came back cut off) keeps them.
-
-**From a render** (the welcome's card, the right column's first card, or drop a video on the
-page): a ComfyUI render of a prompt. Its metadata gives the prompt it was made from (v1 on an
-empty page; **Start from its prompt** otherwise). The card shows what it was made with, read
-from the metadata: its pictures (thumbnails; also in **Show the model**, unticked) and its motion
-video, or that it was made from the prompt alone. The video it copies is its motion video when
-Watch watched it; for a prompt Watch made without the video (or a motion video Watch never saw),
-the video Watch made the prompt from, found by the prompt; or **Choose the video it copies**.
-**Copy prompt**, **Copy inputs** and **Open in Chat** under its name work as on the Review page.
-
-- **Show the render**: the centre shows **Side by side** (the video and the render play
-  together: click or Space, Left / Right a frame, speed, Loop; the video from where the prompt's
-  clip starts), **What the model saw** (each piece's notes of the video and of the render beside the
-  piece playing) and **To fix** (a tick and **Show** for each, the prompt's words that let it
-  happen under it), in three groups: *In its prompt*, *In the render: movement, poses and camera*
-  and *In the render: the video's look*.
-- **Its prompt's problems** are found as soon as the render's prompt is read, without the model:
-  a stretch of a shot no beat tells (`Shot 1's beats stop at 2.79 s, but the shot runs to
-  5.58 s`), a start or end pose that faces the other way or has a hand elsewhere than the beat at
-  that moment (`facing the picture's left` / `facing the picture's right`), and clothes, a hair
-  colour or furniture in the shots that subject_definitions do not have - the video person's and
-  the video's place (`the pink top and the skirt` on a subject in a white bikini, `the
-  windowsill` at a pool). The last shot runs to the end of Watch's shots (else of the render).
-- **Let the model watch the render**: it watches each piece as Watch watched the video (the people
-  from the clip, the camera from still frames), then compares the notes and looks and lists what
-  differs in movement, pose, timing, framing and camera, where the render shows the video
-  person's clothes or hair or the video's place, and what the prompt says two ways - each with
-  its times and the prompt's words that let it happen (or that the prompt says nothing of it).
-- **Use as the fix**: the ticked ones go into **Your fix**; add your own words and send it
-  like any fix (planned first, a new version). Render the new version and open that render for the
-  next round.
 
 ### Nodes
 
@@ -262,15 +94,14 @@ into the people, the place, objects and the style, and press **Run**.
   check score. A person who takes two or more of face, hair, body, outfit and pose from one
   picture is one look at the whole person, not one per aspect (Properties shows it as **Whole
   person**; an aspect you type yourself still wins). The running node has a green outline, a failed one a red outline; **Cancel**
-  stops the run. The prompt is saved to History; **Open in Write** checks and fixes it there.
-- The graph becomes a request form like Write's, so the model gets the request it is tuned for
-  and the prompt follows the guide like one from Write: one `Ref N: ... (role).` line per
+  stops the run. The prompt is saved to History; **Open in Chat** starts a chat with it attached.
+- The graph becomes a request form, so the model gets the request it is tuned for
+  and the prompt follows the guide: one `Ref N: ... (role).` line per
   picture in the order they are used (shown on the node; people from top to bottom), its role
   from the wires (face -> person, face + place -> person and place, only an outfit -> outfit
   ...), then the shot line. What the role line does not say becomes a note ("Put the outfit of
-  Ref 2 on the woman: only the clothes, not the person wearing them"). History keeps the form,
-  so Open in Write opens its pictures, action and length. In ComfyUI, load the pictures in the
-  same Ref order.
+  Ref 2 on the woman: only the clothes, not the person wearing them"). History keeps the form.
+  In ComfyUI, load the pictures in the same Ref order.
 - **Video** node (`<Video 1>`): choose or drop a video and **ffmpeg** finds its shots (cut
   times where nothing before looks like anything after; light flashes are no cuts), each shown with one
   still of three frames beside its text; the clip length follows the video (an 11.75 s video gives
@@ -287,8 +118,8 @@ into the people, the place, objects and the style, and press **Run**.
   ComfyUI's venv has one in `Lib\site-packages\imageio_ffmpeg\binaries`) - the card offers to
   choose it.
 - **LoRA** nodes pick from the LoRA files ComfyUI has (its `models` LoRA folders, Comfy Desktop's
-  model paths, `extra_model_paths.yaml` and `lora_dirs` in the settings) and your saved LoRAs (the
-  **LoRAs** page): of a LoRA's trigger phrases only those that fit go in, one per shot, the one that
+  model paths, `extra_model_paths.yaml` and `lora_dirs` in the settings) and your saved LoRAs
+  (`bh3 loras`): of a LoRA's trigger phrases only those that fit go in, one per shot, the one that
   fits the shot's movement, word for word; the check flags one that is missing or changed.
 - Right panel: the selected node's Properties (the aspect descriptions, editable, with
   Re-describe; all Shot settings) and the request the graph makes.
@@ -314,7 +145,11 @@ into the people, the place, objects and the style, and press **Run**.
 
 Talk to the model directly, as in its web UI.
 
-- Conversations on the left (new, rename, delete), saved automatically.
+- Conversations on the left (new, rename, delete), saved automatically. **Ctrl+click** picks
+  several, **Shift+click** a run of them from the open one, **Ctrl+A** (over the list) all; a bar
+  then shows how many with **Delete...** and **Cancel** (Esc), and **Del** or a picked row's
+  right-click menu deletes them together. The **...** menu next to "Conversations" has **Select
+  all** and **Delete all chats...**. Every delete asks once first.
 - Messages with role, collapsible reasoning and copy; Enter sends, Shift+Enter adds a line; Stop.
 - **Attach** (or drop on the window) pictures, videos and text files:
   - **Text files** (.txt, .md, .json, .srt ...) show as a chip with their lines and words, not in
@@ -329,8 +164,7 @@ Talk to the model directly, as in its web UI.
     text chip ("Prompt of H3_00029_.mp4.txt", which tells the model which video it made, the seed
     and the input files), the **pictures** it read and its **motion video** (as a video), found
     in ComfyUI's `input` folder next to `output`; a toast names any that are gone. Then ask about
-    the render, compare it with its motion video, or have the model change the prompt. **Open in
-    Chat** on the Review page and Fix's From a render card starts a new chat this way.
+    the render, compare it with its motion video, or have the model change the prompt.
   - **Say which attachment you mean:** click a chip (a text file, a video's still or a picture
     tile), or drag it into the message box, and its name goes in as `@[name]` - at the cursor, or
     where you let go. The message then tells the model that `@[name]` is the attachment with that
@@ -352,27 +186,6 @@ video step by step, what to check in the model's shot texts, LoRAs and ComfyUI. 
 page (headings, lists, tables); **Edit** shows their text. Save (Ctrl+S), Revert, Reset to
 built-in, Copy, and a token count while the model runs. Edited items get a badge; your versions are
 stored separately, so the built-in texts are never lost.
-
-### LoRAs
-
-A page of its own for your LoRAs and their trigger words, connected to nothing else.
-
-- **Your LoRAs** (left): the saved LoRAs with their trigger phrases and descriptions - the same
-  `loras.json` list the Nodes LoRA node picks from. Tick the ones to put into the
-  rules; click one to edit it, or **New LoRA**.
-- **Edit** (middle): name, trigger phrases (one per line, word for word), what each phrase is for,
-  and the description (its Civitai page). **Read the phrases** finds the trigger phrases in the
-  description at once; **Ask the model (High thinking)** has the model read it, thinking it through
-  (1-3 minutes, the GPU runs hot; Cancel stops it), and adds the phrases it finds and what each is
-  for; **Copy a question for the model** does the same through Chat (set Thinking to High there) -
-  paste its answer under *the model's answer* and **Read the answer** adds them. Save, Delete.
-- **Rules for the model's chat** (right): **Copy the rules**, paste them into Chat, paste your prompt
-  of any format below *The prompt:* and send. They list the ticked LoRAs with their phrases, what
-  each is for and their descriptions, and tell the model: use a phrase only where the prompt already
-  shows what it is for (else leave that part, or the whole prompt, unchanged); the phrases of one
-  LoRA never go together; never add a movement just to use one; word for word; replace words
-  that say the same instead of adding beside them; keep every other word, line and the format.
-  Templates with placeholders (`<insert action here>`, `a/b`) stay out.
 
 ### Convert
 
@@ -419,8 +232,7 @@ The left side is five numbered steps. The step at hand is open with one line say
 finished step folds to a ✓ and what was chosen (**Change** opens it again); a later step waits
 greyed. The middle follows along: **Shots**, **What the model saw** and **Prompt** tabs.
 
-1. **Video**: Choose or drop one. Its frames are decoded once and shared with Convert and
-   Fix (from a render).
+1. **Video**: Choose or drop one. Its frames are decoded once and shared with Convert.
 2. **Shots**: on the **Shots** tab, click a shot's picture to play it (over and over; click again
    to stop) and tick the shots to watch (each shows its times and whether it is watched). They are the video's cuts (`cuts.json`, also Convert's); **Find the
    shots again** asks ffmpeg. Shots next to each other make one prompt.
@@ -486,7 +298,7 @@ Camera, Environment and Beats. Times are moved to the video's. About 2 minutes p
 
 Every written prompt is saved with its request, settings, timings and check score (unless you turn
 history off in Settings). Search, filter by mode or stars, preview the request and the prompt,
-Copy, **Open in Write**, **Open in Fix**, Export .txt, Star and Delete.
+Copy, **Open in Chat** (a new chat with the prompt attached), Export .txt, Star and Delete.
 
 ### Model
 
@@ -675,7 +487,7 @@ You have `Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.ggu
    downloaded.
 4. When it is done, **Use this model** is enabled: click it. The config now holds the model and
    projector paths (where they are) and the downloaded server.
-5. Write a prompt: the model starts by itself.
+5. Watch a video (or send a chat message): the model starts by itself.
 
 If Windows lacks the Visual C++ runtime the server needs (`VCRUNTIME140.dll`, `MSVCP140.dll`,
 `VCOMP140.DLL`), the dialog and the Model workspace say so before a start and link to
@@ -694,17 +506,16 @@ bh3 write --mode r2v --request "..."                                            
 
 1. If ComfyUI is running, close it: the model needs the GPU. The app warns you when it is still
    holding VRAM.
-2. Open the **Write** workspace, drop your pictures on it (a person, a place ...), say what
-   happens and pick the length (6, 10 or 15 s).
-3. Click **Write prompt** or press **Ctrl+Enter**. If the model is off, the app starts it and waits
-   for the model to load; the model describes the pictures once, then writes and checks the prompt
-   (with thinking High: several minutes; set **Thinking** to Off for a fast draft). When the check
-   finds errors, one fix of them is sent by itself.
-4. Look at the score and the **Check**. For more changes, **Fix...** opens the prompt in the Fix
-   workspace: fixes are sent as follow-ups and cost only a few hundred tokens, because the model keeps
-   the system prompt cached.
-5. **Copy** and paste the prompt into H3 in ComfyUI; load the pictures in the same order.
-6. Done? The model stops by itself after 10 idle minutes. To free the GPU right away, use the power
+2. Open **Watch** (the start page) and choose or drop a video.
+3. Tick the shots to use and click **Watch N shots**. If the model is off, the app starts it and
+   waits for it to load; each shot takes minutes at thinking High.
+4. Optionally, in **Change**, drop a picture and pick which parts come from it (face & hair, body,
+   clothes, place).
+5. In **Prompt**, choose with or without the video as reference and click **Make the prompt**.
+   **Copy** it into H3 in ComfyUI, with the pictures and the video the Prompt tab lists.
+6. To ask about a prompt or change it, open it in **Chat** (History's **Open in Chat**, or attach
+   the text). Prompts from pictures alone: the **Nodes** workspace, or `bh3 write`.
+7. Done? The model stops by itself after 10 idle minutes. To free the GPU right away, use the power
    switch at the top right or **Free GPU for ComfyUI** in the Model workspace.
 
 Tips:
@@ -724,10 +535,10 @@ Tips:
 ## Thinking: High by default
 
 Qwen4 35B A3B is a reasoning model, and every job you can set thinks at **High** by default (sent
-as `reasoning_effort: "xhigh"`): prompt writing (Write, Watch, Nodes, `bh3 write`, MCP), chat,
+as `reasoning_effort: "xhigh"`): prompt writing (Watch, Nodes, `bh3 write`, MCP), chat,
 fixes in one or two steps and picture descriptions. The steps inside a job think at xhigh too:
-Watch's watching of each part, its merges and camera lines, motion texts, New action, Copy motion,
-frame details, a Fix plan and the writing of its steps, character details and the picture checks
+Watch's watching of each part, its merges and camera lines, motion texts, `bh3 new-action`, Copy motion,
+frame details, a fix plan and the writing of its steps, character details and the picture checks
 (pose, framing, head). Each such step gets 12,000 tokens of room for the thinking on top of its
 answer's own limit, so a video with many shots takes a long time (minutes per request).
 Prompts are written at **temperature 0.4**.
@@ -740,9 +551,8 @@ Measured on the RTX 4060 Laptop GPU (8 GB) with four scenarios through `bh3 writ
 
 **Off** writes at once and is much faster, but less careful. (With Bonsai 27B, the app's earlier
 model, thinking off gave valid prompts in 10-25 s and thinking burned its tokens without answering;
-those numbers do not apply to Qwen4.) The Write page's **Thinking** panel switches between High
-and Off; Low and Medium can be chosen in Settings, the Chat **Generation** panel, the Fix
-workspace and with `--thinking`. Qwen4's chat template takes `reasoning_effort` xhigh, high, low
+those numbers do not apply to Qwen4.) Off, Low and Medium can be chosen in Settings, the Chat
+**Generation** panel and with `--thinking`. Qwen4's chat template takes `reasoning_effort` xhigh, high, low
 or off:
 
 | Thinking | Sent to the model | Use it for |
@@ -764,7 +574,7 @@ with a thick black beard") pulls the answer back. So a fix goes one of two ways:
   came from. First the model reads only the prompt, the fix, the fixes before it and the problems
   the check finds, and lists every place to change ("subject_definitions: "a man in his forties
   with a thick black beard ..." -> "a boy of about ten ..."); then, under the H3 system prompt,
-  it writes the prompt again with that list. The Fix workspace shows the list with the version.
+  it writes the prompt again with that list.
 - **One step**: one request after the conversation the prompt came from.
 
 Both ways think at High by default, with 32768 tokens per request (`fix_max_tokens`). Every fix
@@ -782,8 +592,7 @@ not timed:
 | One step | Low | 64 s | a boy everywhere: small frame, short dark hair, small footsteps |
 | One step | High | 5 min | thought 4,000+ words, cut off at 8,000 tokens, grey-streaked hair kept |
 
-Choose the way and its thinking in the Fix workspace's **Your fix** card or in Settings > Prompt
-writing > Fixes (`fix_method`, `fix_steps_thinking`, `fix_thinking`, `fix_max_tokens`);
+Choose the way and its thinking in Settings > Prompt writing > Fixes (`fix_method`, `fix_steps_thinking`, `fix_thinking`, `fix_max_tokens`);
 `bh3 fix --one-step` / `--two-steps` for one fix.
 Default settings for prompts: thinking High, temperature 0.4, top-p 0.95, top-k 20, min-p 0.05,
 max tokens 32768. For chat: thinking High, temperature 0.7 and max tokens 32768. Both can be
@@ -794,7 +603,7 @@ changed in **Settings**.
 On an 8 GB GPU, Qwen4 35B A3B (about 5.7 GB of VRAM at 128K, its experts in RAM) and ComfyUI cannot run
 at the same time, so the app hands the GPU back and forth:
 
-- **Auto-start** (on by default): Write prompt and chat messages start the model when it is not
+- **Auto-start** (on by default): Watch, Nodes and chat messages start the model when it is not
   running. The start is refused while other programs use more than 1,500 MB of VRAM (the **VRAM
   busy threshold**; 0 turns the check off), and the message names them, for example
   "python.exe (ComfyUI?) uses 6.1 GB".
@@ -815,7 +624,7 @@ at the same time, so the app hands the GPU back and forth:
 
 - If a prompt, a fix or a chat answer is still being written, or the **Library** has unsaved
   edits, closing the window asks first instead of throwing that work away.
-- The **Write** page (pictures, text, length, prompt) is kept and comes back on the next start.
+- Watch's video and answers and the Nodes graph are kept and come back on the next start.
 - A model that the app started is stopped (**Stop on exit**, on by default); a model you started
   yourself keeps running.
 
@@ -915,11 +724,11 @@ connects. The tools, their arguments and the setup for other clients are in
 
 | Keys | Action |
 |---|---|
-| Ctrl+1 ... Ctrl+9 | Watch, Write, Review, Camera, Nodes, Fix, History, Chat, Library |
+| Ctrl+1 ... Ctrl+9 | Watch, Motion transfer, Copy motion, Nodes, History, Chat, Library, Convert, Model |
 | Ctrl+PageDown / Ctrl+PageUp | next / previous workspace |
 | Ctrl+Plus (or Ctrl+=) / Ctrl+Minus | zoom the interface in / out in 10 % steps, saved as the UI scale |
 | Ctrl+0 | zoom back to 100 % |
-| Ctrl+Enter | Write prompt (Write) / Run (Nodes) / send the fix (Fix, in the fix field) / send (Chat) |
+| Ctrl+Enter | Run (Nodes) / send (Chat) |
 | Esc | cancel the running job |
 | Ctrl+C | copy the prompt (when no text field is being edited) |
 | Ctrl+S | save the library item (Library) |
@@ -940,12 +749,10 @@ Everything lives in `%APPDATA%\BonsaiH3Writer`
 | `config.json` | all settings: the model choice and Bonsai-demo folder, launch options, generation defaults, UI |
 | `library\` | your edited versions of the built-in texts (Reset to built-in removes them) |
 | `history\` | one `<id>.json` per written prompt |
-| `write.json` | the Write page: pictures with their roles and descriptions, the text, the length and the last prompt |
 | `chats\` | the saved Chat conversations |
 | `descriptions\` | The model's picture descriptions, one `<sha256>-<role>-<asked>.json` per picture, role and instruction |
 | `video_frames\` | per video: shot stills, decoded frames (`play-<height>\`) and cuts (`cuts.json`) |
 | `watch\` | the Watch page's answers and texts, one `<key>.json` per video (its clips are in `video_frames\<key>\watch\`) |
-| `improve\` | the Fix page's render checks: the render's prompt, notes and differences, one `<key>.json` per render |
 | `server.log` | The model's console output when the app starts it |
 
 Set the environment variable `BH3_CONFIG_DIR` to use another folder, for example for a portable
@@ -965,8 +772,8 @@ the app and delete the folder.
   timeout (`start_timeout_secs` in `config.json`).
 - **Something else uses port 8080**: the launcher always serves on `127.0.0.1:8080` and does
   not start when another program answers there. Stop that program.
-- **The prompt has check errors**: **Fix from check**, or a fix of your own, in the Fix workspace; for a badly wrong answer, write it
-  again.
+- **The prompt has check errors**: `bh3 fix --from-lint`, or ask for the change in Chat; for a badly
+  wrong answer, write it again.
 - **Chat gets slow or the context bar is full**: start a new conversation.
 - **SmartScreen blocks the exe**: see [Install](#install), step 4.
 
