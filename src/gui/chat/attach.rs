@@ -375,79 +375,188 @@ pub fn files_tokens(files: &[ChatFile]) -> u64 {
 // Chips
 // ---------------------------------------------------------------------------------------------
 
-/// A file chip of the message box: icon, name, size, a remove button; returns whether it was removed.
-pub fn file_chip(ui: &mut Ui, file: &ChatFile) -> bool {
-    let mut removed = false;
-    let preview: String = file.text.lines().take(14).collect::<Vec<_>>().join("\n");
-    chip_frame()
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(icons::FILE_TEXT).size(18.0).color(Palette::INFO));
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(super::ellipsize(&file.name, 28)).color(Palette::TEXT));
-                    ui.label(RichText::new(file.size_note()).small().color(Palette::TEXT_DIM));
+/// What is dragged from a chip to the message box: the attachment's name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mention(pub String);
+
+/// How a message names an attachment: `@[name]` (the request tells the model what it means).
+pub fn mention_text(name: &str) -> String {
+    format!("@[{name}]")
+}
+
+/// The line sent before a message that names attachments with [`mention_text`].
+pub const MENTION_NOTE: &str = "(In my message, @[name] means the attached file, picture or video with that name.)";
+
+/// What was done to a chip of the message box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipAct {
+    Remove,
+    /// Clicked: put its name in the message at the cursor.
+    Mention,
+    /// Double-clicked (text files): rename it.
+    Rename,
+}
+
+/// The tooltip of a chip's draggable part.
+const CHIP_TIP: &str = "Click (or drag it into the message) to name it there as @[name], so the model knows which \
+                        one you mean";
+
+/// The chip's draggable part (`resp`): a click mentions it, a drag carries its [`Mention`] to the
+/// message box (a label follows the pointer), a double-click asks to rename it when `renamable`.
+fn chip_interaction(ui: &Ui, resp: &egui::Response, name: &str, renamable: bool) -> Option<ChipAct> {
+    if resp.drag_started() {
+        egui::DragAndDrop::set_payload(ui.ctx(), Mention(name.to_string()));
+    }
+    if resp.dragged() {
+        if let Some(pos) = ui.ctx().pointer_interact_pos() {
+            egui::Area::new(resp.id.with("drag-label"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(pos + egui::vec2(12.0, 8.0))
+                .interactable(false)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label(RichText::new(mention_text(name)).monospace().color(Palette::TEXT));
+                    });
                 });
-                if remove_button(ui, "Remove this file") {
-                    removed = true;
-                }
-            });
-        })
-        .response
-        .on_hover_text(format!("{}\n\n{preview}", file.name));
-    removed
+        }
+    }
+    if renamable && resp.double_clicked() {
+        Some(ChipAct::Rename)
+    } else if resp.clicked() {
+        Some(ChipAct::Mention)
+    } else {
+        None
+    }
+}
+
+/// A file chip of the message box: icon, name, size, a remove button. Its icon and name mention
+/// it (click or drag); a double-click renames it.
+pub fn file_chip(ui: &mut Ui, file: &ChatFile) -> Option<ChipAct> {
+    let mut act = None;
+    let preview: String = file.text.lines().take(14).collect::<Vec<_>>().join("\n");
+    chip_frame().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let resp = ui
+                .scope(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(icons::FILE_TEXT).size(18.0).color(Palette::INFO));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(RichText::new(super::ellipsize(&file.name, 28)).color(Palette::TEXT));
+                            ui.label(RichText::new(file.size_note()).small().color(Palette::TEXT_DIM));
+                        });
+                    })
+                })
+                .response;
+            let resp = ui.interact(resp.rect, ui.id().with(("chat-file-chip", &file.name)), Sense::click_and_drag());
+            act = chip_interaction(ui, &resp, &file.name, true);
+            resp.on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(format!("{}\n\n{preview}\n\n{CHIP_TIP}; double-click to rename it.", file.name));
+            if remove_button(ui, "Remove this file") {
+                act = Some(ChipAct::Remove);
+            }
+        });
+    });
+    act
 }
 
 /// A video tile of the message box: its first still, the name and length (or "Reading..."), a remove
-/// button; returns whether it was removed.
-pub fn video_chip(ui: &mut Ui, video: &PendingVideo) -> bool {
-    let mut removed = false;
+/// button. Its still mentions it (click or drag).
+pub fn video_chip(ui: &mut Ui, video: &PendingVideo) -> Option<ChipAct> {
+    let mut act = None;
     let name = super::file_name(&video.path);
-    chip_frame()
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(54.0, 40.0), Sense::hover());
-                ui.painter().rect_filled(rect, CornerRadius::same(2), Palette::REGION);
-                let still = video.ready.as_ref().and_then(|v| v.stills.first()).filter(|p| p.is_file());
-                match still {
-                    Some(path) => {
-                        let image = egui::Image::new(util::file_uri(path)).corner_radius(CornerRadius::same(2));
-                        if let Some(size) = image.load_and_calc_size(ui, rect.size()) {
-                            image.paint_at(ui, Rect::from_center_size(rect.center(), size));
-                        }
+    chip_frame().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(54.0, 40.0), Sense::click_and_drag());
+            act = chip_interaction(ui, &resp, &name, false);
+            resp.on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(format!("{}\n\n{CHIP_TIP}.", video.path.display()));
+            ui.painter().rect_filled(rect, CornerRadius::same(2), Palette::REGION);
+            let still = video.ready.as_ref().and_then(|v| v.stills.first()).filter(|p| p.is_file());
+            match still {
+                Some(path) => {
+                    let image = egui::Image::new(util::file_uri(path)).corner_radius(CornerRadius::same(2));
+                    if let Some(size) = image.load_and_calc_size(ui, rect.size()) {
+                        image.paint_at(ui, Rect::from_center_size(rect.center(), size));
                     }
+                }
+                None => {
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        icons::FILM_STRIP,
+                        FontId::proportional(18.0),
+                        Palette::TEXT_FAINT,
+                    );
+                }
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new(super::ellipsize(&name, 28)).color(Palette::TEXT));
+                match &video.ready {
+                    Some(v) => ui.label(RichText::new(v.size_note()).small().color(Palette::TEXT_DIM)),
                     None => {
-                        ui.painter().text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            icons::FILM_STRIP,
-                            FontId::proportional(18.0),
-                            Palette::TEXT_FAINT,
-                        );
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(10.0));
+                            ui.label(RichText::new("Finding the shots...").small().color(Palette::TEXT_DIM))
+                        })
+                        .inner
                     }
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(super::ellipsize(&name, 28)).color(Palette::TEXT));
-                    match &video.ready {
-                        Some(v) => ui.label(RichText::new(v.size_note()).small().color(Palette::TEXT_DIM)),
-                        None => {
-                            ui.horizontal(|ui| {
-                                ui.add(egui::Spinner::new().size(10.0));
-                                ui.label(RichText::new("Finding the shots...").small().color(Palette::TEXT_DIM))
-                            })
-                            .inner
-                        }
-                    };
-                });
-                if remove_button(ui, "Remove this video") {
-                    removed = true;
-                }
+                };
             });
-        })
-        .response
-        .on_hover_text(video.path.display().to_string());
-    removed
+            if remove_button(ui, "Remove this video") {
+                act = Some(ChipAct::Remove);
+            }
+        });
+    });
+    act
+}
+
+/// A picture tile's draggable part (`resp`, the whole tile): as a chip's.
+pub fn picture_interaction(ui: &Ui, resp: &egui::Response, path: &Path) -> Option<ChipAct> {
+    chip_interaction(ui, resp, &super::file_name(path), false)
+}
+
+/// The hover text of a picture tile.
+pub fn picture_tip(path: &Path) -> String {
+    format!("{}\n\n{CHIP_TIP}.", path.display())
+}
+
+/// `text` with `insert` put in at char index `at` (clamped), a space each side unless one is
+/// there already; returns the text and the char index after the insert.
+pub fn insert_mention(text: &str, at: usize, insert: &str) -> (String, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let at = at.min(chars.len());
+    let before: String = chars[..at].iter().collect();
+    let after: String = chars[at..].iter().collect();
+    let lead = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
+    let trail = if after.starts_with(char::is_whitespace) { "" } else { " " };
+    let piece = format!("{lead}{insert}{trail}");
+    let cursor = at + piece.chars().count();
+    (format!("{before}{piece}{after}"), cursor)
+}
+
+/// Rename the text file `old` of `files` to `wanted` (made unique), and its @[name]s in `input`;
+/// returns the new name (none for a blank or unknown name).
+pub fn rename_file(files: &mut [ChatFile], input: &mut String, old: &str, wanted: &str) -> Option<String> {
+    let taken: Vec<&str> = files.iter().map(|f| f.name.as_str()).filter(|name| *name != old).collect();
+    let new = free_name(wanted, &taken)?;
+    let file = files.iter_mut().find(|f| f.name == old)?;
+    file.name = new.clone();
+    *input = input.replace(&mention_text(old), &mention_text(&new));
+    Some(new)
+}
+
+/// A free name for a renamed text file: `wanted` trimmed, made unique among `taken` with " 2", " 3"...
+pub fn free_name(wanted: &str, taken: &[&str]) -> Option<String> {
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    if !taken.contains(&wanted) {
+        return Some(wanted.to_string());
+    }
+    (2..).map(|n| format!("{wanted} {n}")).find(|name| !taken.contains(&name.as_str()))
 }
 
 fn chip_frame() -> egui::Frame {
@@ -561,5 +670,34 @@ mod tests {
         let f = ChatFile { name: "prompt.txt".into(), text: "line one\nline two\n\n".into() };
         assert_eq!(f.block(), "<file name=\"prompt.txt\">\nline one\nline two\n</file>");
         assert_eq!(f.size_note(), "3 lines · 4 words");
+    }
+
+    #[test]
+    fn a_mention_goes_in_at_the_cursor_with_spaces_around() {
+        let m = mention_text("prompt.txt");
+        assert_eq!(m, "@[prompt.txt]");
+        assert_eq!(insert_mention("", 0, &m), ("@[prompt.txt] ".to_string(), 14));
+        assert_eq!(insert_mention("fix", 99, &m), ("fix @[prompt.txt] ".to_string(), 18));
+        assert_eq!(insert_mention("fix  with", 4, &m), ("fix @[prompt.txt] with".to_string(), 17));
+        assert_eq!(insert_mention("fixwith", 3, &m), ("fix @[prompt.txt] with".to_string(), 18));
+        // Char, not byte, positions.
+        assert_eq!(insert_mention("é", 1, "@[a]"), ("é @[a] ".to_string(), 7));
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_its_mentions_and_a_free_name() {
+        let file = |name: &str| ChatFile { name: name.into(), text: "x".into() };
+        let mut files = vec![file("Pasted text 1.txt"), file("Pasted text 2.txt")];
+        let mut input = "fix @[Pasted text 1.txt] using @[Pasted text 2.txt]".to_string();
+        assert_eq!(rename_file(&mut files, &mut input, "Pasted text 1.txt", " prompt ").as_deref(), Some("prompt"));
+        assert_eq!(rename_file(&mut files, &mut input, "Pasted text 2.txt", "prompt").as_deref(), Some("prompt 2"));
+        assert_eq!(input, "fix @[prompt] using @[prompt 2]");
+        assert_eq!(files[0].name, "prompt");
+        assert_eq!(files[1].name, "prompt 2");
+        // Blank, or the same name again: nothing changes.
+        assert_eq!(rename_file(&mut files, &mut input, "prompt", "  "), None);
+        assert_eq!(rename_file(&mut files, &mut input, "prompt", "prompt").as_deref(), Some("prompt"));
+        assert_eq!(rename_file(&mut files, &mut input, "gone", "x"), None);
+        assert_eq!(input, "fix @[prompt] using @[prompt 2]");
     }
 }

@@ -39,6 +39,7 @@ mod attach;
 mod templates;
 use templates::Template;
 
+use attach::ChipAct;
 pub use attach::{ChatFile, ChatVideo};
 
 /// Title of a conversation that has not been named yet (replaced by the first message).
@@ -497,6 +498,19 @@ pub struct ChatState {
     copied: Option<Copied>,
     /// A sent message being edited in the message box.
     editing: Option<Editing>,
+    /// A text file of the message box being renamed.
+    file_rename: Option<FileRename>,
+    /// The message box before and after the last chip click put a name in it (a double-click
+    /// to rename takes it out again).
+    last_mention: Option<(String, String)>,
+}
+
+/// A text file of the message box being renamed: its name now, and the new name typed so far.
+struct FileRename {
+    name: String,
+    text: String,
+    /// Select the whole name and focus the box (the first frame).
+    focus: bool,
 }
 
 /// A message copied with its pictures, files and videos.
@@ -1105,13 +1119,27 @@ fn build_request(conv: &Conversation, library: &Library) -> (Vec<ChatMessage>, V
                         }
                     }
                 }
+                // With more than one attachment (or a message that names them), each picture's
+                // number gets its file name, so "the first picture" or @[cat.png] is clear.
+                let mentions = entry.content.contains("@[");
+                let name_pictures = mentions || entry.images.len() + entry.files.len() + entry.videos.len() > 1;
+                let mut named = Vec::new();
                 for path in &entry.images {
                     match ImageAttachment::from_file(path) {
-                        Ok(image) => images.push(image),
+                        Ok(image) => {
+                            images.push(image);
+                            named.push(format!("Picture {} is {}", before + images.len(), file_name(path)));
+                        }
                         Err(e) => problems.push(format!("{e:#}")),
                     }
                 }
+                if name_pictures && !named.is_empty() {
+                    parts.push(format!("({}.)", named.join("; ")));
+                }
                 if !entry.content.trim().is_empty() {
+                    if mentions {
+                        parts.push(attach::MENTION_NOTE.to_string());
+                    }
                     parts.push(entry.content.trim().to_string());
                 }
                 ChatMessage::user(parts.join("\n\n")).with_images(images)
@@ -2443,31 +2471,63 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
         cancel_edit(app);
     }
     if has_attachments(&app.chat) {
-        let mut remove_file = None;
-        let mut remove_video = None;
+        let mut file_act = None;
+        let mut video_act = None;
         ui.horizontal_wrapped(|ui| {
             for (i, file) in app.chat.files.iter().enumerate() {
-                if attach::file_chip(ui, file) {
-                    remove_file = Some(i);
+                if let Some(act) = attach::file_chip(ui, file) {
+                    file_act = Some((i, act));
                 }
             }
             for (i, video) in app.chat.videos.iter().enumerate() {
-                if attach::video_chip(ui, video) {
-                    remove_video = Some(i);
+                if let Some(act) = attach::video_chip(ui, video) {
+                    video_act = Some((i, act));
                 }
             }
         });
-        if let Some(i) = remove_file {
-            app.chat.files.remove(i);
+        match file_act {
+            Some((i, ChipAct::Remove)) => {
+                app.chat.files.remove(i);
+            }
+            Some((i, ChipAct::Mention)) => {
+                let name = app.chat.files[i].name.clone();
+                mention_in_input(app, ui.ctx(), &name, None);
+            }
+            Some((i, ChipAct::Rename)) => {
+                let name = app.chat.files[i].name.clone();
+                // The first click of the double-click put the name in the message: take it out.
+                if let Some((before, after)) = app.chat.last_mention.take() {
+                    if app.chat.input == after {
+                        app.chat.input = before;
+                    }
+                }
+                app.chat.file_rename = Some(FileRename { text: name.clone(), name, focus: true });
+            }
+            None => {}
         }
-        if let Some(i) = remove_video {
-            app.chat.videos.remove(i);
+        match video_act {
+            Some((i, ChipAct::Remove)) => {
+                app.chat.videos.remove(i);
+            }
+            Some((i, _)) => {
+                let name = file_name(&app.chat.videos[i].path);
+                mention_in_input(app, ui.ctx(), &name, None);
+            }
+            None => {}
         }
         if !app.chat.attachments.is_empty() {
-            if let Some(index) = attachment_strip(ui, &app.chat.attachments) {
-                app.chat.attachments.remove(index);
+            match attachment_strip(ui, &app.chat.attachments) {
+                Some((index, ChipAct::Remove)) => {
+                    app.chat.attachments.remove(index);
+                }
+                Some((index, _)) => {
+                    let name = file_name(&app.chat.attachments[index]);
+                    mention_in_input(app, ui.ctx(), &name, None);
+                }
+                None => {}
             }
         }
+        file_rename_row(app, ui);
         let note = attachments_note(&app.chat);
         let pictures = app.chat.attachments.len() + app.chat.videos.len();
         let vision_off = pictures > 0 && !app.config.vision;
@@ -2509,8 +2569,25 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
                 .hint_text(input_hint)
                 .background_color(Palette::INPUT)
                 .margin(Margin::symmetric(6, 5));
-            let resp = ui.add(edit);
-            text_menu::menu(&resp, &app.chat.input);
+            let output = edit.show(ui);
+            let resp = &output.response;
+            text_menu::menu(resp, &app.chat.input);
+            // A chip dragged here: outline the box, and put its name where it is let go.
+            if resp.dnd_hover_payload::<attach::Mention>().is_some() {
+                ui.painter().rect_stroke(
+                    resp.rect,
+                    CornerRadius::same(3),
+                    egui::Stroke::new(1.5_f32, Palette::BLUE),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if let Some(mention) = resp.dnd_release_payload::<attach::Mention>() {
+                let at = ui
+                    .ctx()
+                    .pointer_interact_pos()
+                    .map(|pos| output.galley.cursor_from_pos(pos - output.galley_pos).ccursor.index);
+                mention_in_input(app, ui.ctx(), &mention.0, at);
+            }
             if app.chat.focus_input {
                 resp.request_focus();
                 app.chat.focus_input = false;
@@ -2749,11 +2826,82 @@ fn use_template(app: &mut AppState, template: Template) {
 
 /// Thumbnails of the pictures waiting to be sent, each with a remove button; returns the index
 /// to remove.
-fn attachment_strip(ui: &mut Ui, paths: &[PathBuf]) -> Option<usize> {
-    let mut remove = None;
+/// Put `@[name]` in the message box at char `at`, or else where its cursor was (the end if it
+/// never had one), and focus the box with the cursor after it.
+fn mention_in_input(app: &mut AppState, ctx: &egui::Context, name: &str, at: Option<usize>) {
+    let id = Id::new(INPUT_ID);
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let at = at.or_else(|| state.cursor.char_range().map(|r| r.primary.index)).unwrap_or(usize::MAX);
+    let before = app.chat.input.clone();
+    let (text, cursor) = attach::insert_mention(&before, at, &attach::mention_text(name));
+    app.chat.input = text;
+    app.chat.last_mention = Some((before, app.chat.input.clone()));
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(cursor))));
+    state.store(ctx, id);
+    app.chat.focus_input = true;
+}
+
+/// The row to rename a text file of the message box (after a double-click on its chip): Enter or
+/// OK renames it (and its @[name] in the message), Esc or Cancel leaves it.
+fn file_rename_row(app: &mut AppState, ui: &mut Ui) {
+    let Some(rename) = app.chat.file_rename.as_mut() else {
+        return;
+    };
+    if !app.chat.files.iter().any(|f| f.name == rename.name) {
+        app.chat.file_rename = None;
+        return;
+    }
+    let mut done = None;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("Rename {} to", ellipsize(&rename.name, 28))).color(Palette::TEXT_DIM));
+        let id = Id::new("bh3-chat-file-rename");
+        if rename.focus {
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            let end = egui::text::CCursor::new(rename.text.chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+            state.store(ui.ctx(), id);
+        }
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut rename.text)
+                .id(id)
+                .desired_width(240.0)
+                .hint_text("prompt, format...")
+                .margin(Margin::symmetric(4, 2)),
+        );
+        if rename.focus {
+            resp.request_focus();
+            rename.focus = false;
+        }
+        if resp.lost_focus() {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                done = Some(true);
+            } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                done = Some(false);
+            }
+        }
+        if ui.button("Rename").clicked() {
+            done = Some(true);
+        }
+        if ui.button("Cancel").clicked() {
+            done = Some(false);
+        }
+    });
+    match done {
+        Some(true) => {
+            let rename = app.chat.file_rename.take().expect("renaming");
+            attach::rename_file(&mut app.chat.files, &mut app.chat.input, &rename.name, &rename.text);
+            app.chat.focus_input = true;
+        }
+        Some(false) => app.chat.file_rename = None,
+        None => {}
+    }
+}
+
+fn attachment_strip(ui: &mut Ui, paths: &[PathBuf]) -> Option<(usize, ChipAct)> {
+    let mut act = None;
     ui.horizontal_wrapped(|ui| {
         for (index, path) in paths.iter().enumerate() {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(72.0, 54.0), Sense::hover());
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(72.0, 54.0), Sense::click_and_drag());
             ui.painter().rect_filled(rect, CornerRadius::same(3), Palette::INPUT);
             let inner = rect.shrink(2.0);
             let mut drawn = false;
@@ -2773,7 +2921,10 @@ fn attachment_strip(ui: &mut Ui, paths: &[PathBuf]) -> Option<usize> {
                     Palette::TEXT_FAINT,
                 );
             }
-            resp.on_hover_text(path.display().to_string());
+            if let Some(tile_act) = attach::picture_interaction(ui, &resp, path) {
+                act = Some((index, tile_act));
+            }
+            resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(attach::picture_tip(path));
             let x_rect = Rect::from_min_size(egui::pos2(rect.right() - 18.0, rect.top() + 2.0), egui::vec2(16.0, 16.0));
             let x = ui.interact(x_rect, ui.id().with(("chat-attachment-remove", index)), Sense::click());
             let x_fill = if x.hovered() { DANGER } else { Color32::from_black_alpha(170) };
@@ -2786,11 +2937,11 @@ fn attachment_strip(ui: &mut Ui, paths: &[PathBuf]) -> Option<usize> {
                 Color32::WHITE,
             );
             if x.on_hover_text("Remove this picture").clicked() {
-                remove = Some(index);
+                act = Some((index, ChipAct::Remove));
             }
         }
     });
-    remove
+    act
 }
 
 /// Dim the message area while files are dragged over the window.
@@ -3153,7 +3304,7 @@ mod tests {
                 ChatEntry {
                     files: vec![ChatFile { name: "prompt.txt".into(), text: "she turns".into() }],
                     videos: vec![video],
-                    ..ChatEntry::user("match it".into(), vec![photo])
+                    ..ChatEntry::user("match @[photo.png]".into(), vec![photo])
                 },
             ],
             ..Conversation::default()
@@ -3166,7 +3317,11 @@ mod tests {
             .content
             .starts_with("<file name=\"prompt.txt\">\nshe turns\n</file>\n\n<video name=\"dance.mp4\""));
         assert!(last.content.contains("Pictures 2-3 are its 2 shots"), "{}", last.content);
-        assert!(last.content.ends_with("</video>\n\nmatch it"), "{}", last.content);
+        // More than one attachment: the picture's number gets its name; the mention is explained.
+        let end = format!("</video>\n\n(Picture 4 is photo.png.)\n\n{}\n\nmatch @[photo.png]", attach::MENTION_NOTE);
+        assert!(last.content.ends_with(&end), "{}", last.content);
+        // A lone picture is sent as before.
+        assert_eq!(messages[0].content, "this one");
         assert_eq!(last.images.len(), 3, "two shots, then the picture");
     }
 
