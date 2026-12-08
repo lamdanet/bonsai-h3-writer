@@ -201,7 +201,7 @@ pub fn vram_busy_message(info: &GpuInfo, threshold_mb: u32) -> Option<String> {
         }
     };
     Some(format!(
-        "{who}. The model needs most of the graphics memory (Bonsai 27B about 7.7 GB), so it would likely fail with \"out of memory\". \
+        "{who}. The model needs most of the graphics memory, so it would likely fail with \"out of memory\". \
          Close {} first (e.g. ComfyUI), or force the start.",
         if others.len() == 1 { "it" } else { "them" }
     ))

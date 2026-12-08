@@ -39,8 +39,8 @@ const MAX_EARLY_CANCELS: usize = 32;
 const MAX_LIST_LIMIT: u64 = 200;
 
 /// `initialize` instructions for the agent.
-const INSTRUCTIONS: &str = "H3 Writer writes MiniMax H3 video prompts with the user's local model (Bonsai 2.5 \
-27B, run by llama-server on this PC; bonsai_status names the one in use). write_prompt starts the model \
+const INSTRUCTIONS: &str = "H3 Writer writes MiniMax H3 video prompts with the user's local model (Qwen4 35B \
+A3B, run by llama-server on this PC; bonsai_status names the one in use). write_prompt starts the model \
 when it is needed (loading takes about a minute) and \
 returns the prompt plus a check report against the official H3 format. For a picture the user gives, call \
 describe_image once (the model looks at it, about 18 s, cached afterwards) and put its text into the request as the \
@@ -980,12 +980,11 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "start_bonsai",
             title: "Start the model",
-            description: "Start the chosen model (Bonsai from the Bonsai-demo folder, or the app's own model such as \
-                          Bonsai 2.5 27B; llama-server) hidden in the background; it keeps \
+            description: "Start the chosen model (the app's own model such as Qwen4 35B A3B, or a Bonsai-demo \
+                          folder; llama-server) hidden in the background; it keeps \
                           running. write_prompt, fix_prompt and chat start it by themselves, so this only loads it \
                           ahead. A start is refused while other programs (ComfyUI?) hold the GPU memory; force: true \
-                          starts anyway - only when the user agrees, the model needs most of the 8 GB GPU (Bonsai \
-                          about 7.7 GB).",
+                          starts anyway - only when the user agrees, the model needs most of the 8 GB GPU.",
             properties: json!({
                 "wait": boolean("Return when the model is loaded, about a minute [default: true]"),
                 "force": boolean("Start even while other programs hold the GPU memory [default: false]"),
@@ -1000,7 +999,7 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "stop_bonsai",
             title: "Stop the model",
-            description: "Stop the model to free the GPU (Bonsai: about 7.7 GB), e.g. before the user renders in \
+            description: "Stop the model to free the GPU (most of its 8 GB), e.g. before the user renders in \
                           ComfyUI. It ends the llama-server on the model server's port, also one the user started: \
                           only call it when the \
                           user wants the GPU back.",

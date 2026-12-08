@@ -1,10 +1,10 @@
-//! First-run dialog (also Model > Change Bonsai-demo folder...): three ways to get Bonsai running.
+//! First-run dialog (also Model > Change Bonsai-demo folder...): three ways to get the model running.
 //!
 //! - **Use model files on this PC** (the default without a Bonsai-demo folder): pick a `.gguf`;
 //!   a `*mmproj*.gguf` next to it is found by itself (else an optional second picker). The files
 //!   stay where they are. Without a known llama-server.exe the same page offers the server build
 //!   for this PC (picked from nvidia-smi) with a progress bar; "Use this model" saves the paths.
-//! - **Download Bonsai**: the server build + Bonsai 2.5 27B Uncensored PTQ1_0 + its projector into the app's
+//! - **Download the model**: the server build + Qwen4 35B A3B Uncensored Heretic v2 (with its n-gram table) + its projector into the app's
 //!   folder, with sizes and the free disk space.
 //! - **Use a Bonsai-demo folder**: the installs found in the usual places or with Browse...,
 //!   what each one contains, then use it as before - or import its files into the app.
@@ -452,11 +452,11 @@ fn intro(ui: &mut Ui, idle_minutes: u32) {
     ui.label(job);
 }
 
-/// Three selectable cards: the ways to set Bonsai up.
+/// Three selectable cards: the ways to set the model up.
 fn way_picker(ui: &mut Ui, way: &mut Way) {
     let ways = [
         (Way::Files, icons::FOLDER, "Model files on this PC", "Your .gguf - used where it is, nothing is copied"),
-        (Way::Download, icons::DOWNLOAD, "Download Bonsai", "Recommended: the 27B model + server, about 6.7 GB"),
+        (Way::Download, icons::DOWNLOAD, "Download the model", "Recommended: Qwen4 35B A3B + server, about 58 GB"),
         (Way::Folder, icons::SERVER, "Bonsai-demo folder", "Only if you already have one: start it as before"),
     ];
     ui.columns(3, |cols| {
@@ -734,7 +734,7 @@ fn server_block(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
                 ui.label(RichText::new(icons::CROSS).color(Palette::ERR));
                 ui.label(RichText::new("Not installed").color(Palette::ERR));
                 ui.label(
-                    RichText::new("- Bonsai 2 needs PrismML's llama-server build (stock llama.cpp cannot load it)")
+                    RichText::new("- Qwen4 needs a llama.cpp build from December 2026 or newer")
                         .small()
                         .color(Palette::TEXT_DIM),
                 );
@@ -755,7 +755,7 @@ fn server_block(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
                 models_ws::server_task(app, backend).filter(|t| st.tasks.contains(&t.id)).is_some_and(|t| t.running());
             ui.horizontal(|ui| {
                 let extra =
-                    if matches!(backend, Backend::Cuda124 | Backend::Cuda133) { " incl. CUDA runtime" } else { "" };
+                    if matches!(backend, Backend::Cuda124 | Backend::Cuda135) { " incl. CUDA runtime" } else { "" };
                 let label = format!(
                     "{} Download server build ({}, {}{extra})",
                     icons::DOWNLOAD,
@@ -766,7 +766,7 @@ fn server_block(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
                     .fill(Palette::BLUE)
                     .min_size(egui::vec2(0.0, 24.0));
                 let r = ui.add_enabled(!running, button).on_hover_text(format!(
-                    "llama-server.exe and its DLLs from PrismML's llama.cpp release {} into {}",
+                    "llama-server.exe and its DLLs from llama.cpp release {} into {}",
                     runtime::RELEASE_TAG,
                     runtime::bin_dir(&app.config).display()
                 ));
@@ -797,7 +797,7 @@ fn server_block(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
                 ui.label(RichText::new("Already have one?").small().color(Palette::TEXT_DIM));
                 if ui
                     .small_button(browse.as_str())
-                    .on_hover_text("Pick an existing llama-server.exe (PrismML's build)")
+                    .on_hover_text("Pick an existing llama-server.exe (llama.cpp b13056 or newer)")
                     .clicked()
                 {
                     if let Some(path) =
@@ -829,7 +829,7 @@ fn download_plan(app: &mut AppState) -> (Option<Backend>, bool, u64) {
 fn download_page(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
     ui.add(
         egui::Label::new(
-            RichText::new("Downloads the server build and Bonsai 2.5 27B Uncensored PTQ1_0 with its vision projector into the app's folder, then uses them.")
+            RichText::new("Downloads the server build and Qwen4 35B A3B Uncensored Heretic v2 (GSQ-RCO IQ3_XXS, with its 41 GB n-gram table) and its vision projector into the app's folder, then uses them.")
                 .color(Palette::TEXT_DIM),
         )
         .wrap(),
@@ -870,9 +870,7 @@ fn download_page(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
                         app.models.chosen_backend = Some(pick);
                     }
                     ui.label(
-                        RichText::new(format!("PrismML llama.cpp {}", runtime::RELEASE_TAG))
-                            .small()
-                            .color(Palette::TEXT_DIM),
+                        RichText::new(format!("llama.cpp {}", runtime::RELEASE_TAG)).small().color(Palette::TEXT_DIM),
                     );
                 });
                 ui.label(runtime::fmt_bytes(backend.download_bytes()));

@@ -43,7 +43,7 @@ pub(super) enum ModelsCmd {
 
 #[derive(Debug, Args)]
 pub(super) struct DownloadArgs {
-    /// Catalog id (27b-ptq1, 9b-ptq1, 4b-ptq1, 2b-ptq1) or hf:<owner>/<repo>/<file.gguf>
+    /// Catalog id (qwen4-35b-heretic) or hf:<owner>/<repo>/<file.gguf> (a split file brings its other parts)
     #[arg(value_name = "ID|hf:REPO/FILE")]
     spec: String,
     /// Vision projector file of the same repo [default: the catalog's; none for others]; `none` = no projector
@@ -83,9 +83,9 @@ pub(super) struct UseArgs {
 const SWITCH_EXAMPLES: &str = "\
 Examples:
   bh3 models switch               list the choices (* = in use) with speed and memory notes
-  bh3 models switch \"bonsai 2.5\"  Bonsai 2.5 27B (a unique start of a name is enough)
+  bh3 models switch qwen          Qwen4 35B A3B (a unique start of a name is enough)
   bh3 models switch bonsai        back to the Bonsai-demo folder
-  bh3 models switch 27b-ptq1 --wait
+  bh3 models switch qwen4-35b-heretic --wait
 The choices are \"Bonsai\" (the Bonsai-demo folder, when it is set and usable) and every model chosen
 before with `bh3 models use`, the app's Models area or the top bar (remembered in the config; one whose
 file is gone is not offered). A running model server is restarted with the new model (like `bh3 restart`);
@@ -115,7 +115,7 @@ pub(super) struct RemoveArgs {
 pub(super) enum RuntimeCmd {
     /// The server build in use, the builds in the app, which build suits this PC, storage and free space
     Show,
-    /// Download the llama-server build (PrismML's llama.cpp fork) and use it
+    /// Download the llama-server build (mainline llama.cpp) and use it
     Download(RuntimeDownloadArgs),
     /// Download ffmpeg + ffprobe for the model's video input (the app puts them on the server's PATH)
     Ffmpeg(RuntimeFfmpegArgs),
@@ -236,7 +236,7 @@ fn models_list(ctx: &Ctx) -> CliResult {
         report.free_bytes.map(|f| format!(" ({} free)", runtime::fmt_bytes(f))).unwrap_or_default()
     )];
     if report.installed.is_empty() {
-        lines.push("  no models yet: `bh3 models download 27b-ptq1` or `bh3 models use <file.gguf>`".into());
+        lines.push("  no models yet: `bh3 models download qwen4-35b-heretic` or `bh3 models use <file.gguf>`".into());
     }
     for m in &report.installed {
         let mark = if m.active { "*" } else { " " };
@@ -761,7 +761,7 @@ fn runtime_download(ctx: &Ctx, args: &RuntimeDownloadArgs) -> CliResult {
         cfg.runtime.server_exe = outcome.server_exe.clone();
         install = Some(save_and_describe(&cfg)?);
         if !cfg.runtime.is_active() {
-            ctx.note("Choose the model with `bh3 models use <file.gguf>` (or `bh3 models download 27b-ptq1 --use`).");
+            ctx.note("Choose the model with `bh3 models use <file.gguf>` (or `bh3 models download qwen4-35b-heretic --use`).");
         }
     }
     let report = TaskJson {

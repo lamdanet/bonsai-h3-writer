@@ -1,6 +1,6 @@
 //! `bh3` - core library of **Bonsai H3 Writer**.
 //!
-//! Drives a local Bonsai 27B (llama.cpp `llama-server` from the Bonsai-demo repo) to write
+//! Drives a local model (Qwen4 35B A3B on mainline llama.cpp `llama-server`) to write
 //! MiniMax H3 video prompts that follow the official prompt guides, and manages the server
 //! process (start, stop, idle auto-stop). Shared by the desktop app (`bonsai-h3-writer`)
 //! and the command line tool (`bh3`).

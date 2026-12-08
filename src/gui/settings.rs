@@ -828,7 +828,7 @@ fn context_note(ui: &mut Ui, ctx_size: u32) {
             let mut text =
                 format!("{n} tokens{custom}: the KV cache takes about {gib:.1} GiB of VRAM (~64 KiB per token).");
             let color = if n >= 32768 {
-                text.push_str(" May not fit next to the 27B model on an 8 GB GPU.");
+                text.push_str(" May not fit next to the model on an 8 GB GPU (a tuned model sets its own context).");
                 Palette::WARN
             } else {
                 Palette::TEXT_DIM
@@ -1250,7 +1250,7 @@ fn about_page(ui: &mut Ui) {
             });
             ui.add_space(10.0);
             ui.label(
-                "Writes MiniMax H3 reference-to-video (r2v) prompts with a local model (Bonsai 2.5 27B), checks \
+                "Writes MiniMax H3 reference-to-video (r2v) prompts with a local model (Qwen4 35B A3B), checks \
                  them against the official guide, and starts and stops the model so ComfyUI gets \
                  the GPU back.",
             );

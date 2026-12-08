@@ -860,10 +860,10 @@ fn server_section(app: &mut AppState, ui: &mut Ui, scan: &Scan, actions: &mut Ve
             }
             let label = format!("Download ({})", runtime::fmt_bytes(backend.download_bytes()));
             let tip = format!(
-                "PrismML's llama.cpp {} ({}): llama-server.exe and its DLLs{}",
+                "llama.cpp {} ({}): llama-server.exe and its DLLs{}",
                 runtime::RELEASE_TAG,
                 backend.label(),
-                if matches!(backend, Backend::Cuda124 | Backend::Cuda133) { " + the CUDA runtime" } else { "" }
+                if matches!(backend, Backend::Cuda124 | Backend::Cuda135) { " + the CUDA runtime" } else { "" }
             );
             let button = ui.add_enabled(!running, egui::Button::new(format!("{} {label}", icons::DOWNLOAD)));
             if button.on_hover_text(tip).on_disabled_hover_text("Downloading...").clicked() {
@@ -897,9 +897,7 @@ fn server_section(app: &mut AppState, ui: &mut Ui, scan: &Scan, actions: &mut Ve
     }
     if ui
         .button(format!("{} Use a llama-server.exe on this PC...", icons::FOLDER))
-        .on_hover_text(
-            "E.g. bin\\cuda\\llama-server.exe of a Bonsai-demo folder - it must be PrismML's build (prism-b...)",
-        )
+        .on_hover_text("A llama.cpp llama-server.exe, b13056 or newer (Qwen4 needs it)")
         .clicked()
     {
         actions.push(Action::BrowseServer);
@@ -1020,7 +1018,7 @@ fn catalog_table(app: &mut AppState, ui: &mut Ui, scan: &Scan, actions: &mut Vec
 fn custom_form(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
     let st = &mut app.models;
     ui.label(
-        RichText::new("Any GGUF that PrismML's llama.cpp loads, e.g. a fine-tuned Bonsai 2. A gated repo needs a token (Settings > Model server).")
+        RichText::new("Any GGUF that llama.cpp loads; a split model brings its other parts. A gated repo needs a token (Settings > Model server).")
             .small()
             .color(Palette::TEXT_DIM),
     );
@@ -1032,13 +1030,18 @@ fn custom_form(app: &mut AppState, ui: &mut Ui, actions: &mut Vec<Action>) {
             );
         });
     };
-    field(ui, "Repo", &mut st.hf_repo, "owner/name, e.g. AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF");
-    field(ui, "Model file", &mut st.hf_file, "e.g. Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf");
+    field(ui, "Repo", &mut st.hf_repo, "owner/name, e.g. OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF");
+    field(
+        ui,
+        "Model file",
+        &mut st.hf_file,
+        "e.g. Some-Model-Q4_K_M.gguf (a -00001-of-0000N file brings the other parts)",
+    );
     field(
         ui,
         "Vision projector",
         &mut st.hf_mmproj,
-        "optional, a file of the same repo, e.g. Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
+        "optional, a file of the same repo, e.g. mmproj-Qwen4-35B-A3B-BF16.gguf",
     );
     let spec = format!("hf:{}/{}", st.hf_repo.trim().trim_matches('/'), st.hf_file.trim());
     let mmproj = st.hf_mmproj.trim();
