@@ -925,7 +925,7 @@ fn remove_file_if_exists(path: &Path, removed: &mut Vec<PathBuf>) -> anyhow::Res
 /// on the 8 GB laptop).
 const LOAD_SECS_GPU: u32 = 15;
 /// Load time of a model with a [`tuned_launch`] (Qwen4 35B A3B).
-const LOAD_SECS_TUNED: u32 = 40;
+const LOAD_SECS_TUNED: u32 = 25;
 
 /// How a [`ModelChoice`] starts its model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2525,10 +2525,12 @@ pub struct LaunchProfile {
 
 /// Qwen4 35B A3B GSQ-RCO IQ3_XXS on the RTX 4060 Laptop 8 GB / 16 GB RAM (2026-12-08): 15.5 GB of
 /// weights, the 41 GB n-gram table read from the disk (llama.cpp's `--lazy-mode auto`). Only 10 of
-/// its 41 layers keep a KV cache (2 KV heads), so the full 256K context costs ~2.7 GB in Q8_0.
+/// its 41 layers keep a KV cache (2 KV heads), yet the 256K context with its compute buffers fills
+/// the GPU (7.9 GB measured): every layer's experts stay in RAM (`--n-cpu-moe 30` spilled 3.7 GB
+/// into shared GPU memory). 13-15 tok/s generated warm, 75 tok/s prompt, ~20 s load.
 const QWEN4_35B_A3B: LaunchProfile = LaunchProfile {
     name: "Qwen4 35B A3B (tuned for 8 GB VRAM)",
-    cpu_moe_layers: 30,
+    cpu_moe_layers: 41,
     threads: 8,
     ctx: 262_144,
     kv_cache: "q8_0",
@@ -3364,7 +3366,7 @@ mod tests {
         assert!(bonsai.is_folder() && bonsai.note.contains("fast"), "{}", bonsai.note);
         assert_eq!(q.catalog_id, Some("qwen4-35b-heretic"));
         assert!(q.note.contains("8 GB GPU"), "{}", q.note);
-        assert_eq!(q.load_text(), "it loads in about 40 s", "the tuned launch's load time");
+        assert_eq!(q.load_text(), "it loads in about 25 s", "the tuned launch's load time");
         assert_eq!(q.start, ChoiceStart::Model { model: q4.clone(), mmproj: Some(q4_mmproj.clone()) });
         assert!(other.note.contains("no vision") && other.load_secs.is_none(), "{}", other.note);
 
