@@ -1,13 +1,14 @@
-//! Model and runtime manager: run Bonsai without the Bonsai-demo folder.
+//! Model and runtime manager: run the model without the Bonsai-demo folder.
 //!
-//! - **Catalog** of the Bonsai GGUFs this app knows ([`CATALOG`], sizes and sha256 from the
-//!   Hugging Face file list), plus any Hugging Face repo / file ([`ModelSource`]) or a local
-//!   `.gguf` that stays where it is (the config only stores its path).
-//! - **Server builds**: PrismML's llama.cpp fork (the Bonsai format PTQ1_0 does not load in stock
-//!   llama.cpp), release [`RELEASE_TAG`] from GitHub. [`choose_backend`] picks the build
-//!   like the demo's `setup.ps1`: `nvidia-smi` "CUDA Version: X.Y" >= 13.3 -> CUDA 13.3, >= 12.4 ->
-//!   CUDA 12.4, else Vulkan when `vulkaninfo` exists, else CPU. A CUDA build is the release zip +
-//!   the CUDA runtime zip, a Vulkan build the CPU zip + the Vulkan zip, extracted into one folder.
+//! - **Catalog** of the GGUFs this app knows ([`CATALOG`], sizes and sha256 from the Hugging Face
+//!   file list; a model may have more parts, [`CatalogShard`], even from another repo), plus any
+//!   Hugging Face repo / file ([`ModelSource`]; the other parts of a split `-00001-of-0000N` file
+//!   come along) or a local `.gguf` that stays where it is (the config only stores its path).
+//! - **Server builds**: mainline llama.cpp (Qwen4 needs ggml-org/llama.cpp#33626, which PrismML's
+//!   fork does not have), release [`RELEASE_TAG`] from GitHub. [`choose_backend`] picks the build:
+//!   `nvidia-smi` "CUDA Version: X.Y" >= 13.5 -> CUDA 13.5, >= 12.4 -> CUDA 12.4, else Vulkan when
+//!   `vulkaninfo` exists, else CPU. A CUDA build is the release zip + the CUDA runtime zip,
+//!   extracted into one folder; the Vulkan and CPU builds are one zip each.
 //!   Only `llama-server.exe` and its DLLs are kept ([`keep_server_file`]).
 //! - **Downloads** ([`download_file`]): resumable (`<file>.part` + HTTP `Range`), sha256 checked
 //!   before the file is renamed into place, progress callback, cancel flag ([`Cancelled`] keeps
@@ -35,12 +36,12 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{AppConfig, RememberedModel};
 
-/// Release of PrismML's llama.cpp fork the server builds come from.
-pub const RELEASE_TAG: &str = "prism-b10787-73bfe6c";
+/// Release of mainline llama.cpp the server builds come from (2026-12-07, with Qwen4).
+pub const RELEASE_TAG: &str = "b13056";
 /// Download base of the release assets (`<base>/<tag>/<asset>`).
-pub const RELEASE_DOWNLOAD_URL: &str = "https://github.com/PrismML-Eng/llama.cpp/releases/download";
+pub const RELEASE_DOWNLOAD_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download";
 /// GitHub API of the releases (`<base>/<tag>` lists the assets with their sha256 digests).
-pub const RELEASE_API_URL: &str = "https://api.github.com/repos/PrismML-Eng/llama.cpp/releases/tags";
+pub const RELEASE_API_URL: &str = "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags";
 /// Hugging Face (`<base>/<repo>/resolve/main/<file>`, `<base>/api/models/<repo>/tree/main`).
 pub const HF_BASE_URL: &str = "https://huggingface.co";
 /// Environment variable with a Hugging Face token (used when the config has none).
@@ -92,32 +93,46 @@ pub struct CatalogFile {
     pub sha256: &'static str,
 }
 
+/// Another part of a split catalog model, saved next to the model file as `save_as` (llama.cpp
+/// loads `-00002-of-00002.gguf` beside `-00001-of-00002.gguf` by itself).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CatalogShard {
+    /// Its Hugging Face repo (may differ from the model's).
+    pub repo: &'static str,
+    /// The file in that repo.
+    pub file: CatalogFile,
+    /// File name next to the model.
+    pub save_as: &'static str,
+}
+
 /// A model the app can download by id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CatalogModel {
-    /// `27b-ptq1`, ... (what `bh3 models download <id>` takes).
+    /// `qwen4-35b-heretic`, ... (what `bh3 models download <id>` takes).
     pub id: &'static str,
     pub title: &'static str,
-    /// Short name for the model switch (`Bonsai 2.5 27B`).
+    /// Short name for the model switch (`Qwen4 35B A3B`).
     pub label: &'static str,
     /// One line on speed and memory for the model switch.
     pub brief: &'static str,
     /// Hugging Face repo (`owner/name`).
     pub repo: &'static str,
     pub model: CatalogFile,
+    /// The other parts of a split model.
+    pub shards: &'static [CatalogShard],
     /// Repo of the projector when it is not `repo`.
     pub mmproj_repo: Option<&'static str>,
     /// The vision projector that pairs with it.
     pub mmproj: Option<CatalogFile>,
-    /// The recommended model (Download Bonsai).
+    /// The recommended model (Download the model).
     pub default: bool,
     pub note: &'static str,
 }
 
 impl CatalogModel {
-    /// Model + projector bytes.
+    /// Model + other parts + projector bytes.
     pub fn total_bytes(&self) -> u64 {
-        self.model.bytes + self.mmproj.map_or(0, |m| m.bytes)
+        self.model.bytes + self.shards.iter().map(|s| s.file.bytes).sum::<u64>() + self.mmproj.map_or(0, |m| m.bytes)
     }
 
     /// What to download for it.
@@ -127,102 +142,61 @@ impl CatalogModel {
             file: self.model.name.to_string(),
             mmproj: self.mmproj.map(|m| m.name.to_string()),
             mmproj_repo: self.mmproj.and(self.mmproj_repo).map(str::to_string),
+            shards: self
+                .shards
+                .iter()
+                .map(|s| ShardSource {
+                    repo: s.repo.to_string(),
+                    file: s.file.name.to_string(),
+                    save_as: s.save_as.to_string(),
+                })
+                .collect(),
         }
     }
 }
 
-const REPO_27B: &str = "AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF";
-/// The uncensored repo has no projector: Bonsai 2.5's own (the same file as Bonsai 2's, sha256
-/// and size alike) comes from PrismML's repo.
-const MMPROJ_REPO_27B: &str = "prism-ml/Ternary-Bonsai-2.5-27B-GGUF";
-const MMPROJ_27B: CatalogFile = CatalogFile {
-    name: "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
-    bytes: 629_246_976,
-    sha256: "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903",
+const REPO_QWEN4: &str = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF";
+/// ISTA-DASLab's GSQ-RCO repo: the n-gram (per-layer embedding) table every GSQ-RCO build uses.
+const REPO_QWEN4_NGRAM: &str = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF";
+/// The BF16 n-gram table, the one ISTA-DASLab measured its builds with (OS-Software's repo pairs
+/// the Q8_0 table instead). llama.cpp reads it from the disk as needed, so its size costs no
+/// memory; only disk space.
+const QWEN4_NGRAM_BF16: CatalogShard = CatalogShard {
+    repo: REPO_QWEN4_NGRAM,
+    file: CatalogFile {
+        name: "ngram/Qwen4-35B-A3B-ngram-BF16.gguf",
+        bytes: 40_960_917_696,
+        sha256: "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49",
+    },
+    save_as: "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
 };
 
-/// Bonsai 2.5 27B Uncensored (AtomicChat, 2026-11-26) and the small Bonsai 2 models (sizes and
-/// sha256 from the Hugging Face file lists, 2026-10-28).
-pub const CATALOG: [CatalogModel; 4] = [
-    CatalogModel {
-        id: "27b-ptq1",
-        title: "Bonsai 2.5 27B Uncensored PTQ1_0 (recommended)",
-        label: "Bonsai 2.5 27B",
-        brief: "Fast: all on the 8 GB GPU (~7.7 GB VRAM)",
-        repo: REPO_27B,
-        model: CatalogFile {
-            name: "Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf",
-            bytes: 5_993_834_848,
-            sha256: "f6b5f856c3981ff5ba1db1ce13cdf1ca85f2f701d26ce287e03983b659b681b4",
-        },
-        mmproj_repo: Some(MMPROJ_REPO_27B),
-        mmproj: Some(MMPROJ_27B),
-        default: true,
-        note: "1.76 bits per weight, ~7.7 GB VRAM with 16k context: fits an 8 GB GPU",
+/// Qwen4 35B A3B Uncensored Heretic v2 in ISTA-DASLab's GSQ-RCO IQ3_XXS format (OS-Software,
+/// 2026-12-07; sizes and sha256 from the Hugging Face file lists, 2026-12-08).
+pub const CATALOG: [CatalogModel; 1] = [CatalogModel {
+    id: "qwen4-35b-heretic",
+    title: "Qwen4 35B A3B Uncensored Heretic v2 GSQ-RCO IQ3_XXS (recommended)",
+    label: "Qwen4 35B A3B",
+    brief: "Experts split between the 8 GB GPU and RAM, the n-gram table read from the disk",
+    repo: REPO_QWEN4,
+    model: CatalogFile {
+        name: "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        bytes: 15_537_914_144,
+        sha256: "8ba2960cfbbfc52f806a43d980c76d02d70347b51e72ce7c5556bb0ca091aa7d",
     },
-    CatalogModel {
-        id: "9b-ptq1",
-        title: "Bonsai 2 9B PTQ1_0",
-        label: "Bonsai 2 9B",
-        brief: "Smaller and faster; weaker H3 prompts",
-        repo: "prism-ml/Ternary-Bonsai-2-9B-gguf",
-        model: CatalogFile {
-            name: "Ternary-Bonsai-2-9B-PTQ1_0.gguf",
-            bytes: 1_997_486_976,
-            sha256: "3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b",
-        },
-        mmproj_repo: None,
-        mmproj: Some(CatalogFile {
-            name: "Ternary-Bonsai-2-9B-mmproj-Q8_0.gguf",
-            bytes: 624_229_664,
-            sha256: "e0cb6f6988cea323ef798cd77d019bbb819af75582f034eaab0e7232314953db",
-        }),
-        default: false,
-        note: "Smaller and faster; leaves room on the GPU, weaker H3 prompts",
-    },
-    CatalogModel {
-        id: "4b-ptq1",
-        title: "Bonsai 2 4B PTQ1_0",
-        label: "Bonsai 2 4B",
-        brief: "Small: runs next to ComfyUI or on the CPU",
-        repo: "prism-ml/Ternary-Bonsai-2-4B-gguf",
-        model: CatalogFile {
-            name: "Ternary-Bonsai-2-4B-PTQ1_0.gguf",
-            bytes: 949_549_920,
-            sha256: "56711263ec9a9ffeaa74a3a0e58dece8127cf9268404746c721113ca76994d60",
-        },
-        mmproj_repo: None,
-        mmproj: Some(CatalogFile {
-            name: "Ternary-Bonsai-2-4B-mmproj-Q8_0.gguf",
-            bytes: 366_894_624,
-            sha256: "db939d5f9b7014137810205e91d05e5f54afd72b0b3af9d33bd7d82f7906a55d",
-        }),
-        default: false,
-        note: "Small: runs next to ComfyUI or on the CPU",
-    },
-    CatalogModel {
-        id: "2b-ptq1",
-        title: "Bonsai 2 2B PTQ1_0",
-        label: "Bonsai 2 2B",
-        brief: "Tiny: for tests",
-        repo: "prism-ml/Ternary-Bonsai-2-2B-gguf",
-        model: CatalogFile {
-            name: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
-            bytes: 429_183_456,
-            sha256: "36061ad406df8a4903a6db005be350c50fabfaf717f9ef0acf4b76adcd9929fa",
-        },
-        mmproj_repo: None,
-        mmproj: Some(CatalogFile {
-            name: "Ternary-Bonsai-2-2B-mmproj-Q8_0.gguf",
-            bytes: 364_664_352,
-            sha256: "ac9934e8d7966d0d62442c202ec8fdad99a045dea79366c1a4a246a46f5c0533",
-        }),
-        default: false,
-        note: "Tiny: for tests and very small machines",
-    },
-];
+    shards: &[QWEN4_NGRAM_BF16],
+    mmproj_repo: None,
+    mmproj: Some(CatalogFile {
+        name: "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        bytes: 902_822_144,
+        sha256: "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+    }),
+    default: true,
+    note: "35B MoE, 3B active: 15.5 GB of weights split between the GPU and RAM, plus a 41 GB n-gram table \
+           read from the disk (needs mainline llama.cpp)",
+}];
 
-/// The recommended model (27B PTQ1_0).
+/// The recommended model.
 pub fn default_model() -> &'static CatalogModel {
     CATALOG.iter().find(|m| m.default).unwrap_or(&CATALOG[0])
 }
@@ -238,14 +212,54 @@ pub fn catalog_by_file(file_name: &str) -> Option<&'static CatalogModel> {
     CATALOG.iter().find(|m| m.model.name.eq_ignore_ascii_case(file_name))
 }
 
-/// Known size and sha256 of a file in a catalog repo (a model, or a projector of its repo).
+/// Known size and sha256 of a file in a catalog repo (a model, a part or a projector of it).
 fn catalog_file(repo: &str, file: &str) -> Option<CatalogFile> {
     let is = |r: &str| r.eq_ignore_ascii_case(repo);
     CATALOG.iter().find_map(|m| {
         let model = is(m.repo).then_some(m.model);
         let mmproj = m.mmproj.filter(|_| is(m.mmproj_repo.unwrap_or(m.repo)));
-        model.into_iter().chain(mmproj).find(|f| f.name.eq_ignore_ascii_case(file))
+        let shards = m.shards.iter().filter(|s| is(s.repo)).map(|s| s.file);
+        model.into_iter().chain(mmproj).chain(shards).find(|f| f.name.eq_ignore_ascii_case(file))
     })
+}
+
+/// Another part of a model to download, saved next to the model file as `save_as`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShardSource {
+    /// `owner/name`.
+    pub repo: String,
+    /// File in the repo (may contain `/`).
+    pub file: String,
+    /// File name next to the model.
+    pub save_as: String,
+}
+
+/// `(part, count)` of a split GGUF name (`...-00001-of-00002.gguf` -> `(1, 2)`).
+pub fn split_part(file_name: &str) -> Option<(u32, u32)> {
+    let lower = file_name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".gguf")?;
+    let (head, count) = stem.rsplit_once("-of-")?;
+    let part = head.rsplit('-').next()?;
+    if part.len() != 5 || count.len() != 5 {
+        return None;
+    }
+    let (part, count) = (part.parse::<u32>().ok()?, count.parse::<u32>().ok()?);
+    (part >= 1 && part <= count).then_some((part, count))
+}
+
+/// The name of part `part` of the split file `file_name` (same case as `file_name`).
+fn split_part_name(file_name: &str, part: u32) -> Option<String> {
+    let (_, count) = split_part(file_name)?;
+    let stem_len = file_name.len() - ".gguf".len();
+    let head = &file_name[..stem_len - "00001-of-00002".len()];
+    Some(format!("{head}{part:05}-of-{count:05}{}", &file_name[stem_len..]))
+}
+
+/// The other parts of the split model file `model` (`-00002-of-0000N` ... next to it).
+pub fn other_split_parts(model: &Path) -> Vec<PathBuf> {
+    let name = file_name(model);
+    let Some((1, count)) = split_part(&name) else { return Vec::new() };
+    (2..=count).filter_map(|part| split_part_name(&name, part)).map(|n| model.with_file_name(n)).collect()
 }
 
 /// A model on Hugging Face: repo, GGUF and optional vision projector.
@@ -259,10 +273,14 @@ pub struct ModelSource {
     /// Repo of `mmproj` when it is not `repo` (a catalog model whose repo has no projector).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj_repo: Option<String>,
+    /// Other parts from elsewhere (a catalog model); the other parts of a split file of `repo`
+    /// are found by name at download time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shards: Vec<ShardSource>,
 }
 
 impl ModelSource {
-    /// A catalog id (`27b-ptq1`), `hf:owner/name/file.gguf`, `owner/name/file.gguf` or a
+    /// A catalog id (`qwen4-35b-heretic`), `hf:owner/name/file.gguf`, `owner/name/file.gguf` or a
     /// `https://huggingface.co/owner/name/(resolve|blob)/main/file.gguf` link. `mmproj` (a file of
     /// the same repo) replaces the catalog's projector; `none` downloads none.
     pub fn parse(spec: &str, mmproj: Option<&str>) -> anyhow::Result<Self> {
@@ -291,7 +309,13 @@ impl ModelSource {
             if !file.to_ascii_lowercase().ends_with(".gguf") {
                 bail!("'{file}' is not a .gguf file");
             }
-            ModelSource { repo: format!("{}/{}", parts[0], parts[1]), file, mmproj: None, mmproj_repo: None }
+            ModelSource {
+                repo: format!("{}/{}", parts[0], parts[1]),
+                file,
+                mmproj: None,
+                mmproj_repo: None,
+                shards: Vec::new(),
+            }
         };
         if let Some(mmproj) = mmproj.map(str::trim).filter(|m| !m.is_empty()) {
             source.mmproj = if mmproj.eq_ignore_ascii_case("none") { None } else { Some(mmproj.to_string()) };
@@ -458,8 +482,8 @@ pub fn fmt_bytes(bytes: u64) -> String {
 pub enum Backend {
     #[serde(rename = "cuda-12.4")]
     Cuda124,
-    #[serde(rename = "cuda-13.3")]
-    Cuda133,
+    #[serde(rename = "cuda-13.5")]
+    Cuda135,
     #[serde(rename = "vulkan")]
     Vulkan,
     #[serde(rename = "cpu")]
@@ -467,13 +491,13 @@ pub enum Backend {
 }
 
 impl Backend {
-    pub const ALL: [Backend; 4] = [Backend::Cuda133, Backend::Cuda124, Backend::Vulkan, Backend::Cpu];
+    pub const ALL: [Backend; 4] = [Backend::Cuda135, Backend::Cuda124, Backend::Vulkan, Backend::Cpu];
 
-    /// `cuda-12.4`, `cuda-13.3`, `vulkan`, `cpu`.
+    /// `cuda-12.4`, `cuda-13.5`, `vulkan`, `cpu`.
     pub fn id(self) -> &'static str {
         match self {
             Backend::Cuda124 => "cuda-12.4",
-            Backend::Cuda133 => "cuda-13.3",
+            Backend::Cuda135 => "cuda-13.5",
             Backend::Vulkan => "vulkan",
             Backend::Cpu => "cpu",
         }
@@ -482,7 +506,7 @@ impl Backend {
     pub fn label(self) -> &'static str {
         match self {
             Backend::Cuda124 => "CUDA 12.4",
-            Backend::Cuda133 => "CUDA 13.3",
+            Backend::Cuda135 => "CUDA 13.5",
             Backend::Vulkan => "Vulkan",
             Backend::Cpu => "CPU",
         }
@@ -496,16 +520,14 @@ impl Backend {
     /// Release assets, extracted into one folder in this order.
     pub fn assets(self, tag: &str) -> Vec<String> {
         match self {
-            Backend::Cuda124 | Backend::Cuda133 => {
-                let cuda = if self == Backend::Cuda124 { "12.4" } else { "13.3" };
+            Backend::Cuda124 | Backend::Cuda135 => {
+                let cuda = if self == Backend::Cuda124 { "12.4" } else { "13.5" };
                 vec![
                     format!("llama-{tag}-bin-win-cuda-{cuda}-x64.zip"),
                     format!("cudart-llama-bin-win-cuda-{cuda}-x64.zip"),
                 ]
             }
-            Backend::Vulkan => {
-                vec![format!("llama-{tag}-bin-win-cpu-x64.zip"), format!("llama-{tag}-bin-win-vulkan-x64.zip")]
-            }
+            Backend::Vulkan => vec![format!("llama-{tag}-bin-win-vulkan-x64.zip")],
             Backend::Cpu => vec![format!("llama-{tag}-bin-win-cpu-x64.zip")],
         }
     }
@@ -528,17 +550,17 @@ impl std::fmt::Display for Backend {
 }
 
 /// Sizes and sha256 digests of [`RELEASE_TAG`]'s Windows x64 assets (GitHub releases API,
-/// 2026-10-28); other tags are looked up in the API at download time.
+/// 2026-12-08); other tags are looked up in the API at download time.
 const KNOWN_ASSETS: [CatalogFile; 6] = [
     CatalogFile {
-        name: "llama-prism-b10787-73bfe6c-bin-win-cuda-12.4-x64.zip",
-        bytes: 314_639_598,
-        sha256: "64ca6810aae0e6bbb28d22f888bd009b9bdd0c24c5af8a6a7490b3eaf75ccd57",
+        name: "llama-b13056-bin-win-cuda-12.4-x64.zip",
+        bytes: 376_890_746,
+        sha256: "784b39ee721631fdb149415d634531bf5f4cfe79b454bfbfadb64027d4efeecc",
     },
     CatalogFile {
-        name: "llama-prism-b10787-73bfe6c-bin-win-cuda-13.3-x64.zip",
-        bytes: 179_514_746,
-        sha256: "20c45aecad3f4ede81c64ababc03f1dc10103fbd4cfb09244a16d21a3dd1db65",
+        name: "llama-b13056-bin-win-cuda-13.5-x64.zip",
+        bytes: 235_317_502,
+        sha256: "f9d68ac70fadcd7e03b9e2aad43d40c1137050e204683af09d655c94f102da23",
     },
     CatalogFile {
         name: "cudart-llama-bin-win-cuda-12.4-x64.zip",
@@ -546,19 +568,19 @@ const KNOWN_ASSETS: [CatalogFile; 6] = [
         sha256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
     },
     CatalogFile {
-        name: "cudart-llama-bin-win-cuda-13.3-x64.zip",
-        bytes: 390_970_417,
-        sha256: "1462a050eb4c684921ba51dcc4cc488a036674c3e73e9945ee705b854808d03e",
+        name: "cudart-llama-bin-win-cuda-13.5-x64.zip",
+        bytes: 426_314_199,
+        sha256: "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
     },
     CatalogFile {
-        name: "llama-prism-b10787-73bfe6c-bin-win-vulkan-x64.zip",
-        bytes: 31_308_770,
-        sha256: "16d9482224e53d462eb210a766c8d94f0461cdca4d1c7263b2ba7b97092bf739",
+        name: "llama-b13056-bin-win-vulkan-x64.zip",
+        bytes: 38_717_198,
+        sha256: "c969971b327c8d7b64f28a7d685fda22a94edaeb67e2710d5ff70937adcb20c5",
     },
     CatalogFile {
-        name: "llama-prism-b10787-73bfe6c-bin-win-cpu-x64.zip",
-        bytes: 19_539_022,
-        sha256: "ab1ea7cfc23fdac244088fd6f1762d0efa24d3d79fe18d4f16c496cc00775728",
+        name: "llama-b13056-bin-win-cpu-x64.zip",
+        bytes: 25_635_717,
+        sha256: "9cbd45d376128061f586b3c84b964ea85161a956607d4d6297f94b2780451a09",
     },
 ];
 
@@ -582,17 +604,16 @@ pub fn cuda_version(nvidia_smi: &str) -> Option<(u32, u32)> {
     Some((caps[1].parse().ok()?, caps[2].parse().ok()?))
 }
 
-/// The build for this PC, as the demo's `setup.ps1` picks it: CUDA >= 13.3 -> 13.3, >= 12.4 ->
-/// 12.4; else Vulkan when `vulkaninfo` exists, else CPU. `nvidia_smi`: its output, `None` when
-/// it is missing.
+/// The build for this PC: CUDA >= 13.5 -> 13.5, >= 12.4 -> 12.4; else Vulkan when `vulkaninfo`
+/// exists, else CPU. `nvidia_smi`: its output, `None` when it is missing.
 pub fn choose_backend(nvidia_smi: Option<&str>, vulkan: bool) -> BackendChoice {
     let cuda = nvidia_smi.and_then(cuda_version);
     let fallback = if vulkan { Backend::Vulkan } else { Backend::Cpu };
     let fallback_note =
-        if vulkan { "the Vulkan build is used" } else { "the CPU build is used (slow: a 27B answer takes minutes)" };
+        if vulkan { "the Vulkan build is used" } else { "the CPU build is used (slow: an answer takes minutes)" };
     let (backend, reason) = match cuda {
-        Some((major, minor)) if (major, minor) >= (13, 3) => {
-            (Backend::Cuda133, format!("NVIDIA driver with CUDA {major}.{minor}: CUDA 13.3 build"))
+        Some((major, minor)) if (major, minor) >= (13, 5) => {
+            (Backend::Cuda135, format!("NVIDIA driver with CUDA {major}.{minor}: CUDA 13.5 build"))
         }
         Some((major, minor)) if (major, minor) >= (12, 4) => {
             (Backend::Cuda124, format!("NVIDIA driver with CUDA {major}.{minor}: CUDA 12.4 build"))
@@ -690,7 +711,7 @@ pub struct InstalledBuild {
     pub dir: PathBuf,
     pub exe: PathBuf,
     pub tag: String,
-    /// `cuda-13.3`, ... (from `build.json`, the demo's `.llama_release` or the folder name).
+    /// `cuda-13.5`, ... (from `build.json`, the demo's `.llama_release` or the folder name).
     pub backend: String,
 }
 
@@ -708,11 +729,7 @@ pub fn installed_builds(cfg: &AppConfig) -> Vec<InstalledBuild> {
             }
             let (tag, backend) = match read_build_info(&dir) {
                 Some(info) => (info.tag, info.backend),
-                None => {
-                    let name = file_name(&dir);
-                    let backend = Backend::ALL.into_iter().find(|b| name.ends_with(b.id())).map_or("?", Backend::id);
-                    (name.trim_end_matches(backend).trim_end_matches('-').to_string(), backend.to_string())
-                }
+                None => split_build_dir_name(&file_name(&dir)),
             };
             Some(InstalledBuild { dir, exe, tag, backend })
         })
@@ -724,12 +741,25 @@ pub fn installed_builds(cfg: &AppConfig) -> Vec<InstalledBuild> {
     builds
 }
 
+/// `<tag>-<backend>` folder name -> (tag, backend): `b13056-cuda-13.5` -> (`b13056`, `cuda-13.5`),
+/// also an imported build of another release (`prism-b10787-73bfe6c-cuda-13.3`); `?` when the
+/// backend is not recognised.
+fn split_build_dir_name(name: &str) -> (String, String) {
+    let lower = name.to_ascii_lowercase();
+    for kind in ["-cuda-", "-vulkan", "-cpu", "-hip"] {
+        if let Some(at) = lower.rfind(kind) {
+            return (name[..at].to_string(), name[at + 1..].to_string());
+        }
+    }
+    (name.to_string(), "?".to_string())
+}
+
 fn read_build_info(dir: &Path) -> Option<BuildInfo> {
     serde_json::from_str(&fs::read_to_string(dir.join(BUILD_INFO_FILE)).ok()?).ok()
 }
 
 /// `cuda`, `hip`, `vulkan` or `cpu` for a llama-server.exe: by its folder name (`bin\cuda`,
-/// `bin\<tag>-cuda-13.3`), else by the backend DLLs next to it. `None` when unknown.
+/// `bin\<tag>-cuda-13.5`), else by the backend DLLs next to it. `None` when unknown.
 pub fn build_kind(exe: &Path) -> Option<&'static str> {
     let dir = exe.parent()?;
     let name = file_name(dir).to_ascii_lowercase();
@@ -767,12 +797,14 @@ pub struct InstalledModel {
     pub managed: bool,
 }
 
-/// A model GGUF (not a projector, drafter, KV bias or partial download).
+/// A model GGUF (not a projector, drafter, KV bias, partial download or a later part of a split
+/// model: `-00002-of-00002.gguf` belongs to `-00001-of-00002.gguf`).
 pub fn is_model_file(path: &Path) -> bool {
     let name = file_name(path).to_ascii_lowercase();
     name.ends_with(".gguf")
         && !["mmproj", "dspark", "dflash", "kv-bias"].iter().any(|w| name.contains(w))
         && !name.starts_with('.')
+        && split_part(&name).is_none_or(|(part, _)| part == 1)
 }
 
 fn is_mmproj_file(path: &Path) -> bool {
@@ -814,7 +846,11 @@ pub fn describe_model(path: &Path, models_dir: Option<&Path>) -> InstalledModel 
     let repo = path.parent().filter(|_| managed).and_then(|p| repo_from_dir_name(&file_name(p)));
     InstalledModel {
         id: name.strip_suffix(".gguf").or_else(|| name.strip_suffix(".GGUF")).unwrap_or(&name).to_string(),
-        bytes: fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        // All parts of a split model.
+        bytes: std::iter::once(path.to_path_buf())
+            .chain(other_split_parts(path))
+            .map(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+            .sum(),
         mmproj_bytes: mmproj.as_ref().and_then(|m| fs::metadata(m).ok()).map(|m| m.len()),
         mmproj,
         repo,
@@ -836,8 +872,9 @@ pub fn find_model<'a>(models: &'a [InstalledModel], key: &str) -> Option<&'a Ins
         .or_else(|| models.iter().find(|m| same_file(&m.path, Path::new(key))))
 }
 
-/// Delete a model of the app's models folder: the GGUF, its `.part`, and its projector when no
-/// other model in that folder uses it. Files outside `models_dir` are never deleted.
+/// Delete a model of the app's models folder: the GGUF and the other parts of a split one, their
+/// `.part` files, and its projector when no other model in that folder uses it. Files outside
+/// `models_dir` are never deleted.
 pub fn remove_model(model: &InstalledModel, models_dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     if !is_inside(&model.path, models_dir) {
         bail!(
@@ -847,8 +884,10 @@ pub fn remove_model(model: &InstalledModel, models_dir: &Path) -> anyhow::Result
         );
     }
     let mut removed = Vec::new();
-    remove_file_if_exists(&model.path, &mut removed)?;
-    remove_file_if_exists(&part_path(&model.path), &mut removed)?;
+    for file in std::iter::once(model.path.clone()).chain(other_split_parts(&model.path)) {
+        remove_file_if_exists(&file, &mut removed)?;
+        remove_file_if_exists(&part_path(&file), &mut removed)?;
+    }
     if let Some(mmproj) = &model.mmproj {
         let shared = model
             .path
@@ -885,6 +924,8 @@ fn remove_file_if_exists(path: &Path, removed: &mut Vec<PathBuf>) -> anyhow::Res
 /// Load time of a model that fits the GPU (Bonsai 27B from the Bonsai-demo folder took 10-22 s
 /// on the 8 GB laptop).
 const LOAD_SECS_GPU: u32 = 15;
+/// Load time of a model with a [`tuned_launch`] (Qwen4 35B A3B).
+const LOAD_SECS_TUNED: u32 = 40;
 
 /// How a [`ModelChoice`] starts its model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -899,13 +940,13 @@ pub enum ChoiceStart {
 /// One entry of the model switch (top bar, Models area, `bh3 models switch`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelChoice {
-    /// Short name: "Bonsai" for the folder, the catalog label (`Bonsai 2.5 27B`) or the file stem.
+    /// Short name: "Bonsai" for the folder, the catalog label (`Qwen4 35B A3B`) or the file stem.
     pub label: String,
     /// One line on speed and memory.
     pub note: String,
     #[serde(flatten)]
     pub start: ChoiceStart,
-    /// Catalog id of the model file (`27b-ptq1`).
+    /// Catalog id of the model file (`qwen4-35b-heretic`).
     pub catalog_id: Option<&'static str>,
     /// What the next start uses.
     pub active: bool,
@@ -1029,7 +1070,7 @@ fn file_choice(model: PathBuf, mmproj: Option<PathBuf>, active: bool, usable: bo
         let vision = if mmproj.is_some() { "with vision" } else { "no vision" };
         format!("{size} GGUF, {vision}")
     };
-    let load_secs = catalog.map(|_| LOAD_SECS_GPU);
+    let load_secs = if tuned_launch(&model).is_some() { Some(LOAD_SECS_TUNED) } else { catalog.map(|_| LOAD_SECS_GPU) };
     ModelChoice {
         label,
         note,
@@ -1085,7 +1126,7 @@ pub fn apply_choice(cfg: &mut AppConfig, choice: &ModelChoice) {
     }
 }
 
-/// The short name texts use for the model the app talks to: "Bonsai", "Bonsai 2.5 27B", a file
+/// The short name texts use for the model the app talks to: "Bonsai", "Qwen4 35B A3B", a file
 /// stem, or "The model" when none is known. `Display` gives the form that starts a sentence;
 /// [`mid`](Self::mid) the one inside a sentence ("Start the model").
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1126,9 +1167,9 @@ impl std::fmt::Display for ModelName {
     }
 }
 
-/// The short name of a model file: its catalog label ("Bonsai 2.5 27B"), the label of the
-/// catalog file it is an uncensored version of ("Ternary-Bonsai-2-9B-Uncensored-Heretic-PTQ1_0"
-/// is "Bonsai 2 9B"), or its file stem.
+/// The short name of a model file: its catalog label ("Qwen4 35B A3B"), the label of the
+/// catalog file it is an uncensored version of (the catalog name without "-Uncensored",
+/// "-Heretic", "-v2"), or its file stem.
 pub fn model_file_label(file_name: &str) -> String {
     match catalog_by_file(file_name).or_else(|| catalog_by_file(&without_uncensored_tags(file_name))) {
         Some(c) => c.label.to_string(),
@@ -1726,7 +1767,7 @@ pub enum RuntimeTask {
 }
 
 impl RuntimeTask {
-    /// Short description (`Download Ternary-Bonsai-2-27B-PTQ1_0.gguf`).
+    /// Short description (`Download Some-Model-Q4_K_M.gguf`).
     pub fn title(&self) -> String {
         match self {
             RuntimeTask::DownloadModel(src) => format!("Download {}", file_leaf(&src.file)),
@@ -1743,7 +1784,10 @@ impl RuntimeTask {
         let models = models_dir(cfg);
         match self {
             RuntimeTask::DownloadModel(src) => {
-                std::iter::once(src.model_path(&models)).chain(src.mmproj_path(&models)).collect()
+                let model = src.model_path(&models);
+                let shards: Vec<PathBuf> = src.shards.iter().map(|s| model.with_file_name(&s.save_as)).collect();
+                let siblings = other_split_parts(&model);
+                std::iter::once(model).chain(shards).chain(siblings).chain(src.mmproj_path(&models)).collect()
             }
             RuntimeTask::DownloadServer(backend) => vec![build_dir(cfg, RELEASE_TAG, *backend)],
             RuntimeTask::Import { dir, mode } => match plan_import(dir, cfg) {
@@ -2050,8 +2094,25 @@ fn download_model(
 ) -> anyhow::Result<TaskOutcome> {
     let models = models_dir(cfg);
     let token = hf_token(cfg);
-    // (repo, file, destination): the model, then its projector (from its own repo when set).
-    let mut wanted: Vec<(&str, &str, PathBuf)> = vec![(src.repo.as_str(), src.file.as_str(), src.model_path(&models))];
+    // (repo, file, destination): the model, its other parts (the catalog's, else the split file's
+    // `-0000K-of-0000N` siblings in its repo), then its projector (from its own repo when set).
+    let model_path = src.model_path(&models);
+    let siblings: Vec<String> = if src.shards.is_empty() {
+        let dir = Path::new(&src.file).parent().map(|d| d.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        other_split_parts(Path::new(file_leaf(&src.file)))
+            .iter()
+            .map(|p| if dir.is_empty() { file_name(p) } else { format!("{dir}/{}", file_name(p)) })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut wanted: Vec<(&str, &str, PathBuf)> = vec![(src.repo.as_str(), src.file.as_str(), model_path.clone())];
+    for shard in &src.shards {
+        wanted.push((shard.repo.as_str(), shard.file.as_str(), model_path.with_file_name(&shard.save_as)));
+    }
+    for sibling in &siblings {
+        wanted.push((src.repo.as_str(), sibling.as_str(), model_path.with_file_name(file_leaf(sibling))));
+    }
     if let (Some(mmproj), Some(dest)) = (&src.mmproj, src.mmproj_path(&models)) {
         wanted.push((src.mmproj_repo.as_deref().unwrap_or(&src.repo), mmproj.as_str(), dest));
     }
@@ -2365,14 +2426,8 @@ fn import(
     let mut notes = Vec::new();
     if let Some(server_dir) = &plan.server_dir {
         if !server_dir.join(BUILD_INFO_FILE).is_file() {
-            let name = file_name(server_dir);
-            let backend = Backend::ALL.into_iter().find(|b| name.ends_with(b.id())).map_or("?", Backend::id);
-            let tag = name.trim_end_matches(backend).trim_end_matches('-').to_string();
-            let info = BuildInfo {
-                tag,
-                backend: backend.to_string(),
-                source: vec![format!("imported from {}", dir.display())],
-            };
+            let (tag, backend) = split_build_dir_name(&file_name(server_dir));
+            let info = BuildInfo { tag, backend, source: vec![format!("imported from {}", dir.display())] };
             write_build_info(server_dir, &info)?;
         }
     }
@@ -2435,32 +2490,59 @@ fn copy_file(src: &Path, dest: &Path, cancel: &AtomicBool, progress: &mut dyn Fn
 // ---------------------------------------------------------------------------------------------
 // Launch flags
 
-/// Sampling flags `start_llama_server.ps1` passes for a Bonsai 2 model (server defaults; the
-/// app sends its own per request): the 27B gets the model card's values, the small models
-/// (2B / 4B / 9B) the small-model profile with thinking on.
-pub fn launcher_sampling(model: &Path) -> Vec<&'static str> {
+/// Server default sampling (the app sends its own per request): the Qwen4 model card's values,
+/// with unsloth's `min_p 0.01` for the small quants (they sometimes loop without it).
+pub fn default_sampling() -> Vec<&'static str> {
+    vec!["--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.01"]
+}
+
+/// Tested settings for a model that does not fit the 8 GB GPU ([`tuned_launch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchProfile {
+    /// What the profile is for, for the server log.
+    pub name: &'static str,
+    /// `--n-cpu-moe`: the routed experts of the first N layers stay in RAM (the rest of the model,
+    /// attention and shared experts, is on the GPU with `-ngl 99`).
+    pub cpu_moe_layers: u32,
+    /// `-t`: CPU threads for the experts in RAM.
+    pub threads: u32,
+    /// `-c`.
+    pub ctx: u32,
+    /// `--cache-type-k` / `--cache-type-v` (`q8_0` halves the KV memory of a long context).
+    pub kv_cache: &'static str,
+    /// `-np`: one slot, so the whole context and KV memory serve one request.
+    pub parallel: u32,
+    /// `-ub` / `-b`.
+    pub ubatch: u32,
+    pub batch: u32,
+    /// `--image-max-tokens`: room for a picture described at full detail
+    /// ([`crate::gen::DESCRIBE_MAX_TOKENS`]). No `--image-min-tokens`: it would apply to every
+    /// video frame too; the app enlarges small pictures for a description instead.
+    pub image_max_tokens: u32,
+    /// `--no-mmproj-offload`: the vision projector runs on the CPU, leaving the GPU to the model.
+    pub mmproj_cpu: bool,
+}
+
+/// Qwen4 35B A3B GSQ-RCO IQ3_XXS on the RTX 4060 Laptop 8 GB / 16 GB RAM (2026-12-08): 15.5 GB of
+/// weights, the 41 GB n-gram table read from the disk (llama.cpp's `--lazy-mode auto`). Only 10 of
+/// its 41 layers keep a KV cache (2 KV heads), so the full 256K context costs ~2.7 GB in Q8_0.
+const QWEN4_35B_A3B: LaunchProfile = LaunchProfile {
+    name: "Qwen4 35B A3B (tuned for 8 GB VRAM)",
+    cpu_moe_layers: 30,
+    threads: 8,
+    ctx: 262_144,
+    kv_cache: "q8_0",
+    parallel: 1,
+    ubatch: 1024,
+    batch: 2048,
+    image_max_tokens: crate::gen::DESCRIBE_MAX_TOKENS,
+    mmproj_cpu: false,
+};
+
+/// The tuned launch for `model` (by file name): Qwen4 35B A3B; `None` for other models.
+pub fn tuned_launch(model: &Path) -> Option<LaunchProfile> {
     let name = file_name(model).to_ascii_lowercase();
-    let small = ["-2b-", "-4b-", "-9b-"].iter().any(|s| name.contains(s));
-    if small {
-        vec![
-            "--temp",
-            "1.0",
-            "--top-p",
-            "0.95",
-            "--top-k",
-            "20",
-            "--min-p",
-            "0",
-            "--presence-penalty",
-            "1.0",
-            "--repeat-penalty",
-            "1.0",
-            "--repeat-last-n",
-            "64",
-        ]
-    } else {
-        vec!["--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.05"]
-    }
+    name.contains("qwen4-35b-a3b").then_some(QWEN4_35B_A3B)
 }
 
 /// Split extra server arguments like a command line: spaces separate, double quotes group.
@@ -2685,18 +2767,27 @@ mod tests {
         hex(&Sha256::digest(bytes))
     }
 
-    /// An uncensored remake of a catalog model is named like it; others by their file stem.
+    /// A catalog model is named by its label (an uncensored remake of a catalog file too); others
+    /// by their file stem.
     #[test]
     fn uncensored_remakes_get_the_catalog_label() {
-        assert_eq!(model_file_label("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf"), "Bonsai 2.5 27B");
-        assert_eq!(model_file_label("Ternary-Bonsai-2-9B-Uncensored-Heretic-PTQ1_0.gguf"), "Bonsai 2 9B");
-        assert_eq!(model_file_label("Ternary-Bonsai-2-4B-Uncensored-Heretic-v2-PTQ1_0.gguf"), "Bonsai 2 4B");
+        let q4 = "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf";
+        assert_eq!(model_file_label(q4), "Qwen4 35B A3B");
+        assert_eq!(model_file_label(&q4.to_ascii_lowercase()), "Qwen4 35B A3B", "any case");
         assert_eq!(
-            model_file_label("Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf"),
-            "Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0",
-            "Bonsai 2 27B is no longer in the catalog"
+            model_file_label("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"),
+            "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002",
+            "ISTA-DASLab's stock file is not the catalog's"
+        );
+        assert_eq!(
+            model_file_label("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf"),
+            "Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0"
         );
         assert_eq!(model_file_label("other-model.gguf"), "other-model");
+        assert_eq!(split_build_dir_name("b13056-cuda-13.5"), ("b13056".to_string(), "cuda-13.5".to_string()));
+        assert_eq!(split_build_dir_name("prism-b10787-73bfe6c-cuda-13.3").1, "cuda-13.3");
+        assert_eq!(split_build_dir_name("b13056-vulkan").1, "vulkan");
+        assert_eq!(split_build_dir_name("mine").1, "?");
     }
 
     #[test]
@@ -2949,74 +3040,92 @@ mod tests {
             )
         };
         assert_eq!(cuda_version(&banner("13.0")), Some((13, 0)));
-        assert_eq!(choose_backend(Some(&banner("13.3")), false).backend, Backend::Cuda133);
-        assert_eq!(choose_backend(Some(&banner("13.4")), false).backend, Backend::Cuda133);
-        assert_eq!(choose_backend(Some(&banner("14.0")), false).backend, Backend::Cuda133);
+        assert_eq!(choose_backend(Some(&banner("13.5")), false).backend, Backend::Cuda135);
+        assert_eq!(choose_backend(Some(&banner("14.0")), false).backend, Backend::Cuda135);
+        assert_eq!(choose_backend(Some(&banner("13.4")), false).backend, Backend::Cuda124);
         assert_eq!(choose_backend(Some(&banner("13.0")), false).backend, Backend::Cuda124);
         assert_eq!(choose_backend(Some(&banner("12.4")), true).backend, Backend::Cuda124);
         let old = choose_backend(Some(&banner("12.2")), true);
         assert_eq!(old.backend, Backend::Vulkan);
         assert!(old.reason.contains("update the driver"), "{}", old.reason);
         assert_eq!(choose_backend(Some(&banner("11.8")), false).backend, Backend::Cpu);
-        let umd = "| NVIDIA-SMI 590.01   Driver Version: 590.01   CUDA UMD Version: 13.3 |";
-        assert_eq!(choose_backend(Some(umd), false).backend, Backend::Cuda133);
+        let umd = "| NVIDIA-SMI 621.24   KMD Version: 621.24   CUDA UMD Version: 13.5 |";
+        assert_eq!(choose_backend(Some(umd), false).backend, Backend::Cuda135);
         let none = choose_backend(None, false);
         assert_eq!(none.backend, Backend::Cpu);
         assert!(none.reason.contains("No NVIDIA driver"), "{}", none.reason);
         assert_eq!(choose_backend(None, true).backend, Backend::Vulkan);
         assert_eq!(choose_backend(Some("garbage"), false).backend, Backend::Cpu);
-        assert_eq!(Backend::from_id("CUDA-13.3"), Some(Backend::Cuda133));
+        assert_eq!(Backend::from_id("CUDA-13.5"), Some(Backend::Cuda135));
+        assert_eq!(Backend::from_id("cuda-13.3"), None, "PrismML's old build is not one of these");
         assert_eq!(Backend::from_id("cuda124"), Some(Backend::Cuda124));
         assert_eq!(Backend::from_id("rocm"), None);
         assert_eq!(
-            Backend::Cuda133.assets(RELEASE_TAG),
+            Backend::Cuda135.assets(RELEASE_TAG),
             vec![
-                "llama-prism-b10787-73bfe6c-bin-win-cuda-13.3-x64.zip".to_string(),
-                "cudart-llama-bin-win-cuda-13.3-x64.zip".to_string()
+                "llama-b13056-bin-win-cuda-13.5-x64.zip".to_string(),
+                "cudart-llama-bin-win-cuda-13.5-x64.zip".to_string()
             ]
         );
-        assert_eq!(Backend::Vulkan.assets("t").len(), 2);
+        assert_eq!(Backend::Vulkan.assets("t"), vec!["llama-t-bin-win-vulkan-x64.zip".to_string()], "one zip");
         for backend in Backend::ALL {
             assert!(backend.assets(RELEASE_TAG).iter().all(|a| known_asset(a).is_some()), "{backend}");
         }
-        assert_eq!(Backend::Cuda133.download_bytes(), 179_514_746 + 390_970_417);
+        assert_eq!(Backend::Cuda135.download_bytes(), 235_317_502 + 426_314_199);
     }
 
     #[test]
     fn catalog_and_sources() {
         let ids: HashSet<&str> = CATALOG.iter().map(|m| m.id).collect();
         assert_eq!(ids.len(), CATALOG.len(), "unique ids");
-        assert_eq!(default_model().id, "27b-ptq1");
+        assert_eq!(default_model().id, "qwen4-35b-heretic");
         for m in CATALOG {
-            for f in std::iter::once(m.model).chain(m.mmproj) {
+            for f in std::iter::once(m.model).chain(m.mmproj).chain(m.shards.iter().map(|s| s.file)) {
                 assert_eq!(f.sha256.len(), 64, "{}", f.name);
                 assert!(f.name.ends_with(".gguf"));
             }
         }
-        let src = ModelSource::parse("27B-PTQ1", None).unwrap();
-        assert_eq!(src.repo, REPO_27B);
-        assert_eq!(src.mmproj.as_deref(), Some(MMPROJ_27B.name));
-        assert_eq!(src.mmproj_repo.as_deref(), Some(MMPROJ_REPO_27B), "the projector from PrismML's repo");
+        let src = ModelSource::parse("Qwen4-35B-Heretic", None).unwrap();
+        assert_eq!(src.repo, REPO_QWEN4);
+        assert_eq!((src.mmproj.as_deref(), src.mmproj_repo.as_deref()), (Some("mmproj-Qwen4-35B-A3B-BF16.gguf"), None));
         assert!(src.catalog().is_some());
-        assert_eq!(catalog_file(MMPROJ_REPO_27B, MMPROJ_27B.name), Some(MMPROJ_27B));
-        assert_eq!(catalog_file(REPO_27B, MMPROJ_27B.name), None, "not in the uncensored repo");
-        let own = ModelSource::parse("27b-ptq1", Some("x-mmproj.gguf")).unwrap();
+        // The n-gram table comes from ISTA-DASLab's repo, saved as the model's second part.
+        assert_eq!(src.shards.len(), 1);
+        assert_eq!(src.shards[0].repo, REPO_QWEN4_NGRAM);
+        assert_eq!(split_part(&src.shards[0].save_as), Some((2, 2)));
+        assert_eq!(
+            other_split_parts(&src.model_path(Path::new("M"))),
+            vec![src.model_path(Path::new("M")).with_file_name(&src.shards[0].save_as)]
+        );
+        assert_eq!(catalog_file(REPO_QWEN4_NGRAM, QWEN4_NGRAM_BF16.file.name), Some(QWEN4_NGRAM_BF16.file));
+        assert_eq!(catalog_file(REPO_QWEN4, QWEN4_NGRAM_BF16.file.name), None, "not in the model's repo");
+        assert_eq!(default_model().total_bytes(), 15_537_914_144 + 40_960_917_696 + 902_822_144);
+        let own = ModelSource::parse("qwen4-35b-heretic", Some("x-mmproj.gguf")).unwrap();
         assert_eq!((own.mmproj.as_deref(), own.mmproj_repo), (Some("x-mmproj.gguf"), None), "a projector of the repo");
-        let custom = ModelSource::parse(
-            "hf:someone/Ternary-Bonsai-2-27B-Uncensored-Heretic-gguf/Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf",
-            Some("Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"),
-        )
-        .unwrap();
-        assert_eq!(custom.repo, "someone/Ternary-Bonsai-2-27B-Uncensored-Heretic-gguf");
-        assert!(custom.catalog().is_none());
+        let custom =
+            ModelSource::parse("hf:someone/Some-Model-GGUF/Some-Model-Q4_K_M.gguf", Some("mmproj-F16.gguf")).unwrap();
+        assert_eq!(custom.repo, "someone/Some-Model-GGUF");
+        assert!(custom.catalog().is_none() && custom.shards.is_empty());
         let link =
             ModelSource::parse("https://huggingface.co/a/b/resolve/main/sub/M.gguf?download=true", None).unwrap();
         assert_eq!((link.repo.as_str(), link.file.as_str()), ("a/b", "sub/M.gguf"));
         assert_eq!(link.model_path(Path::new("M")), Path::new("M").join("a--b").join("M.gguf"));
         assert!(ModelSource::parse("no-such-id", None).is_err());
         assert!(ModelSource::parse("hf:a/b/readme.md", None).is_err());
-        assert_eq!(ModelSource::parse("27b-ptq1", Some("none")).unwrap().mmproj, None);
-        assert_eq!(repo_from_dir_name("AtomicChat--Ternary-Bonsai-2.5-27B-Uncensored-GGUF").as_deref(), Some(REPO_27B));
+        assert_eq!(ModelSource::parse("qwen4-35b-heretic", Some("none")).unwrap().mmproj, None);
+        assert_eq!(
+            repo_from_dir_name("OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF").as_deref(),
+            Some(REPO_QWEN4)
+        );
+        // Split names.
+        assert_eq!(split_part("M-Q4_K_M-00001-of-00003.gguf"), Some((1, 3)));
+        assert_eq!(split_part("M-00004-of-00003.gguf"), None);
+        assert_eq!(split_part("M-Q4_K_M.gguf"), None);
+        assert_eq!(
+            other_split_parts(Path::new("d/M-00001-of-00003.gguf")),
+            vec![PathBuf::from("d/M-00002-of-00003.gguf"), PathBuf::from("d/M-00003-of-00003.gguf")]
+        );
+        assert!(other_split_parts(Path::new("d/M-00002-of-00003.gguf")).is_empty(), "only the first part has others");
         let tree = r#"[{"type":"file","path":"a.gguf","size":5,"lfs":{"oid":"abc"}},{"type":"file","path":"README.md","size":2},{"type":"directory","path":"x"}]"#;
         let files = parse_hf_tree(tree).unwrap();
         assert_eq!(files.len(), 2);
@@ -3033,30 +3142,33 @@ mod tests {
     fn models_scan_pair_and_remove() {
         let dir = temp_dir("scan");
         let models = dir.join("models");
-        let repo = models.join("AtomicChat--Ternary-Bonsai-2.5-27B-Uncensored-GGUF");
+        let repo = models.join("OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF");
         fs::create_dir_all(&repo).unwrap();
-        fs::write(repo.join("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf"), b"m").unwrap();
-        fs::write(repo.join("Ternary-Bonsai-2.5-27B-Q2_0.gguf"), b"mm").unwrap();
-        fs::write(repo.join("Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"), b"p").unwrap();
-        fs::write(repo.join("Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf"), b"pp").unwrap();
+        let q4 = "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf";
+        fs::write(repo.join(q4), b"m").unwrap();
+        fs::write(repo.join(q4.replace("00001-of", "00002-of")), b"table").unwrap();
+        fs::write(repo.join("Qwen4-35B-A3B-Q2_0.gguf"), b"mm").unwrap();
+        fs::write(repo.join("Qwen4-35B-A3B-mmproj-Q8_0.gguf"), b"p").unwrap();
+        fs::write(repo.join("Qwen4-35B-A3B-mmproj-BF16.gguf"), b"pp").unwrap();
         fs::write(repo.join("other.gguf.part"), b"x").unwrap();
         let local = models.join(LOCAL_MODELS_DIR);
         fs::create_dir_all(&local).unwrap();
         fs::write(local.join("Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf"), b"h").unwrap();
         fs::write(local.join("Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"), b"p").unwrap();
         let found = scan_models(&models);
-        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found.len(), 3, "the n-gram part is not a model of its own: {found:?}");
         let heretic = find_model(&found, "ternary-bonsai-2-27b-uncensored-heretic-ptq1_0").unwrap();
         assert_eq!(heretic.mmproj.as_deref(), Some(local.join("Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf").as_path()));
         assert_eq!(heretic.repo, None);
-        let ptq = find_model(&found, "27b-ptq1").unwrap();
-        assert_eq!(ptq.repo.as_deref(), Some(REPO_27B));
+        let ptq = find_model(&found, "qwen4-35b-heretic").unwrap();
+        assert_eq!(ptq.repo.as_deref(), Some(REPO_QWEN4));
+        assert_eq!(ptq.bytes, 6, "both parts counted");
         assert!(ptq.mmproj.as_ref().is_some_and(|p| file_name(p).contains("Q8_0")), "Q8_0 preferred");
-        assert!(find_model(&found, "Ternary-Bonsai-2.5-27B-Q2_0.gguf").is_some());
+        assert!(find_model(&found, "Qwen4-35B-A3B-Q2_0.gguf").is_some());
 
-        // The projector stays while another model of the folder uses it.
+        // The projector stays while another model of the folder uses it; both parts go.
         let removed = remove_model(ptq, &models).unwrap();
-        assert_eq!(removed.len(), 1, "{removed:?}");
+        assert_eq!(removed.len(), 2, "{removed:?}");
         let q2 = scan_models(&models).into_iter().find(|m| m.id.ends_with("-Q2_0")).unwrap();
         let removed = remove_model(&q2, &models).unwrap();
         assert_eq!(removed.len(), 2, "model + projector: {removed:?}");
@@ -3136,8 +3248,10 @@ mod tests {
             vec!["--flash-attn", "on", "-t", "8", "--alias", "my model", ""]
         );
         assert!(split_args("   ").is_empty());
-        assert_eq!(launcher_sampling(Path::new("X-27B-PTQ1_0.gguf")).last(), Some(&"0.05"));
-        assert!(launcher_sampling(Path::new("Ternary-Bonsai-2-4B-PTQ1_0.gguf")).contains(&"--presence-penalty"));
+        assert_eq!(default_sampling().last(), Some(&"0.01"));
+        let q4 = tuned_launch(Path::new("Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"));
+        assert!(q4.is_some_and(|p| p.cpu_moe_layers > 0 && p.parallel == 1));
+        assert!(tuned_launch(Path::new("Some-Model-Q4_K_M.gguf")).is_none());
         assert_eq!(join_url("https://a.b/x/y?q", "/z"), "https://a.b/z");
         assert_eq!(join_url("https://a.b/x/y", "z"), "https://a.b/x/z");
         assert_eq!(join_url("https://a.b/x", "https://c.d/e"), "https://c.d/e");
@@ -3201,7 +3315,7 @@ mod tests {
     fn live_hf_readme() {
         let dir = temp_dir("live-hf");
         let readme = Download {
-            url: format!("{HF_BASE_URL}/{REPO_27B}/resolve/main/README.md"),
+            url: format!("{HF_BASE_URL}/{REPO_QWEN4}/resolve/main/README.md"),
             dest: dir.join("README.md"),
             size: None,
             sha256: None,
@@ -3232,38 +3346,41 @@ mod tests {
         {
             touch(&folder.join(part));
         }
-        let b25 = touch(&dir.join("q").join("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf"));
-        let b25_mmproj = touch(&dir.join("q").join("Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"));
+        let q4 = touch(&dir.join("q").join("Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"));
+        let q4_mmproj = touch(&dir.join("q").join("mmproj-Qwen4-35B-A3B-BF16.gguf"));
         let custom = touch(&dir.join("o").join("Bonsai-Custom.gguf"));
         let gone = dir.join("gone").join("Gone.gguf");
         let mut cfg = AppConfig { bonsai_dir: Some(folder.clone()), ..AppConfig::default() };
-        cfg.runtime.use_model(b25.clone(), Some(b25_mmproj.clone()));
+        cfg.runtime.use_model(q4.clone(), Some(q4_mmproj.clone()));
         cfg.runtime.remember(&custom, None);
         cfg.runtime.remember(&gone, None);
 
         let choices = model_choices(&cfg);
         let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["Bonsai", "Bonsai 2.5 27B", "Bonsai-Custom"], "a missing file is left out");
+        assert_eq!(labels, ["Bonsai", "Qwen4 35B A3B", "Bonsai-Custom"], "a missing file is left out");
         assert_eq!(choices.iter().map(|c| c.active).collect::<Vec<_>>(), [false, true, false]);
         assert!(choices.iter().all(|c| c.usable));
         let (bonsai, q, other) = (&choices[0], &choices[1], &choices[2]);
         assert!(bonsai.is_folder() && bonsai.note.contains("fast"), "{}", bonsai.note);
-        assert_eq!(q.catalog_id, Some("27b-ptq1"));
+        assert_eq!(q.catalog_id, Some("qwen4-35b-heretic"));
         assert!(q.note.contains("8 GB GPU"), "{}", q.note);
-        assert_eq!(q.load_text(), "it loads in about 15 s");
-        assert_eq!(q.start, ChoiceStart::Model { model: b25.clone(), mmproj: Some(b25_mmproj.clone()) });
+        assert_eq!(q.load_text(), "it loads in about 40 s", "the tuned launch's load time");
+        assert_eq!(q.start, ChoiceStart::Model { model: q4.clone(), mmproj: Some(q4_mmproj.clone()) });
         assert!(other.note.contains("no vision") && other.load_secs.is_none(), "{}", other.note);
 
         let name = |n: &str| find_choice(&choices, n).map(|c| c.label.clone());
         assert_eq!(name("BONSAI").unwrap(), "Bonsai", "the folder before the prefix of Bonsai-Custom");
-        assert_eq!(name("bonsai 2.5").unwrap(), "Bonsai 2.5 27B");
-        assert_eq!(name("27b-ptq1").unwrap(), "Bonsai 2.5 27B");
-        assert_eq!(name(" bonsai 2.5 27b ").unwrap(), "Bonsai 2.5 27B");
-        assert_eq!(name("Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf").unwrap(), "Bonsai 2.5 27B");
+        assert_eq!(name("qwen").unwrap(), "Qwen4 35B A3B");
+        assert_eq!(name("qwen4-35b-heretic").unwrap(), "Qwen4 35B A3B");
+        assert_eq!(name(" qwen4 35b a3b ").unwrap(), "Qwen4 35B A3B");
+        assert_eq!(
+            name("Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf").unwrap(),
+            "Qwen4 35B A3B"
+        );
         assert_eq!(name("bonsai-c").unwrap(), "Bonsai-Custom");
         assert_eq!(name(custom.to_str().unwrap()).unwrap(), "Bonsai-Custom");
         let unknown = name("llama").unwrap_err();
-        assert!(unknown.contains("Bonsai, Bonsai 2.5 27B, Bonsai-Custom"), "{unknown}");
+        assert!(unknown.contains("Bonsai, Qwen4 35B A3B, Bonsai-Custom"), "{unknown}");
         let many = name("bo").unwrap_err();
         assert!(many.contains("more than one") && many.contains("Bonsai-Custom"), "{many}");
         assert!(name("").is_err());
@@ -3275,13 +3392,13 @@ mod tests {
         let back = model_choices(&cfg);
         assert_eq!(back.iter().map(|c| c.active).collect::<Vec<_>>(), [true, false, false]);
         apply_choice(&mut cfg, &back[1]);
-        assert_eq!((cfg.runtime.model.as_ref(), cfg.runtime.mmproj.as_ref()), (Some(&b25), Some(&b25_mmproj)));
+        assert_eq!((cfg.runtime.model.as_ref(), cfg.runtime.mmproj.as_ref()), (Some(&q4), Some(&q4_mmproj)));
         assert_eq!(cfg.runtime.remembered.len(), 3, "nothing added twice: {:?}", cfg.runtime.remembered);
 
         // A folder that is not usable is only listed while it is in use.
         cfg.bonsai_dir = Some(dir.join("no-folder"));
         let labels: Vec<String> = model_choices(&cfg).into_iter().map(|c| c.label).collect();
-        assert_eq!(labels, ["Bonsai 2.5 27B", "Bonsai-Custom"]);
+        assert_eq!(labels, ["Qwen4 35B A3B", "Bonsai-Custom"]);
         cfg.runtime.model = None;
         let folder_only = model_choices(&cfg);
         assert!(folder_only[0].is_folder() && folder_only[0].active && !folder_only[0].usable);
@@ -3302,7 +3419,7 @@ mod tests {
     #[test]
     fn model_name_for_texts() {
         let folder = PathBuf::from(r"D:\Bonsai-demo");
-        let b25 = PathBuf::from(r"D:\m\Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf");
+        let q4 = PathBuf::from(r"D:\m\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf");
         let none = AppConfig::default();
         assert_eq!(model_name(&none, None).to_string(), "The model");
         assert_eq!(model_name(&none, None).mid(), "the model");
@@ -3317,26 +3434,30 @@ mod tests {
         let in_folder = r"D:\Bonsai-demo\models\bonsai2-gguf\27B\Ternary-Bonsai-2-27B-PTQ1_0.gguf";
         assert_eq!(model_name(&cfg, Some(in_folder)).to_string(), "Bonsai");
         assert_eq!(
-            model_name(&cfg, Some(b25.to_str().unwrap())).to_string(),
-            "Bonsai 2.5 27B",
+            model_name(&cfg, Some(q4.to_str().unwrap())).to_string(),
+            "Qwen4 35B A3B",
             "the server is the truth"
         );
-        let b25_in_folder = folder.join("models").join(b25.file_name().unwrap());
-        assert_eq!(model_name(&cfg, b25_in_folder.to_str()).to_string(), "Bonsai", "a catalog Bonsai in the folder");
+        let q4_in_folder = folder.join("models").join(q4.file_name().unwrap());
+        assert_eq!(
+            model_name(&cfg, q4_in_folder.to_str()).to_string(),
+            "Qwen4 35B A3B",
+            "a catalog model keeps its name"
+        );
         let other_model_in_folder = folder.join("models").join("Other-7B-Q4_K_M.gguf");
         assert_eq!(model_name(&cfg, other_model_in_folder.to_str()).to_string(), "Bonsai", "the folder's model");
         let other_in_folder = folder.join("models").join("Bonsai-8B-Q1_0.gguf");
         assert_eq!(model_name(&cfg, other_in_folder.to_str()).to_string(), "Bonsai", "the folder's own model");
 
-        cfg.runtime.use_model(b25.clone(), None);
+        cfg.runtime.use_model(q4.clone(), None);
         let name = model_name(&cfg, None);
-        assert_eq!((name.to_string(), name.mid()), ("Bonsai 2.5 27B".to_string(), "Bonsai 2.5 27B"));
-        assert_eq!(name.fill("Starting {model}..."), "Starting Bonsai 2.5 27B...");
+        assert_eq!((name.to_string(), name.mid()), ("Qwen4 35B A3B".to_string(), "Qwen4 35B A3B"));
+        assert_eq!(name.fill("Starting {model}..."), "Starting Qwen4 35B A3B...");
         assert_eq!(
             model_name(&cfg, Some(in_folder)).to_string(),
             "Ternary-Bonsai-2-27B-PTQ1_0",
             "the folder is not chosen"
         );
-        assert_eq!(model_name(&cfg, Some("")).to_string(), "Bonsai 2.5 27B");
+        assert_eq!(model_name(&cfg, Some("")).to_string(), "Qwen4 35B A3B");
     }
 }

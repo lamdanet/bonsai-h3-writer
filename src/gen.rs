@@ -61,7 +61,8 @@ impl FromStr for Mode {
     }
 }
 
-/// Bonsai's thinking (reasoning) level, set through the chat template.
+/// The model's thinking (reasoning) level, set through the chat template (Qwen4's template takes
+/// `reasoning_effort` xhigh, high, low or off).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingMode {
@@ -70,7 +71,7 @@ pub enum ThinkingMode {
     Off,
     /// `reasoning_effort: "low"`.
     Low,
-    /// `reasoning_effort: "medium"`.
+    /// `reasoning_effort: "high"`.
     Medium,
     /// `reasoning_effort: "xhigh"` (the model's default when thinking is on).
     High,
@@ -101,7 +102,7 @@ impl ThinkingMode {
         match self {
             ThinkingMode::Off => None,
             ThinkingMode::Low => Some("low"),
-            ThinkingMode::Medium => Some("medium"),
+            ThinkingMode::Medium => Some("high"),
             ThinkingMode::High => Some("xhigh"),
         }
     }

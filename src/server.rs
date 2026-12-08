@@ -895,7 +895,7 @@ impl ServerManager {
         let build = crate::runtime::build_kind(exe).unwrap_or_default();
         let is_cpu_build = build == "cpu";
         let kv4 = env_value(opts, "BONSAI_KV4").is_some_and(|v| v.trim() == "1");
-        let settings = DirectLaunch {
+        let mut settings = DirectLaunch {
             model,
             mmproj: self.install.mmproj.as_deref().filter(|_| !vision_off),
             port: port_from_url(self.client.base_url()).unwrap_or(DEFAULT_PORT),
@@ -917,12 +917,18 @@ impl ServerManager {
                 Some(v) if !v.is_empty() => (v != "0").then_some(v),
                 _ => (!matches!(build, "cuda" | "hip")).then(|| DIRECT_IMAGE_MAX_TOKENS.to_string()),
             },
-            // The launcher's Bonsai 2 defaults; a Bonsai-demo folder without its launcher keeps the
+            // The model's default sampling; a Bonsai-demo folder without its launcher keeps the
             // essential flags only.
-            sampling: if self.install.runtime { crate::runtime::launcher_sampling(model) } else { Vec::new() },
+            sampling: if self.install.runtime { crate::runtime::default_sampling() } else { Vec::new() },
             webui_config: self.install.webui_config.as_deref().filter(|_| self.install.runtime),
+            tuned: Vec::new(),
             extra_args: opts.extra_args.clone(),
         };
+        // A model that does not fit the GPU always starts with its tested settings.
+        let profile = crate::runtime::tuned_launch(model).filter(|_| !is_cpu_build);
+        if let Some(p) = &profile {
+            apply_profile(&mut settings, p);
+        }
         let args = direct_args(&settings);
         let mut cmd = Command::new(exe);
         cmd.args(&args).current_dir(root);
@@ -947,6 +953,18 @@ impl ServerManager {
         };
         if vision_off && self.install.mmproj.is_some() {
             notes.push("vision off: started without the vision projector".to_string());
+        }
+        if let Some(p) = &profile {
+            notes.push(format!(
+                "tuned launch: {} - experts of {} layers in RAM, {} threads, context {} ({} KV cache), up to {} image tokens{}",
+                p.name,
+                p.cpu_moe_layers,
+                p.threads,
+                p.ctx,
+                p.kv_cache,
+                p.image_max_tokens,
+                if p.mmproj_cpu { ", vision on the CPU" } else { "" }
+            ));
         }
         Ok(Launch { cmd, shown, direct: true, notes })
     }
@@ -1731,6 +1749,9 @@ struct DirectLaunch<'a> {
     sampling: Vec<&'static str>,
     /// `--webui-config-file`.
     webui_config: Option<&'a Path>,
+    /// A model's tuned flags ([`crate::runtime::tuned_launch`]): expert split, threads, slots,
+    /// batches; before the user's extra arguments.
+    tuned: Vec<String>,
     /// The user's extra arguments, last.
     extra_args: Vec<String>,
 }
@@ -1797,8 +1818,33 @@ fn direct_args(d: &DirectLaunch<'_>) -> Vec<OsString> {
         args.push("--webui-config-file".into());
         args.push(webui.as_os_str().to_owned());
     }
+    args.extend(d.tuned.iter().map(OsString::from));
     args.extend(d.extra_args.iter().map(OsString::from));
     args
+}
+
+/// `settings` with a tuned profile: all layers on the GPU but the routed experts of the first
+/// layers (`--n-cpu-moe`), its context, projector placement and image tokens replace the general
+/// settings, and its other flags go into `tuned`.
+fn apply_profile(settings: &mut DirectLaunch<'_>, profile: &crate::runtime::LaunchProfile) {
+    settings.ngl = "99".to_string();
+    settings.ctx = profile.ctx.to_string();
+    settings.mmproj_cpu = profile.mmproj_cpu;
+    settings.kv4 = false;
+    settings.kv_bias = None;
+    if settings.mmproj.is_some() {
+        settings.image_max_tokens = Some(profile.image_max_tokens.to_string());
+    }
+    settings.tuned.extend(["--cache-type-k", profile.kv_cache, "--cache-type-v", profile.kv_cache].map(str::to_string));
+    for (flag, value) in [
+        ("--n-cpu-moe", profile.cpu_moe_layers),
+        ("-t", profile.threads),
+        ("-np", profile.parallel),
+        ("-ub", profile.ubatch),
+        ("-b", profile.batch),
+    ] {
+        settings.tuned.extend([flag.to_string(), value.to_string()]);
+    }
 }
 
 /// First `*kv-bias*.gguf` in `dir` (by name), the launcher's KV4 mean-centering bias.
@@ -2414,6 +2460,7 @@ mod tests {
             image_max_tokens: None,
             sampling: Vec::new(),
             webui_config: None,
+            tuned: Vec::new(),
             extra_args: Vec::new(),
         };
         let args: Vec<String> = direct_args(&d).iter().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -2469,6 +2516,49 @@ mod tests {
     }
 
     /// The launcher's KV4 bias lookup and the direct start's env handling on a fake install.
+    #[test]
+    fn a_model_too_big_for_the_gpu_starts_with_its_tuned_settings() {
+        let model = PathBuf::from(r"D:\m\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf");
+        let mmproj = PathBuf::from(r"D:\m\mmproj-Qwen4-35B-A3B-BF16.gguf");
+        let profile = crate::runtime::tuned_launch(&model).expect("Qwen4 35B A3B has a profile");
+        let mut d = DirectLaunch {
+            model: &model,
+            mmproj: Some(&mmproj),
+            port: 8080,
+            ctx: "8192".into(),
+            ngl: "20".into(),
+            mmproj_cpu: false,
+            kv4: true,
+            kv_bias: None,
+            image_max_tokens: None,
+            sampling: Vec::new(),
+            webui_config: None,
+            tuned: Vec::new(),
+            extra_args: vec!["--verbose".into()],
+        };
+        apply_profile(&mut d, &profile);
+        let args: Vec<String> = direct_args(&d).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let joined = args.join(" ");
+        for want in [
+            "-ngl 99".to_string(),
+            format!("-c {}", profile.ctx),
+            format!("--n-cpu-moe {}", profile.cpu_moe_layers),
+            format!("--image-max-tokens {}", profile.image_max_tokens),
+            format!("-t {}", profile.threads),
+            "-np 1".to_string(),
+            format!("-ub {}", profile.ubatch),
+            format!("-b {}", profile.batch),
+        ] {
+            assert!(joined.contains(&want), "{want} in {joined}");
+        }
+        // A minimum would also apply to every video frame.
+        assert!(!joined.contains("--image-min-tokens"), "{joined}");
+        assert!(joined.contains(&format!("--cache-type-k {0} --cache-type-v {0}", profile.kv_cache)), "{joined}");
+        assert!(!joined.contains("q4_0"), "no KV4 with the tuned launch: {joined}");
+        assert_eq!(joined.contains("--no-mmproj-offload"), profile.mmproj_cpu, "{joined}");
+        assert_eq!(args.last().map(String::as_str), Some("--verbose"), "the user's arguments stay last");
+    }
+
     #[test]
     fn direct_start_reads_kv4_bias_and_image_cap() {
         let root = temp_dir("direct-kv");
@@ -2541,14 +2631,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// The app's own runtime: files where they are, a downloaded CUDA build, the launcher's flags
-    /// for a Bonsai 2 27B (sampling, --jinja, projector, web UI config) and the extra arguments.
+    /// The app's own runtime: files where they are, a downloaded CUDA build, the direct flags for a
+    /// model that fits the GPU (sampling, --jinja, projector, web UI config) and the extra arguments.
     #[test]
     fn runtime_install_starts_directly_with_the_launcher_flags() {
         let root = temp_dir("runtime");
-        let exe = touch_file(&root, &format!("rt/bin/prism-b10787-73bfe6c-cuda-13.3/{SERVER_EXE_NAME}"));
-        let model = touch_file(&root, "elsewhere/Ternary-Bonsai-2-27B-Uncensored-Heretic-PTQ1_0.gguf");
-        let mmproj = touch_file(&root, "elsewhere/Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf");
+        let exe = touch_file(&root, &format!("rt/bin/b13056-cuda-13.5/{SERVER_EXE_NAME}"));
+        let model = touch_file(&root, "elsewhere/Some-Model-Q4_K_M.gguf");
+        let mmproj = touch_file(&root, "elsewhere/mmproj-Some-Model-F16.gguf");
         let webui = touch_file(&root, "rt/webui-config.json");
         let runtime = crate::config::RuntimeConfig {
             server_exe: Some(exe.clone()),
@@ -2583,7 +2673,7 @@ mod tests {
             "-c".into(),
             "16384".into(),
         ];
-        want.extend(["--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.05"].map(String::from));
+        want.extend(["--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.01"].map(String::from));
         want.extend(["--jinja".to_string(), "--mmproj".to_string(), s(&mmproj)]);
         want.extend(["--webui-config-file".to_string(), s(&webui), "--threads".to_string(), "6".to_string()]);
         assert_eq!(args, want, "CUDA build: no image cap");
@@ -2724,12 +2814,16 @@ mod tests {
         }
         let install = BonsaiInstall::detect(root).unwrap();
         println!("{}", install.summary());
+        if install.primary_model().is_none() {
+            eprintln!("no model in D:\\Bonsai-demo (Bonsai was removed) - skipped");
+            return;
+        }
         assert!(install.launcher_ps1.is_some());
         assert!(install.server_exe.is_some());
         assert!(install.is_usable(), "{:?}", install.problems());
         let model = install.primary_model().unwrap();
         let name = model.file_name().unwrap().to_string_lossy().to_lowercase();
-        assert!(name.ends_with("-pq2_0.gguf") || name.ends_with("-ptq1_0.gguf"), "{name}");
+        assert!(name.ends_with(".gguf") && crate::runtime::is_model_file(model), "{name}");
         assert!(install.models.iter().all(|m| !file_name_lower(m).contains("mmproj")));
         assert!(candidate_dirs().iter().any(|d| same_path(d, root)));
         assert!(find_installs().iter().any(|i| same_path(&i.root, root)));
