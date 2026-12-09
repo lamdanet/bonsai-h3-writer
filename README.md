@@ -544,7 +544,7 @@ Tips:
 Qwen4 35B A3B is a reasoning model, and every job you can set thinks at **xhigh** by default (sent
 as `reasoning_effort: "xhigh"`): prompt writing (Watch, Nodes, `bh3 write`, MCP), chat,
 fixes in one or two steps and picture descriptions. The steps inside a job think at xhigh too:
-Watch's watching of each part, its merges and camera lines, motion texts, `bh3 new-action`, Copy motion,
+Watch's watching of each part, its merges and camera lines, motion texts, `bh3 new-action`, `bh3 copy-motion`,
 frame details, a fix plan and the writing of its steps, character details and the picture checks
 (pose, framing, head). Each such step gets 12,000 tokens of room for the thinking on top of its
 answer's own limit, so a video with many shots takes a long time (minutes per request).
@@ -731,7 +731,7 @@ connects. The tools, their arguments and the setup for other clients are in
 
 | Keys | Action |
 |---|---|
-| Ctrl+1 ... Ctrl+9 | Watch, Motion transfer, Copy motion, Nodes, History, Chat, Library, Convert, Model |
+| Ctrl+1 ... Ctrl+8 | Watch, Nodes, History, Chat, Library, Convert, Model, Settings |
 | Ctrl+PageDown / Ctrl+PageUp | next / previous workspace |
 | Ctrl+Plus (or Ctrl+=) / Ctrl+Minus | zoom the interface in / out in 10 % steps, saved as the UI scale |
 | Ctrl+0 | zoom back to 100 % |
@@ -816,12 +816,12 @@ cargo test --all-targets --locked
 
   ```powershell
   $env:BH3_CONFIG_DIR = "$env:TEMP\bh3-screenshot"
-  $env:BH3_SCREENSHOT = "docs\screenshot.png"; $env:BH3_WORKSPACE = "write"; $env:BH3_SETUP = "0"
+  $env:BH3_SCREENSHOT = "docs\screenshot.png"; $env:BH3_WORKSPACE = "watch"; $env:BH3_SETUP = "0"
   cargo run
   Remove-Item Env:BH3_CONFIG_DIR, Env:BH3_SCREENSHOT, Env:BH3_WORKSPACE, Env:BH3_SETUP
   ```
 
-  `BH3_WORKSPACE` picks the workspace (`write`, `chat`, ...); `BH3_SETUP=0` hides the setup
+  `BH3_WORKSPACE` picks the workspace (`watch`, `chat`, ...); `BH3_SETUP=0` hides the setup
   dialog and `BH3_SETUP=1` shows it.
 
 Project layout: `src\lib.rs` is the core library `bh3` (server control, client, writer, checker,

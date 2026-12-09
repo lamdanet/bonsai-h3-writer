@@ -76,6 +76,9 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Removed
 
+- **The Copy motion and Motion transfer pages** - Watch makes the prompt from a video; the app
+  keeps Watch, Nodes, History, Chat, Library, Convert, Model and Settings (Ctrl+1 to Ctrl+8).
+  `bh3 copy-motion` and the MCP tools stay; a saved video's watching is still read by Watch.
 - **The Write, New action, Review, Camera, Fix and LoRAs pages** - the app keeps Watch, Motion
   transfer, Copy motion, Nodes, History, Chat, Library, Convert, Model and Settings. Their work
   stays on the command line and MCP: `bh3 write`, `bh3 new-action`, `bh3 fix`, `bh3 loras`,

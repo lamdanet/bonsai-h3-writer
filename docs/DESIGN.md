@@ -39,7 +39,7 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
   job thinks at xhigh too (`gen::thinking_step`: `DEFAULT_THINKING` plus
   `gen::STEP_THINKING_ROOM` 12,000 tokens on the step's own answer limit): Watch (`watch::params`),
   motion texts and their combine, New action's camera lines and writing (it takes the given
-  params' thinking), Copy motion, frame details, improve's comparison, Fix plans and the plan's
+  params' thinking), `bh3 copy-motion`, frame details, improve's comparison, Fix plans and the plan's
   writing step, subject details, the pose/box/head/framing questions; prompts at
   temperature 0.4. Measured with Qwen4 35B A3B (four scenarios through `bh3 write --spec-file
   --describe`, 2026-12-08): 5.5-18 minutes and 3,000-8,800 tokens per prompt, all scored 100, the
@@ -341,7 +341,7 @@ UI thread never blocks. `service::spawn` runs a control thread that owns `Server
   orange once) for the active workspace, focused fields and the main action.
 - Every action reachable by mouse; important ones also by shortcut (Ctrl+Enter run/send,
   Esc cancel, Ctrl+S save, Ctrl+C copy prompt when not editing). Global ones live in `gui/topbar.rs`:
-  Ctrl+1..9 workspaces, Ctrl+PageDown/PageUp next/previous workspace, Ctrl+Plus/Minus/0 zoom (egui's
+  Ctrl+1..8 workspaces, Ctrl+PageDown/PageUp next/previous workspace, Ctrl+Plus/Minus/0 zoom (egui's
   own keyboard zoom is turned off; the app's zoom is saved as `ui_scale`, 0.75-2.0).
 - Screenshot check: `BH3_SCREENSHOT=out.png BH3_WORKSPACE=watch cargo run` saves a PNG after ~45
   frames and exits (`BH3_SETUP=1` shows the setup dialog, `BH3_SETUP=0` hides it).
