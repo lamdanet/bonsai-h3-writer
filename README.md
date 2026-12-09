@@ -310,6 +310,12 @@ of frames taken at a steady rate, read in order.
   out on sheets of 6 frames (3 across for a portrait video, 2 for a landscape one), with each
   frame's time printed in its corner. **Frames a second** is 2 by default (1 to 4: more catches
   quicker movements but makes more requests).
+- **Shots**: the video's cuts are found when it opens (the same cuts Watch and Convert use and
+  save; change them there). The first frame of every shot is on the sheets too, with a yellow
+  border and **SHOT n**, so even a shot shorter than the gap between frames is seen. Each request
+  tells the model which shots it holds and that a cut is no movement, the change across a cut is
+  never taken for a fast moment, and a closer look stays inside one shot. The Video panel shows
+  the shot count and cut times, and each part's title its shots.
 - **Describe** sends the sheets two at a time (about 6 s of video at 2 frames a second), in
   order, each with the notes written so far. The model writes what happens in each moment: every
   subject and what it does, the camera's framing, moves and cuts, the place, the light and any
@@ -321,7 +327,8 @@ of frames taken at a steady rate, read in order.
   part's usual change) gets a closer look, and a video with no closer look at all gets one at its
   fastest moment before the description. The Sheets tab shows each part's measured fast moment
   and each closer look says whether the model asked for it or the app picked it.
-- Then the **Description**: Summary, Timeline, Subjects, Camera and Place, written from the notes.
+- Then the **Description**: Summary, Shots (one line per shot, when the video has cuts),
+  Timeline, Subjects, Camera and Place, written from the notes.
   **Copy** it or **Open in Chat** to talk about it.
 - The middle shows the **Sheets** (exactly what the model sees; click one to show its file), the
   **Notes** part by part with the answer being written, and the **Description**. Each request

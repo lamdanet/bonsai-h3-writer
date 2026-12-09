@@ -578,7 +578,13 @@ Describes a video the way Claude watches one (the app's **Describe** page): fram
 seconds on contact sheets of 6 (the time printed on each frame), sent two sheets a request in
 order with the notes so far; where the model answers `Closer: 3-4.5 s` that span (at most 2 s) is
 sent again at 6 frames a second; then the description from all the notes, with the headings
-Summary, Timeline, Subjects, Camera and Place. Thinking xhigh: a minute or more a request.
+Summary, Shots (when it has cuts), Timeline, Subjects, Camera and Place. Thinking xhigh: a minute
+or more a request.
+
+The video's cuts are the saved ones of Watch and Convert, else found with ffmpeg and saved for
+them. The first frame of every shot is on the sheets too (yellow border, `SHOT n`), each request
+names its shots, a change across a cut is not counted as movement, and a closer look stays inside
+one shot.
 
 | Option | Meaning |
 |---|---|
@@ -593,7 +599,7 @@ Summary, Timeline, Subjects, Camera and Place. Thinking xhigh: a minute or more 
 Every answer is saved per video and frame rate as it comes
 (`<config folder>\video_describe\<key>-<fps>fps.json`, shared with the app), so running it again
 goes on where it stopped. Prints the description; with
-`--json`: `description`, `parts[]` and `closer[]` (`start_s`, `end_s`, `notes`), `sheets`,
+`--json`: `description`, `cuts` (seconds), `parts[]` and `closer[]` (`start_s`, `end_s`, `notes`), `sheets`,
 `started_server`, `stopped_server`, `warnings`.
 
 ## frame
