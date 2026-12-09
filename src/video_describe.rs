@@ -1,0 +1,709 @@
+//! Describe a video the way Claude watches one: as **contact sheets** of frames taken at a steady
+//! rate, each frame with its time printed on it, read in order.
+//!
+//! - [`make_parts`]: frames every 1/[`Setup::fps`] s (from the decoded frames,
+//!   [`crate::frames::decode`]) laid out [`PER_SHEET`] to a sheet ([`make_sheet`]: 3x2 for a
+//!   portrait video, 2x3 for a landscape one, the time in each frame's top-left corner);
+//!   [`SHEETS_PER_PART`] sheets make one part, one request.
+//! - The parts are watched in order ([`Ask::Part`]), each with the notes so far, and each answer
+//!   may name up to two short spans that moved too fast to follow (`Closer: 3.0-4.5 s`).
+//! - A **closer look** ([`Ask::Closer`]) sends such a span again at [`CLOSER_FPS`] frames a
+//!   second and the model corrects its notes (at most [`Setup::closer`] for the video).
+//! - [`Ask::Summary`] turns every note into the description: Summary, Timeline, Subjects,
+//!   Camera, Place.
+//! - [`Saved`]: everything per video (`<config folder>\video_describe\<key>.json`), so the page
+//!   and `bh3 describe-video` reopen it and go on where it stopped.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use anyhow::{bail, Context};
+use image::{Rgb, RgbImage};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::gen::{ChatMessage, GenParams, ImageAttachment};
+use crate::video::{self, PlayFrames, VideoInfo};
+
+/// Frames a second of the first look, and the choices offered.
+pub const FPS: f32 = 2.0;
+pub const FPS_CHOICES: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
+/// Frames on one sheet.
+pub const PER_SHEET: usize = 6;
+/// Sheets in one request.
+pub const SHEETS_PER_PART: usize = 2;
+/// Frames a second of a closer look, and its longest span.
+pub const CLOSER_FPS: f32 = 6.0;
+pub const CLOSER_MAX_S: f32 = 2.0;
+/// Closer looks for a video by default, and the most offered.
+pub const CLOSER: usize = 3;
+pub const CLOSER_MOST: usize = 6;
+/// The longest side of a sheet (about 1,100 image tokens).
+pub const SHEET_SIDE: u32 = 1024;
+pub const TEMPERATURE: f32 = 0.3;
+pub const PART_MAX_TOKENS: u32 = 2_400;
+pub const SUMMARY_MAX_TOKENS: u32 = 3_500;
+pub const SAVED_DIR: &str = "video_describe";
+
+pub const SYSTEM_PROMPT: &str = "You watch videos the way a careful person studies them: as sheets of frames \
+taken at a steady rate, read left to right and top to bottom, each frame with its time in seconds printed in its \
+top-left corner. You follow every movement from frame to frame, say only what the frames show, give times, and \
+say so when you cannot tell.";
+
+/// How a video is looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Setup {
+    /// Frames a second of the first look.
+    pub fps: f32,
+    /// Closer looks allowed for the video.
+    pub closer: usize,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self { fps: FPS, closer: CLOSER }
+    }
+}
+
+/// One contact sheet: the picture and the time of each frame on it, in reading order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sheet {
+    pub path: PathBuf,
+    pub times: Vec<f32>,
+}
+
+/// A part of the video: one request of [`SHEETS_PER_PART`] sheets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub start_s: f32,
+    pub end_s: f32,
+    pub sheets: Vec<Sheet>,
+    /// The model's notes on it (without its `Closer:` lines).
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// A closer look at a span a part's answer asked for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Closer {
+    /// The part (from 0) that asked for it.
+    pub part: usize,
+    pub start_s: f32,
+    pub end_s: f32,
+    /// Made when it is asked.
+    #[serde(default)]
+    pub sheets: Vec<Sheet>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// Everything about one video's description.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    pub video: PathBuf,
+    pub length_s: f32,
+    pub width: u32,
+    pub height: u32,
+    pub setup: Setup,
+    pub parts: Vec<Part>,
+    #[serde(default)]
+    pub closer: Vec<Closer>,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
+/// The next request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// Watch part `n` (from 0).
+    Part(usize),
+    /// Closer look `n` (from 0).
+    Closer(usize),
+    Summary,
+}
+
+impl Ask {
+    /// "Part 2 of 5", "Closer look at 3-4.5 s", "Description".
+    pub fn label(self, saved: &Saved) -> String {
+        match self {
+            Ask::Part(n) => format!("Part {} of {}", n + 1, saved.parts.len()),
+            Ask::Closer(n) => saved.closer.get(n).map_or_else(
+                || "Closer look".to_string(),
+                |c| format!("Closer look at {}-{} s", secs(c.start_s), secs(c.end_s)),
+            ),
+            Ask::Summary => "Description".to_string(),
+        }
+    }
+}
+
+/// A request ready to send: what it is for, the messages and the sampling, and the sheets made
+/// for it (a closer look's).
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub ask: Ask,
+    pub messages: Vec<ChatMessage>,
+    pub params: GenParams,
+    pub sheets: Vec<Sheet>,
+}
+
+impl Saved {
+    /// The saved description of `video` at `setup`'s frame rate (taking its closer looks
+    /// allowed), or `None` (none yet, another frame rate, or the sheets are gone).
+    pub fn load(video: &Path, setup: Setup) -> Option<Self> {
+        let text = std::fs::read_to_string(saved_path(video)).ok()?;
+        let mut saved: Saved = serde_json::from_str(&text).ok()?;
+        let sheets_there = saved.parts.iter().flat_map(|p| &p.sheets).all(|s| s.path.is_file());
+        let same_rate = (saved.setup.fps - setup.fps).abs() < 0.01;
+        saved.setup.closer = setup.closer;
+        (same_rate && sheets_there).then_some(saved)
+    }
+
+    /// The saved description of `video`, whatever its setup.
+    pub fn load_any(video: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(saved_path(video)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        let path = saved_path(&self.video);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(self)?).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// The next request, or `None` when the description is done. A part's closer looks come
+    /// right after it, so the next part reads the corrected notes.
+    pub fn next(&self) -> Option<Ask> {
+        for (n, part) in self.parts.iter().enumerate() {
+            if part.notes.is_none() {
+                return Some(Ask::Part(n));
+            }
+            if let Some(c) = self.closer.iter().position(|c| c.part == n && c.notes.is_none()) {
+                return Some(Ask::Closer(c));
+            }
+        }
+        self.summary.is_none().then_some(Ask::Summary)
+    }
+
+    /// Requests done and in all (closer looks counted as they are asked for).
+    pub fn progress(&self) -> (usize, usize) {
+        let done = self.parts.iter().filter(|p| p.notes.is_some()).count()
+            + self.closer.iter().filter(|c| c.notes.is_some()).count()
+            + usize::from(self.summary.is_some());
+        (done, self.parts.len() + self.closer.len() + 1)
+    }
+
+    /// Take the answer to `ask`. A part's `Closer:` spans become closer looks (while the video
+    /// has some left).
+    pub fn take_answer(&mut self, ask: Ask, answer: &str) {
+        match ask {
+            Ask::Part(n) => {
+                let (notes, spans) = split_closer(answer);
+                if let Some(part) = self.parts.get_mut(n) {
+                    part.notes = Some(notes);
+                    let (start, end) = (part.start_s, part.end_s);
+                    for (a, b) in spans {
+                        if self.closer.len() >= self.setup.closer {
+                            break;
+                        }
+                        let (a, b) = clamp_span(a, b, start, end.min(self.length_s));
+                        if b - a >= 0.2 && !self.closer.iter().any(|c| (c.start_s - a).abs() < 0.05) {
+                            self.closer.push(Closer { part: n, start_s: a, end_s: b, sheets: Vec::new(), notes: None });
+                        }
+                    }
+                }
+            }
+            Ask::Closer(n) => {
+                if let Some(c) = self.closer.get_mut(n) {
+                    c.notes = Some(answer.trim().to_string());
+                }
+            }
+            Ask::Summary => self.summary = Some(answer.trim().to_string()),
+        }
+    }
+
+    /// Start the description over (the sheets stay).
+    pub fn clear(&mut self) {
+        for part in &mut self.parts {
+            part.notes = None;
+        }
+        self.closer.clear();
+        self.summary = None;
+    }
+
+    /// The video's facts in a line: `Video: dance.mp4, 11.54 s long, 1152x604 (landscape).`
+    fn facts(&self) -> String {
+        let shape = if self.height > self.width { "portrait" } else { "landscape" };
+        format!(
+            "Video: {}, {} s long, {}x{} ({shape}).",
+            file_name(&self.video),
+            secs(self.length_s),
+            self.width,
+            self.height
+        )
+    }
+
+    /// The notes so far, before part `upto` (each part's, then its closer looks).
+    fn notes_before(&self, upto: usize) -> String {
+        let mut out = String::new();
+        for (n, part) in self.parts.iter().enumerate().take(upto) {
+            let Some(notes) = &part.notes else { continue };
+            out.push_str(&format!("{} to {} s:\n{}\n\n", secs(part.start_s), secs(part.end_s), notes.trim()));
+            for c in self.closer.iter().filter(|c| c.part == n) {
+                if let Some(notes) = &c.notes {
+                    out.push_str(&format!(
+                        "Closer look at {} to {} s (more exact):\n{}\n\n",
+                        secs(c.start_s),
+                        secs(c.end_s),
+                        notes.trim()
+                    ));
+                }
+            }
+        }
+        out.trim_end().to_string()
+    }
+}
+
+/// Where a video's description is kept.
+pub fn saved_path(video: &Path) -> PathBuf {
+    let key = video::frames_dir(video).file_name().map(|k| k.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::config::config_dir().join(SAVED_DIR).join(format!("{key}.json"))
+}
+
+/// The folder of a video's sheets.
+fn sheets_dir(video: &Path) -> PathBuf {
+    video::frames_dir(video).join("describe-sheets")
+}
+
+/// Times from `start` to before `end`, `fps` a second (the last frame's time when none fits).
+pub fn sample_times(start: f32, end: f32, fps: f32) -> Vec<f32> {
+    let step = 1.0 / fps.max(0.1);
+    let mut out = Vec::new();
+    let mut k = 0u32;
+    loop {
+        let t = start + k as f32 * step;
+        if t >= end - 1e-4 {
+            break;
+        }
+        out.push((t * 1000.0).round() / 1000.0);
+        k += 1;
+    }
+    if out.is_empty() {
+        out.push(start.max(0.0));
+    }
+    out
+}
+
+/// The sheets and parts of the whole video for `setup`, made from the decoded frames.
+pub fn make_parts(info: &VideoInfo, frames: &PlayFrames, video: &Path, setup: Setup) -> anyhow::Result<Saved> {
+    let length = if frames.length_s > 0.0 { frames.length_s } else { info.length_s };
+    let times = sample_times(0.0, length, setup.fps);
+    let dir = sheets_dir(video).join(format!("{}fps", secs(setup.fps)));
+    let sheets = make_sheets(frames, &times, &dir, "sheet")?;
+    let parts = sheets
+        .chunks(SHEETS_PER_PART)
+        .enumerate()
+        .map(|(n, group)| {
+            let start_s = group[0].times[0];
+            let next = sheets.get((n + 1) * SHEETS_PER_PART).map(|s| s.times[0]);
+            Part { start_s, end_s: next.unwrap_or(length), sheets: group.to_vec(), notes: None }
+        })
+        .collect();
+    Ok(Saved {
+        video: video.to_path_buf(),
+        length_s: length,
+        width: info.width,
+        height: info.height,
+        setup,
+        parts,
+        closer: Vec::new(),
+        summary: None,
+    })
+}
+
+/// Sheets of the frames shown at `times`, [`PER_SHEET`] to a sheet, saved in `dir` as
+/// `<stem>_01.jpg` ...
+fn make_sheets(frames: &PlayFrames, times: &[f32], dir: &Path, stem: &str) -> anyhow::Result<Vec<Sheet>> {
+    std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+    times
+        .chunks(PER_SHEET)
+        .enumerate()
+        .map(|(n, group)| {
+            let cells: Vec<PathBuf> = group.iter().map(|&t| frames.frame(frames.index_at(t))).collect();
+            let path = dir.join(format!("{stem}_{:02}.jpg", n + 1));
+            make_sheet(&cells, group, &path)?;
+            Ok(Sheet { path, times: group.to_vec() })
+        })
+        .collect()
+}
+
+/// Grey between frames, and its width.
+const GAP: u32 = 6;
+const GAP_COLOR: Rgb<u8> = Rgb([24, 24, 24]);
+
+/// Columns and rows of a sheet of `n` frames: 3 across for a portrait frame, 2 for a landscape one.
+pub fn layout(n: usize, width: u32, height: u32) -> (u32, u32) {
+    let cols: u32 = if height >= width { 3 } else { 2 };
+    let cols = cols.min(n.max(1) as u32);
+    let rows = (n.max(1) as u32).div_ceil(cols);
+    (cols, rows)
+}
+
+/// One sheet of `frames` (JPEG files) with `times`, the longest side [`SHEET_SIDE`], each frame's
+/// time in its top-left corner, saved as a JPEG.
+pub fn make_sheet(frames: &[PathBuf], times: &[f32], out: &Path) -> anyhow::Result<()> {
+    if frames.is_empty() {
+        bail!("no frames for a sheet");
+    }
+    let pictures: Vec<RgbImage> = frames
+        .iter()
+        .map(|p| image::open(p).map(|i| i.to_rgb8()).with_context(|| format!("reading {}", p.display())))
+        .collect::<anyhow::Result<_>>()?;
+    let (fw, fh) = pictures[0].dimensions();
+    let (cols, rows) = layout(pictures.len(), fw, fh);
+    // The frames share what the gaps leave of the sheet's longest side.
+    let free_w = SHEET_SIDE.saturating_sub((cols + 1) * GAP) as f32;
+    let free_h = SHEET_SIDE.saturating_sub((rows + 1) * GAP) as f32;
+    let scale = (free_w / (cols * fw) as f32).min(free_h / (rows * fh) as f32);
+    let (cw, ch) = (((fw as f32 * scale) as u32).max(8), ((fh as f32 * scale) as u32).max(8));
+    let mut sheet = RgbImage::from_pixel(cols * cw + (cols + 1) * GAP, rows * ch + (rows + 1) * GAP, GAP_COLOR);
+    for (i, (picture, &t)) in pictures.iter().zip(times).enumerate() {
+        let (c, r) = (i as u32 % cols, i as u32 / cols);
+        let cell = image::imageops::resize(picture, cw, ch, image::imageops::FilterType::Triangle);
+        let (x, y) = (GAP + c * (cw + GAP), GAP + r * (ch + GAP));
+        image::imageops::replace(&mut sheet, &cell, x as i64, y as i64);
+        draw_label(&mut sheet, x + 4, y + 4, &format!("{}s", secs(t)), (cw / 110).clamp(2, 4));
+    }
+    let part = out.with_extension("part.jpg");
+    sheet.save_with_format(&part, image::ImageFormat::Jpeg).with_context(|| format!("saving {}", part.display()))?;
+    std::fs::rename(&part, out).with_context(|| format!("saving {}", out.display()))?;
+    Ok(())
+}
+
+/// 5x7 pixel glyphs of the characters a time label uses.
+fn glyph(c: char) -> Option<[u8; 7]> {
+    Some(match c {
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        's' => [0x00, 0x00, 0x0E, 0x10, 0x0E, 0x01, 0x1E],
+        _ => return None,
+    })
+}
+
+/// White `text` on a black box at `x, y`, each glyph pixel `px` pixels.
+fn draw_label(img: &mut RgbImage, x: u32, y: u32, text: &str, px: u32) {
+    let chars: Vec<[u8; 7]> = text.chars().filter_map(glyph).collect();
+    let pad = px * 2;
+    let w = chars.len() as u32 * 6 * px - px + pad * 2;
+    let h = 7 * px + pad * 2;
+    let (iw, ih) = img.dimensions();
+    for yy in y..(y + h).min(ih) {
+        for xx in x..(x + w).min(iw) {
+            img.put_pixel(xx, yy, Rgb([0, 0, 0]));
+        }
+    }
+    for (i, rows) in chars.iter().enumerate() {
+        let gx = x + pad + i as u32 * 6 * px;
+        for (row, bits) in rows.iter().enumerate() {
+            for col in 0..5u32 {
+                if bits & (0x10 >> col) == 0 {
+                    continue;
+                }
+                for dy in 0..px {
+                    for dx in 0..px {
+                        let (px_x, px_y) = (gx + col * px + dx, y + pad + row as u32 * px + dy);
+                        if px_x < iw && px_y < ih {
+                            img.put_pixel(px_x, px_y, Rgb([255, 255, 255]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `3`, `3.5`, `3.17`: seconds without trailing zeros.
+pub fn secs(s: f32) -> String {
+    let text = format!("{s:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// `Closer: 3.0-4.5 s` lines.
+fn closer_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?im)^[\s*_-]*closer\s*(?:look)?\s*[:\-]\s*(.*)$").ok()
+    })
+    .as_ref()
+}
+
+fn span_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(\d+(?:\.\d+)?)\s*s?\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)").ok()).as_ref()
+}
+
+/// A part's answer without its `Closer:` lines, and the spans they name (at most two).
+pub fn split_closer(answer: &str) -> (String, Vec<(f32, f32)>) {
+    let (Some(line_re), Some(span)) = (closer_re(), span_re()) else {
+        return (answer.trim().to_string(), Vec::new());
+    };
+    let mut spans = Vec::new();
+    for cap in line_re.captures_iter(answer) {
+        for m in span.captures_iter(&cap[1]) {
+            if let (Ok(a), Ok(b)) = (m[1].parse::<f32>(), m[2].parse::<f32>()) {
+                if b > a && spans.len() < 2 {
+                    spans.push((a, b));
+                }
+            }
+        }
+    }
+    let notes = line_re.replace_all(answer, "").trim().to_string();
+    (notes, spans)
+}
+
+/// `a..b` inside `lo..hi`, at most [`CLOSER_MAX_S`] long (around its middle).
+fn clamp_span(a: f32, b: f32, lo: f32, hi: f32) -> (f32, f32) {
+    let (mut a, mut b) = (a.max(lo).max(0.0), b.min(hi));
+    if b - a > CLOSER_MAX_S {
+        let mid = (a + b) / 2.0;
+        a = mid - CLOSER_MAX_S / 2.0;
+        b = mid + CLOSER_MAX_S / 2.0;
+    }
+    (a, b)
+}
+
+/// The sampling of a step: thinking xhigh with room for it.
+pub fn params(ask: Ask) -> GenParams {
+    let max_tokens = if ask == Ask::Summary { SUMMARY_MAX_TOKENS } else { PART_MAX_TOKENS };
+    crate::gen::thinking_step(GenParams { temperature: TEMPERATURE, max_tokens, ..GenParams::default() })
+}
+
+/// The sheets as images, each after a line saying what it holds.
+fn sheet_images(sheets: &[Sheet], first: usize) -> anyhow::Result<Vec<ImageAttachment>> {
+    sheets
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut image = ImageAttachment::from_file(&s.path)?;
+            let (a, b) = (s.times[0], *s.times.last().unwrap_or(&s.times[0]));
+            image.caption = Some(format!("Sheet {}: {} frames, {} to {} s.", first + i + 1, s.times.len(), secs(a), secs(b)));
+            Ok(image)
+        })
+        .collect()
+}
+
+const WHAT_TO_WRITE: &str = "Write lines in time order, each starting with a time or a span (\"3.5 s:\" or \
+\"3.5-5 s:\"), about:
+- every subject there (a person, an animal or a thing): what it is and how it looks the first time it shows, then \
+everything it does - which body parts move, which way, how far and how fast - and where it goes in the picture;
+- the camera: the framing (how much of the subject shows, from which side and height) and every move (pan, tilt, \
+push in, pull back, following, shaking), and every cut to another shot;
+- the place, the light and any text on the screen, when they first show or change.
+Follow each movement across the frames instead of describing the frames one by one; a movement between two frames \
+happened between their times.";
+
+/// The request for `ask`, its sheets made first when it needs new ones (a closer look's, from
+/// the decoded `frames`).
+pub fn prepare(saved: &Saved, ask: Ask, frames: Option<&PlayFrames>) -> anyhow::Result<Prepared> {
+    let facts = saved.facts();
+    let fps = secs(saved.setup.fps);
+    let mut made = Vec::new();
+    let user = match ask {
+        Ask::Part(n) => {
+            let part = saved.parts.get(n).context("no such part")?;
+            let first = n * SHEETS_PER_PART;
+            let frames_n: usize = part.sheets.iter().map(|s| s.times.len()).sum();
+            let before = saved.notes_before(n);
+            let before = match before.is_empty() {
+                true => String::new(),
+                false => format!("Your notes on what came before:\n{before}\n\n"),
+            };
+            let text = format!(
+                "{facts}\nYou see it as frames taken {fps} times a second, {PER_SHEET} to a sheet, read left to right \
+                 and top to bottom; each frame shows its time in its top-left corner.\nThis is part {} of {}: {} to {} \
+                 s ({frames_n} frames on {} sheets).\n\n{before}{WHAT_TO_WRITE}\nWrite about {} to {} s only. When \
+                 something changes too fast between two frames to follow, or you cannot tell what happens, say so.\n\
+                 Last, on lines of their own, name at most 2 short spans (each at most {} s) you need to see frame by \
+                 frame to be sure, as \"Closer: 3-4.5 s\", or write \"Closer: none\".",
+                n + 1,
+                saved.parts.len(),
+                secs(part.start_s),
+                secs(part.end_s),
+                part.sheets.len(),
+                secs(part.start_s),
+                secs(part.end_s),
+                secs(CLOSER_MAX_S),
+            );
+            ChatMessage::user(text).with_images(sheet_images(&part.sheets, first)?).images_first()
+        }
+        Ask::Closer(n) => {
+            let c = saved.closer.get(n).context("no such closer look")?;
+            let sheets = match c.sheets.iter().all(|s| s.path.is_file()) && !c.sheets.is_empty() {
+                true => c.sheets.clone(),
+                false => {
+                    let frames = frames.context("the video's frames are not read yet")?;
+                    let times = sample_times(c.start_s, c.end_s, CLOSER_FPS);
+                    let dir = sheets_dir(&saved.video).join("closer");
+                    let stem = format!("{}-{}s", secs(c.start_s), secs(c.end_s));
+                    made = make_sheets(frames, &times, &dir, &stem)?;
+                    made.clone()
+                }
+            };
+            let part = saved.parts.get(c.part).context("no such part")?;
+            let text = format!(
+                "{facts}\nA closer look at {} to {} s: these sheets show it {} frames a second, {PER_SHEET} to a \
+                 sheet (left to right, top to bottom, each frame with its time in its top-left corner).\n\nYour \
+                 notes on {} to {} s said:\n{}\n\n{WHAT_TO_WRITE}\nWrite about {} to {} s only, frame by frame where \
+                 it matters, and correct anything the notes got wrong.",
+                secs(c.start_s),
+                secs(c.end_s),
+                secs(CLOSER_FPS),
+                secs(part.start_s),
+                secs(part.end_s),
+                part.notes.as_deref().unwrap_or("(none)").trim(),
+                secs(c.start_s),
+                secs(c.end_s),
+            );
+            ChatMessage::user(text).with_images(sheet_images(&sheets, 0)?).images_first()
+        }
+        Ask::Summary => {
+            let notes = saved.notes_before(saved.parts.len());
+            let text = format!(
+                "{facts}\nYour notes on the whole video, part by part (a closer look is more exact than the part's \
+                 notes where they differ):\n\n{notes}\n\nWrite the description of the video from these notes only, \
+                 with these headings:\nSummary: what the video shows, in 2 to 4 sentences.\nTimeline: one line per \
+                 moment or span in time order (\"0-2.5 s: ...\"), every action and camera move.\nSubjects: each \
+                 subject and how it looks.\nCamera: the framing, every move and every cut.\nPlace: where it is, the \
+                 light and any text on the screen.\nSay nothing the notes do not say."
+            );
+            ChatMessage::user(text)
+        }
+    };
+    Ok(Prepared { ask, messages: vec![ChatMessage::system(SYSTEM_PROMPT), user], params: params(ask), sheets: made })
+}
+
+/// Keep the sheets a prepared closer look made.
+pub fn keep_sheets(saved: &mut Saved, prepared: &Prepared) {
+    if let (Ask::Closer(n), false) = (prepared.ask, prepared.sheets.is_empty()) {
+        if let Some(c) = saved.closer.get_mut(n) {
+            c.sheets = prepared.sheets.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_steady_and_never_empty() {
+        assert_eq!(sample_times(0.0, 2.0, 2.0), vec![0.0, 0.5, 1.0, 1.5]);
+        assert_eq!(sample_times(3.0, 3.5, 6.0), vec![3.0, 3.167, 3.333]);
+        assert_eq!(sample_times(1.0, 1.0, 2.0), vec![1.0]);
+    }
+
+    #[test]
+    fn closer_lines_are_taken_out() {
+        let answer = "0 s: a dog sits.\n1.5-3 s: it jumps.\nCloser: 1.5-2.5 s\nCloser: 2.8 to 3.4 s\nCloser: 4-5";
+        let (notes, spans) = split_closer(answer);
+        assert_eq!(notes, "0 s: a dog sits.\n1.5-3 s: it jumps.");
+        assert_eq!(spans, vec![(1.5, 2.5), (2.8, 3.4)]);
+        let (notes, spans) = split_closer("0 s: still.\n**Closer:** none");
+        assert_eq!((notes.as_str(), spans.len()), ("0 s: still.", 0));
+    }
+
+    fn saved_with(parts: usize) -> Saved {
+        let part = |n: usize| Part {
+            start_s: n as f32 * 6.0,
+            end_s: n as f32 * 6.0 + 6.0,
+            sheets: Vec::new(),
+            notes: None,
+        };
+        Saved {
+            video: PathBuf::from("v.mp4"),
+            length_s: parts as f32 * 6.0,
+            width: 512,
+            height: 768,
+            setup: Setup { fps: 2.0, closer: 2 },
+            parts: (0..parts).map(part).collect(),
+            closer: Vec::new(),
+            summary: None,
+        }
+    }
+
+    #[test]
+    fn parts_then_their_closer_looks_then_the_summary() {
+        let mut s = saved_with(2);
+        assert_eq!(s.next(), Some(Ask::Part(0)));
+        s.take_answer(Ask::Part(0), "1 s: waves.\nCloser: 2-5 s\nCloser: 9-10 s");
+        // 2-5 s is cut to 2 s around its middle; 9-10 s is past the part and cut to it.
+        assert_eq!(s.closer.len(), 1, "{:?}", s.closer);
+        assert_eq!((s.closer[0].start_s, s.closer[0].end_s), (2.5, 4.5));
+        assert_eq!(s.next(), Some(Ask::Closer(0)));
+        s.take_answer(Ask::Closer(0), "3 s: the hand turns.");
+        assert_eq!(s.next(), Some(Ask::Part(1)));
+        s.take_answer(Ask::Part(1), "7 s: sits.\nCloser: 7-8 s\nCloser: 10-11 s");
+        assert_eq!(s.closer.len(), 2, "the video's limit is 2");
+        assert_eq!(s.next(), Some(Ask::Closer(1)));
+        s.take_answer(Ask::Closer(1), "7.2 s: knees bend.");
+        assert_eq!(s.next(), Some(Ask::Summary));
+        assert_eq!(s.progress(), (4, 5));
+        let notes = s.notes_before(2);
+        assert!(notes.contains("Closer look at 2.5 to 4.5 s (more exact):\n3 s: the hand turns."), "{notes}");
+        s.take_answer(Ask::Summary, "Summary: a wave.");
+        assert_eq!(s.next(), None);
+        s.clear();
+        assert_eq!((s.next(), s.closer.len()), (Some(Ask::Part(0)), 0));
+    }
+
+    #[test]
+    fn layouts_follow_the_frame_shape() {
+        assert_eq!(layout(6, 512, 768), (3, 2));
+        assert_eq!(layout(6, 768, 432), (2, 3));
+        assert_eq!(layout(4, 512, 768), (3, 2));
+        assert_eq!(layout(1, 768, 432), (1, 1));
+    }
+
+    #[test]
+    fn a_sheet_has_its_frames_and_labels() {
+        let dir = std::env::temp_dir().join(format!("bh3-sheet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let colors = [[200u8, 30, 30], [30, 200, 30], [30, 30, 200], [200, 200, 30], [30, 200, 200], [200, 30, 200]];
+        let frames: Vec<PathBuf> = colors
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let p = dir.join(format!("f{i}.jpg"));
+                RgbImage::from_pixel(512, 768, Rgb(*c)).save(&p).expect("frame");
+                p
+            })
+            .collect();
+        let out = dir.join("sheet.jpg");
+        make_sheet(&frames, &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5], &out).expect("sheet");
+        let sheet = image::open(&out).expect("open").to_rgb8();
+        let (w, h) = sheet.dimensions();
+        assert!(w <= SHEET_SIDE && h <= SHEET_SIDE && w > 900, "{w}x{h}");
+        // The middle of the fifth frame (row 2, column 2) is its colour; a label's corner is black.
+        let (cw, ch) = ((w - 4 * GAP) / 3, (h - 3 * GAP) / 2);
+        let px = sheet.get_pixel(GAP * 2 + cw + cw / 2, GAP * 2 + ch + ch / 2);
+        assert!(px[1] > 150 && px[2] > 150 && px[0] < 80, "{px:?}");
+        let label = sheet.get_pixel(GAP + 6, GAP + 6);
+        assert!(label[0] < 40 && label[1] < 40, "{label:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
