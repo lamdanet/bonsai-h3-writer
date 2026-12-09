@@ -137,7 +137,7 @@ Examples:
   bh3 describe-video clip.mp4 --fps 4 --per-sheet 9 --stop-after
   bh3 describe-video clip.mp4 --sheets-only
 The model watches the video as Claude does: frames every 1/fps s on contact sheets (6 frames each by default, the time
-on every frame), one sheet a request in order with its notes so far; then the description. A video with cuts is split
+on every frame), one sheet a request in order with the notes on the sheet before; then the description. A video with cuts is split
 into its shots first: every sheet shows one shot. Thinking xhigh: a minute or more a request. Saved per video: run it
 again to go on where it stopped, --again to start over. Same as the app's Describe page.";
 
@@ -2481,6 +2481,7 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
         let mut session = ctx.ensure_ready(&args.run)?;
         started = session.started;
         let mut failed = None;
+        let mut retried = None;
         while let Some(ask) = saved.next() {
             ctx.note(format!("{}...", ask.label(&saved)));
             let prepared = match video_describe::prepare(&saved, ask) {
@@ -2497,6 +2498,14 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
                     }
                     saved.take_answer(ask, &result.content);
                     saved.save().map_err(fail)?;
+                    retried = None;
+                }
+                Ok(result) if video_describe::ran_out(&result.content, &result.finish_reason) && retried != Some(ask) => {
+                    // Thinking went round in circles until the limit: ask the same once more.
+                    let label = ask.label(&saved);
+                    ctx.note(format!("{label}: thinking used the whole limit without an answer; asking once more."));
+                    warnings.push(format!("{label}: asked twice (the first thinking used the whole limit)"));
+                    retried = Some(ask);
                 }
                 Ok(result) => {
                     failed = Some(CliError::generation(empty_answer_message(

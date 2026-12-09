@@ -62,6 +62,8 @@ pub struct DescribeState {
     preparing: Option<Slot<Result<Prepared, String>>>,
     asking: Option<Asking>,
     run_error: Option<String>,
+    /// The request asked once more because its thinking used the whole limit (asked once only).
+    retried: Option<Ask>,
     tab: Tab,
     /// Start over was clicked once: it waits for the second click.
     confirm_over: bool,
@@ -165,6 +167,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
     if acts.describe {
         let st = &mut app.describe;
         st.run_error = None;
+        st.retried = None;
         st.confirm_over = false;
         st.running = true;
         let stopped = matches!(app.status.state, ServerState::Stopped | ServerState::Failed(_));
@@ -344,10 +347,25 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
         Event::ChatDone { id, result } if *id == ask_id => {
             let Some(a) = st.asking.take() else { return };
             let text = result.content.trim();
+            if vd::ran_out(text, &result.finish_reason) && st.retried != Some(a.ask) && st.running {
+                // Thinking went round in circles until the limit: ask the same once more (Describe
+                // goes on by itself); it most often finishes the second time.
+                st.retried = Some(a.ask);
+                st.run_error =
+                    Some(format!("{}: thinking used the whole limit without an answer; asking once more.", a.label));
+                return;
+            }
             if text.is_empty() {
                 st.running = false;
-                st.run_error = Some(format!("{}: an empty answer (finish: {}).", a.label, result.finish_reason));
+                let why = match result.finish_reason.as_str() {
+                    "length" => "thinking used the whole limit twice without an answer; Go on asks again".to_string(),
+                    reason => format!("an empty answer (finish: {reason})"),
+                };
+                st.run_error = Some(format!("{}: {why}.", a.label));
                 return;
+            }
+            if st.retried.take().is_some() {
+                st.run_error = None;
             }
             if result.finish_reason == "length" {
                 st.run_error = Some(format!("{}: the answer hit the token limit and may be cut off.", a.label));

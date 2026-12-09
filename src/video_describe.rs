@@ -13,7 +13,10 @@
 //!   and then as many frames, evenly spaced from its first frame to its last, as fill them; so a
 //!   shot's rate is at least the chosen one, the moment before a cut is always seen and no request
 //!   carries a half-empty sheet.
-//! - The sheets are watched one a request, in order ([`Ask::Sheet`]), each with the notes so far.
+//! - The sheets are watched one a request, in order ([`Ask::Sheet`]), each with the notes on the
+//!   sheet just before it only (a movement going on, who is who across a cut): every request stays
+//!   the same size, and old notes do not pull the model into thinking in circles. A request whose
+//!   thinking uses the whole limit without an answer is asked once more ([`ran_out`]).
 //! - [`Ask::Summary`] turns every note into the description: Summary, Shots, Timeline, Subjects,
 //!   Camera, Place.
 //! - [`Saved`]: everything per video, frame rate and frames per sheet
@@ -286,6 +289,26 @@ impl Saved {
         text
     }
 
+    /// The notes on the sheet before sheet `n`, under its span (and shot), or nothing.
+    fn previous_notes(&self, n: usize) -> String {
+        match n.checked_sub(1).and_then(|p| self.sheets.get(p).map(|s| (p, s))) {
+            Some((p, sheet)) if sheet.notes.is_some() => {
+                let (a, b) = self.span(p);
+                let shot = match self.cuts.is_empty() {
+                    true => String::new(),
+                    false => format!(", shot {}", sheet.shot),
+                };
+                format!(
+                    "Your notes on the sheet before ({} to {} s{shot}):\n{}\n\n",
+                    secs(a),
+                    secs(b),
+                    sheet.notes.as_deref().unwrap_or_default().trim()
+                )
+            }
+            _ => String::new(),
+        }
+    }
+
     /// The notes so far, before sheet `upto`, each under its span (and its shot, with cuts).
     fn notes_before(&self, upto: usize) -> String {
         let mut out = String::new();
@@ -548,6 +571,12 @@ fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+/// Whether an answer came back empty because thinking used the whole limit: worth asking once
+/// more (the same request most often finishes the second time).
+pub fn ran_out(content: &str, finish_reason: &str) -> bool {
+    content.trim().is_empty() && finish_reason == "length"
+}
+
 /// The sampling of a step: thinking xhigh with room for it.
 pub fn params(ask: Ask) -> GenParams {
     let max_tokens = if ask == Ask::Summary { SUMMARY_MAX_TOKENS } else { SHEET_MAX_TOKENS };
@@ -576,11 +605,7 @@ pub fn prepare(saved: &Saved, ask: Ask) -> anyhow::Result<Prepared> {
             let sheet = saved.sheets.get(n).context("no such sheet")?;
             let (start, end) = saved.span(n);
             let last = *sheet.times.last().unwrap_or(&start);
-            let before = saved.notes_before(n);
-            let before = match before.is_empty() {
-                true => String::new(),
-                false => format!("Your notes on what came before:\n{before}\n\n"),
-            };
+            let before = saved.previous_notes(n);
             let shots = match saved.cuts.is_empty() {
                 true => String::new(),
                 false => {
@@ -698,6 +723,26 @@ mod tests {
         assert_eq!(s.next(), None);
         s.clear();
         assert_eq!((s.next(), s.summary.is_none()), (Some(Ask::Sheet(0)), true));
+    }
+
+    #[test]
+    fn a_sheet_gets_only_the_notes_before_it() {
+        let dir = std::env::temp_dir().join(format!("bh3-prev-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut s = saved_with(3);
+        for (k, sheet) in s.sheets.iter_mut().enumerate() {
+            sheet.path = dir.join(format!("s{k}.jpg"));
+            RgbImage::from_pixel(8, 8, Rgb([9, 9, 9])).save(&sheet.path).expect("sheet");
+        }
+        let text = |s: &Saved, n| prepare(s, Ask::Sheet(n)).expect("prepare").messages[1].content.clone();
+        assert!(!text(&s, 0).contains("Your notes"));
+        s.take_answer(Ask::Sheet(0), "1 s: waves.");
+        s.take_answer(Ask::Sheet(1), "4 s: sits.");
+        let third = text(&s, 2);
+        assert!(third.contains("Your notes on the sheet before (3 to 6 s):\n4 s: sits."), "{third}");
+        assert!(!third.contains("waves"), "{third}");
+        assert!(ran_out("  ", "length") && !ran_out("a", "length") && !ran_out("", "stop"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
