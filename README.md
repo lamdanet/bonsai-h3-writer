@@ -322,9 +322,13 @@ of frames taken at a steady rate, looked at one sheet at a time, in order.
   rate is never below the one chosen; only a shot too short to have that many frames keeps fewer. Each request names its shot, and the first sheet
   after a cut says a cut comes right before it. The Video panel shows the shot count and cut
   times; the Sheets tab shows the sheets under each shot.
-- **Describe** sends one sheet a request, in order, each with the notes written so far: as many
-  looks as there are sheets. The model writes what happens: every subject and what it does, the
-  camera's framing, moves and cuts, the place, the light and any text on screen.
+- **Describe** sends one sheet a request, in order: as many looks as there are sheets. Each
+  request carries the notes on the sheet just before it only (a movement going on, who is who
+  across a cut), so every request stays the same size; the description gets all the notes. The
+  model writes what happens: every subject and what it does, the camera's framing, moves and
+  cuts, the place, the light and any text on screen. When a request's thinking uses the whole
+  limit without an answer, it is asked once more by itself (the second try most often finishes);
+  twice, and Describe stops for Go on.
 - Then the **Description**: Summary, Shots (one line per shot, when the video has cuts),
   Timeline, Subjects, Camera and Place, written from the notes.
   **Copy** it or **Open in Chat** to talk about it.

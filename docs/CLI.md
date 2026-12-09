@@ -576,7 +576,8 @@ bh3 describe-video <VIDEO> [--fps 1-8] [--per-sheet 4|6|9] [--again] [--sheets-o
 
 Describes a video the way Claude watches one (the app's **Describe** page): frames every 1/fps
 seconds on contact sheets (the time printed on each frame), one sheet a request in order with
-the notes so far, then the description from all the notes, with the headings Summary, Shots
+the notes on the sheet before (a request whose thinking uses the whole limit without an answer is
+asked once more), then the description from all the notes, with the headings Summary, Shots
 (when it has cuts), Timeline, Subjects, Camera and Place. Thinking xhigh: a minute or more a
 request.
 

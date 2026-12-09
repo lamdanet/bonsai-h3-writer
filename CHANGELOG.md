@@ -12,7 +12,8 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 - **Describe page** - the model describes a video the way Claude watches one: frames at a steady
   rate (1 to 8 a second, 2 by default) on contact sheets of 4, 6 or 9 frames with each frame's
-  time printed on it, looked at one sheet a request in order with the notes so far, then the
+  time printed on it, looked at one sheet a request in order with the notes on the sheet before (asked once more
+  when thinking uses the whole limit without an answer), then the
   description (Summary, Shots, Timeline, Subjects, Camera, Place) to copy or open in Chat. Videos
   with several shots are split at their cuts (shared with Watch and Convert) before the sheets
   are made, so every sheet shows one shot and each request is told its shot; a shot's sheets are filled up
