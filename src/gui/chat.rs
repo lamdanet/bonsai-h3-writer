@@ -2410,7 +2410,8 @@ fn message_card(ui: &mut Ui, entry: &ChatEntry, card: &CardCtx<'_>) -> Option<Ca
     action
 }
 
-fn reasoning_section(ui: &mut Ui, id: Id, reasoning: &str, force_open: Option<bool>) {
+/// A folding "Thinking (N words)" section with the reasoning (also the Describe page's).
+pub(super) fn reasoning_section(ui: &mut Ui, id: Id, reasoning: &str, force_open: Option<bool>) {
     let words = word_count(reasoning);
     let title = RichText::new(format!("{} Thinking ({} words)", icons::THINK, fmt_int(words))).color(Palette::TEXT_DIM);
     let mut header = egui::CollapsingHeader::new(title).id_salt(id).default_open(false);

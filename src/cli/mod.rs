@@ -425,6 +425,10 @@ struct DescribeVideoArgs {
     /// Frames on one sheet: 4 (2x2), 6 or 9 (3x3) [default: as --fps, else 6]
     #[arg(long, value_name = "N", value_parser = parse_per_sheet)]
     per_sheet: Option<usize>,
+    /// Thinking for each sheet's notes: off, low, medium (High in the app), high (xhigh) [default:
+    /// the Describe page's, else high]; the description always thinks high
+    #[arg(long, value_enum)]
+    thinking: Option<ThinkingArg>,
     /// Describe it again (the saved description of this video is dropped)
     #[arg(long)]
     again: bool,
@@ -2444,6 +2448,7 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
     let setup = video_describe::Setup {
         fps: args.fps.unwrap_or(base.fps),
         per_sheet: args.per_sheet.unwrap_or(base.sheet_size()),
+        thinking: args.thinking.map(ThinkingMode::from).or(cfg.describe.map(|d| d.thinking)).unwrap_or(base.thinking),
     };
     ctx.note(format!("Reading the frames of {} (once per video)...", args.video.display()));
     let (info, frames) = crate::frames::decode(&ffmpeg, &args.video, crate::frames::DEFAULT_SIDE)
@@ -2491,12 +2496,13 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
                     break;
                 }
             };
+            let asked = std::time::Instant::now();
             match ctx.generate(&mut session, &prepared.messages, &prepared.params, args.run.stream) {
                 Ok(result) if !result.content.trim().is_empty() => {
                     if result.finish_reason == "length" {
                         warnings.push(format!("{}: stopped at the token limit", ask.label(&saved)));
                     }
-                    saved.take_answer(ask, &result.content);
+                    saved.take_answer_after(ask, &result.content, asked.elapsed().as_secs_f32());
                     saved.save().map_err(fail)?;
                     retried = None;
                 }
@@ -2536,7 +2542,10 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
             "cuts": cuts_json(&saved.cuts),
             "sheets": saved.sheets.iter().enumerate().map(|(n, s)| {
                 let (start_s, end_s) = saved.span(n);
-                json!({ "path": s.path, "shot": s.shot, "start_s": start_s, "end_s": end_s, "notes": s.notes })
+                json!({
+                    "path": s.path, "shot": s.shot, "start_s": start_s, "end_s": end_s, "notes": s.notes,
+                    "thinking": s.thinking.map(|t| t.as_str()), "took_s": s.took_s,
+                })
             }).collect::<Vec<_>>(),
             "started_server": started,
             "stopped_server": stopped,

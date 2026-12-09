@@ -16,6 +16,7 @@ use bh3::frames;
 use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use bh3::video::{self, VideoInfo};
+use bh3::gen::ThinkingMode;
 use bh3::video_describe::{self as vd, Ask, Prepared, Saved, Setup};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, Layout, Margin, RichText, ScrollArea, Ui};
@@ -45,7 +46,8 @@ struct Asking {
     label: String,
     started: f64,
     live: String,
-    thinking: usize,
+    /// The thinking so far.
+    reasoning: String,
 }
 
 #[derive(Default)]
@@ -336,7 +338,7 @@ fn poll_preparing(app: &mut AppState) {
     let id = app.submit(JobKind::Chat { messages: prepared.messages, params: prepared.params });
     let now = app.time;
     let st = &mut app.describe;
-    st.asking = Some(Asking { id, ask: prepared.ask, label, started: now, live: String::new(), thinking: 0 });
+    st.asking = Some(Asking { id, ask: prepared.ask, label, started: now, live: String::new(), reasoning: String::new() });
     if st.tab == Tab::Sheets {
         st.tab = Tab::Notes;
     }
@@ -344,13 +346,14 @@ fn poll_preparing(app: &mut AppState) {
 
 /// The model's answers.
 pub fn on_event(app: &mut AppState, ev: &Event) {
+    let now = app.time;
     let st = &mut app.describe;
     let Some(ask_id) = st.asking.as_ref().map(|a| a.id) else { return };
     match ev {
         Event::JobDelta { id, content, reasoning } if *id == ask_id => {
             if let Some(a) = st.asking.as_mut() {
                 a.live.push_str(content);
-                a.thinking += reasoning.len();
+                a.reasoning.push_str(reasoning);
             }
         }
         Event::ChatDone { id, result } if *id == ask_id => {
@@ -380,7 +383,7 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
                 st.run_error = Some(format!("{}: the answer hit the token limit and may be cut off.", a.label));
             }
             if let Some(saved) = st.saved.as_mut() {
-                saved.take_answer(a.ask, text);
+                saved.take_answer_after(a.ask, text, (now - a.started).max(0.0) as f32);
                 if let Err(e) = saved.save() {
                     app.toast(ToastKind::Error, format!("{e:#}"));
                 }
@@ -514,14 +517,37 @@ fn left(
             });
         });
         ui.add_space(6.0);
+        ui.label(RichText::new("Thinking for notes").strong());
+        ui.horizontal(|ui| {
+            for mode in ThinkingMode::all() {
+                let on = st.setup.thinking == mode;
+                let resp = ui.selectable_label(on, format!(" {} ", mode.label())).on_hover_text(
+                    "How much the model thinks over each sheet before its notes. Off is fastest; xhigh follows \
+                     movement most carefully but is slowest and can think in circles. Changing it during a run \
+                     counts from the next sheet. The description always thinks at xhigh.",
+                );
+                if resp.clicked() && !on {
+                    st.setup.thinking = mode;
+                    acts.setup_changed = true;
+                    if let Some(saved) = st.saved.as_mut() {
+                        saved.setup.thinking = mode;
+                    }
+                }
+            }
+        });
+        ui.add_space(6.0);
         let per = st.setup.sheet_size();
         let (cw, ch) = vd::cell_size(per, w, h);
         let text = match &st.saved {
             Some(saved) => format!(
-                "{} sheets, each frame about {cw}x{ch} px. {} requests: one a sheet, then the description; with \
-                 xhigh thinking each takes a minute or more.",
+                "{} sheets, each frame about {cw}x{ch} px. {} requests: one a sheet, then the description. {}",
                 saved.sheets.len(),
-                saved.sheets.len() + 1
+                saved.sheets.len() + 1,
+                match st.setup.thinking {
+                    ThinkingMode::Off => "Notes without thinking: well under a minute a sheet.",
+                    ThinkingMode::Low => "Notes with low thinking: a minute or two a sheet.",
+                    _ => "Notes with thinking at High or xhigh: several minutes a sheet.",
+                }
             ),
             None => format!("Each frame about {cw}x{ch} px on its sheet."),
         };
@@ -752,10 +778,13 @@ fn rich_line(ui: &mut Ui, line: &str) {
     }
 }
 
-/// A heading with a Copy button at the right.
-fn card_head(ui: &mut Ui, title: RichText, copy: Option<(&str, String)>, acts: &mut Acts) {
+/// A heading (and a dim note after it) with a Copy button at the right.
+fn card_head(ui: &mut Ui, title: RichText, info: Option<String>, copy: Option<(&str, String)>, acts: &mut Acts) {
     ui.horizontal(|ui| {
         ui.label(title);
+        if let Some(info) = info {
+            ui.label(dim(info));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some((text, what)) = copy {
                 if ui.small_button(format!("{} Copy", icons::COPY)).on_hover_text(format!("Copy {what}")).clicked() {
@@ -781,7 +810,8 @@ fn sheet_thumb(ui: &mut Ui, sheet: &vd::Sheet, width: f32, acts: &mut Acts) {
     }
 }
 
-/// The answer being written: who is thinking or writing, for how long, and the text so far.
+/// The answer being written: who is thinking or writing, for how long, the thinking (open while
+/// it thinks, as in Chat) and the text so far.
 fn live_answer(ui: &mut Ui, a: &Asking, now: f64, model: &str) {
     ui.horizontal(|ui| {
         ui.add(egui::Spinner::new().size(13.0));
@@ -789,11 +819,18 @@ fn live_answer(ui: &mut Ui, a: &Asking, now: f64, model: &str) {
         let what = if a.live.is_empty() { "thinking" } else { "writing" };
         ui.label(RichText::new(format!("{model} is {what} · {secs}")).color(Palette::INFO));
     });
-    if a.live.is_empty() && a.thinking > 0 {
-        ui.label(dim(format!("about {} words of thinking so far", a.thinking / 6)));
+    if !a.reasoning.trim().is_empty() {
+        let open = a.live.is_empty().then_some(true);
+        let id = egui::Id::new(("describe-think", a.id));
+        ScrollArea::vertical().id_salt(("describe-think-scroll", a.id)).max_height(320.0).stick_to_bottom(true).show(
+            ui,
+            |ui| super::chat::reasoning_section(ui, id, &a.reasoning, open),
+        );
     }
     if !a.live.is_empty() {
-        ui.add(egui::Label::new(RichText::new(a.live.trim()).color(Palette::TEXT_DIM)).wrap());
+        for line in a.live.lines() {
+            rich_line(ui, line);
+        }
     }
 }
 
@@ -834,7 +871,12 @@ fn notes_tab(ui: &mut Ui, saved: &Saved, asking: Option<&Asking>, now: f64, mode
         widgets::card_frame().inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let copy = sheet.notes.as_deref().map(|t| (t.trim(), format!("sheet {}'s notes", n + 1)));
-            card_head(ui, RichText::new(sheet_title(saved, n, false)).strong(), copy, acts);
+            let info = match (sheet.thinking, sheet.took_s) {
+                (Some(t), Some(s)) => Some(format!("thinking {} · {}", t.label(), widgets::fmt_secs(s as u64))),
+                (Some(t), None) => Some(format!("thinking {}", t.label())),
+                _ => None,
+            };
+            card_head(ui, RichText::new(sheet_title(saved, n, false)).strong(), info, copy, acts);
             ui.add_space(6.0);
             let thumb = (ui.available_width() * 0.22).clamp(110.0, 190.0);
             ui.horizontal_top(|ui| {
@@ -896,7 +938,7 @@ fn description_tab(ui: &mut Ui, saved: &Saved, asking: Option<&Asking>, now: f64
             ui.set_width(ui.available_width());
             if !heading.is_empty() {
                 let title = RichText::new(&heading).strong().size(15.0).color(Palette::INFO);
-                card_head(ui, title, Some((body.as_str(), format!("the {heading}"))), acts);
+                card_head(ui, title, None, Some((body.as_str(), format!("the {heading}"))), acts);
                 ui.add_space(4.0);
             }
             ui.spacing_mut().item_spacing.y = 3.0;

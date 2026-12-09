@@ -30,7 +30,7 @@ use anyhow::{bail, Context};
 use image::{Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 
-use crate::gen::{ChatMessage, GenParams, ImageAttachment};
+use crate::gen::{ChatMessage, GenParams, ImageAttachment, ThinkingMode};
 use crate::video::{self, PlayFrames, VideoInfo};
 
 /// Frames a second by default, and the choices offered.
@@ -62,15 +62,23 @@ pub struct Setup {
     /// Frames on one sheet (4, 6 or 9).
     #[serde(default = "default_per_sheet")]
     pub per_sheet: usize,
+    /// How much the model thinks over each sheet's notes (the description always thinks at the
+    /// app's default, xhigh). Not part of the saved file's name: changing it keeps the notes.
+    #[serde(default = "default_thinking")]
+    pub thinking: ThinkingMode,
 }
 
 fn default_per_sheet() -> usize {
     PER_SHEET
 }
 
+fn default_thinking() -> ThinkingMode {
+    crate::gen::DEFAULT_THINKING
+}
+
 impl Default for Setup {
     fn default() -> Self {
-        Self { fps: FPS, per_sheet: PER_SHEET }
+        Self { fps: FPS, per_sheet: PER_SHEET, thinking: default_thinking() }
     }
 }
 
@@ -104,6 +112,11 @@ pub struct Sheet {
     pub shot: usize,
     #[serde(default)]
     pub notes: Option<String>,
+    /// The thinking its notes were written with, and how long that request took (seconds).
+    #[serde(default)]
+    pub thinking: Option<ThinkingMode>,
+    #[serde(default)]
+    pub took_s: Option<f32>,
 }
 
 fn first_shot() -> usize {
@@ -165,7 +178,8 @@ impl Saved {
     /// cuts, the sheets are gone, or an older kind of file).
     pub fn load(video: &Path, setup: Setup, cuts: &[f32]) -> Option<Self> {
         let text = std::fs::read_to_string(saved_path(video, setup)).ok()?;
-        let saved: Saved = serde_json::from_str(&text).ok()?;
+        let mut saved: Saved = serde_json::from_str(&text).ok()?;
+        saved.setup.thinking = setup.thinking;
         let sheets_there = saved.version == SAVED_VERSION
             && !saved.sheets.is_empty()
             && saved.sheets.iter().all(|s| s.path.is_file());
@@ -213,15 +227,27 @@ impl Saved {
         (done, self.sheets.len() + 1)
     }
 
-    /// Take the answer to `ask`.
+    /// Take the answer to `ask` (a sheet's with the thinking it was asked with).
     pub fn take_answer(&mut self, ask: Ask, answer: &str) {
+        let thinking = self.setup.thinking;
         match ask {
             Ask::Sheet(n) => {
                 if let Some(sheet) = self.sheets.get_mut(n) {
                     sheet.notes = Some(answer.trim().to_string());
+                    sheet.thinking = Some(thinking);
                 }
             }
             Ask::Summary => self.summary = Some(answer.trim().to_string()),
+        }
+    }
+
+    /// Take the answer to `ask` that took `took_s` seconds.
+    pub fn take_answer_after(&mut self, ask: Ask, answer: &str, took_s: f32) {
+        self.take_answer(ask, answer);
+        if let Ask::Sheet(n) = ask {
+            if let Some(sheet) = self.sheets.get_mut(n) {
+                sheet.took_s = Some((took_s * 10.0).round() / 10.0);
+            }
         }
     }
 
@@ -229,6 +255,8 @@ impl Saved {
     pub fn clear(&mut self) {
         for sheet in &mut self.sheets {
             sheet.notes = None;
+            sheet.thinking = None;
+            sheet.took_s = None;
         }
         self.summary = None;
     }
@@ -420,7 +448,7 @@ pub fn make_saved(
             let cells: Vec<PathBuf> = group.iter().map(|&t| frames.frame(frame_index(frames, t))).collect();
             let path = dir.join(format!("sheet_{:02}.jpg", sheets.len() + 1));
             make_sheet(&cells, group, per, &path)?;
-            sheets.push(Sheet { path, times: group.to_vec(), shot: k + 1, notes: None });
+            sheets.push(Sheet { path, times: group.to_vec(), shot: k + 1, notes: None, thinking: None, took_s: None });
         }
     }
     Ok(Saved {
@@ -636,10 +664,25 @@ pub fn ran_out(content: &str, finish_reason: &str) -> bool {
     content.trim().is_empty() && finish_reason == "length"
 }
 
-/// The sampling of a step: thinking xhigh with room for it.
-pub fn params(ask: Ask) -> GenParams {
-    let max_tokens = if ask == Ask::Summary { SUMMARY_MAX_TOKENS } else { SHEET_MAX_TOKENS };
-    crate::gen::thinking_step(GenParams { temperature: TEMPERATURE, max_tokens, ..GenParams::default() })
+/// The sampling of a request: a sheet's notes think at `notes` (with room for it unless off), the
+/// description at the app's default with room for it.
+pub fn params(ask: Ask, notes: ThinkingMode) -> GenParams {
+    match ask {
+        Ask::Summary => crate::gen::thinking_step(GenParams {
+            temperature: TEMPERATURE,
+            max_tokens: SUMMARY_MAX_TOKENS,
+            ..GenParams::default()
+        }),
+        Ask::Sheet(_) => {
+            let room = if notes == ThinkingMode::Off { 0 } else { crate::gen::STEP_THINKING_ROOM };
+            GenParams {
+                thinking: notes,
+                temperature: TEMPERATURE,
+                max_tokens: SHEET_MAX_TOKENS + room,
+                ..GenParams::default()
+            }
+        }
+    }
 }
 
 /// What the first sheet after a cut says.
@@ -734,7 +777,7 @@ pub fn prepare(saved: &Saved, ask: Ask) -> anyhow::Result<Prepared> {
             ChatMessage::user(text)
         }
     };
-    Ok(Prepared { ask, messages: vec![ChatMessage::system(SYSTEM_PROMPT), user], params: params(ask) })
+    Ok(Prepared { ask, messages: vec![ChatMessage::system(SYSTEM_PROMPT), user], params: params(ask, saved.setup.thinking) })
 }
 
 #[cfg(test)]
@@ -755,6 +798,8 @@ mod tests {
             times: (0..6).map(|i| k as f32 * 3.0 + i as f32 * 0.5).collect(),
             shot: 1,
             notes: None,
+            thinking: None,
+            took_s: None,
         };
         Saved {
             video: PathBuf::from("v.mp4"),
@@ -825,6 +870,25 @@ mod tests {
         assert_eq!(lead("Camera: fixed."), (Some("Camera:"), " fixed."));
         assert_eq!(lead("She smiles: wide."), (None, "She smiles: wide."));
         assert_eq!(lead("no colon"), (None, "no colon"));
+    }
+
+    #[test]
+    fn notes_think_as_set_and_the_description_at_the_default() {
+        let low = params(Ask::Sheet(0), ThinkingMode::Low);
+        assert_eq!((low.thinking, low.max_tokens), (ThinkingMode::Low, SHEET_MAX_TOKENS + crate::gen::STEP_THINKING_ROOM));
+        let off = params(Ask::Sheet(0), ThinkingMode::Off);
+        assert_eq!((off.thinking, off.max_tokens), (ThinkingMode::Off, SHEET_MAX_TOKENS));
+        assert_eq!(params(Ask::Summary, ThinkingMode::Off).thinking, crate::gen::DEFAULT_THINKING);
+        // A sheet remembers the thinking it was written with and how long it took.
+        let mut s = saved_with(1);
+        s.setup.thinking = ThinkingMode::Low;
+        s.take_answer_after(Ask::Sheet(0), "1 s: waves.", 72.34);
+        assert_eq!((s.sheets[0].thinking, s.sheets[0].took_s), (Some(ThinkingMode::Low), Some(72.3)));
+        s.clear();
+        assert_eq!((s.sheets[0].thinking, s.sheets[0].took_s), (None, None));
+        // A setup saved before thinking was a setting thinks at the default.
+        let old: Setup = serde_json::from_str(r#"{"fps": 2.0, "per_sheet": 6}"#).expect("old");
+        assert_eq!(old.thinking, crate::gen::DEFAULT_THINKING);
     }
 
     #[test]
