@@ -315,8 +315,10 @@ of frames taken at a steady rate, looked at one sheet at a time, in order.
 - **Shots first**: the video's cuts are found when it opens (the same cuts Watch and Convert use
   and save; change them there), and the video is split at them before the sheets are made: every
   sheet shows one shot, starting from the shot's first frame, so the model never has to tell a
-  cut from a movement. A shot's frames are spread evenly over its sheets (7 frames at 6 a sheet:
-  4 and 3), and every frame is the same size. Each request names its shot, and the first sheet
+  cut from a movement. **Every sheet is full**: a shot gets the sheets its frames need at the
+  chosen rate and then as many evenly spaced frames as fill them (a 3 s shot at 2 a second needs
+  7 frames, so 2 sheets, filled with 12 frames: about 4 a second, the same 2 requests), so the
+  rate is never below the one chosen; only a shot too short to have that many frames keeps fewer. Each request names its shot, and the first sheet
   after a cut says a cut comes right before it. The Video panel shows the shot count and cut
   times; the Sheets tab shows the sheets under each shot.
 - **Describe** sends one sheet a request, in order, each with the notes written so far: as many
