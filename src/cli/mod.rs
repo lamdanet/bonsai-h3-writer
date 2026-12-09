@@ -130,6 +130,13 @@ Roles: motion (the person comes from the pictures, the video gives shots, camera
 recreate (the person in the video is the subject), camera (only the cut times and camera moves).
 ffmpeg: --ffmpeg, the ffmpeg_path setting, BH3_FFMPEG or the PATH (winget install ffmpeg).";
 
+const LAST_FRAME_EXAMPLES: &str = "Examples:
+  bh3 last-frame clip.mp4
+  bh3 last-frame shot1.mp4 shot2.mp4 --out D:\\frames --json
+Each picture is named after its video (clip.mp4 -> clip_last.png) and replaces one of the same name. Saved to --out, else the
+Convert page's save folder (the convert_dir setting, else ComfyUI's input folder), else the video's own folder.
+ffmpeg: --ffmpeg, the ffmpeg_path setting, BH3_FFMPEG or the PATH (winget install ffmpeg).";
+
 const DESCRIBE_EXAMPLES: &str = "\
 Examples:
   bh3 describe photo.jpg --role person
@@ -215,6 +222,9 @@ enum Cmd {
     /// Find the shots of a reference video with ffmpeg (and describe them with the model) for <Video 1>
     #[command(after_help = VIDEO_EXAMPLES)]
     Video(VideoArgs),
+    /// Save the last frame of one or more videos as PNG pictures (VIDEO_last.png)
+    #[command(after_help = LAST_FRAME_EXAMPLES)]
+    LastFrame(LastFrameArgs),
     /// Send a follow-up fix for a saved prompt, or for any prompt (also a cut-off one) from a file
     #[command(after_help = FIX_EXAMPLES)]
     Fix(FixArgs),
@@ -382,6 +392,19 @@ struct VideoArgs {
     ffmpeg: Option<PathBuf>,
     #[command(flatten)]
     run: RunArgs,
+}
+
+#[derive(Debug, Args)]
+struct LastFrameArgs {
+    /// The videos (mp4, mov, webm ...: anything ffmpeg reads)
+    #[arg(value_name = "VIDEO", required = true)]
+    videos: Vec<PathBuf>,
+    /// The folder to save to [default: the Convert save folder, else each video's folder]
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// ffmpeg.exe [default: the ffmpeg_path setting, BH3_FFMPEG, the PATH]
+    #[arg(long, value_name = "FILE")]
+    ffmpeg: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -1551,6 +1574,7 @@ fn dispatch(ctx: &Ctx, command: Cmd) -> CliResult {
         Cmd::Write(args) => cmd_write(ctx, &args),
         Cmd::Describe(args) => cmd_describe(ctx, &args),
         Cmd::Video(args) => cmd_video(ctx, &args),
+        Cmd::LastFrame(args) => cmd_last_frame(ctx, &args),
         Cmd::Fix(args) => cmd_fix(ctx, &args),
         Cmd::Lint(args) => cmd_lint(ctx, &args),
         Cmd::Chat(args) => cmd_chat(ctx, &args),
@@ -2335,6 +2359,47 @@ fn run_video(ctx: &Ctx, args: &VideoArgs) -> Result<VideoRun, CliError> {
         }
     })?;
     Ok(VideoRun { video: v, scan, started, stopped, warnings, session })
+}
+
+/// One video of `bh3 last-frame --json`.
+#[derive(Debug, Serialize)]
+struct LastFrameJson {
+    video: PathBuf,
+    frame: Option<PathBuf>,
+    error: Option<String>,
+}
+
+fn cmd_last_frame(ctx: &Ctx, args: &LastFrameArgs) -> CliResult {
+    let cfg = ctx.config();
+    let ffmpeg = video::require_ffmpeg(args.ffmpeg.as_deref().or(cfg.ffmpeg_path.as_deref()))
+        .map_err(|e| CliError::fail(format!("{e:#}")))?;
+    let folder = args.out.clone().or_else(|| {
+        cfg.convert_dir.clone().or_else(|| crate::video_prep::comfy_input_dir(&crate::lora_scan::dirs_for(cfg, &[])))
+    });
+    let mut rows = Vec::new();
+    for path in &args.videos {
+        let made = if path.is_file() {
+            let dir = folder.clone().or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
+            let out = dir.join(video::last_frame_name(path));
+            video::save_last_frame(&ffmpeg, path, &out).map(|()| out).map_err(|e| format!("{e:#}"))
+        } else {
+            Err(format!("the video {} does not exist", path.display()))
+        };
+        match &made {
+            Ok(out) if !ctx.json => print_line(&out.display().to_string()),
+            Err(why) => eprint_line(&format!("error: {why}")),
+            _ => {}
+        }
+        let (frame, error) = match made {
+            Ok(out) => (Some(out), None),
+            Err(why) => (None, Some(why)),
+        };
+        rows.push(LastFrameJson { video: path.clone(), frame, error });
+    }
+    if ctx.json {
+        print_json(&rows)?;
+    }
+    Ok(if rows.iter().all(|r| r.error.is_none()) { EXIT_OK } else { EXIT_FAIL })
 }
 
 fn cmd_video(ctx: &Ctx, args: &VideoArgs) -> CliResult {

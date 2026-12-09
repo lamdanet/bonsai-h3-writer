@@ -573,6 +573,44 @@ pub fn probe(ffmpeg: &Path, video: &Path) -> anyhow::Result<VideoInfo> {
     parse_probe(&log).with_context(|| format!("ffmpeg could not read {} as a video", video.display()))
 }
 
+/// The file name of a video's last frame: `<stem>_last.png`.
+pub fn last_frame_name(video: &Path) -> String {
+    let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".to_string());
+    format!("{stem}_last.png")
+}
+
+/// Seconds before the end that ffmpeg starts decoding to find the last frame (a shorter video is
+/// decoded whole).
+const LAST_FRAME_TAIL_S: f32 = 2.0;
+
+/// Save the last frame of `video` at full size (turned upright like a player shows it) as the PNG
+/// `out`, made or replaced: ffmpeg decodes the end of the video and writes every frame to one file,
+/// so the last one stays. Written to a `.part.png` first, so a failed run leaves no broken file.
+pub fn save_last_frame(ffmpeg: &Path, video: &Path, out: &Path) -> anyhow::Result<()> {
+    let info = probe(ffmpeg, video)?;
+    if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+    }
+    let part = out.with_extension("part.png");
+    let _ = std::fs::remove_file(&part);
+    let mut cmd = hidden(ffmpeg);
+    cmd.args(["-hide_banner", "-nostats", "-loglevel", "error", "-y"]);
+    if info.length_s > LAST_FRAME_TAIL_S + 0.5 {
+        cmd.args(["-sseof", &format!("-{LAST_FRAME_TAIL_S}")]);
+    }
+    cmd.arg("-i").arg(video).args(["-an", "-sn", "-dn", "-update", "1", "-f", "image2", "-c:v", "png"]).arg(&part);
+    let run = cmd.output().with_context(|| format!("starting ffmpeg ({})", ffmpeg.display()))?;
+    let made = std::fs::metadata(&part).map(|m| m.len() > 0).unwrap_or(false);
+    if !run.status.success() || !made {
+        let _ = std::fs::remove_file(&part);
+        let log = String::from_utf8_lossy(&run.stderr);
+        let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no frame came out").trim();
+        bail!("ffmpeg could not take the last frame of {}: {why}", video.display());
+    }
+    std::fs::rename(&part, out).with_context(|| format!("saving {}", out.display()))?;
+    Ok(())
+}
+
 /// The facts of `ffmpeg -i` output: `Duration: 00:00:11.75`, the first `Video:` stream's `WxH` and
 /// `N fps`, and a 90-degree `displaymatrix` rotation (portrait phone videos).
 pub fn parse_probe(log: &str) -> Option<VideoInfo> {
@@ -1551,6 +1589,52 @@ encoder=Lavf61
         // Given starts are used as they are; existing stills are reused.
         let again = scan(&ffmpeg, &clip, Some(&[2.0]), DEFAULT_THRESHOLD, Some(&dir.join("frames"))).expect("again");
         assert_eq!(again.starts, vec![0.0, 2.0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_frame_names_follow_the_video() {
+        assert_eq!(last_frame_name(Path::new("D:/clips/dance take 2.mp4")), "dance take 2_last.png");
+        assert_eq!(last_frame_name(Path::new("clip.v2.webm")), "clip.v2_last.png");
+    }
+
+    /// The last frame of a generated clip that is red for 3 s and blue for its final frame only,
+    /// and of a clip shorter than the seek-back window. Skipped without ffmpeg.
+    #[test]
+    fn save_last_frame_takes_the_final_frame() {
+        let Some(ffmpeg) = find_ffmpeg(None) else {
+            eprintln!("no ffmpeg: skipped");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("bh3-last-frame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let make = |name: &str, red_s: &str| {
+            let clip = dir.join(name);
+            let status = hidden(&ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", &format!("color=c=red:s=160x96:d={red_s}:r=24")])
+                .args(["-f", "lavfi", "-i", "color=c=blue:s=160x96:d=1:r=24"])
+                .args(["-filter_complex", "[1]trim=end_frame=1[b];[0][b]concat=n=2:v=1:a=0"])
+                .args(["-pix_fmt", "yuv420p", "-y"])
+                .arg(&clip)
+                .status()
+                .expect("ffmpeg runs");
+            assert!(status.success(), "made {name}");
+            clip
+        };
+        for (clip, red_s) in [("long clip.mp4", "3"), ("short.mp4", "0.5")] {
+            let video = make(clip, red_s);
+            let out = dir.join("frames").join(last_frame_name(&video));
+            save_last_frame(&ffmpeg, &video, &out).expect("saved");
+            let frame = image::open(&out).expect("png").to_rgb8();
+            assert_eq!((frame.width(), frame.height()), (160, 96));
+            let px = frame.get_pixel(80, 48);
+            assert!(px[2] > 200 && px[0] < 60, "{clip}: the final frame is blue: {px:?}");
+            assert!(!out.with_extension("part.png").exists(), "no part file left");
+        }
+        let missing = save_last_frame(&ffmpeg, &dir.join("none.mp4"), &dir.join("none_last.png"));
+        assert!(missing.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
