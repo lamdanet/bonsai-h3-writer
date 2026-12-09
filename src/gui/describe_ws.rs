@@ -66,6 +66,8 @@ pub struct DescribeState {
     tab: Tab,
     /// Start over was clicked once: it waits for the second click.
     confirm_over: bool,
+    /// `setup` was taken from the settings.
+    setup_loaded: bool,
 }
 
 impl DescribeState {
@@ -81,6 +83,8 @@ struct Acts {
     choose_ffmpeg: bool,
     /// Make the sheets again at another frame rate.
     reload: bool,
+    /// Frames a second or closer looks changed: remembered in the settings.
+    setup_changed: bool,
     describe: bool,
     stop: bool,
     over: bool,
@@ -91,16 +95,20 @@ struct Acts {
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let ffmpeg = video::find_ffmpeg(app.config.ffmpeg_path.as_deref());
+    if !app.describe.setup_loaded {
+        app.describe.setup = app.config.describe.unwrap_or_default();
+        app.describe.setup_loaded = true;
+    }
     // `BH3_DESCRIBE_VIDEO=<file>` (screenshots): open that video once.
     if app.describe.src.is_none() && app.describe.error.is_none() {
         if let Some(path) = std::env::var_os("BH3_DESCRIBE_VIDEO").map(PathBuf::from) {
-            open(app, ctx, path, ffmpeg.as_deref());
+            open(app, ctx, path, ffmpeg.as_deref(), true);
         }
     }
     let dropped = ctx.input(|i| video_panel::dropped_video(&i.raw.dropped_files));
     if let Some(path) = dropped {
         if !app.describe.busy() {
-            open(app, ctx, path, ffmpeg.as_deref());
+            open(app, ctx, path, ffmpeg.as_deref(), true);
         }
     }
     poll_loading(app);
@@ -136,7 +144,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
         let picked =
             util::pick_file("Choose a video to describe", "Videos", &video_panel::VIDEO_EXTENSIONS, start.as_deref());
         if let Some(path) = picked {
-            open(app, ctx, path, ffmpeg);
+            open(app, ctx, path, ffmpeg, true);
         }
     }
     if acts.choose_ffmpeg {
@@ -146,9 +154,13 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
             app.save_config();
         }
     }
+    if acts.setup_changed {
+        app.config.describe = Some(app.describe.setup);
+        app.save_config();
+    }
     if acts.reload {
         if let Some(path) = app.describe.src.clone() {
-            open(app, ctx, path, ffmpeg);
+            open(app, ctx, path, ffmpeg, false);
         }
     }
     if acts.describe {
@@ -198,11 +210,18 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
     }
 }
 
-/// Open `path`: read its frames and make (or reopen) its sheets on a thread.
-fn open(app: &mut AppState, ctx: &egui::Context, path: PathBuf, ffmpeg: Option<&Path>) {
-    let setup = app.describe.setup;
+/// Open `path`: read its frames and make (or reopen) its sheets on a thread. With `adopt` the
+/// video opens at the frame rate it was last described at (a frame rate just picked does not).
+fn open(app: &mut AppState, ctx: &egui::Context, path: PathBuf, ffmpeg: Option<&Path>, adopt: bool) {
+    let mut setup = app.describe.setup;
+    if adopt {
+        if let Some(last) = Saved::last_setup(&path) {
+            setup.fps = last.fps;
+        }
+    }
     let tab = app.describe.tab;
-    app.describe = DescribeState { setup, tab, src: Some(path.clone()), ..DescribeState::default() };
+    app.describe =
+        DescribeState { setup, tab, setup_loaded: true, src: Some(path.clone()), ..DescribeState::default() };
     let Some(ffmpeg) = ffmpeg.map(Path::to_path_buf) else {
         app.describe.error = Some(video::NO_FFMPEG.to_string());
         return;
@@ -430,6 +449,7 @@ fn left(
                     if resp.clicked() && !on {
                         st.setup.fps = *f;
                         acts.reload = st.src.is_some();
+                        acts.setup_changed = true;
                     }
                 }
             });
@@ -437,12 +457,15 @@ fn left(
         widgets::prop_row(ui, "Closer looks", |ui| {
             let resp = ui.add_enabled(!busy, egui::Slider::new(&mut st.setup.closer, 0..=vd::CLOSER_MOST));
             if resp.changed() {
+                acts.setup_changed = true;
                 if let Some(saved) = st.saved.as_mut() {
                     saved.setup.closer = st.setup.closer;
                 }
             }
             resp.on_hover_text(format!(
-                "Spans of up to {} s that moved too fast, sent again at {} frames a second (the model picks them)",
+                "Spans of up to {} s that moved too fast, sent again at {} frames a second. The model names them; \
+                 where it names none, the app takes a part's clear peak of change, and a video with none at all \
+                 gets one at its fastest moment.",
                 vd::secs(vd::CLOSER_MAX_S),
                 vd::secs(vd::CLOSER_FPS)
             ));
@@ -502,8 +525,38 @@ fn left(
             }
         }
     }
+    closer_status(ui, saved);
     if let Some(e) = &st.run_error {
         ui.add(egui::Label::new(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR)).wrap());
+    }
+}
+
+/// How many closer looks were taken, and by whom.
+fn closer_status(ui: &mut Ui, saved: &Saved) {
+    let watched = saved.parts.iter().filter(|p| p.notes.is_some()).count();
+    if watched == 0 {
+        return;
+    }
+    let asked = saved.closer.iter().filter(|c| c.picked.is_none()).count();
+    let picked = saved.closer.len() - asked;
+    let text = match (saved.closer.len(), saved.setup.closer) {
+        (_, 0) => "Closer looks are off (0).".to_string(),
+        (0, _) if watched < saved.parts.len() => "No closer look yet.".to_string(),
+        (0, _) => "No closer look: nothing moved fast enough.".to_string(),
+        (n, allowed) => format!(
+            "Closer looks: {n} of {allowed} ({asked} asked by the model, {picked} picked by the app), {} done.",
+            saved.closer.iter().filter(|c| c.notes.is_some()).count()
+        ),
+    };
+    ui.add_space(4.0);
+    ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+}
+
+/// "asked by the model" or "picked by the app: <why>".
+fn closer_who(c: &vd::Closer) -> String {
+    match &c.picked {
+        Some(why) => format!("picked by the app: {why}"),
+        None => "asked by the model".to_string(),
     }
 }
 
@@ -592,17 +645,34 @@ fn sheets_tab(ui: &mut Ui, saved: &Saved, acts: &mut Acts) {
     for (n, part) in saved.parts.iter().enumerate() {
         let mark = if part.notes.is_some() { icons::CHECK } else { "" };
         let title = format!("Part {} · {} to {} s {mark}", n + 1, vd::secs(part.start_s), vd::secs(part.end_s));
-        ui.label(RichText::new(title).strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(title).strong());
+            if let Some(c) = vd::fast_peak(&part.changes) {
+                let text = format!(
+                    "fast moment measured at {} to {} s ({} % of the picture changed)",
+                    vd::secs(c.from_s),
+                    vd::secs(c.to_s),
+                    c.pct.round()
+                );
+                ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            }
+        });
         sheet_row(ui, &part.sheets, acts);
-        for c in saved.closer.iter().filter(|c| c.part == n && !c.sheets.is_empty()) {
+        for c in saved.closer.iter().filter(|c| c.part == n) {
             let title = format!(
-                "Closer look · {} to {} s at {} frames a second",
+                "Closer look · {} to {} s at {} frames a second · {}",
                 vd::secs(c.start_s),
                 vd::secs(c.end_s),
-                vd::secs(vd::CLOSER_FPS)
+                vd::secs(vd::CLOSER_FPS),
+                closer_who(c)
             );
-            ui.label(RichText::new(title).color(Palette::INFO));
-            sheet_row(ui, &c.sheets, acts);
+            ui.add(egui::Label::new(RichText::new(title).color(Palette::INFO)).wrap());
+            match c.sheets.is_empty() {
+                true => {
+                    ui.label(RichText::new("Its sheets are made when it is asked.").small().color(Palette::TEXT_DIM));
+                }
+                false => sheet_row(ui, &c.sheets, acts),
+            }
         }
         ui.add_space(10.0);
     }
@@ -619,8 +689,8 @@ fn notes_tab(ui: &mut Ui, saved: &Saved, asking: Option<&Asking>, now: f64, mode
             ui.add_space(6.0);
         }
         for c in saved.closer.iter().filter(|c| c.part == n) {
-            let title = format!("Closer look · {} to {} s", vd::secs(c.start_s), vd::secs(c.end_s));
-            ui.label(RichText::new(title).color(Palette::INFO));
+            let title = format!("Closer look · {} to {} s · {}", vd::secs(c.start_s), vd::secs(c.end_s), closer_who(c));
+            ui.add(egui::Label::new(RichText::new(title).color(Palette::INFO)).wrap());
             match &c.notes {
                 Some(notes) => {
                     ui.add(egui::Label::new(RichText::new(notes.trim()).color(Palette::TEXT)).selectable(true).wrap());

@@ -419,12 +419,12 @@ struct DescribeVideoArgs {
     /// The video (mp4, mov, webm ...: anything ffmpeg reads)
     #[arg(value_name = "VIDEO")]
     video: PathBuf,
-    /// Frames a second on the sheets (1-4)
-    #[arg(long, value_name = "N", default_value_t = video_describe::FPS, value_parser = parse_describe_fps)]
-    fps: f32,
-    /// Closer looks at fast moments allowed for the video (0-6)
-    #[arg(long, value_name = "N", default_value_t = video_describe::CLOSER, value_parser = parse_closer)]
-    closer: usize,
+    /// Frames a second on the sheets, 1-4 [default: the video's last, else the Describe page's, else 2]
+    #[arg(long, value_name = "N", value_parser = parse_describe_fps)]
+    fps: Option<f32>,
+    /// Closer looks at fast moments allowed for the video, 0-6 [default: as --fps, else 3]
+    #[arg(long, value_name = "N", value_parser = parse_closer)]
+    closer: Option<usize>,
     /// Describe it again (the saved description of this video is dropped)
     #[arg(long)]
     again: bool,
@@ -2434,7 +2434,12 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
     }
     let ffmpeg = video::require_ffmpeg(args.ffmpeg.as_deref().or(cfg.ffmpeg_path.as_deref()))
         .map_err(|e| CliError::fail(format!("{e:#}")))?;
-    let setup = video_describe::Setup { fps: args.fps, closer: args.closer };
+    // The video's last setup, else the Describe page's, else the defaults; the options win.
+    let base = video_describe::Saved::last_setup(&args.video).or(cfg.describe).unwrap_or_default();
+    let setup = video_describe::Setup {
+        fps: args.fps.unwrap_or(base.fps),
+        closer: args.closer.unwrap_or(base.closer),
+    };
     ctx.note(format!("Reading the frames of {} (once per video)...", args.video.display()));
     let (info, frames) = crate::frames::decode(&ffmpeg, &args.video, crate::frames::DEFAULT_SIDE)
         .map_err(|e| CliError::fail(format!("{e:#}")))?;

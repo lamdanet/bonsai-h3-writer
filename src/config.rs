@@ -182,6 +182,9 @@ pub struct AppConfig {
     /// Where the Convert page saves its copies (`None`: ComfyUI's input folder, found).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub convert_dir: Option<PathBuf>,
+    /// The Describe page's frames a second and closer looks, as last set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub describe: Option<crate::video_describe::Setup>,
     /// The last page shown, opened again at start ("write", "motion", ...; empty: Motion).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub last_workspace: String,
@@ -274,6 +277,7 @@ impl Default for AppConfig {
             ffmpeg_path: None,
             lora_dirs: Vec::new(),
             convert_dir: None,
+            describe: None,
             last_workspace: String::new(),
             show_reasoning: true,
             ui_scale: 1.0,

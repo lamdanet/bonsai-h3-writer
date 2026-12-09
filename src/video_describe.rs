@@ -8,11 +8,15 @@
 //! - The parts are watched in order ([`Ask::Part`]), each with the notes so far, and each answer
 //!   may name up to two short spans that moved too fast to follow (`Closer: 3.0-4.5 s`).
 //! - A **closer look** ([`Ask::Closer`]) sends such a span again at [`CLOSER_FPS`] frames a
-//!   second and the model corrects its notes (at most [`Setup::closer`] for the video).
+//!   second and the model corrects its notes (at most [`Setup::closer`] for the video). The app
+//!   also measures how much of the picture changes between neighbouring sheet frames
+//!   ([`Change`]): a part whose answer names no span gets one at its clear peak ([`fast_peak`]),
+//!   and a video with no closer look at all gets one at its fastest moment before the description.
 //! - [`Ask::Summary`] turns every note into the description: Summary, Timeline, Subjects,
 //!   Camera, Place.
-//! - [`Saved`]: everything per video (`<config folder>\video_describe\<key>.json`), so the page
-//!   and `bh3 describe-video` reopen it and go on where it stopped.
+//! - [`Saved`]: everything per video and frame rate
+//!   (`<config folder>\video_describe\<key>-<fps>fps.json`), so the page and `bh3 describe-video`
+//!   reopen it and go on where it stopped, and another frame rate never overwrites it.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -44,6 +48,13 @@ pub const TEMPERATURE: f32 = 0.3;
 pub const PART_MAX_TOKENS: u32 = 2_400;
 pub const SUMMARY_MAX_TOKENS: u32 = 3_500;
 pub const SAVED_DIR: &str = "video_describe";
+/// A part's biggest change counts as a fast moment when it is this many times the part's median
+/// change and at least [`FAST_MIN_PCT`] % of the picture (measured on handheld clips and renders:
+/// most changes are 20-50 %, a quick move stands out at 1.5-2x).
+pub const FAST_RATIO: f32 = 1.4;
+pub const FAST_MIN_PCT: f32 = 20.0;
+/// A closer look the app picks spans this long around the change.
+const PICKED_S: f32 = 1.0;
 
 pub const SYSTEM_PROMPT: &str = "You watch videos the way a careful person studies them: as sheets of frames \
 taken at a steady rate, read left to right and top to bottom, each frame with its time in seconds printed in its \
@@ -81,15 +92,30 @@ pub struct Part {
     /// The model's notes on it (without its `Closer:` lines).
     #[serde(default)]
     pub notes: Option<String>,
+    /// How much the picture changes from each of its sheet frames to the next.
+    #[serde(default)]
+    pub changes: Vec<Change>,
 }
 
-/// A closer look at a span a part's answer asked for.
+/// How much of the picture changed from one sheet frame to the next ([`crate::frames::measure`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub from_s: f32,
+    pub to_s: f32,
+    /// Share of the picture that changed (%).
+    pub pct: f32,
+}
+
+/// A closer look at a span a part's answer asked for, or the app picked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Closer {
-    /// The part (from 0) that asked for it.
+    /// The part (from 0) it belongs to.
     pub part: usize,
     pub start_s: f32,
     pub end_s: f32,
+    /// Why the app picked it (`None`: the model asked for it).
+    #[serde(default)]
+    pub picked: Option<String>,
     /// Made when it is asked.
     #[serde(default)]
     pub sheets: Vec<Sheet>,
@@ -150,7 +176,7 @@ impl Saved {
     /// The saved description of `video` at `setup`'s frame rate (taking its closer looks
     /// allowed), or `None` (none yet, another frame rate, or the sheets are gone).
     pub fn load(video: &Path, setup: Setup) -> Option<Self> {
-        let text = std::fs::read_to_string(saved_path(video)).ok()?;
+        let text = std::fs::read_to_string(saved_path(video, setup.fps)).ok()?;
         let mut saved: Saved = serde_json::from_str(&text).ok()?;
         let sheets_there = saved.parts.iter().flat_map(|p| &p.sheets).all(|s| s.path.is_file());
         let same_rate = (saved.setup.fps - setup.fps).abs() < 0.01;
@@ -158,14 +184,24 @@ impl Saved {
         (same_rate && sheets_there).then_some(saved)
     }
 
-    /// The saved description of `video`, whatever its setup.
-    pub fn load_any(video: &Path) -> Option<Self> {
-        let text = std::fs::read_to_string(saved_path(video)).ok()?;
-        serde_json::from_str(&text).ok()
+    /// The setup `video` was last described with (its newest saved file), if any.
+    pub fn last_setup(video: &Path) -> Option<Setup> {
+        let dir = crate::config::config_dir().join(SAVED_DIR);
+        let prefix = format!("{}-", video_key(video));
+        let newest = std::fs::read_dir(dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with(&prefix) && name.ends_with("fps.json")
+            })
+            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())?;
+        let text = std::fs::read_to_string(newest.path()).ok()?;
+        serde_json::from_str::<Saved>(&text).ok().map(|s| s.setup)
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        let path = saved_path(&self.video);
+        let path = saved_path(&self.video, self.setup.fps);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
         }
@@ -195,23 +231,36 @@ impl Saved {
     }
 
     /// Take the answer to `ask`. A part's `Closer:` spans become closer looks (while the video
-    /// has some left).
+    /// has some left); a part that names none gets one at its clear peak of change, and after the
+    /// last part a video without any gets one at its fastest moment.
     pub fn take_answer(&mut self, ask: Ask, answer: &str) {
         match ask {
             Ask::Part(n) => {
                 let (notes, spans) = split_closer(answer);
-                if let Some(part) = self.parts.get_mut(n) {
-                    part.notes = Some(notes);
-                    let (start, end) = (part.start_s, part.end_s);
-                    for (a, b) in spans {
-                        if self.closer.len() >= self.setup.closer {
-                            break;
-                        }
-                        let (a, b) = clamp_span(a, b, start, end.min(self.length_s));
-                        if b - a >= 0.2 && !self.closer.iter().any(|c| (c.start_s - a).abs() < 0.05) {
-                            self.closer.push(Closer { part: n, start_s: a, end_s: b, sheets: Vec::new(), notes: None });
-                        }
+                let Some(part) = self.parts.get_mut(n) else { return };
+                part.notes = Some(notes);
+                let (start, end) = (part.start_s, part.end_s.min(self.length_s));
+                let peak = fast_peak(&part.changes);
+                let mut added = 0;
+                for (a, b) in spans {
+                    let (a, b) = clamp_span(a, b, start, end);
+                    added += usize::from(self.add_closer(n, a, b, None));
+                }
+                if added == 0 {
+                    if let Some(c) = peak {
+                        let why = format!(
+                            "{} % of the picture changed from {} to {} s (the part's middle change is {} %)",
+                            c.pct.round(),
+                            secs(c.from_s),
+                            secs(c.to_s),
+                            median(&self.parts[n].changes).round()
+                        );
+                        let (a, b) = around(c, start, end);
+                        self.add_closer(n, a, b, Some(why));
                     }
+                }
+                if n + 1 == self.parts.len() && self.closer.is_empty() {
+                    self.look_at_fastest();
                 }
             }
             Ask::Closer(n) => {
@@ -221,6 +270,40 @@ impl Saved {
             }
             Ask::Summary => self.summary = Some(answer.trim().to_string()),
         }
+    }
+
+    /// Add a closer look at `a..b` for part `n` while the video has some left (not twice at the
+    /// same place); whether it was added.
+    fn add_closer(&mut self, n: usize, a: f32, b: f32, picked: Option<String>) -> bool {
+        let taken = self.closer.iter().any(|c| (c.start_s - a).abs() < 0.3 && (c.end_s - b).abs() < 0.3);
+        if self.closer.len() >= self.setup.closer || b - a < 0.2 || taken {
+            return false;
+        }
+        self.closer.push(Closer { part: n, start_s: a, end_s: b, picked, sheets: Vec::new(), notes: None });
+        true
+    }
+
+    /// A closer look at the video's biggest change (no closer look was asked or picked).
+    fn look_at_fastest(&mut self) {
+        let fastest = self
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(n, p)| p.changes.iter().map(move |c| (n, *c)))
+            .max_by(|a, b| a.1.pct.total_cmp(&b.1.pct));
+        let Some((n, c)) = fastest else { return };
+        if c.pct < FAST_MIN_PCT {
+            return; // a still video: nothing moves fast enough to look closer at
+        }
+        let part = &self.parts[n];
+        let (a, b) = around(c, part.start_s, part.end_s.min(self.length_s));
+        let why = format!(
+            "the video's fastest moment: {} % of the picture changed from {} to {} s",
+            c.pct.round(),
+            secs(c.from_s),
+            secs(c.to_s)
+        );
+        self.add_closer(n, a, b, Some(why));
     }
 
     /// Start the description over (the sheets stay).
@@ -265,10 +348,55 @@ impl Saved {
     }
 }
 
-/// Where a video's description is kept.
-pub fn saved_path(video: &Path) -> PathBuf {
-    let key = video::frames_dir(video).file_name().map(|k| k.to_string_lossy().into_owned()).unwrap_or_default();
-    crate::config::config_dir().join(SAVED_DIR).join(format!("{key}.json"))
+/// The key of a video's files (its frames folder's).
+fn video_key(video: &Path) -> String {
+    video::frames_dir(video).file_name().map(|k| k.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Where a video's description at `fps` frames a second is kept.
+pub fn saved_path(video: &Path, fps: f32) -> PathBuf {
+    crate::config::config_dir().join(SAVED_DIR).join(format!("{}-{}fps.json", video_key(video), secs(fps)))
+}
+
+/// The median change of a part (0 without any).
+fn median(changes: &[Change]) -> f32 {
+    let mut pcts: Vec<f32> = changes.iter().map(|c| c.pct).collect();
+    if pcts.is_empty() {
+        return 0.0;
+    }
+    pcts.sort_by(f32::total_cmp);
+    let mid = pcts.len() / 2;
+    if pcts.len() % 2 == 0 {
+        (pcts[mid - 1] + pcts[mid]) / 2.0
+    } else {
+        pcts[mid]
+    }
+}
+
+/// A part's clear peak of change: its biggest, when it stands out ([`FAST_RATIO`] times the
+/// median, at least [`FAST_MIN_PCT`] %). Needs at least 4 changes to compare.
+pub fn fast_peak(changes: &[Change]) -> Option<Change> {
+    if changes.len() < 4 {
+        return None;
+    }
+    let top = *changes.iter().max_by(|a, b| a.pct.total_cmp(&b.pct))?;
+    (top.pct >= FAST_MIN_PCT && top.pct >= FAST_RATIO * median(changes)).then_some(top)
+}
+
+/// [`PICKED_S`] around a change's middle, inside `lo..hi`.
+fn around(c: Change, lo: f32, hi: f32) -> (f32, f32) {
+    let mid = (c.from_s + c.to_s) / 2.0;
+    let half = (PICKED_S / 2.0).max((c.to_s - c.from_s) / 2.0);
+    let (mut a, mut b) = (mid - half, mid + half);
+    if a < lo {
+        b = (b + lo - a).min(hi);
+        a = lo;
+    }
+    if b > hi {
+        a = (a - (b - hi)).max(lo);
+        b = hi;
+    }
+    (a, b)
 }
 
 /// The folder of a video's sheets.
@@ -301,13 +429,24 @@ pub fn make_parts(info: &VideoInfo, frames: &PlayFrames, video: &Path, setup: Se
     let times = sample_times(0.0, length, setup.fps);
     let dir = sheets_dir(video).join(format!("{}fps", secs(setup.fps)));
     let sheets = make_sheets(frames, &times, &dir, "sheet")?;
+    // How much changes from each sheet frame to the next (a pair belongs to the part it starts in).
+    let changes: Vec<Change> = times
+        .windows(2)
+        .filter_map(|w| {
+            let (a, b) = (frames.frame(frames.index_at(w[0])), frames.frame(frames.index_at(w[1])));
+            crate::frames::measure(&a, &b).map(|m| Change { from_s: w[0], to_s: w[1], pct: m.changed_pct })
+        })
+        .collect();
     let parts = sheets
         .chunks(SHEETS_PER_PART)
         .enumerate()
         .map(|(n, group)| {
             let start_s = group[0].times[0];
             let next = sheets.get((n + 1) * SHEETS_PER_PART).map(|s| s.times[0]);
-            Part { start_s, end_s: next.unwrap_or(length), sheets: group.to_vec(), notes: None }
+            let end_s = next.unwrap_or(length);
+            let changes =
+                changes.iter().filter(|c| c.from_s >= start_s - 1e-3 && c.from_s < end_s - 1e-3).copied().collect();
+            Part { start_s, end_s, sheets: group.to_vec(), notes: None, changes }
         })
         .collect();
     Ok(Saved {
@@ -632,6 +771,7 @@ mod tests {
             end_s: n as f32 * 6.0 + 6.0,
             sheets: Vec::new(),
             notes: None,
+            changes: Vec::new(),
         };
         Saved {
             video: PathBuf::from("v.mp4"),
@@ -668,6 +808,61 @@ mod tests {
         assert_eq!(s.next(), None);
         s.clear();
         assert_eq!((s.next(), s.closer.len()), (Some(Ask::Part(0)), 0));
+    }
+
+    /// Changes every 0.5 s over a part from `start`, `pcts` each.
+    fn changes(start: f32, pcts: &[f32]) -> Vec<Change> {
+        pcts.iter()
+            .enumerate()
+            .map(|(i, &pct)| Change { from_s: start + i as f32 * 0.5, to_s: start + i as f32 * 0.5 + 0.5, pct })
+            .collect()
+    }
+
+    #[test]
+    fn a_clear_peak_is_fast_a_steady_part_is_not() {
+        // The render: 3-3.5 s stands out (53 % against a middle of 28 %).
+        let render = changes(0.0, &[18.0, 22.0, 26.0, 33.0, 32.0, 28.0, 53.0, 52.0, 28.0, 50.0, 28.0]);
+        assert_eq!(fast_peak(&render).map(|c| c.from_s), Some(3.0));
+        // A steadily moving clip: no peak.
+        let steady = changes(0.0, &[33.0, 47.0, 53.0, 51.0, 65.0, 50.0, 38.0, 32.0, 59.0, 47.0, 44.0]);
+        assert_eq!(fast_peak(&steady), None);
+        // Small changes never count, nor too few to compare.
+        assert_eq!(fast_peak(&changes(0.0, &[2.0, 3.0, 2.0, 15.0, 2.0])), None);
+        assert_eq!(fast_peak(&changes(0.0, &[10.0, 60.0])), None);
+    }
+
+    #[test]
+    fn the_app_picks_closer_looks_the_model_did_not_ask_for() {
+        let mut s = saved_with(2);
+        s.setup.closer = 3;
+        s.parts[0].changes = changes(0.0, &[18.0, 22.0, 26.0, 33.0, 32.0, 28.0, 53.0, 52.0, 28.0, 50.0, 28.0]);
+        s.parts[1].changes = changes(6.0, &[30.0, 32.0, 31.0, 29.0, 33.0, 30.0]);
+        // No Closer line: the part's peak at 3-3.5 s gets a 1 s look around it.
+        s.take_answer(Ask::Part(0), "1 s: waves.\nCloser: none");
+        assert_eq!(s.closer.len(), 1);
+        assert_eq!((s.closer[0].start_s, s.closer[0].end_s), (2.75, 3.75));
+        assert!(s.closer[0].picked.as_deref().is_some_and(|w| w.contains("53 %")), "{:?}", s.closer[0].picked);
+        // The model's own span comes first and the peak is not added then.
+        let mut t = saved_with(1);
+        t.parts[0].changes = s.parts[0].changes.clone();
+        t.take_answer(Ask::Part(0), "1 s: waves.\nCloser: 1-2 s");
+        assert_eq!((t.closer.len(), t.closer[0].picked.is_none()), (1, true));
+        // A video where nothing was asked or picked: its fastest moment after the last part.
+        let mut u = saved_with(2);
+        u.parts[1].changes = changes(6.0, &[30.0, 32.0, 31.0, 44.0, 33.0, 30.0]);
+        u.parts[1].changes[3].pct = 41.0; // under 1.4x the middle: no peak
+        u.take_answer(Ask::Part(0), "a.");
+        assert!(u.closer.is_empty());
+        u.take_answer(Ask::Part(1), "b.");
+        assert_eq!(u.closer.len(), 1, "{:?}", u.closer);
+        assert_eq!((u.closer[0].part, u.closer[0].start_s, u.closer[0].end_s), (1, 7.25, 8.25));
+        assert!(u.closer[0].picked.as_deref().is_some_and(|w| w.contains("fastest")));
+        // None allowed: none added.
+        let mut v = saved_with(1);
+        v.setup.closer = 0;
+        v.parts[0].changes = s.parts[0].changes.clone();
+        v.take_answer(Ask::Part(0), "a.");
+        assert!(v.closer.is_empty());
     }
 
     #[test]
