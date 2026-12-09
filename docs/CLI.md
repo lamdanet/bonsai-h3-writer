@@ -571,35 +571,33 @@ ComfyUI: H3 reads every frame of the video as 1/24 s - give it a 24 fps copy, si
 ## describe-video
 
 ```text
-bh3 describe-video <VIDEO> [--fps 1-4] [--closer 0-6] [--again] [--sheets-only] [--ffmpeg FILE] [options]
+bh3 describe-video <VIDEO> [--fps 1-8] [--per-sheet 4|6|9] [--again] [--sheets-only] [--ffmpeg FILE] [options]
 ```
 
 Describes a video the way Claude watches one (the app's **Describe** page): frames every 1/fps
-seconds on contact sheets of 6 (the time printed on each frame), sent two sheets a request in
-order with the notes so far; where the model answers `Closer: 3-4.5 s` that span (at most 2 s) is
-sent again at 6 frames a second; then the description from all the notes, with the headings
-Summary, Shots (when it has cuts), Timeline, Subjects, Camera and Place. Thinking xhigh: a minute
-or more a request.
+seconds on contact sheets (the time printed on each frame), one sheet a request in order with
+the notes so far, then the description from all the notes, with the headings Summary, Shots
+(when it has cuts), Timeline, Subjects, Camera and Place. Thinking xhigh: a minute or more a
+request.
 
 The video's cuts are the saved ones of Watch and Convert, else found with ffmpeg and saved for
-them. The first frame of every shot is on the sheets too (yellow border, `SHOT n`), each request
-names its shots, a change across a cut is not counted as movement, and a closer look stays inside
-one shot.
+them. The first frame of every shot is on the sheets too (yellow border, `SHOT n`), and each
+request names the shots its sheet shows.
 
 | Option | Meaning |
 |---|---|
 | `VIDEO` | the video (anything ffmpeg reads) |
-| `--fps N` | frames a second on the sheets, 1 to 4 [default: the video's last, else the Describe page's, else 2] |
-| `--closer N` | closer looks allowed for the video, 0 to 6 [default: as `--fps`, else 3]; where the model names no span, the app takes a part's clear peak of change, and a video with none gets one at its fastest moment |
+| `--fps N` | frames a second on the sheets, 1 to 8 [default: the video's last, else the Describe page's, else 2] |
+| `--per-sheet N` | frames on one sheet: 4 (2x2), 6 (3x2 portrait, 2x3 landscape) or 9 (3x3) [default: as `--fps`, else 6] |
 | `--again` | drop the saved notes and description of this video and start over |
 | `--sheets-only` | only make the sheets and print their paths (no model) |
 | `--ffmpeg FILE` | ffmpeg.exe [default: the `ffmpeg_path` setting, `BH3_FFMPEG`, the PATH] |
 | `--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy` | as for `write` |
 
-Every answer is saved per video and frame rate as it comes
-(`<config folder>\video_describe\<key>-<fps>fps.json`, shared with the app), so running it again
-goes on where it stopped. Prints the description; with
-`--json`: `description`, `cuts` (seconds), `parts[]` and `closer[]` (`start_s`, `end_s`, `notes`), `sheets`,
+Every answer is saved per video, frame rate and frames per sheet as it comes
+(`<config folder>\video_describe\<key>-<fps>fps.json`, `-<n>a-sheet` added when not 6; shared with
+the app), so running it again goes on where it stopped. Prints the description; with `--json`:
+`description`, `cuts` (seconds), `sheets[]` (`path`, `start_s`, `end_s`, `notes`),
 `started_server`, `stopped_server`, `warnings`.
 
 ## frame

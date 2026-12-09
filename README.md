@@ -304,38 +304,32 @@ Camera, Environment and Beats. Times are moved to the video's. About 2 minutes p
 ### Describe
 
 The model describes a video the way Claude watches one: not as a clip, but as **contact sheets**
-of frames taken at a steady rate, read in order.
+of frames taken at a steady rate, looked at one sheet at a time, in order.
 
 - **Video**: Choose or drop one. Its frames are read once (shared with Watch and Convert) and laid
-  out on sheets of 6 frames (3 across for a portrait video, 2 for a landscape one), with each
-  frame's time printed in its corner. **Frames a second** is 2 by default (1 to 4: more catches
-  quicker movements but makes more requests).
+  out on sheets, with each frame's time printed in its corner. **Frames a second** is 2 by
+  default (1 to 8: more catches quicker movements but makes more sheets). **Frames per sheet** is
+  6 by default (3x2 for a portrait video, 2x3 for a landscape one); 4 (2x2) makes more, smaller
+  sheets with frames as big, 9 (3x3) fewer sheets with smaller frames. The panel shows how big
+  each frame is on its sheet.
 - **Shots**: the video's cuts are found when it opens (the same cuts Watch and Convert use and
   save; change them there). The first frame of every shot is on the sheets too, with a yellow
   border and **SHOT n**, so even a shot shorter than the gap between frames is seen. Each request
-  tells the model which shots it holds and that a cut is no movement, the change across a cut is
-  never taken for a fast moment, and a closer look stays inside one shot. The Video panel shows
-  the shot count and cut times, and each part's title its shots.
-- **Describe** sends the sheets two at a time (about 6 s of video at 2 frames a second), in
-  order, each with the notes written so far. The model writes what happens in each moment: every
-  subject and what it does, the camera's framing, moves and cuts, the place, the light and any
-  text on screen.
-- **Closer looks**: where a part moved too fast to follow, the model names the span (up to 2 s)
-  and it is sent again at 6 frames a second; the model corrects its notes (3 per video by
-  default, 0 to 6). The app also measures how much of the picture changes from each sheet frame
-  to the next: when a part's answer names no span, its clear peak of change (1.4 times the
-  part's usual change) gets a closer look, and a video with no closer look at all gets one at its
-  fastest moment before the description. The Sheets tab shows each part's measured fast moment
-  and each closer look says whether the model asked for it or the app picked it.
+  tells the model which shots its sheet shows and that a cut is no movement. The Video panel
+  shows the shot count and cut times, and each sheet's title its shots.
+- **Describe** sends one sheet a request, in order, each with the notes written so far: as many
+  looks as there are sheets. The model writes what happens: every subject and what it does, the
+  camera's framing, moves and cuts, the place, the light and any text on screen.
 - Then the **Description**: Summary, Shots (one line per shot, when the video has cuts),
   Timeline, Subjects, Camera and Place, written from the notes.
   **Copy** it or **Open in Chat** to talk about it.
-- The middle shows the **Sheets** (exactly what the model sees; click one to show its file), the
-  **Notes** part by part with the answer being written, and the **Description**. Each request
-  thinks at xhigh, a minute or more each. **Stop** keeps what is answered and **Go on** continues;
-  everything is saved per video and frame rate (`video_describe\<key>-<fps>fps.json`, shared
-  with `bh3 describe-video`), so switching the frame rate never loses notes, and a video reopens
-  at the rate it was last described at. Frames a second and Closer looks are remembered.
+- The middle shows the **Sheets** (exactly what the model sees, the one being read marked; click
+  one to show its file), the **Notes** sheet by sheet with the answer being written, and the
+  **Description**. Each request thinks at xhigh, a minute or more each. **Stop** keeps what is
+  answered and **Go on** continues; everything is saved per video, frame rate and frames per
+  sheet (`video_describe\<key>-<fps>fps.json`, shared with `bh3 describe-video`), so switching
+  never loses notes, and a video reopens with the setup it was last described with. Frames a
+  second and Frames per sheet are remembered.
 
 ### History
 

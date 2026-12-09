@@ -11,15 +11,13 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 ### Added
 
 - **Describe page** - the model describes a video the way Claude watches one: frames at a steady
-  rate (2 a second by default) on contact sheets with each frame's time printed on it, read two
-  sheets a request in order with the notes so far; a closer look at 6 frames a second where it
-  says something moved too fast, or where the app measures a clear peak of change (and at the
-  fastest moment when nothing else asked); then the description (Summary, Timeline, Subjects,
-  Camera, Place) to copy or open in Chat. Saved per video and frame rate; the settings are
-  remembered; Stop and Go on. Also `bh3 describe-video`. Videos with several shots: the cuts
-  (shared with Watch and Convert) put every shot's first frame on the sheets with a yellow border
-  and SHOT n, the model is told the shots of each request and writes a Shots section, a cut is
-  not measured as movement and a closer look stays in one shot.
+  rate (1 to 8 a second, 2 by default) on contact sheets of 4, 6 or 9 frames with each frame's
+  time printed on it, looked at one sheet a request in order with the notes so far, then the
+  description (Summary, Shots, Timeline, Subjects, Camera, Place) to copy or open in Chat. Videos
+  with several shots: the cuts (shared with Watch and Convert) put every shot's first frame on
+  the sheets with a yellow border and SHOT n, and each request is told its shots. Saved per video,
+  frame rate and frames per sheet; the settings are remembered; Stop and Go on. Also
+  `bh3 describe-video`.
 - **Frames of a video as pictures** - any frame, at the video's full size, as a PNG. On the
   Convert page: **Save this frame** (the player's frame), **Save last frame**, and **Frames of
   videos** (the first or last frame of several videos at once), saved in the Save as folder. In

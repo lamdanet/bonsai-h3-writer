@@ -31,8 +31,8 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   `camera`: only cut times and camera moves. Ask for the clip length `bh3 video <file> --json`
   gives as `.suggested_duration`.
 - A **description of what happens in a video** (who and what is in it, every action and camera move
-  with times): `bh3 describe-video <file> --json` - the model reads timed contact sheets in order,
-  a minute or more a request; saved per video, so a second run continues. A video with cuts gets a
+  with times): `bh3 describe-video <file> --json` - the model reads timed contact sheets one at a
+  time in order, a minute or more a sheet; saved per video, so a second run continues. A video with cuts gets a
   Shots section (one line per shot) and `cuts` in the JSON.
 - A **frame of a video as a picture** (e.g. a render's last frame to start the next clip, or a
   reference picture from a video): `bh3 frame <file>... --at last|first|<seconds>|f<N> --json` saves
