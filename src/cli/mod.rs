@@ -419,9 +419,12 @@ struct DescribeVideoArgs {
     /// The video (mp4, mov, webm ...: anything ffmpeg reads)
     #[arg(value_name = "VIDEO")]
     video: PathBuf,
-    /// Frames a second on the sheets, 1-4 [default: the video's last, else the Describe page's, else 2]
+    /// Frames a second on the sheets, 1-8 [default: the video's last, else the Describe page's, else 2]
     #[arg(long, value_name = "N", value_parser = parse_describe_fps)]
     fps: Option<f32>,
+    /// Frames on one sheet: 4 (2x2), 6 or 9 (3x3) [default: as --fps, else 6]
+    #[arg(long, value_name = "N", value_parser = parse_per_sheet)]
+    per_sheet: Option<usize>,
     /// Closer looks at fast moments allowed for the video, 0-6 [default: as --fps, else 3]
     #[arg(long, value_name = "N", value_parser = parse_closer)]
     closer: Option<usize>,
@@ -2422,8 +2425,15 @@ fn parse_closer(text: &str) -> Result<usize, String> {
 
 fn parse_describe_fps(text: &str) -> Result<f32, String> {
     match text.trim().parse::<f32>() {
-        Ok(f) if (1.0..=4.0).contains(&f) => Ok(f),
-        _ => Err(format!("'{text}' is not 1 to 4 frames a second")),
+        Ok(f) if (1.0..=video_describe::FPS_MOST).contains(&f) => Ok(f),
+        _ => Err(format!("'{text}' is not 1 to 8 frames a second")),
+    }
+}
+
+fn parse_per_sheet(text: &str) -> Result<usize, String> {
+    match text.trim().parse::<usize>() {
+        Ok(n) if video_describe::PER_SHEET_CHOICES.contains(&n) => Ok(n),
+        _ => Err(format!("'{text}' is not 4, 6 or 9 frames a sheet")),
     }
 }
 
@@ -2439,6 +2449,7 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
     let setup = video_describe::Setup {
         fps: args.fps.unwrap_or(base.fps),
         closer: args.closer.unwrap_or(base.closer),
+        per_sheet: args.per_sheet.unwrap_or(base.sheet_size()),
     };
     ctx.note(format!("Reading the frames of {} (once per video)...", args.video.display()));
     let (info, frames) = crate::frames::decode(&ffmpeg, &args.video, crate::frames::DEFAULT_SIDE)

@@ -217,6 +217,7 @@ fn open(app: &mut AppState, ctx: &egui::Context, path: PathBuf, ffmpeg: Option<&
     if adopt {
         if let Some(last) = Saved::last_setup(&path) {
             setup.fps = last.fps;
+            setup.per_sheet = last.sheet_size();
         }
     }
     let tab = app.describe.tab;
@@ -466,6 +467,25 @@ fn left(
                 }
             });
         });
+        widgets::prop_row(ui, "Frames per sheet", |ui| {
+            let (w, h) = st.info.as_ref().map(|i| (i.width, i.height)).unwrap_or((512, 768));
+            ui.add_enabled_ui(!busy, |ui| {
+                for per in vd::PER_SHEET_CHOICES {
+                    let on = st.setup.sheet_size() == per;
+                    let (cw, ch) = vd::cell_size(per, w, h);
+                    let (cols, rows) = vd::layout(per, per, w, h);
+                    let resp = ui.selectable_label(on, per.to_string()).on_hover_text(format!(
+                        "{cols} x {rows} on a sheet, each frame about {cw}x{ch} px. Fewer frames on a sheet: \
+                         smaller sheets and more requests; more: smaller frames, fine detail gets lost."
+                    ));
+                    if resp.clicked() && !on {
+                        st.setup.per_sheet = per;
+                        acts.reload = st.src.is_some();
+                        acts.setup_changed = true;
+                    }
+                }
+            });
+        });
         widgets::prop_row(ui, "Closer looks", |ui| {
             let resp = ui.add_enabled(!busy, egui::Slider::new(&mut st.setup.closer, 0..=vd::CLOSER_MOST));
             if resp.changed() {
@@ -479,15 +499,16 @@ fn left(
                  where it names none, the app takes a part's clear peak of change, and a video with none at all \
                  gets one at its fastest moment.",
                 vd::secs(vd::CLOSER_MAX_S),
-                vd::secs(vd::CLOSER_FPS)
+                vd::secs(st.setup.closer_fps())
             ));
         });
         if let Some(saved) = &st.saved {
             let sheets: usize = saved.parts.iter().map(|p| p.sheets.len()).sum();
+            let (cw, ch) = st.info.as_ref().map(|i| vd::cell_size(saved.setup.sheet_size(), i.width, i.height)).unwrap_or_default();
             let text = format!(
-                "{sheets} sheets of {} frames in {} parts: about {} requests with the closer looks and the \
-                 description; with xhigh thinking each takes a minute or more.",
-                vd::PER_SHEET,
+                "{sheets} sheets of {} frames (each about {cw}x{ch} px) in {} parts: about {} requests with the \
+                 closer looks and the description; with xhigh thinking each takes a minute or more.",
+                saved.setup.sheet_size(),
                 saved.parts.len(),
                 saved.parts.len() + saved.setup.closer.min(saved.parts.len() * 2) + 1
             );
@@ -644,6 +665,15 @@ fn sheet_image(ui: &mut Ui, sheet: &vd::Sheet, width: f32, acts: &mut Acts) {
     }
 }
 
+/// The frames a second a closer look's sheet was made at (from its frame times; the setup's when
+/// it holds one frame).
+fn closer_rate(sheet: &vd::Sheet, setup: vd::Setup) -> f32 {
+    match sheet.times.as_slice() {
+        [a, b, ..] if b > a => (1.0 / (b - a)).round(),
+        _ => setup.closer_fps(),
+    }
+}
+
 fn sheets_tab(ui: &mut Ui, saved: &Saved, acts: &mut Acts) {
     ui.label(
         RichText::new(
@@ -681,7 +711,7 @@ fn sheets_tab(ui: &mut Ui, saved: &Saved, acts: &mut Acts) {
                 "Closer look · {} to {} s at {} frames a second · {}",
                 vd::secs(c.start_s),
                 vd::secs(c.end_s),
-                vd::secs(vd::CLOSER_FPS),
+                vd::secs(c.sheets.first().map_or(saved.setup.closer_fps(), |s| closer_rate(s, saved.setup))),
                 closer_who(c)
             );
             ui.add(egui::Label::new(RichText::new(title).color(Palette::INFO)).wrap());
