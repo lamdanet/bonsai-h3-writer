@@ -2444,20 +2444,24 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
     let (info, frames) = crate::frames::decode(&ffmpeg, &args.video, crate::frames::DEFAULT_SIDE)
         .map_err(|e| CliError::fail(format!("{e:#}")))?;
     let fail = |e: anyhow::Error| CliError::fail(format!("{e:#}"));
-    let mut saved = match video_describe::Saved::load(&args.video, setup) {
+    let cuts = video_describe::find_cuts(&ffmpeg, &args.video, &frames).map_err(fail)?;
+    if !cuts.is_empty() {
+        ctx.note(format!("{} shots (cuts at {}).", cuts.len() + 1, cuts.iter().map(|c| format!("{c:.2} s")).collect::<Vec<_>>().join(", ")));
+    }
+    let mut saved = match video_describe::Saved::load(&args.video, setup, &cuts) {
         Some(mut saved) => {
             if args.again {
                 saved.clear();
             }
             saved
         }
-        None => video_describe::make_parts(&info, &frames, &args.video, setup).map_err(fail)?,
+        None => video_describe::make_parts(&info, &frames, &args.video, setup, &cuts).map_err(fail)?,
     };
     saved.save().map_err(fail)?;
     let sheets: Vec<PathBuf> = saved.parts.iter().flat_map(|p| p.sheets.iter().map(|s| s.path.clone())).collect();
     if args.sheets_only {
         if ctx.json {
-            print_json(&json!({ "video": args.video, "sheets": sheets, "parts": saved.parts.len() }))?;
+            print_json(&json!({ "video": args.video, "sheets": sheets, "parts": saved.parts.len(), "cuts": saved.cuts }))?;
         } else {
             print_line(&sheets.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
         }
@@ -2520,6 +2524,7 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
         print_json(&json!({
             "video": args.video,
             "description": summary,
+            "cuts": saved.cuts,
             "parts": saved.parts.iter().map(|p| json!({ "start_s": p.start_s, "end_s": p.end_s, "notes": p.notes })).collect::<Vec<_>>(),
             "closer": saved.closer.iter().map(|c| json!({ "start_s": c.start_s, "end_s": c.end_s, "notes": c.notes })).collect::<Vec<_>>(),
             "sheets": sheets,

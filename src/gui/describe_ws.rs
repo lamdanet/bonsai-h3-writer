@@ -231,9 +231,10 @@ fn open(app: &mut AppState, ctx: &egui::Context, path: PathBuf, ffmpeg: Option<&
     let work = move || {
         let made = (|| {
             let (info, frames) = frames::decode(&ffmpeg, &path, frames::DEFAULT_SIDE)?;
-            let saved = match Saved::load(&path, setup) {
+            let cuts = vd::find_cuts(&ffmpeg, &path, &frames)?;
+            let saved = match Saved::load(&path, setup, &cuts) {
                 Some(saved) => saved,
-                None => vd::make_parts(&info, &frames, &path, setup)?,
+                None => vd::make_parts(&info, &frames, &path, setup, &cuts)?,
             };
             saved.save()?;
             anyhow::Ok((info, frames, saved))
@@ -425,6 +426,17 @@ fn left(
         if let Some(i) = &st.info {
             let text = format!("{} s · {}x{} · {:.0} fps", vd::secs(i.length_s), i.width, i.height, i.fps);
             ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+        }
+        if let Some(saved) = &st.saved {
+            let text = match saved.cuts.len() {
+                0 => "One shot (no cuts found)".to_string(),
+                n => {
+                    let at: Vec<String> = saved.cuts.iter().map(|&c| format!("{} s", vd::secs(c))).collect();
+                    format!("{} shots · cuts at {}", n + 1, at.join(", "))
+                }
+            };
+            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM))
+                .on_hover_text("The first frame of every shot is on the sheets, with a yellow border and SHOT n. The cuts are the ones Watch and Convert use: change them there and reopen the video.");
         }
         if st.loading.is_some() {
             ui.horizontal(|ui| {
@@ -644,7 +656,13 @@ fn sheets_tab(ui: &mut Ui, saved: &Saved, acts: &mut Acts) {
     ui.add_space(6.0);
     for (n, part) in saved.parts.iter().enumerate() {
         let mark = if part.notes.is_some() { icons::CHECK } else { "" };
-        let title = format!("Part {} · {} to {} s {mark}", n + 1, vd::secs(part.start_s), vd::secs(part.end_s));
+        let shots = match (saved.cuts.is_empty(), saved.shot_at(part.start_s), saved.shot_at(part.end_s - 0.001)) {
+            (true, _, _) => String::new(),
+            (false, a, b) if a == b => format!(" · shot {a}"),
+            (false, a, b) => format!(" · shots {a} to {b}"),
+        };
+        let title =
+            format!("Part {} · {} to {} s{shots} {mark}", n + 1, vd::secs(part.start_s), vd::secs(part.end_s));
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(title).strong());
             if let Some(c) = vd::fast_peak(&part.changes) {
