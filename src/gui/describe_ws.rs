@@ -17,7 +17,8 @@ use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use bh3::video::{self, VideoInfo};
 use bh3::video_describe::{self as vd, Ask, Prepared, Saved, Setup};
-use eframe::egui::{self, Margin, RichText, ScrollArea, Ui};
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{self, Align, Layout, Margin, RichText, ScrollArea, Ui};
 
 use super::app::AppState;
 use super::app::ToastKind;
@@ -89,7 +90,8 @@ struct Acts {
     describe: bool,
     stop: bool,
     over: bool,
-    copy: Option<String>,
+    /// Text to copy, and what it is ("Sheet 3's notes").
+    copy: Option<(String, String)>,
     open_in_chat: bool,
     reveal: Option<PathBuf>,
 }
@@ -194,9 +196,9 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
             app.toast(ToastKind::Error, format!("{e:#}"));
         }
     }
-    if let Some(text) = acts.copy {
+    if let Some((text, what)) = acts.copy {
         ctx.copy_text(text);
-        app.toast(ToastKind::Ok, "Copied the description.");
+        app.toast(ToastKind::Ok, format!("Copied {what}."));
     }
     if acts.open_in_chat {
         let text = app.describe.saved.as_ref().and_then(|s| s.summary.clone()).unwrap_or_default();
@@ -265,6 +267,13 @@ fn poll_loading(app: &mut AppState) {
                 st.tab = Tab::Description;
             } else if saved.sheets.iter().any(|s| s.notes.is_some()) {
                 st.tab = Tab::Notes;
+            }
+            // `BH3_DESCRIBE_TAB=sheets|notes|description` (screenshots).
+            match std::env::var("BH3_DESCRIBE_TAB").unwrap_or_default().as_str() {
+                "sheets" => st.tab = Tab::Sheets,
+                "notes" => st.tab = Tab::Notes,
+                "description" => st.tab = Tab::Description,
+                _ => {}
             }
             st.info = Some(info);
             st.saved = Some(saved);
@@ -607,13 +616,13 @@ fn middle(ui: &mut Ui, st: &mut DescribeState, now: f64, model: &str, acts: &mut
                 .id_salt("describe-notes")
                 .auto_shrink([false, false])
                 .stick_to_bottom(st.asking.is_some())
-                .show(ui, |ui| notes_tab(ui, &saved, st.asking.as_ref(), now, model));
+                .show(ui, |ui| notes_tab(ui, &saved, st.asking.as_ref(), now, model, acts));
         }
         Tab::Description => {
             ScrollArea::vertical()
                 .id_salt("describe-text")
                 .auto_shrink([false, false])
-                .show(ui, |ui| description_tab(ui, &saved, model, acts));
+                .show(ui, |ui| description_tab(ui, &saved, st.asking.as_ref(), now, model, acts));
         }
     }
 }
@@ -711,50 +720,190 @@ fn sheet_image(ui: &mut Ui, sheet: &vd::Sheet, width: f32, acts: &mut Acts) {
     }
 }
 
-fn notes_tab(ui: &mut Ui, saved: &Saved, asking: Option<&Asking>, now: f64, model: &str) {
-    let mut any = false;
-    for (n, sheet) in saved.sheets.iter().enumerate() {
-        let Some(notes) = &sheet.notes else { continue };
-        any = true;
-        ui.label(RichText::new(sheet_title(saved, n, true)).strong());
-        ui.add(egui::Label::new(RichText::new(notes.trim()).color(Palette::TEXT)).selectable(true).wrap());
-        ui.add_space(8.0);
+/// One line of notes or of the description: its time or label in colour, the rest plain; a
+/// "- " line as a bullet with its text indented; an empty line a small gap.
+fn rich_line(ui: &mut Ui, line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        ui.add_space(4.0);
+        return;
     }
-    if let Some(a) = asking {
-        any = true;
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(13.0));
-            let secs = widgets::fmt_secs((now - a.started).max(0.0) as u64);
-            let what = if a.live.is_empty() { "thinking" } else { "writing" };
-            ui.label(RichText::new(format!("{} · {model} is {what} · {secs}", a.label)).strong());
-        });
-        if a.live.is_empty() && a.thinking > 0 {
-            ui.label(dim(format!("about {} words of thinking so far", a.thinking / 6)));
-        }
-        if !a.live.is_empty() {
-            ui.add(egui::Label::new(RichText::new(a.live.trim()).color(Palette::TEXT_DIM)).wrap());
-        }
+    let bulleted = ["- ", "* ", "\u{2022} "].iter().find_map(|b| trimmed.strip_prefix(b));
+    let body = vd::plain(bulleted.unwrap_or(trimmed));
+    let (lead, rest) = vd::lead(&body);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = LayoutJob::default();
+    if let Some(lead) = lead {
+        job.append(lead, 0.0, TextFormat { font_id: font.clone(), color: Palette::INFO, ..Default::default() });
     }
-    if !any {
-        ui.label(RichText::new("No notes yet: Describe (left) starts with sheet 1.").color(Palette::TEXT_DIM));
+    job.append(rest, 0.0, TextFormat { font_id: font, color: Palette::TEXT, ..Default::default() });
+    let label = egui::Label::new(job).wrap().selectable(true);
+    match bulleted {
+        Some(_) => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(RichText::new("\u{2022}").color(Palette::TEXT_DIM));
+                ui.add(label);
+            });
+        }
+        None => {
+            ui.add(label);
+        }
     }
 }
 
-fn description_tab(ui: &mut Ui, saved: &Saved, model: &str, acts: &mut Acts) {
+/// A heading with a Copy button at the right.
+fn card_head(ui: &mut Ui, title: RichText, copy: Option<(&str, String)>, acts: &mut Acts) {
+    ui.horizontal(|ui| {
+        ui.label(title);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some((text, what)) = copy {
+                if ui.small_button(format!("{} Copy", icons::COPY)).on_hover_text(format!("Copy {what}")).clicked() {
+                    acts.copy = Some((text.to_string(), what));
+                }
+            }
+        });
+    });
+}
+
+/// A small sheet: hover shows it large, a click shows its file.
+fn sheet_thumb(ui: &mut Ui, sheet: &vd::Sheet, width: f32, acts: &mut Acts) {
+    let uri = util::file_uri(&sheet.path);
+    let image = egui::Image::new(uri.clone())
+        .fit_to_exact_size(egui::vec2(width, f32::INFINITY))
+        .corner_radius(4)
+        .sense(egui::Sense::click());
+    let resp = ui.add(image).on_hover_ui(|ui| {
+        ui.add(egui::Image::new(uri).fit_to_exact_size(egui::vec2(560.0, f32::INFINITY)));
+    });
+    if resp.clicked() {
+        acts.reveal = Some(sheet.path.clone());
+    }
+}
+
+/// The answer being written: who is thinking or writing, for how long, and the text so far.
+fn live_answer(ui: &mut Ui, a: &Asking, now: f64, model: &str) {
+    ui.horizontal(|ui| {
+        ui.add(egui::Spinner::new().size(13.0));
+        let secs = widgets::fmt_secs((now - a.started).max(0.0) as u64);
+        let what = if a.live.is_empty() { "thinking" } else { "writing" };
+        ui.label(RichText::new(format!("{model} is {what} · {secs}")).color(Palette::INFO));
+    });
+    if a.live.is_empty() && a.thinking > 0 {
+        ui.label(dim(format!("about {} words of thinking so far", a.thinking / 6)));
+    }
+    if !a.live.is_empty() {
+        ui.add(egui::Label::new(RichText::new(a.live.trim()).color(Palette::TEXT_DIM)).wrap());
+    }
+}
+
+/// The notes sheet by sheet (under their shots): each card with its sheet and Copy; the one
+/// being written live.
+fn notes_tab(ui: &mut Ui, saved: &Saved, asking: Option<&Asking>, now: f64, model: &str, acts: &mut Acts) {
+    let noted = saved.sheets.iter().filter(|s| s.notes.is_some()).count();
+    if noted == 0 && asking.is_none() {
+        ui.label(RichText::new("No notes yet: Describe (left) starts with sheet 1.").color(Palette::TEXT_DIM));
+        return;
+    }
+    ui.horizontal(|ui| {
+        let all = saved.all_notes();
+        if ui.add_enabled(!all.is_empty(), egui::Button::new(format!("{} Copy all notes", icons::COPY))).clicked() {
+            acts.copy = Some((all, "all the notes".to_string()));
+        }
+        ui.label(dim(format!(
+            "{noted} of {} sheets noted · hover a sheet to see it large, click to show its file",
+            saved.sheets.len()
+        )));
+    });
+    ui.add_space(8.0);
+    let shots = saved.shots();
+    let mut heading_shot = 0;
+    for (n, sheet) in saved.sheets.iter().enumerate() {
+        let live = asking.filter(|a| a.ask == Ask::Sheet(n));
+        if sheet.notes.is_none() && live.is_none() {
+            continue;
+        }
+        if !saved.cuts.is_empty() && sheet.shot != heading_shot {
+            heading_shot = sheet.shot;
+            let (a, b) = shots.get(sheet.shot - 1).copied().unwrap_or_default();
+            let title = format!("Shot {} of {} · {} to {} s", sheet.shot, shots.len(), vd::secs(a), vd::secs(b));
+            ui.add_space(4.0);
+            ui.label(RichText::new(title).strong().size(15.0).color(Palette::INFO));
+            ui.add_space(4.0);
+        }
+        widgets::card_frame().inner_margin(Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let copy = sheet.notes.as_deref().map(|t| (t.trim(), format!("sheet {}'s notes", n + 1)));
+            card_head(ui, RichText::new(sheet_title(saved, n, false)).strong(), copy, acts);
+            ui.add_space(6.0);
+            let thumb = (ui.available_width() * 0.22).clamp(110.0, 190.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                sheet_thumb(ui, sheet, thumb, acts);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    match (live, &sheet.notes) {
+                        (Some(a), _) => live_answer(ui, a, now, model),
+                        (None, Some(notes)) => {
+                            for line in notes.lines() {
+                                rich_line(ui, line);
+                            }
+                        }
+                        (None, None) => {}
+                    }
+                });
+            });
+        });
+        ui.add_space(8.0);
+    }
+    if let Some(a) = asking.filter(|a| a.ask == Ask::Summary) {
+        widgets::card_frame().inner_margin(Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Description").strong());
+            live_answer(ui, a, now, model);
+        });
+    }
+}
+
+/// The description in its sections (Summary, Shots, Timeline...), each a card with its own Copy.
+fn description_tab(ui: &mut Ui, saved: &Saved, asking: Option<&Asking>, now: f64, model: &str, acts: &mut Acts) {
     let Some(text) = &saved.summary else {
-        let text = format!("No description yet: {model} writes it after the last sheet (Describe, left).");
-        ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+        match asking.filter(|a| a.ask == Ask::Summary) {
+            Some(a) => {
+                widgets::card_frame().inner_margin(Margin::same(10)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    live_answer(ui, a, now, model);
+                });
+            }
+            None => {
+                let text = format!("No description yet: {model} writes it after the last sheet (Describe, left).");
+                ui.label(RichText::new(text).color(Palette::TEXT_DIM));
+            }
+        }
         return;
     };
     ui.horizontal(|ui| {
-        if ui.button(format!("{} Copy", icons::COPY)).clicked() {
-            acts.copy = Some(text.trim().to_string());
+        if ui.button(format!("{} Copy all", icons::COPY)).clicked() {
+            acts.copy = Some((vd::plain(text), "the description".to_string()));
         }
         if ui.button(format!("{} Open in Chat", icons::CHAT)).on_hover_text("A new chat with it attached").clicked() {
             acts.open_in_chat = true;
         }
     });
-    ui.add_space(6.0);
-    ui.add(egui::Label::new(RichText::new(text.trim()).color(Palette::TEXT)).selectable(true).wrap());
+    ui.add_space(8.0);
+    for (heading, body) in vd::sections(text) {
+        widgets::card_frame().inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !heading.is_empty() {
+                let title = RichText::new(&heading).strong().size(15.0).color(Palette::INFO);
+                card_head(ui, title, Some((body.as_str(), format!("the {heading}"))), acts);
+                ui.add_space(4.0);
+            }
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for line in body.lines() {
+                rich_line(ui, line);
+            }
+        });
+        ui.add_space(8.0);
+    }
 }

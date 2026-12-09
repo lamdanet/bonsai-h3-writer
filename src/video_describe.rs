@@ -309,6 +309,11 @@ impl Saved {
         }
     }
 
+    /// Every sheet's notes, each under its span (and shot): what the description is written from.
+    pub fn all_notes(&self) -> String {
+        self.notes_before(self.sheets.len())
+    }
+
     /// The notes so far, before sheet `upto`, each under its span (and its shot, with cuts).
     fn notes_before(&self, upto: usize) -> String {
         let mut out = String::new();
@@ -571,6 +576,60 @@ fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+/// The headings of a description, in order.
+pub const HEADINGS: [&str; 6] = ["Summary", "Shots", "Timeline", "Subjects", "Camera", "Place"];
+
+/// A description's sections: (heading, its text), in order; text before the first heading comes
+/// under an empty heading. A heading line may be `**Summary:**`, `## Summary` or `Summary: text`.
+pub fn sections(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        let bare = line.trim().trim_start_matches('#').replace("**", "");
+        let (name, rest) = bare.split_once(':').unwrap_or((bare.as_str(), ""));
+        match HEADINGS.iter().find(|h| h.eq_ignore_ascii_case(name.trim())) {
+            Some(heading) => {
+                let first = rest.trim();
+                out.push((heading.to_string(), if first.is_empty() { Vec::new() } else { vec![first.to_string()] }));
+            }
+            None => match out.last_mut() {
+                Some((_, lines)) => lines.push(line.to_string()),
+                None => out.push((String::new(), vec![line.to_string()])),
+            },
+        }
+    }
+    out.into_iter()
+        .map(|(h, lines)| (h, plain(&lines.join("\n"))))
+        .filter(|(h, text)| !h.is_empty() || !text.is_empty())
+        .collect()
+}
+
+/// Text without markdown bold marks, trimmed: what Copy puts on the clipboard.
+pub fn plain(text: &str) -> String {
+    text.replace("**", "").trim().to_string()
+}
+
+/// A line's lead: its time or span (`2.57–2.71 s:`, `Shot 2, 3.04-4.61 s:`) or a short label
+/// (`Camera:`), and the rest; `None` when it has none.
+pub fn lead(line: &str) -> (Option<&str>, &str) {
+    let Some(colon) = line.find(':') else { return (None, line) };
+    let head = &line[..=colon];
+    let words = head.trim_end_matches(':').trim();
+    let timed = head.len() <= 34
+        && words.trim_end_matches(')').ends_with('s')
+        && words.chars().any(|c| c.is_ascii_digit())
+        && (words.starts_with(|c: char| c.is_ascii_digit()) || words.starts_with("Shot"));
+    // One word ("Camera"), or two each with a capital ("Text Overlay"): not "She smiles".
+    let parts: Vec<&str> = words.split_whitespace().collect();
+    let label = (1..=2).contains(&parts.len())
+        && words.len() <= 24
+        && parts.iter().all(|w| w.starts_with(|c: char| c.is_uppercase()))
+        && words.chars().all(|c| c.is_alphabetic() || c == ' ' || c == '/');
+    match timed || label {
+        true => (Some(head), &line[colon + 1..]),
+        false => (None, line),
+    }
+}
+
 /// Whether an answer came back empty because thinking used the whole limit: worth asking once
 /// more (the same request most often finishes the second time).
 pub fn ran_out(content: &str, finish_reason: &str) -> bool {
@@ -606,6 +665,11 @@ pub fn prepare(saved: &Saved, ask: Ask) -> anyhow::Result<Prepared> {
             let (start, end) = saved.span(n);
             let last = *sheet.times.last().unwrap_or(&start);
             let before = saved.previous_notes(n);
+            // What comes after the last frame is the next sheet's: not a gap to report.
+            let next = match saved.sheets.get(n + 1) {
+                Some(next) if next.shot == sheet.shot => format!("; the next sheet goes on from {} s", secs(end)),
+                _ => String::new(),
+            };
             let shots = match saved.cuts.is_empty() {
                 true => String::new(),
                 false => {
@@ -627,9 +691,9 @@ pub fn prepare(saved: &Saved, ask: Ask) -> anyhow::Result<Prepared> {
             let text = format!(
                 "{facts}\nYou see it as frames taken about {} times a second here, {} to a sheet, one sheet at a time, read left \
                  to right and top to bottom; each frame shows its time in its top-left corner.\nThis is sheet {} of \
-                 {}: {} frames from {} to {} s.{shots}\n\n{before}{WHAT_TO_WRITE}\nWrite about {} to {} s only, going \
-                 on from your notes. When something changes too fast between two frames to follow, or you cannot \
-                 tell what happens, say so.",
+                 {}: {} frames from {} to {} s.{shots}\n\n{before}{WHAT_TO_WRITE}\nWrite about {} to {} s only (the \
+                 frames on this sheet){next}, going on from your notes. When something changes too fast between two \
+                 frames to follow, or you cannot tell what happens, say so.",
                 secs(saved.shot_rate(sheet.shot)),
                 saved.setup.sheet_size(),
                 n + 1,
@@ -638,7 +702,7 @@ pub fn prepare(saved: &Saved, ask: Ask) -> anyhow::Result<Prepared> {
                 secs(start),
                 secs(last),
                 secs(start),
-                secs(end),
+                secs(last),
             );
             let mut image = ImageAttachment::from_file(&sheet.path)?;
             let shot = match saved.cuts.is_empty() {
@@ -742,6 +806,40 @@ mod tests {
         assert!(third.contains("Your notes on the sheet before (3 to 6 s):\n4 s: sits."), "{third}");
         assert!(!third.contains("waves"), "{third}");
         assert!(ran_out("  ", "length") && !ran_out("a", "length") && !ran_out("", "stop"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn descriptions_split_into_sections_and_lines_into_leads() {
+        let text = "**Summary:**\nA dog runs.\n\n**Shots:**\n- Shot 1, 0-2 s: wide.\n## Timeline\n- 0-1 s: **runs**.\nCamera: fixed.";
+        let parts = sections(text);
+        let names: Vec<&str> = parts.iter().map(|(h, _)| h.as_str()).collect();
+        assert_eq!(names, ["Summary", "Shots", "Timeline", "Camera"]);
+        assert_eq!(parts[0].1, "A dog runs.");
+        assert_eq!(parts[2].1, "- 0-1 s: runs.");
+        assert_eq!(parts[3].1, "fixed.");
+        assert_eq!(sections("Just text.")[0], (String::new(), "Just text.".to_string()));
+        assert_eq!(lead("2.57\u{2013}2.71 s: She shifts."), (Some("2.57\u{2013}2.71 s:"), " She shifts."));
+        assert_eq!(lead("Shot 2, 3.04-4.61 s: close."), (Some("Shot 2, 3.04-4.61 s:"), " close."));
+        assert_eq!(lead("Shot 2 (from 3.04 s): close."), (Some("Shot 2 (from 3.04 s):"), " close."));
+        assert_eq!(lead("Camera: fixed."), (Some("Camera:"), " fixed."));
+        assert_eq!(lead("She smiles: wide."), (None, "She smiles: wide."));
+        assert_eq!(lead("no colon"), (None, "no colon"));
+    }
+
+    #[test]
+    fn a_sheet_writes_about_its_own_frames() {
+        let dir = std::env::temp_dir().join(format!("bh3-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut s = saved_with(2);
+        for (k, sheet) in s.sheets.iter_mut().enumerate() {
+            sheet.path = dir.join(format!("s{k}.jpg"));
+            RgbImage::from_pixel(8, 8, Rgb([9, 9, 9])).save(&sheet.path).expect("sheet");
+        }
+        let first = prepare(&s, Ask::Sheet(0)).expect("prepare").messages[1].content.clone();
+        assert!(first.contains("Write about 0 to 2.5 s only (the frames on this sheet); the next sheet goes on from 3 s"), "{first}");
+        let last = prepare(&s, Ask::Sheet(1)).expect("prepare").messages[1].content.clone();
+        assert!(last.contains("Write about 3 to 5.5 s only (the frames on this sheet), going on"), "{last}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
