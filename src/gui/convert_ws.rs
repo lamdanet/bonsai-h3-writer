@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bh3::frames::{self, Cuts};
-use bh3::video::{self, PlayFrames, VideoInfo};
+use bh3::video::{self, FrameAt, PlayFrames, VideoInfo};
 use bh3::video_prep::{self, Fit, Prep};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Margin, Modifiers, Rect, RichText, ScrollArea, Sense,
@@ -117,9 +117,9 @@ pub struct ConvertState {
     cuts_error: Option<String>,
     /// The shot card playing.
     play: Option<Play>,
-    /// Last frames being saved on their thread.
+    /// Frames being saved on their thread.
     saving_frames: Option<Slot<Vec<Result<PathBuf, String>>>>,
-    /// The last frames saved last time (or why each failed).
+    /// The frames saved last time (or why each failed).
     last_frames: Vec<Result<PathBuf, String>>,
 }
 
@@ -417,27 +417,23 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     if acts.find_shots {
         start_find(app, ctx, ffmpeg.as_deref());
     }
-    if (acts.last_frame || acts.last_frames) && app.convert.out_dir.is_none() {
+    if (acts.save_frame.is_some() || acts.frames_of_videos.is_some()) && app.convert.out_dir.is_none() {
         // No Save as folder yet (none set and ComfyUI's input folder not found): ask for one.
-        if let Some(dir) = util::pick_folder("Save the last frames in", None) {
+        if let Some(dir) = util::pick_folder("Save the frames in", None) {
             app.config.convert_dir = Some(dir.clone());
             app.save_config();
             app.convert.out_dir = Some(dir);
         }
     }
-    if acts.last_frame {
+    if let Some(at) = acts.save_frame {
         let src = app.convert.src.clone();
-        start_frames(app, ctx, ffmpeg.as_deref(), src.into_iter().collect());
+        start_frames(app, ctx, ffmpeg.as_deref(), src.into_iter().collect(), at);
     }
-    if acts.last_frames {
+    if let Some(at) = acts.frames_of_videos {
         let start = app.convert.src.clone();
-        let videos = util::pick_files(
-            "Save the last frame of these videos",
-            "Videos",
-            &video_panel::VIDEO_EXTENSIONS,
-            start.as_deref(),
-        );
-        start_frames(app, ctx, ffmpeg.as_deref(), videos);
+        let title = format!("Save the {} frame of these videos", at.suffix());
+        let videos = util::pick_files(&title, "Videos", &video_panel::VIDEO_EXTENSIONS, start.as_deref());
+        start_frames(app, ctx, ffmpeg.as_deref(), videos, at);
     }
     if acts.choose_dir {
         let start = app.convert.out_dir.clone();
@@ -476,10 +472,10 @@ struct Acts {
     choose: bool,
     choose_ffmpeg: bool,
     find_shots: bool,
-    /// Save the loaded video's last frame.
-    last_frame: bool,
-    /// Choose videos and save the last frame of each.
-    last_frames: bool,
+    /// Save this frame of the loaded video.
+    save_frame: Option<FrameAt>,
+    /// Choose videos and save this frame (first or last) of each.
+    frames_of_videos: Option<FrameAt>,
     choose_dir: bool,
     convert: bool,
     cancel: bool,
@@ -678,7 +674,7 @@ fn page(ui: &mut Ui, st: &mut ConvertState, has_ffmpeg: bool, now: f64, acts: &m
         if let Some(e) = &st.error {
             ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
         }
-        last_frame_row(ui, st, has_ffmpeg, acts);
+        frame_row(ui, st, has_ffmpeg, acts);
     });
     let Some(length) = st.info.as_ref().map(|i| i.length_s) else { return };
 
@@ -848,31 +844,64 @@ fn page(ui: &mut Ui, st: &mut ConvertState, has_ffmpeg: bool, now: f64, acts: &m
     }
 }
 
-/// Save last frame (the loaded video's) and Last frames of videos..., with what the last one saved.
-fn last_frame_row(ui: &mut Ui, st: &ConvertState, has_ffmpeg: bool, acts: &mut Acts) {
+/// Save this frame (the player's, at full size), Save last frame and Frames of videos (the first or
+/// last frame of each), with what the last one saved.
+fn frame_row(ui: &mut Ui, st: &ConvertState, has_ffmpeg: bool, acts: &mut Acts) {
     let saving = st.saving_frames.is_some();
     let where_to = match &st.out_dir {
         Some(d) => format!("in {}", d.display()),
         None => "in a folder you choose".to_string(),
     };
+    let src = st.src.as_deref().unwrap_or(Path::new("VIDEO"));
+    // The player's frame and its time.
+    let here = st.frames.as_ref().map(|f| {
+        let i = f.index_at(st.pos_s);
+        (i, frames::frame_time(i, f.fps))
+    });
     ui.horizontal_wrapped(|ui| {
-        let one = has_ffmpeg && !saving && st.info.is_some();
-        let name = st.src.as_deref().map(video::last_frame_name).unwrap_or_else(|| "VIDEO_last.png".to_string());
+        let ready = has_ffmpeg && !saving && st.info.is_some();
+        let this = here.map(|(_, t)| FrameAt::Time(t));
+        let tip = match (here, this) {
+            (Some((i, t)), Some(at)) => format!(
+                "The player's frame (frame {}, {}) at the video's full size, as {}, {where_to}",
+                i + 1,
+                bh3::lengths::shot_timestamp(t),
+                video::frame_name(src, at)
+            ),
+            _ => "The player's frame at the video's full size".to_string(),
+        };
         let resp = ui
-            .add_enabled(one, egui::Button::new(format!("{} Save last frame", icons::IMAGE)))
-            .on_hover_text(format!("The video's final frame as {name}, {where_to} (a picture of that name is replaced)"))
+            .add_enabled(ready && this.is_some(), egui::Button::new(format!("{} Save this frame", icons::IMAGE)))
+            .on_hover_text(tip)
+            .on_disabled_hover_text("Choose a video and wait for the player (and ffmpeg)");
+        if resp.clicked() {
+            acts.save_frame = this;
+        }
+        let last = format!("The video's final frame as {}, {where_to}", video::frame_name(src, FrameAt::Last));
+        let resp = ui
+            .add_enabled(ready, egui::Button::new("Save last frame"))
+            .on_hover_text(last)
             .on_disabled_hover_text("Choose a video (and ffmpeg)");
         if resp.clicked() {
-            acts.last_frame = true;
+            acts.save_frame = Some(FrameAt::Last);
         }
-        let many = has_ffmpeg && !saving;
-        let resp = ui
-            .add_enabled(many, egui::Button::new(format!("{} Last frames of videos...", icons::FILM_STRIP)))
-            .on_hover_text(format!("Choose one or more videos: the final frame of each as VIDEO_last.png, {where_to}"))
-            .on_disabled_hover_text("ffmpeg is needed");
-        if resp.clicked() {
-            acts.last_frames = true;
-        }
+        ui.add_enabled_ui(has_ffmpeg && !saving, |ui| {
+            ui.menu_button(format!("{} Frames of videos", icons::FILM_STRIP), |ui| {
+                for (at, label) in [(FrameAt::First, "First frames..."), (FrameAt::Last, "Last frames...")] {
+                    let tip = format!(
+                        "Choose one or more videos: the {} frame of each as VIDEO_{}.png, {where_to}",
+                        at.suffix(),
+                        at.suffix()
+                    );
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        acts.frames_of_videos = Some(at);
+                        ui.close_menu();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("The first or the last frame of several videos at once");
+        });
         if saving {
             ui.add(egui::Spinner::new().size(13.0));
             ui.label(RichText::new("Saving...").small().color(Palette::TEXT_DIM));
@@ -882,7 +911,7 @@ fn last_frame_row(ui: &mut Ui, st: &ConvertState, has_ffmpeg: bool, acts: &mut A
     if let Some(first) = saved.first() {
         let text = match saved.as_slice() {
             [one] => format!("{} Saved {}", icons::CHECK, file_name(one)),
-            many => format!("{} Saved {} last frames", icons::CHECK, many.len()),
+            many => format!("{} Saved {} frames", icons::CHECK, many.len()),
         };
         ui.horizontal_wrapped(|ui| {
             let names: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
@@ -1294,8 +1323,8 @@ fn start_job(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>) {
     }
 }
 
-/// Save the last frame of each video into the Save as folder, on its own thread.
-fn start_frames(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, videos: Vec<PathBuf>) {
+/// Save frame `at` of each video into the Save as folder, on its own thread.
+fn start_frames(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, videos: Vec<PathBuf>, at: FrameAt) {
     let st = &mut app.convert;
     let (Some(ffmpeg), Some(dir)) = (ffmpeg.map(Path::to_path_buf), st.out_dir.clone()) else { return };
     if videos.is_empty() || st.saving_frames.is_some() {
@@ -1303,12 +1332,12 @@ fn start_frames(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, 
     }
     let slot: Slot<Vec<Result<PathBuf, String>>> = Arc::new(Mutex::new(None));
     let (out, repaint) = (slot.clone(), ctx.clone());
-    let spawned = std::thread::Builder::new().name("bh3-last-frames".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("bh3-frames".into()).spawn(move || {
         let made = videos
             .iter()
             .map(|v| {
-                let dst = dir.join(video::last_frame_name(v));
-                video::save_last_frame(&ffmpeg, v, &dst).map(|()| dst).map_err(|e| format!("{e:#}"))
+                let dst = dir.join(video::frame_name(v, at));
+                video::save_frame(&ffmpeg, v, at, &dst).map(|()| dst).map_err(|e| format!("{e:#}"))
             })
             .collect();
         if let Ok(mut g) = out.lock() {
@@ -1322,7 +1351,7 @@ fn start_frames(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, 
     }
 }
 
-/// Take the saved last frames.
+/// Take the saved frames.
 fn finish_frames(app: &mut AppState) {
     let Some(slot) = &app.convert.saving_frames else { return };
     let Some(made) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
@@ -1331,7 +1360,7 @@ fn finish_frames(app: &mut AppState) {
     match saved.as_slice() {
         [] => {}
         [one] => app.toast(ToastKind::Ok, format!("Saved {}", file_name(one))),
-        many => app.toast(ToastKind::Ok, format!("Saved {} last frames", many.len())),
+        many => app.toast(ToastKind::Ok, format!("Saved {} frames", many.len())),
     }
     app.convert.last_frames = made;
 }

@@ -573,21 +573,97 @@ pub fn probe(ffmpeg: &Path, video: &Path) -> anyhow::Result<VideoInfo> {
     parse_probe(&log).with_context(|| format!("ffmpeg could not read {} as a video", video.display()))
 }
 
-/// The file name of a video's last frame: `<stem>_last.png`.
-pub fn last_frame_name(video: &Path) -> String {
+/// Which frame of a video to save ([`save_frame`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FrameAt {
+    First,
+    Last,
+    /// The frame shown at this time (seconds from the start).
+    Time(f32),
+    /// Frame N, counted from 1.
+    Number(u32),
+}
+
+impl FrameAt {
+    /// `last`, `first`, a time (`3.04`, `3.04s`, `00:03.040`) or a frame number (`f120`, `#120`,
+    /// `frame 120`; counted from 1).
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let t = text.trim().to_ascii_lowercase();
+        match t.as_str() {
+            "last" | "end" => return Ok(Self::Last),
+            "first" | "start" => return Ok(Self::First),
+            _ => {}
+        }
+        let number = t.strip_prefix("frame").or_else(|| t.strip_prefix('f')).or_else(|| t.strip_prefix('#'));
+        if let Some(n) = number {
+            let n: u32 = n.trim().parse().with_context(|| format!("'{text}' is not a frame number (like f120)"))?;
+            if n == 0 {
+                bail!("frames are counted from 1: use f1 for the first");
+            }
+            return Ok(Self::Number(n));
+        }
+        let secs = crate::lengths::parse_timestamp(t.trim_end_matches('s'))
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .with_context(|| {
+                format!("'{text}' is not a frame: use last, first, a time (3.04 or 00:03.040) or a number (f120)")
+            })?;
+        Ok(Self::Time(secs))
+    }
+
+    /// The end of the picture's name: `last`, `first`, `3.040s`, `frame120`.
+    pub fn suffix(self) -> String {
+        match self {
+            Self::First => "first".to_string(),
+            Self::Last => "last".to_string(),
+            Self::Time(s) => format!("{s:.3}s"),
+            Self::Number(n) => format!("frame{n}"),
+        }
+    }
+}
+
+/// The file name of a video's frame: `<stem>_last.png`, `<stem>_3.040s.png`, `<stem>_frame120.png`.
+pub fn frame_name(video: &Path, at: FrameAt) -> String {
     let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".to_string());
-    format!("{stem}_last.png")
+    format!("{stem}_{}.png", at.suffix())
 }
 
 /// Seconds before the end that ffmpeg starts decoding to find the last frame (a shorter video is
 /// decoded whole).
 const LAST_FRAME_TAIL_S: f32 = 2.0;
 
-/// Save the last frame of `video` at full size (turned upright like a player shows it) as the PNG
-/// `out`, made or replaced: ffmpeg decodes the end of the video and writes every frame to one file,
-/// so the last one stays. Written to a `.part.png` first, so a failed run leaves no broken file.
-pub fn save_last_frame(ffmpeg: &Path, video: &Path, out: &Path) -> anyhow::Result<()> {
+/// Where ffmpeg starts for frame `index` (from 0) at `fps`: half a frame before it, so the first
+/// frame it keeps is that one.
+fn seek_for(index: u32, fps: f32) -> f32 {
+    if fps > 0.0 {
+        ((index as f32 - 0.5) / fps).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Save one frame of `video` at full size (turned upright like a player shows it) as the PNG
+/// `out`, made or replaced. A time gives the frame shown then; the last frame comes from decoding
+/// the end of the video (every frame written to one file, so the last one stays). Written to a
+/// `.part.png` first, so a failed run leaves no broken file.
+pub fn save_frame(ffmpeg: &Path, video: &Path, at: FrameAt, out: &Path) -> anyhow::Result<()> {
     let info = probe(ffmpeg, video)?;
+    let fps = if info.fps > 0.0 { info.fps } else { 24.0 };
+    let seek = match at {
+        FrameAt::First | FrameAt::Last => None,
+        FrameAt::Time(t) => {
+            if t > info.length_s + 0.001 {
+                bail!("{} s is after the end of {} ({:.3} s)", fmt_secs(t), file_label(video), info.length_s);
+            }
+            Some(seek_for((t * fps + 1e-3).floor() as u32, fps))
+        }
+        FrameAt::Number(n) => {
+            let count = (info.length_s * fps).round().max(1.0) as u32;
+            if n > count {
+                bail!("{} has about {count} frames: there is no frame {n}", file_label(video));
+            }
+            Some(seek_for(n - 1, fps))
+        }
+    };
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
     }
@@ -595,21 +671,43 @@ pub fn save_last_frame(ffmpeg: &Path, video: &Path, out: &Path) -> anyhow::Resul
     let _ = std::fs::remove_file(&part);
     let mut cmd = hidden(ffmpeg);
     cmd.args(["-hide_banner", "-nostats", "-loglevel", "error", "-y"]);
-    if info.length_s > LAST_FRAME_TAIL_S + 0.5 {
-        cmd.args(["-sseof", &format!("-{LAST_FRAME_TAIL_S}")]);
+    match (at, seek) {
+        (FrameAt::Last, _) if info.length_s > LAST_FRAME_TAIL_S + 0.5 => {
+            cmd.args(["-sseof", &format!("-{LAST_FRAME_TAIL_S}")]);
+        }
+        (_, Some(s)) if s > 0.0 => {
+            cmd.args(["-ss", &format!("{s:.6}")]);
+        }
+        _ => {}
     }
-    cmd.arg("-i").arg(video).args(["-an", "-sn", "-dn", "-update", "1", "-f", "image2", "-c:v", "png"]).arg(&part);
+    cmd.arg("-i").arg(video).args(["-an", "-sn", "-dn"]);
+    match at {
+        FrameAt::Last => cmd.args(["-update", "1"]),
+        _ => cmd.args(["-frames:v", "1"]),
+    };
+    cmd.args(["-f", "image2", "-c:v", "png"]).arg(&part);
     let run = cmd.output().with_context(|| format!("starting ffmpeg ({})", ffmpeg.display()))?;
     let made = std::fs::metadata(&part).map(|m| m.len() > 0).unwrap_or(false);
     if !run.status.success() || !made {
         let _ = std::fs::remove_file(&part);
         let log = String::from_utf8_lossy(&run.stderr);
         let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no frame came out").trim();
-        bail!("ffmpeg could not take the last frame of {}: {why}", video.display());
+        bail!("ffmpeg could not take the {} frame of {}: {why}", at.suffix(), video.display());
     }
     std::fs::rename(&part, out).with_context(|| format!("saving {}", out.display()))?;
     Ok(())
 }
+
+/// `3.04` for a time in messages.
+fn fmt_secs(s: f32) -> String {
+    let text = format!("{s:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 
 /// The facts of `ffmpeg -i` output: `Duration: 00:00:11.75`, the first `Video:` stream's `WxH` and
 /// `N fps`, and a 90-degree `displaymatrix` rotation (portrait phone videos).
@@ -1593,48 +1691,87 @@ encoder=Lavf61
     }
 
     #[test]
-    fn last_frame_names_follow_the_video() {
-        assert_eq!(last_frame_name(Path::new("D:/clips/dance take 2.mp4")), "dance take 2_last.png");
-        assert_eq!(last_frame_name(Path::new("clip.v2.webm")), "clip.v2_last.png");
+    fn frame_names_and_choices() {
+        assert_eq!(frame_name(Path::new("D:/clips/dance take 2.mp4"), FrameAt::Last), "dance take 2_last.png");
+        assert_eq!(frame_name(Path::new("clip.v2.webm"), FrameAt::First), "clip.v2_first.png");
+        assert_eq!(frame_name(Path::new("a.mp4"), FrameAt::Time(3.04)), "a_3.040s.png");
+        assert_eq!(frame_name(Path::new("a.mp4"), FrameAt::Number(120)), "a_frame120.png");
+        assert_eq!(FrameAt::parse("Last").unwrap(), FrameAt::Last);
+        assert_eq!(FrameAt::parse("start").unwrap(), FrameAt::First);
+        assert_eq!(FrameAt::parse("3.04s").unwrap(), FrameAt::Time(3.04));
+        assert_eq!(FrameAt::parse("01:02.5").unwrap(), FrameAt::Time(62.5));
+        assert_eq!(FrameAt::parse("f120").unwrap(), FrameAt::Number(120));
+        assert_eq!(FrameAt::parse("#7").unwrap(), FrameAt::Number(7));
+        assert_eq!(FrameAt::parse("frame 9").unwrap(), FrameAt::Number(9));
+        for bad in ["f0", "fx", "-1", "soon", ""] {
+            assert!(FrameAt::parse(bad).is_err(), "{bad}");
+        }
     }
 
-    /// The last frame of a generated clip that is red for 3 s and blue for its final frame only,
-    /// and of a clip shorter than the seek-back window. Skipped without ffmpeg.
+    /// Frames of a generated clip: red 1 s, green 1 s, then one blue frame (49 frames at 24 fps),
+    /// and the last frame of a clip shorter than the seek-back window. Skipped without ffmpeg.
     #[test]
-    fn save_last_frame_takes_the_final_frame() {
+    fn save_frame_takes_the_chosen_frame() {
         let Some(ffmpeg) = find_ffmpeg(None) else {
             eprintln!("no ffmpeg: skipped");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("bh3-last-frame-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("bh3-frame-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
-        let make = |name: &str, red_s: &str| {
+        let make = |name: &str, colors: &[(&str, &str)]| {
             let clip = dir.join(name);
-            let status = hidden(&ffmpeg)
-                .args(["-hide_banner", "-loglevel", "error"])
-                .args(["-f", "lavfi", "-i", &format!("color=c=red:s=160x96:d={red_s}:r=24")])
-                .args(["-f", "lavfi", "-i", "color=c=blue:s=160x96:d=1:r=24"])
-                .args(["-filter_complex", "[1]trim=end_frame=1[b];[0][b]concat=n=2:v=1:a=0"])
-                .args(["-pix_fmt", "yuv420p", "-y"])
+            let mut cmd = hidden(&ffmpeg);
+            cmd.args(["-hide_banner", "-loglevel", "error"]);
+            for (color, d) in colors {
+                cmd.args(["-f", "lavfi", "-i", &format!("color=c={color}:s=160x96:d={d}:r=24")]);
+            }
+            let last = colors.len() - 1;
+            let inputs: String = (0..last).map(|i| format!("[{i}]")).collect();
+            let graph = format!("[{last}]trim=end_frame=1[e];{inputs}[e]concat=n={}:v=1:a=0", colors.len());
+            let status = cmd
+                .args(["-filter_complex", &graph, "-pix_fmt", "yuv420p", "-y"])
                 .arg(&clip)
                 .status()
                 .expect("ffmpeg runs");
             assert!(status.success(), "made {name}");
             clip
         };
-        for (clip, red_s) in [("long clip.mp4", "3"), ("short.mp4", "0.5")] {
-            let video = make(clip, red_s);
-            let out = dir.join("frames").join(last_frame_name(&video));
-            save_last_frame(&ffmpeg, &video, &out).expect("saved");
-            let frame = image::open(&out).expect("png").to_rgb8();
+        let color = |path: &Path| {
+            let frame = image::open(path).expect("png").to_rgb8();
             assert_eq!((frame.width(), frame.height()), (160, 96));
-            let px = frame.get_pixel(80, 48);
-            assert!(px[2] > 200 && px[0] < 60, "{clip}: the final frame is blue: {px:?}");
+            let px = *frame.get_pixel(80, 48);
+            match (px[0] > 150, px[1] > 100, px[2] > 150) {
+                (true, false, false) => "red",
+                (false, true, false) => "green",
+                (false, false, true) => "blue",
+                _ => panic!("{}: {px:?}", path.display()),
+            }
+        };
+        let clip = make("three colors.mp4", &[("red", "1"), ("green", "1"), ("blue", "1")]);
+        let cases = [
+            (FrameAt::First, "red"),
+            (FrameAt::Last, "blue"),
+            (FrameAt::Time(0.99), "red"),
+            (FrameAt::Time(1.0), "green"),
+            (FrameAt::Time(1.99), "green"),
+            (FrameAt::Number(24), "red"),
+            (FrameAt::Number(25), "green"),
+            (FrameAt::Number(49), "blue"),
+        ];
+        for (at, want) in cases {
+            let out = dir.join("frames").join(frame_name(&clip, at));
+            save_frame(&ffmpeg, &clip, at, &out).unwrap_or_else(|e| panic!("{at:?}: {e:#}"));
+            assert_eq!(color(&out), want, "{at:?}");
             assert!(!out.with_extension("part.png").exists(), "no part file left");
         }
-        let missing = save_last_frame(&ffmpeg, &dir.join("none.mp4"), &dir.join("none_last.png"));
-        assert!(missing.is_err());
+        assert!(save_frame(&ffmpeg, &clip, FrameAt::Time(5.0), &dir.join("x.png")).is_err(), "after the end");
+        assert!(save_frame(&ffmpeg, &clip, FrameAt::Number(60), &dir.join("x.png")).is_err(), "no frame 60");
+        let short = make("short.mp4", &[("red", "0.5"), ("blue", "1")]);
+        let out = dir.join(frame_name(&short, FrameAt::Last));
+        save_frame(&ffmpeg, &short, FrameAt::Last, &out).expect("short clip");
+        assert_eq!(color(&out), "blue");
+        assert!(save_frame(&ffmpeg, &dir.join("none.mp4"), FrameAt::Last, &dir.join("n.png")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

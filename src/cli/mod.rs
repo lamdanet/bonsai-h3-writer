@@ -130,11 +130,16 @@ Roles: motion (the person comes from the pictures, the video gives shots, camera
 recreate (the person in the video is the subject), camera (only the cut times and camera moves).
 ffmpeg: --ffmpeg, the ffmpeg_path setting, BH3_FFMPEG or the PATH (winget install ffmpeg).";
 
-const LAST_FRAME_EXAMPLES: &str = "Examples:
-  bh3 last-frame clip.mp4
-  bh3 last-frame shot1.mp4 shot2.mp4 --out D:\\frames --json
-Each picture is named after its video (clip.mp4 -> clip_last.png) and replaces one of the same name. Saved to --out, else the
-Convert page's save folder (the convert_dir setting, else ComfyUI's input folder), else the video's own folder.
+const FRAME_EXAMPLES: &str = "\
+Examples:
+  bh3 frame clip.mp4
+  bh3 frame clip.mp4 --at 3.04
+  bh3 frame clip.mp4 --at f120
+  bh3 frame shot1.mp4 shot2.mp4 --at first --out D:\\frames --json
+--at: last (default), first, a time (3.04 or 00:03.040: the frame shown then) or a frame number counted from 1 (f120).
+Each picture is named after its video and frame (clip_last.png, clip_first.png, clip_3.040s.png, clip_frame120.png), at the
+video's full size, and replaces one of the same name. Saved to --out, else the Convert page's save folder (the convert_dir
+setting, else ComfyUI's input folder), else the video's own folder.
 ffmpeg: --ffmpeg, the ffmpeg_path setting, BH3_FFMPEG or the PATH (winget install ffmpeg).";
 
 const DESCRIBE_EXAMPLES: &str = "\
@@ -222,9 +227,9 @@ enum Cmd {
     /// Find the shots of a reference video with ffmpeg (and describe them with the model) for <Video 1>
     #[command(after_help = VIDEO_EXAMPLES)]
     Video(VideoArgs),
-    /// Save the last frame of one or more videos as PNG pictures (VIDEO_last.png)
-    #[command(after_help = LAST_FRAME_EXAMPLES)]
-    LastFrame(LastFrameArgs),
+    /// Save one frame (the last, the first, at a time or by number) of one or more videos as PNG pictures
+    #[command(after_help = FRAME_EXAMPLES)]
+    Frame(FrameArgs),
     /// Send a follow-up fix for a saved prompt, or for any prompt (also a cut-off one) from a file
     #[command(after_help = FIX_EXAMPLES)]
     Fix(FixArgs),
@@ -395,10 +400,13 @@ struct VideoArgs {
 }
 
 #[derive(Debug, Args)]
-struct LastFrameArgs {
+struct FrameArgs {
     /// The videos (mp4, mov, webm ...: anything ffmpeg reads)
     #[arg(value_name = "VIDEO", required = true)]
     videos: Vec<PathBuf>,
+    /// Which frame: last, first, a time (3.04 or 00:03.040) or a frame number from 1 (f120)
+    #[arg(long, value_name = "FRAME", default_value = "last", value_parser = parse_frame_at)]
+    at: video::FrameAt,
     /// The folder to save to [default: the Convert save folder, else each video's folder]
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
@@ -1574,7 +1582,7 @@ fn dispatch(ctx: &Ctx, command: Cmd) -> CliResult {
         Cmd::Write(args) => cmd_write(ctx, &args),
         Cmd::Describe(args) => cmd_describe(ctx, &args),
         Cmd::Video(args) => cmd_video(ctx, &args),
-        Cmd::LastFrame(args) => cmd_last_frame(ctx, &args),
+        Cmd::Frame(args) => cmd_frame(ctx, &args),
         Cmd::Fix(args) => cmd_fix(ctx, &args),
         Cmd::Lint(args) => cmd_lint(ctx, &args),
         Cmd::Chat(args) => cmd_chat(ctx, &args),
@@ -2361,15 +2369,19 @@ fn run_video(ctx: &Ctx, args: &VideoArgs) -> Result<VideoRun, CliError> {
     Ok(VideoRun { video: v, scan, started, stopped, warnings, session })
 }
 
-/// One video of `bh3 last-frame --json`.
+fn parse_frame_at(text: &str) -> Result<video::FrameAt, String> {
+    video::FrameAt::parse(text).map_err(|e| format!("{e:#}"))
+}
+
+/// One video of `bh3 frame --json`.
 #[derive(Debug, Serialize)]
-struct LastFrameJson {
+struct FrameJson {
     video: PathBuf,
     frame: Option<PathBuf>,
     error: Option<String>,
 }
 
-fn cmd_last_frame(ctx: &Ctx, args: &LastFrameArgs) -> CliResult {
+fn cmd_frame(ctx: &Ctx, args: &FrameArgs) -> CliResult {
     let cfg = ctx.config();
     let ffmpeg = video::require_ffmpeg(args.ffmpeg.as_deref().or(cfg.ffmpeg_path.as_deref()))
         .map_err(|e| CliError::fail(format!("{e:#}")))?;
@@ -2380,8 +2392,8 @@ fn cmd_last_frame(ctx: &Ctx, args: &LastFrameArgs) -> CliResult {
     for path in &args.videos {
         let made = if path.is_file() {
             let dir = folder.clone().or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
-            let out = dir.join(video::last_frame_name(path));
-            video::save_last_frame(&ffmpeg, path, &out).map(|()| out).map_err(|e| format!("{e:#}"))
+            let out = dir.join(video::frame_name(path, args.at));
+            video::save_frame(&ffmpeg, path, args.at, &out).map(|()| out).map_err(|e| format!("{e:#}"))
         } else {
             Err(format!("the video {} does not exist", path.display()))
         };
@@ -2394,7 +2406,7 @@ fn cmd_last_frame(ctx: &Ctx, args: &LastFrameArgs) -> CliResult {
             Ok(out) => (Some(out), None),
             Err(why) => (None, Some(why)),
         };
-        rows.push(LastFrameJson { video: path.clone(), frame, error });
+        rows.push(FrameJson { video: path.clone(), frame, error });
     }
     if ctx.json {
         print_json(&rows)?;
