@@ -111,7 +111,7 @@ Server state, the model, the Bonsai-demo folder and the GPU. Exit 0 when the mod
 
 ```text
 Model    Qwen4 35B A3B: Ready - http://127.0.0.1:8080
-File     Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf (IQ3_XXS - 3.0625 bpw)
+File     Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf (IQ3_XXS - 3.0625 bpw)
 Server   context 131072, 1 slot, vision on, build b13056-...
 Install  C:\Users\you\AppData\Local\BonsaiH3Writer\runtime\bin\b13056-cuda-13.5 (CUDA, usable, the app's own runtime)
 GPU      NVIDIA GeForce RTX 4060 Laptop GPU: 5.7 GB of 8.0 GB used (71%), 49 °C, load 0%
@@ -137,13 +137,13 @@ JSON:
     "launcher": null,
     "server_exe": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\bin\\b13056-cuda-13.5\\llama-server.exe",
     "backend": "CUDA",
-    "model": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF\\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
-    "models": ["C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF\\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"],
-    "mmproj": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF\\mmproj-Qwen4-35B-A3B-BF16.gguf"
+    "model": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\tanarchy--Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF\\Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "models": ["C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\tanarchy--Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF\\Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"],
+    "mmproj": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\tanarchy--Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF\\mmproj-Qwen4-35B-A3B-BF16.gguf"
   },
   "props": {
-    "model_path": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF\\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
-    "model_name": "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "model_path": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\models\\tanarchy--Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF\\Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "model_name": "Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
     "model_ftype": "IQ3_XXS - 3.0625 bpw",
     "n_ctx": 131072,
     "total_slots": 1,
@@ -483,7 +483,7 @@ The description goes to stdout. With `--json`:
   "role": "place",
   "description": "an empty corner cafe with tall windows, light oak tables, rattan chairs and a white marble counter; soft morning daylight, warm beige and green tones, a calm quiet mood.",
   "cached": false,
-  "model": "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+  "model": "Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
   "created": "2026-10-28 14:03:12",
   "elapsed_ms": 20950,
   "timings": { "prompt_n": 1210, "cache_n": 0, "predicted_n": 64, "predicted_per_second": 14.1 },
@@ -1089,10 +1089,10 @@ bh3 models remove <ID> [--force]
 
   ```text
     Bonsai         Bonsai-demo folder: fast, all on the GPU
-  * Qwen4 35B A3B  Experts split between the 8 GB GPU and RAM, the n-gram table read from the disk [qwen4-35b-heretic]
+  * Qwen4 35B A3B  Experts split between the 8 GB GPU and RAM, the n-gram table read from the disk [qwen4-35b-uncensored]
   ```
 
-  `NAME` is matched in any case against `bonsai`, a label, a catalog id (`qwen4-35b-heretic`), a
+  `NAME` is matched in any case against `bonsai`, a label, a catalog id (`qwen4-35b-uncensored`), a
   model's file name (with or without `.gguf`) or path, else a unique start of one of them (`qwen`);
   an unknown or ambiguous name is exit 2 (the message lists the choices). The choice is saved like
   `use` / `use none`; when the model runs (or loads) on the server URL it is restarted with it at once
@@ -1102,10 +1102,10 @@ bh3 models remove <ID> [--force]
   "catalog_id", "active", "usable", "load_secs"}]}`; of a switch: `{"choice", "changed",
   "restarted", "server", "install", "message"}` (`server`: the restart as `bh3 restart --json`
   reports it, `null` when the model was not restarted).
-- `download` takes a catalog id - `qwen4-35b-heretic` (Qwen4 35B A3B Uncensored Heretic v2, the
-  only one: OS-Software's `Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf`,
+- `download` takes a catalog id - `qwen4-35b-uncensored` (the old `qwen4-35b-heretic` too; Qwen4
+  35B A3B Uncensored, the only one: tanarchy's `Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf`,
   15.5 GB, plus ISTA-DASLab's BF16 n-gram table `ngram/Qwen4-35B-A3B-ngram-BF16.gguf`, 41 GB,
-  saved as its `-00002-of-00002.gguf` part, and the 0.9 GB projector `mmproj-Qwen4-35B-A3B-BF16.gguf`;
+  saved as its `-00002-of-00002.gguf` part, and ISTA-DASLab's 0.9 GB projector `mmproj-Qwen4-35B-A3B-BF16.gguf`;
   about 58 GB) - or any Hugging Face file as `hf:owner/repo/file.gguf`
   (also a pasted `https://huggingface.co/.../resolve/main/...` link), with an optional projector of
   the same repo (`--mmproj`). A split model's `-00001-of-0000N.gguf` brings its other parts. Sizes and sha256 come from the catalog or the repo's file list; a
@@ -1155,7 +1155,7 @@ https://aka.ms/vs/17/release/vc_redist.x64.exe.
 New PC without the Bonsai-demo folder:
 
 ```powershell
-bh3 models use "E:\Models\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+bh3 models use "E:\Models\Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
 bh3 runtime download
 bh3 status            # exit 3 and install.problems while something is missing
 ```

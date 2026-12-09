@@ -379,12 +379,12 @@ The **Setup** dialog opens on the first start. It offers three ways:
 
 - **Model files on this PC** - pick your `.gguf`; it stays where it is (see
   [New PC without Bonsai-demo](#new-pc-without-bonsai-demo)).
-- **Download the model** - the server build for your GPU plus Qwen4 35B A3B Uncensored Heretic v2
-  in ISTA-DASLab's GSQ-RCO IQ3_XXS format
-  ([OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF),
-  15.5 GB), the 41 GB BF16 n-gram table from
+- **Download the model** - the server build for your GPU plus Qwen4 35B A3B Uncensored, tanarchy's
+  uncensored edit of ISTA-DASLab's GSQ-RCO IQ3_XXS
+  ([tanarchy/Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF](https://huggingface.co/tanarchy/Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF),
+  15.5 GB), and from
   [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)
-  (saved as the model's second part) and its 0.9 GB vision projector - about 58 GB, with the total
+  the 41 GB BF16 n-gram table (saved as the model's second part) and the 0.9 GB vision projector - about 58 GB, with the total
   size and the free disk space shown first.
 - **Bonsai-demo folder** - a [Bonsai-demo](https://github.com/PrismML-Eng/Bonsai-demo) install
   still starts through its own launcher, with its own server build and Bonsai model:
@@ -455,8 +455,8 @@ All of this is in **Model > Models** (the tab next to Log): what the model start
 with speed and time left (Cancel / Resume), the server build for this PC, the models on this PC
 (**Set active** - applies on the next start, **Restart now** offered - and **Delete**, which asks
 first and only ever deletes files in the app's models folder; a split model is listed once, by its
-first part, and removing it removes all its parts), the catalog (Qwen4 35B A3B Uncensored Heretic
-v2) and a form for any Hugging Face model. Settings > Model server holds the paths and the
+first part, and removing it removes all its parts), the catalog (Qwen4 35B A3B Uncensored, tanarchy's
+GSQ-RCO IQ3_XXS) and a form for any Hugging Face model. Settings > Model server holds the paths and the
 launch options (GPU layers, image tokens, 4-bit KV cache, extra arguments).
 
 **Switching models.** Every model you choose is remembered, so going back and forth is one click:
@@ -473,8 +473,8 @@ From the command line: `bh3 models list | download | import | use | switch | rem
 
 ## New PC without Bonsai-demo
 
-You have `Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf`,
-`Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf` (the n-gram table) and
+You have `Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf`,
+`Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf` (the n-gram table) and
 `mmproj-Qwen4-35B-A3B-BF16.gguf` in some folder, and nothing else:
 
 1. Start `bonsai-h3-writer.exe`. The Setup dialog opens on **Model files on this PC**.
@@ -496,7 +496,7 @@ If Windows lacks the Visual C++ runtime the server needs (`VCRUNTIME140.dll`, `M
 The same from the command line:
 
 ```powershell
-bh3 models use "E:\Models\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"   # projector found next to it
+bh3 models use "E:\Models\Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"   # projector found next to it
 bh3 runtime download                                                                                  # the build for this GPU
 bh3 status                                                                                            # says what is still missing
 bh3 write --mode r2v --request "..."                                                                  # starts the model when needed
@@ -833,5 +833,5 @@ A short summary is built in: **Library > Guide - r2v (images)**.
 
 [MIT](LICENSE) - Copyright (c) 2026 H3 Writer contributors.
 
-Qwen4 (and its Heretic and GSQ-RCO builds), llama.cpp, Bonsai and MiniMax H3 are separate projects with their own licenses; this app only
+Qwen4 (and its GSQ-RCO and uncensored builds), llama.cpp, Bonsai and MiniMax H3 are separate projects with their own licenses; this app only
 talks to a model server that you installed yourself.

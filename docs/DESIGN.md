@@ -1,7 +1,7 @@
 # H3 Writer - design
 
 Desktop app (Rust, eframe/egui 0.31) + CLI (`bh3`, also an MCP server) that drives the user's local
-model - **Qwen4 35B A3B** Uncensored Heretic v2 (GSQ-RCO IQ3_XXS) on mainline llama.cpp
+model - **Qwen4 35B A3B** Uncensored (tanarchy's GSQ-RCO IQ3_XXS) on mainline llama.cpp
 `llama-server` in the app's own runtime, or a Bonsai-demo folder's launcher - to write **MiniMax H3** video prompts that follow the official guides. It
 replaces the model's web UI for this job and manages the server. The app was called Bonsai H3 Writer
 before; the crate, the binaries, `bh3`, `%APPDATA%\BonsaiH3Writer`, the `BONSAI_*` variables and
@@ -14,10 +14,13 @@ the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
 
 ## Environment it is built for
 - Windows 11, RTX 4060 Laptop **8 GB**, 16 GB RAM.
-- The model is the catalog's only entry, `qwen4-35b-heretic`: OS-Software's
-  `Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` (15.5 GB) + ISTA-DASLab's
-  BF16 n-gram table (41 GB, saved as the `-00002-of-00002` part; llama.cpp reads it from the disk as
-  needed) + `mmproj-Qwen4-35B-A3B-BF16.gguf` (0.9 GB). MoE, 35B total / 3B active. It runs on
+- The model is the catalog's only entry, `qwen4-35b-uncensored` (`qwen4-35b-heretic`, the id of
+  OS-Software's Heretic v2 it replaced on 2026-12-09, still finds it): tanarchy's
+  `Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` (15.5 GB; ISTA-DASLab's quant
+  with 54 of 911 tensors edited) + ISTA-DASLab's BF16 n-gram table (41 GB, saved as the
+  `-00002-of-00002` part; llama.cpp reads it from the disk as needed) + ISTA-DASLab's
+  `mmproj-Qwen4-35B-A3B-BF16.gguf` (0.9 GB). A file with an uncensored tag (-Uncensored, -Heretic,
+  -v2) whose name without them is the catalog's gets its label (`model_file_label`). MoE, 35B total / 3B active. It runs on
   mainline llama.cpp (release `b13056`; Qwen4 needs b12969+), started directly on
   127.0.0.1:**8080** with the tuned launch (`runtime::tuned_launch`): `-ngl 99 --n-cpu-moe 41`,
   `-c 131072` with a Q8_0 KV cache, `-np 1 -t 8 -ub 1024 -b 2048`, `--image-max-tokens 3481`.
