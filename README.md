@@ -333,8 +333,12 @@ of frames taken at a steady rate, looked at one sheet at a time, in order.
   Timeline, Subjects, Camera and Place, written from the notes.
   **Copy** it or **Open in Chat** to talk about it.
 - The middle shows the **Sheets** (exactly what the model sees, the one being read marked; click
-  one to show its file), the **Notes** sheet by sheet with the answer being written, and the
-  **Description**. Each request thinks at xhigh, a minute or more each. **Stop** keeps what is
+  one to show its file), the **Notes** and the **Description**. The Notes are a card per sheet
+  under its shot: the sheet small beside its notes (hover to see it large, click to show its
+  file), each line's time in colour, a **Copy** on every card and **Copy all notes**; the sheet
+  being read shows its answer as it is written. The Description is a card per section (Summary,
+  Shots, Timeline, Subjects, Camera, Place) with its own **Copy**, plus **Copy all** and **Open
+  in Chat**; copied text has no markdown marks. Each request thinks at xhigh, a minute or more each. **Stop** keeps what is
   answered and **Go on** continues; everything is saved per video, frame rate and frames per
   sheet (`video_describe\<key>-<fps>fps.json`, shared with `bh3 describe-video`), so switching
   never loses notes, and a video reopens with the setup it was last described with. Frames a
