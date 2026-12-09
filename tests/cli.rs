@@ -1206,7 +1206,7 @@ fn models_switch_lists_matches_and_applies() {
     dir.run(&["install", "set", fake.to_str().unwrap()]).expect(0);
     let files = dir.path().join("elsewhere");
     std::fs::create_dir_all(&files).unwrap();
-    let q4 = files.join("Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf");
+    let q4 = files.join("Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf");
     let mmproj = files.join("mmproj-Qwen4-35B-A3B-BF16.gguf");
     let custom = dir.path().join("other").join("Bonsai-Custom.gguf");
     std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
@@ -1223,7 +1223,7 @@ fn models_switch_lists_matches_and_applies() {
     assert_eq!(labels, ["Bonsai", "Bonsai-Custom", "Qwen4 35B A3B"], "in the order first used");
     assert_eq!(choices[0]["kind"], "folder");
     assert_eq!(choices[2]["kind"], "model");
-    assert_eq!(choices[2]["catalog_id"], "qwen4-35b-heretic");
+    assert_eq!(choices[2]["catalog_id"], "qwen4-35b-uncensored");
     assert_eq!(choices[2]["mmproj"], json!(mmproj));
     assert!(choices[2]["note"].as_str().unwrap().contains("8 GB GPU"), "{list}");
     let text = dir.run(&["models", "switch"]).expect(0).stdout.clone();
@@ -1251,7 +1251,7 @@ fn models_switch_lists_matches_and_applies() {
     let chat = dir.run(&["--url", DEAD_URL, "chat", "--message", "hi", "--no-auto-start"]);
     chat.expect(3);
     assert!(chat.stderr.contains("Qwen4 35B A3B is not running at"), "{}", chat.stderr);
-    let again = dir.run(&["--url", DEAD_URL, "models", "switch", "qwen4-35b-heretic", "--json"]).expect(0).json();
+    let again = dir.run(&["--url", DEAD_URL, "models", "switch", "qwen4-35b-uncensored", "--json"]).expect(0).json();
     assert_eq!((again["changed"].clone(), again["restarted"].clone()), (json!(false), json!(false)));
     assert!(again["message"].as_str().unwrap().contains("already in use"), "{again}");
 

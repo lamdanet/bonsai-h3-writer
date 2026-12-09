@@ -43,7 +43,7 @@ pub(super) enum ModelsCmd {
 
 #[derive(Debug, Args)]
 pub(super) struct DownloadArgs {
-    /// Catalog id (qwen4-35b-heretic) or hf:<owner>/<repo>/<file.gguf> (a split file brings its other parts)
+    /// Catalog id (qwen4-35b-uncensored) or hf:<owner>/<repo>/<file.gguf> (a split file brings its other parts)
     #[arg(value_name = "ID|hf:REPO/FILE")]
     spec: String,
     /// Vision projector file of the same repo [default: the catalog's; none for others]; `none` = no projector
@@ -85,7 +85,7 @@ Examples:
   bh3 models switch               list the choices (* = in use) with speed and memory notes
   bh3 models switch qwen          Qwen4 35B A3B (a unique start of a name is enough)
   bh3 models switch bonsai        back to the Bonsai-demo folder
-  bh3 models switch qwen4-35b-heretic --wait
+  bh3 models switch qwen4-35b-uncensored --wait
 The choices are \"Bonsai\" (the Bonsai-demo folder, when it is set and usable) and every model chosen
 before with `bh3 models use`, the app's Models area or the top bar (remembered in the config; one whose
 file is gone is not offered). A running model server is restarted with the new model (like `bh3 restart`);
@@ -236,7 +236,8 @@ fn models_list(ctx: &Ctx) -> CliResult {
         report.free_bytes.map(|f| format!(" ({} free)", runtime::fmt_bytes(f))).unwrap_or_default()
     )];
     if report.installed.is_empty() {
-        lines.push("  no models yet: `bh3 models download qwen4-35b-heretic` or `bh3 models use <file.gguf>`".into());
+        lines
+            .push("  no models yet: `bh3 models download qwen4-35b-uncensored` or `bh3 models use <file.gguf>`".into());
     }
     for m in &report.installed {
         let mark = if m.active { "*" } else { " " };
@@ -761,7 +762,7 @@ fn runtime_download(ctx: &Ctx, args: &RuntimeDownloadArgs) -> CliResult {
         cfg.runtime.server_exe = outcome.server_exe.clone();
         install = Some(save_and_describe(&cfg)?);
         if !cfg.runtime.is_active() {
-            ctx.note("Choose the model with `bh3 models use <file.gguf>` (or `bh3 models download qwen4-35b-heretic --use`).");
+            ctx.note("Choose the model with `bh3 models use <file.gguf>` (or `bh3 models download qwen4-35b-uncensored --use`).");
         }
     }
     let report = TaskJson {

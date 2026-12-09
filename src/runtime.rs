@@ -108,7 +108,7 @@ pub struct CatalogShard {
 /// A model the app can download by id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CatalogModel {
-    /// `qwen4-35b-heretic`, ... (what `bh3 models download <id>` takes).
+    /// `qwen4-35b-uncensored`, ... (what `bh3 models download <id>` takes).
     pub id: &'static str,
     pub title: &'static str,
     /// Short name for the model switch (`Qwen4 35B A3B`).
@@ -155,11 +155,11 @@ impl CatalogModel {
     }
 }
 
-const REPO_QWEN4: &str = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF";
-/// ISTA-DASLab's GSQ-RCO repo: the n-gram (per-layer embedding) table every GSQ-RCO build uses.
+const REPO_QWEN4: &str = "tanarchy/Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF";
+/// ISTA-DASLab's GSQ-RCO repo: the n-gram (per-layer embedding) table every GSQ-RCO build uses, and
+/// the vision projector (tanarchy's repo has neither).
 const REPO_QWEN4_NGRAM: &str = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF";
-/// The BF16 n-gram table, the one ISTA-DASLab measured its builds with (OS-Software's repo pairs
-/// the Q8_0 table instead). llama.cpp reads it from the disk as needed, so its size costs no
+/// The BF16 n-gram table, the one ISTA-DASLab measured its builds with and tanarchy recommends. llama.cpp reads it from the disk as needed, so its size costs no
 /// memory; only disk space.
 const QWEN4_NGRAM_BF16: CatalogShard = CatalogShard {
     repo: REPO_QWEN4_NGRAM,
@@ -168,28 +168,33 @@ const QWEN4_NGRAM_BF16: CatalogShard = CatalogShard {
         bytes: 40_960_917_696,
         sha256: "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49",
     },
-    save_as: "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+    save_as: "Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
 };
 
-/// Qwen4 35B A3B Uncensored Heretic v2 in ISTA-DASLab's GSQ-RCO IQ3_XXS format (OS-Software,
-/// 2026-12-07; sizes and sha256 from the Hugging Face file lists, 2026-12-08).
+/// The catalog id the model had before tanarchy's build replaced OS-Software's Heretic v2
+/// (2026-12-09): still taken by `bh3 models download`.
+const OLD_QWEN4_ID: &str = "qwen4-35b-heretic";
+
+/// Qwen4 35B A3B Uncensored, tanarchy's edit of ISTA-DASLab's GSQ-RCO IQ3_XXS (54 of 911 tensors
+/// changed: refusal directions projected out, re-rounded onto ISTA's grid; the 2026-12-08 version
+/// with the multilingual fix). Sizes and sha256 from the Hugging Face file lists, 2026-12-09.
 pub const CATALOG: [CatalogModel; 1] = [CatalogModel {
-    id: "qwen4-35b-heretic",
-    title: "Qwen4 35B A3B Uncensored Heretic v2 GSQ-RCO IQ3_XXS (recommended)",
+    id: "qwen4-35b-uncensored",
+    title: "Qwen4 35B A3B Uncensored GSQ-RCO IQ3_XXS, tanarchy (recommended)",
     label: "Qwen4 35B A3B",
     brief: "Experts split between the 8 GB GPU and RAM, the n-gram table read from the disk",
     repo: REPO_QWEN4,
     model: CatalogFile {
-        name: "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        name: "Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
         bytes: 15_537_914_144,
-        sha256: "8ba2960cfbbfc52f806a43d980c76d02d70347b51e72ce7c5556bb0ca091aa7d",
+        sha256: "5f8f7c042ba06625c710f8562945a04e83de39103c0b16a5b46d7c769454dbe2",
     },
     shards: &[QWEN4_NGRAM_BF16],
-    mmproj_repo: None,
+    mmproj_repo: Some(REPO_QWEN4_NGRAM),
     mmproj: Some(CatalogFile {
         name: "mmproj-Qwen4-35B-A3B-BF16.gguf",
-        bytes: 902_822_144,
-        sha256: "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+        bytes: 902_822_048,
+        sha256: "93d26db1c905ea7fe0635cd85ff7622c477b94dc5d6fbe3f9926a14ad123d69a",
     }),
     default: true,
     note: "35B MoE, 3B active: 15.5 GB of weights split between the GPU and RAM, plus a 41 GB n-gram table \
@@ -201,9 +206,12 @@ pub fn default_model() -> &'static CatalogModel {
     CATALOG.iter().find(|m| m.default).unwrap_or(&CATALOG[0])
 }
 
-/// Catalog entry by id (any case).
+/// Catalog entry by id (any case; the old `qwen4-35b-heretic` is the Qwen4 entry).
 pub fn catalog_model(id: &str) -> Option<&'static CatalogModel> {
     let id = id.trim();
+    if id.eq_ignore_ascii_case(OLD_QWEN4_ID) {
+        return Some(default_model());
+    }
     CATALOG.iter().find(|m| m.id.eq_ignore_ascii_case(id))
 }
 
@@ -280,7 +288,7 @@ pub struct ModelSource {
 }
 
 impl ModelSource {
-    /// A catalog id (`qwen4-35b-heretic`), `hf:owner/name/file.gguf`, `owner/name/file.gguf` or a
+    /// A catalog id (`qwen4-35b-uncensored`), `hf:owner/name/file.gguf`, `owner/name/file.gguf` or a
     /// `https://huggingface.co/owner/name/(resolve|blob)/main/file.gguf` link. `mmproj` (a file of
     /// the same repo) replaces the catalog's projector; `none` downloads none.
     pub fn parse(spec: &str, mmproj: Option<&str>) -> anyhow::Result<Self> {
@@ -946,7 +954,7 @@ pub struct ModelChoice {
     pub note: String,
     #[serde(flatten)]
     pub start: ChoiceStart,
-    /// Catalog id of the model file (`qwen4-35b-heretic`).
+    /// Catalog id of the model file (`qwen4-35b-uncensored`).
     pub catalog_id: Option<&'static str>,
     /// What the next start uses.
     pub active: bool,
@@ -1168,10 +1176,16 @@ impl std::fmt::Display for ModelName {
 }
 
 /// The short name of a model file: its catalog label ("Qwen4 35B A3B"), the label of the
-/// catalog file it is an uncensored version of (the catalog name without "-Uncensored",
-/// "-Heretic", "-v2"), or its file stem.
+/// catalog file it is another uncensored version of (both names without "-Uncensored",
+/// "-Heretic", "-v2" match, and the file has such a tag), or its file stem.
 pub fn model_file_label(file_name: &str) -> String {
-    match catalog_by_file(file_name).or_else(|| catalog_by_file(&without_uncensored_tags(file_name))) {
+    let bare = without_uncensored_tags(file_name);
+    let remake = || {
+        (bare.len() != file_name.len())
+            .then(|| CATALOG.iter().find(|c| without_uncensored_tags(c.model.name).eq_ignore_ascii_case(&bare)))
+            .flatten()
+    };
+    match catalog_by_file(file_name).or_else(remake) {
         Some(c) => c.label.to_string(),
         None => {
             file_name.strip_suffix(".gguf").or_else(|| file_name.strip_suffix(".GGUF")).unwrap_or(file_name).to_string()
@@ -3115,7 +3129,8 @@ mod tests {
     fn catalog_and_sources() {
         let ids: HashSet<&str> = CATALOG.iter().map(|m| m.id).collect();
         assert_eq!(ids.len(), CATALOG.len(), "unique ids");
-        assert_eq!(default_model().id, "qwen4-35b-heretic");
+        assert_eq!(default_model().id, "qwen4-35b-uncensored");
+        assert_eq!(catalog_model("Qwen4-35B-Heretic").map(|m| m.id), Some("qwen4-35b-uncensored"), "the old id");
         for m in CATALOG {
             for f in std::iter::once(m.model).chain(m.mmproj).chain(m.shards.iter().map(|s| s.file)) {
                 assert_eq!(f.sha256.len(), 64, "{}", f.name);
@@ -3124,7 +3139,10 @@ mod tests {
         }
         let src = ModelSource::parse("Qwen4-35B-Heretic", None).unwrap();
         assert_eq!(src.repo, REPO_QWEN4);
-        assert_eq!((src.mmproj.as_deref(), src.mmproj_repo.as_deref()), (Some("mmproj-Qwen4-35B-A3B-BF16.gguf"), None));
+        assert_eq!(
+            (src.mmproj.as_deref(), src.mmproj_repo.as_deref()),
+            (Some("mmproj-Qwen4-35B-A3B-BF16.gguf"), Some(REPO_QWEN4_NGRAM))
+        );
         assert!(src.catalog().is_some());
         // The n-gram table comes from ISTA-DASLab's repo, saved as the model's second part.
         assert_eq!(src.shards.len(), 1);
@@ -3136,8 +3154,8 @@ mod tests {
         );
         assert_eq!(catalog_file(REPO_QWEN4_NGRAM, QWEN4_NGRAM_BF16.file.name), Some(QWEN4_NGRAM_BF16.file));
         assert_eq!(catalog_file(REPO_QWEN4, QWEN4_NGRAM_BF16.file.name), None, "not in the model's repo");
-        assert_eq!(default_model().total_bytes(), 15_537_914_144 + 40_960_917_696 + 902_822_144);
-        let own = ModelSource::parse("qwen4-35b-heretic", Some("x-mmproj.gguf")).unwrap();
+        assert_eq!(default_model().total_bytes(), 15_537_914_144 + 40_960_917_696 + 902_822_048);
+        let own = ModelSource::parse("qwen4-35b-uncensored", Some("x-mmproj.gguf")).unwrap();
         assert_eq!((own.mmproj.as_deref(), own.mmproj_repo), (Some("x-mmproj.gguf"), None), "a projector of the repo");
         let custom =
             ModelSource::parse("hf:someone/Some-Model-GGUF/Some-Model-Q4_K_M.gguf", Some("mmproj-F16.gguf")).unwrap();
@@ -3149,11 +3167,8 @@ mod tests {
         assert_eq!(link.model_path(Path::new("M")), Path::new("M").join("a--b").join("M.gguf"));
         assert!(ModelSource::parse("no-such-id", None).is_err());
         assert!(ModelSource::parse("hf:a/b/readme.md", None).is_err());
-        assert_eq!(ModelSource::parse("qwen4-35b-heretic", Some("none")).unwrap().mmproj, None);
-        assert_eq!(
-            repo_from_dir_name("OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF").as_deref(),
-            Some(REPO_QWEN4)
-        );
+        assert_eq!(ModelSource::parse("qwen4-35b-uncensored", Some("none")).unwrap().mmproj, None);
+        assert_eq!(repo_from_dir_name("tanarchy--Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF").as_deref(), Some(REPO_QWEN4));
         // Split names.
         assert_eq!(split_part("M-Q4_K_M-00001-of-00003.gguf"), Some((1, 3)));
         assert_eq!(split_part("M-00004-of-00003.gguf"), None);
@@ -3179,9 +3194,9 @@ mod tests {
     fn models_scan_pair_and_remove() {
         let dir = temp_dir("scan");
         let models = dir.join("models");
-        let repo = models.join("OS-Software--Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF");
+        let repo = models.join("tanarchy--Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF");
         fs::create_dir_all(&repo).unwrap();
-        let q4 = "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf";
+        let q4 = "Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf";
         fs::write(repo.join(q4), b"m").unwrap();
         fs::write(repo.join(q4.replace("00001-of", "00002-of")), b"table").unwrap();
         fs::write(repo.join("Qwen4-35B-A3B-Q2_0.gguf"), b"mm").unwrap();
@@ -3197,7 +3212,7 @@ mod tests {
         let heretic = find_model(&found, "ternary-bonsai-2-27b-uncensored-heretic-ptq1_0").unwrap();
         assert_eq!(heretic.mmproj.as_deref(), Some(local.join("Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf").as_path()));
         assert_eq!(heretic.repo, None);
-        let ptq = find_model(&found, "qwen4-35b-heretic").unwrap();
+        let ptq = find_model(&found, "qwen4-35b-uncensored").unwrap();
         assert_eq!(ptq.repo.as_deref(), Some(REPO_QWEN4));
         assert_eq!(ptq.bytes, 6, "both parts counted");
         assert!(ptq.mmproj.as_ref().is_some_and(|p| file_name(p).contains("Q8_0")), "Q8_0 preferred");
@@ -3286,7 +3301,7 @@ mod tests {
         );
         assert!(split_args("   ").is_empty());
         assert_eq!(default_sampling().last(), Some(&"0.01"));
-        let q4 = tuned_launch(Path::new("Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"));
+        let q4 = tuned_launch(Path::new("Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"));
         assert!(q4.is_some_and(|p| p.cpu_moe_layers > 0 && p.parallel == 1));
         assert!(tuned_launch(Path::new("Some-Model-Q4_K_M.gguf")).is_none());
         assert_eq!(join_url("https://a.b/x/y?q", "/z"), "https://a.b/z");
@@ -3399,7 +3414,7 @@ mod tests {
         {
             touch(&folder.join(part));
         }
-        let q4 = touch(&dir.join("q").join("Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"));
+        let q4 = touch(&dir.join("q").join("Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"));
         let q4_mmproj = touch(&dir.join("q").join("mmproj-Qwen4-35B-A3B-BF16.gguf"));
         let custom = touch(&dir.join("o").join("Bonsai-Custom.gguf"));
         let gone = dir.join("gone").join("Gone.gguf");
@@ -3415,7 +3430,7 @@ mod tests {
         assert!(choices.iter().all(|c| c.usable));
         let (bonsai, q, other) = (&choices[0], &choices[1], &choices[2]);
         assert!(bonsai.is_folder() && bonsai.note.contains("fast"), "{}", bonsai.note);
-        assert_eq!(q.catalog_id, Some("qwen4-35b-heretic"));
+        assert_eq!(q.catalog_id, Some("qwen4-35b-uncensored"));
         assert!(q.note.contains("8 GB GPU"), "{}", q.note);
         assert_eq!(q.load_text(), "it loads in about 25 s", "the tuned launch's load time");
         assert_eq!(q.start, ChoiceStart::Model { model: q4.clone(), mmproj: Some(q4_mmproj.clone()) });
@@ -3424,12 +3439,9 @@ mod tests {
         let name = |n: &str| find_choice(&choices, n).map(|c| c.label.clone());
         assert_eq!(name("BONSAI").unwrap(), "Bonsai", "the folder before the prefix of Bonsai-Custom");
         assert_eq!(name("qwen").unwrap(), "Qwen4 35B A3B");
-        assert_eq!(name("qwen4-35b-heretic").unwrap(), "Qwen4 35B A3B");
+        assert_eq!(name("qwen4-35b-uncensored").unwrap(), "Qwen4 35B A3B");
         assert_eq!(name(" qwen4 35b a3b ").unwrap(), "Qwen4 35B A3B");
-        assert_eq!(
-            name("Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf").unwrap(),
-            "Qwen4 35B A3B"
-        );
+        assert_eq!(name("Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf").unwrap(), "Qwen4 35B A3B");
         assert_eq!(name("bonsai-c").unwrap(), "Bonsai-Custom");
         assert_eq!(name(custom.to_str().unwrap()).unwrap(), "Bonsai-Custom");
         let unknown = name("llama").unwrap_err();
@@ -3472,7 +3484,7 @@ mod tests {
     #[test]
     fn model_name_for_texts() {
         let folder = PathBuf::from(r"D:\Bonsai-demo");
-        let q4 = PathBuf::from(r"D:\m\Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf");
+        let q4 = PathBuf::from(r"D:\m\Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf");
         let none = AppConfig::default();
         assert_eq!(model_name(&none, None).to_string(), "The model");
         assert_eq!(model_name(&none, None).mid(), "the model");
