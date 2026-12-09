@@ -8,7 +8,7 @@ before; the crate, the binaries, `bh3`, `%APPDATA%\BonsaiH3Writer`, the `BONSAI_
 the code's type names (`BonsaiClient`, `BonsaiInstall`) keep the old name.
 - Texts name the model the app talks to with `runtime::model_name` (a `ModelName`: the running
   server's `/props` model while it is up, else the chosen one - "Bonsai" for the Bonsai-demo folder,
-  a catalog label such as "Qwen4 35B A3B" or a file stem - else "The model"; `mid()` is the form
+  a catalog label such as "Qwen4 35B A3B Uncensored" or a file stem - else "The model"; `mid()` is the form
   inside a sentence, `fill("{model} ...")` fills templates). The GUI asks `AppState::model_name`, the
   service fills `{model}` in its phases and errors, the CLI asks `Ctx::model_name`.
 

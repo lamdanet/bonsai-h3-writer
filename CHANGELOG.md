@@ -32,7 +32,8 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   replacing OS-Software's Heretic v2: ISTA-DASLab's IQ3_XXS with only 54 of 911 tensors edited
   (6/100 refusals, KL 0.077), the 2026-12-08 version with the multilingual fix. The catalog id is
   `qwen4-35b-uncensored` (`qwen4-35b-heretic` still works); the n-gram table is the same, and the
-  vision projector now comes from ISTA-DASLab's repo.
+  vision projector now comes from ISTA-DASLab's repo. The app names it **Qwen4 35B A3B
+  Uncensored** (model switch, status, messages).
 - **Thinking levels are named after what they send** - Off, Low, High and **xhigh** (was Off,
   Low, Medium, High) in the Chat Generation panel and Settings; xhigh, the default, is
   `reasoning_effort: "xhigh"`. `--thinking` and `config.json` keep their values (`medium` sends

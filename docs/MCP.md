@@ -136,7 +136,7 @@ the whole prompt again, complete.
 
 - Notes and progress go to stderr; clients keep them in their MCP logs. The server log of
   llama-server: `bh3 logs`.
-- "Qwen4 35B A3B is not running ... (auto_start is off in the settings)" (the message names the model in use):
+- "Qwen4 35B A3B Uncensored is not running ... (auto_start is off in the settings)" (the message names the model in use):
   call `start_bonsai`, pass
   `auto_start: true`, or turn it on with `bh3 config set auto_start true`.
 - "Not starting Qwen4 35B A3B: python.exe (ComfyUI?) uses ..." (the message names the model in use): close ComfyUI, or `start_bonsai` with

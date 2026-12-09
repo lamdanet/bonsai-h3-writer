@@ -93,7 +93,7 @@ JSON error example (`bh3 --url http://127.0.0.1:9 write ... --no-auto-start --js
 
 ```json
 {
-  "error": "Qwen4 35B A3B is not running at http://127.0.0.1:9 (--no-auto-start). Start it with `bh3 start --wait`.",
+  "error": "Qwen4 35B A3B Uncensored is not running at http://127.0.0.1:9 (--no-auto-start). Start it with `bh3 start --wait`.",
   "exit_code": 3,
   "kind": "unavailable"
 }
@@ -110,7 +110,7 @@ bh3 status [--json]
 Server state, the model, the Bonsai-demo folder and the GPU. Exit 0 when the model is ready, 3 otherwise.
 
 ```text
-Model    Qwen4 35B A3B: Ready - http://127.0.0.1:8080
+Model    Qwen4 35B A3B Uncensored: Ready - http://127.0.0.1:8080
 File     Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf (IQ3_XXS - 3.0625 bpw)
 Server   context 131072, 1 slot, vision on, build b13056-...
 Install  C:\Users\you\AppData\Local\BonsaiH3Writer\runtime\bin\b13056-cuda-13.5 (CUDA, usable, the app's own runtime)
@@ -197,7 +197,7 @@ instead (see [models](#models)). The server keeps running after `bh3` exits; its
 | `--timeout SECS` | How long `--wait` waits. Default: `start_timeout_secs` (300). |
 | `--force` | Start even while other programs (ComfyUI's `python.exe`?) use more than `vram_busy_mb` of VRAM. Without it such a start is refused with exit 3 and the programs are named. |
 
-Already running: exit 0 and "Qwen4 35B A3B is already running" (the messages name the model in use). Already loading: exit 0 (with `--wait`:
+Already running: exit 0 and "Qwen4 35B A3B Uncensored is already running" (the messages name the model in use). Already loading: exit 0 (with `--wait`:
 waits for it).
 
 ### stop
@@ -232,7 +232,7 @@ JSON of `start`, `stop` and `restart`:
   "pid": 12345,
   "log": "C:\\Users\\you\\AppData\\Roaming\\BonsaiH3Writer\\server.log",
   "install": "C:\\Users\\you\\AppData\\Local\\BonsaiH3Writer\\runtime\\bin\\b13056-cuda-13.5",
-  "message": "Qwen4 35B A3B is ready at http://127.0.0.1:8080 (18 s)."
+  "message": "Qwen4 35B A3B Uncensored is ready at http://127.0.0.1:8080 (18 s)."
 }
 ```
 
@@ -1089,7 +1089,7 @@ bh3 models remove <ID> [--force]
 
   ```text
     Bonsai         Bonsai-demo folder: fast, all on the GPU
-  * Qwen4 35B A3B  Experts split between the 8 GB GPU and RAM, the n-gram table read from the disk [qwen4-35b-uncensored]
+  * Qwen4 35B A3B Uncensored  Experts split between the 8 GB GPU and RAM, the n-gram table read from the disk [qwen4-35b-uncensored]
   ```
 
   `NAME` is matched in any case against `bonsai`, a label, a catalog id (`qwen4-35b-uncensored`), a

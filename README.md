@@ -59,7 +59,7 @@ prompt is needed, checks the result, and stops the model again so ComfyUI gets t
   again after 10 idle minutes and when the app closes (if the app started it), refuses to start
   while ComfyUI holds the VRAM, and has a **Free GPU for ComfyUI** button. A power switch at the
   top right turns the model on or off at any time, and the **Model** menu next to it switches between
-  the models you used (e.g. Qwen4 35B A3B, or a Bonsai-demo folder) in one click. It only stops the
+  the models you used (e.g. Qwen4 35B A3B Uncensored, or a Bonsai-demo folder) in one click. It only stops the
   model server on its own address (port 8080), never another program's `llama-server`.
 - **Replaces the model's web UI**: chat with pictures, videos and text files (long pastes become
   file chips), thinking levels, sampling settings, a context usage bar, the live server log and a
