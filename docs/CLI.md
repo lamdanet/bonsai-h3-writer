@@ -25,6 +25,7 @@ A compact guide for LLM agents is in [AGENT_GUIDE.md](AGENT_GUIDE.md) (also `bh3
 - [write](#write)
 - [describe](#describe)
 - [video](#video)
+- [describe-video](#describe-video)
 - [frame](#frame)
 - [fix](#fix)
 - [lint](#lint)
@@ -566,6 +567,33 @@ are left out (with a note). The check facts come from these lines: `--video-role
 ...` retention line, and for `motion` the person only from the pictures.
 
 ComfyUI: H3 reads every frame of the video as 1/24 s - give it a 24 fps copy, sized down.
+
+## describe-video
+
+```text
+bh3 describe-video <VIDEO> [--fps 1-4] [--closer 0-6] [--again] [--sheets-only] [--ffmpeg FILE] [options]
+```
+
+Describes a video the way Claude watches one (the app's **Describe** page): frames every 1/fps
+seconds on contact sheets of 6 (the time printed on each frame), sent two sheets a request in
+order with the notes so far; where the model answers `Closer: 3-4.5 s` that span (at most 2 s) is
+sent again at 6 frames a second; then the description from all the notes, with the headings
+Summary, Timeline, Subjects, Camera and Place. Thinking xhigh: a minute or more a request.
+
+| Option | Meaning |
+|---|---|
+| `VIDEO` | the video (anything ffmpeg reads) |
+| `--fps N` | frames a second on the sheets, 1 to 4 [default: 2] |
+| `--closer N` | closer looks allowed for the video, 0 to 6 [default: 3] |
+| `--again` | drop the saved notes and description of this video and start over |
+| `--sheets-only` | only make the sheets and print their paths (no model) |
+| `--ffmpeg FILE` | ffmpeg.exe [default: the `ffmpeg_path` setting, `BH3_FFMPEG`, the PATH] |
+| `--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy` | as for `write` |
+
+Every answer is saved per video as it comes (`<config folder>\video_describe\<key>.json`,
+shared with the app), so running it again goes on where it stopped. Prints the description; with
+`--json`: `description`, `parts[]` and `closer[]` (`start_s`, `end_s`, `notes`), `sheets`,
+`started_server`, `stopped_server`, `warnings`.
 
 ## frame
 

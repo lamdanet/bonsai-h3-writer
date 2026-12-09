@@ -301,6 +301,29 @@ Camera, Environment and Beats. Times are moved to the video's. About 2 minutes p
 - Every answer is saved per video as it comes (`watch\<key>.json`), so Stop or a crash loses at
   most the request on its way, and the video reopens with its texts and its prompt.
 
+### Describe
+
+The model describes a video the way Claude watches one: not as a clip, but as **contact sheets**
+of frames taken at a steady rate, read in order.
+
+- **Video**: Choose or drop one. Its frames are read once (shared with Watch and Convert) and laid
+  out on sheets of 6 frames (3 across for a portrait video, 2 for a landscape one), with each
+  frame's time printed in its corner. **Frames a second** is 2 by default (1 to 4: more catches
+  quicker movements but makes more requests).
+- **Describe** sends the sheets two at a time (about 6 s of video at 2 frames a second), in
+  order, each with the notes written so far. The model writes what happens in each moment: every
+  subject and what it does, the camera's framing, moves and cuts, the place, the light and any
+  text on screen.
+- **Closer looks**: where a part moved too fast to follow, the model names the span (up to 2 s)
+  and it is sent again at 6 frames a second; the model corrects its notes (3 per video by
+  default, 0 to 6).
+- Then the **Description**: Summary, Timeline, Subjects, Camera and Place, written from the notes.
+  **Copy** it or **Open in Chat** to talk about it.
+- The middle shows the **Sheets** (exactly what the model sees; click one to show its file), the
+  **Notes** part by part with the answer being written, and the **Description**. Each request
+  thinks at xhigh, a minute or more each. **Stop** keeps what is answered and **Go on** continues;
+  everything is saved per video (`video_describe\<key>.json`, shared with `bh3 describe-video`).
+
 ### History
 
 Every written prompt is saved with its request, settings, timings and check score (unless you turn
@@ -731,7 +754,7 @@ connects. The tools, their arguments and the setup for other clients are in
 
 | Keys | Action |
 |---|---|
-| Ctrl+1 ... Ctrl+8 | Watch, Nodes, History, Chat, Library, Convert, Model, Settings |
+| Ctrl+1 ... Ctrl+9 | Watch, Describe, Nodes, History, Chat, Library, Convert, Model, Settings |
 | Ctrl+PageDown / Ctrl+PageUp | next / previous workspace |
 | Ctrl+Plus (or Ctrl+=) / Ctrl+Minus | zoom the interface in / out in 10 % steps, saved as the UI scale |
 | Ctrl+0 | zoom back to 100 % |

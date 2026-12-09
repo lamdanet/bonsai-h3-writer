@@ -30,6 +30,9 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   and the one in the video never appears; `recreate`: the person in the video is the subject;
   `camera`: only cut times and camera moves. Ask for the clip length `bh3 video <file> --json`
   gives as `.suggested_duration`.
+- A **description of what happens in a video** (who and what is in it, every action and camera move
+  with times): `bh3 describe-video <file> --json` - the model reads timed contact sheets in order,
+  a minute or more a request; saved per video, so a second run continues.
 - A **frame of a video as a picture** (e.g. a render's last frame to start the next clip, or a
   reference picture from a video): `bh3 frame <file>... --at last|first|<seconds>|f<N> --json` saves
   full-size PNGs (`<name>_last.png` ...) in the Convert save folder (ComfyUI's input) or `--out DIR`.

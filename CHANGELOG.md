@@ -10,6 +10,11 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Describe page** - the model describes a video the way Claude watches one: frames at a steady
+  rate (2 a second by default) on contact sheets with each frame's time printed on it, read two
+  sheets a request in order with the notes so far; a closer look at 6 frames a second where it
+  says something moved too fast; then the description (Summary, Timeline, Subjects, Camera,
+  Place) to copy or open in Chat. Saved per video; Stop and Go on. Also `bh3 describe-video`.
 - **Frames of a video as pictures** - any frame, at the video's full size, as a PNG. On the
   Convert page: **Save this frame** (the player's frame), **Save last frame**, and **Frames of
   videos** (the first or last frame of several videos at once), saved in the Save as folder. In
@@ -77,7 +82,7 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 ### Removed
 
 - **The Copy motion and Motion transfer pages** - Watch makes the prompt from a video; the app
-  keeps Watch, Nodes, History, Chat, Library, Convert, Model and Settings (Ctrl+1 to Ctrl+8).
+  keeps Watch, Nodes, History, Chat, Library, Convert, Model and Settings (Ctrl+1 to Ctrl+8; Describe then came as the ninth).
   `bh3 copy-motion` and the MCP tools stay; a saved video's watching is still read by Watch.
 - **The Write, New action, Review, Camera, Fix and LoRAs pages** - the app keeps Watch, Motion
   transfer, Copy motion, Nodes, History, Chat, Library, Convert, Model and Settings. Their work
