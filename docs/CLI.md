@@ -583,15 +583,16 @@ Summary, Timeline, Subjects, Camera and Place. Thinking xhigh: a minute or more 
 | Option | Meaning |
 |---|---|
 | `VIDEO` | the video (anything ffmpeg reads) |
-| `--fps N` | frames a second on the sheets, 1 to 4 [default: 2] |
-| `--closer N` | closer looks allowed for the video, 0 to 6 [default: 3] |
+| `--fps N` | frames a second on the sheets, 1 to 4 [default: the video's last, else the Describe page's, else 2] |
+| `--closer N` | closer looks allowed for the video, 0 to 6 [default: as `--fps`, else 3]; where the model names no span, the app takes a part's clear peak of change, and a video with none gets one at its fastest moment |
 | `--again` | drop the saved notes and description of this video and start over |
 | `--sheets-only` | only make the sheets and print their paths (no model) |
 | `--ffmpeg FILE` | ffmpeg.exe [default: the `ffmpeg_path` setting, `BH3_FFMPEG`, the PATH] |
 | `--no-auto-start`, `--timeout`, `--stop-after`, `--stream`, `--out`, `--copy` | as for `write` |
 
-Every answer is saved per video as it comes (`<config folder>\video_describe\<key>.json`,
-shared with the app), so running it again goes on where it stopped. Prints the description; with
+Every answer is saved per video and frame rate as it comes
+(`<config folder>\video_describe\<key>-<fps>fps.json`, shared with the app), so running it again
+goes on where it stopped. Prints the description; with
 `--json`: `description`, `parts[]` and `closer[]` (`start_s`, `end_s`, `notes`), `sheets`,
 `started_server`, `stopped_server`, `warnings`.
 

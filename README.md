@@ -316,13 +316,19 @@ of frames taken at a steady rate, read in order.
   text on screen.
 - **Closer looks**: where a part moved too fast to follow, the model names the span (up to 2 s)
   and it is sent again at 6 frames a second; the model corrects its notes (3 per video by
-  default, 0 to 6).
+  default, 0 to 6). The app also measures how much of the picture changes from each sheet frame
+  to the next: when a part's answer names no span, its clear peak of change (1.4 times the
+  part's usual change) gets a closer look, and a video with no closer look at all gets one at its
+  fastest moment before the description. The Sheets tab shows each part's measured fast moment
+  and each closer look says whether the model asked for it or the app picked it.
 - Then the **Description**: Summary, Timeline, Subjects, Camera and Place, written from the notes.
   **Copy** it or **Open in Chat** to talk about it.
 - The middle shows the **Sheets** (exactly what the model sees; click one to show its file), the
   **Notes** part by part with the answer being written, and the **Description**. Each request
   thinks at xhigh, a minute or more each. **Stop** keeps what is answered and **Go on** continues;
-  everything is saved per video (`video_describe\<key>.json`, shared with `bh3 describe-video`).
+  everything is saved per video and frame rate (`video_describe\<key>-<fps>fps.json`, shared
+  with `bh3 describe-video`), so switching the frame rate never loses notes, and a video reopens
+  at the rate it was last described at. Frames a second and Closer looks are remembered.
 
 ### History
 
