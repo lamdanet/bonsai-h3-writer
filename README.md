@@ -316,7 +316,8 @@ of frames taken at a steady rate, looked at one sheet at a time, in order.
   and save; change them there), and the video is split at them before the sheets are made: every
   sheet shows one shot, starting from the shot's first frame, so the model never has to tell a
   cut from a movement. **Every sheet is full**: a shot gets the sheets its frames need at the
-  chosen rate and then as many evenly spaced frames as fill them (a 3 s shot at 2 a second needs
+  chosen rate and then as many frames as fill them, evenly spaced from the shot's first frame to
+  its last, so the moment right before a cut is always seen (a 3 s shot at 2 a second needs
   7 frames, so 2 sheets, filled with 12 frames: about 4 a second, the same 2 requests), so the
   rate is never below the one chosen; only a shot too short to have that many frames keeps fewer. Each request names its shot, and the first sheet
   after a cut says a cut comes right before it. The Video panel shows the shot count and cut

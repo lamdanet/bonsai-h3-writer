@@ -15,8 +15,9 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   time printed on it, looked at one sheet a request in order with the notes so far, then the
   description (Summary, Shots, Timeline, Subjects, Camera, Place) to copy or open in Chat. Videos
   with several shots are split at their cuts (shared with Watch and Convert) before the sheets
-  are made, so every sheet shows one shot and each request is told its shot; a shot's last sheet is filled up
-  with more frames, so every sheet is full. Saved per video,
+  are made, so every sheet shows one shot and each request is told its shot; a shot's sheets are filled up
+  with more frames, evenly spaced from its first frame to its last, so every sheet is full and
+  the moment right before a cut is always seen. Saved per video,
   frame rate and frames per sheet; the settings are remembered; Stop and Go on. Also
   `bh3 describe-video`.
 - **Frames of a video as pictures** - any frame, at the video's full size, as a PNG. On the

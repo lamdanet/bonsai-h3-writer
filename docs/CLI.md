@@ -583,7 +583,8 @@ request.
 The video's cuts are the saved ones of Watch and Convert, else found with ffmpeg and saved for
 them. The video is split at them first: every sheet shows one shot, and each request names its
 shot. Every sheet is full: a shot gets the sheets its frames at `--fps` need, filled with that many
-evenly spaced frames (so `--fps` is the least rate). `--json` gives each sheet's `shot`.
+frames evenly spaced from its first frame to its last (so `--fps` is the least rate and the frame
+right before a cut is always on a sheet). `--json` gives each sheet's `shot`.
 
 | Option | Meaning |
 |---|---|

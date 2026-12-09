@@ -10,8 +10,9 @@
 //!   with the shot's first frame; each request names its shot (and a cut just before it), and the
 //!   description gets a Shots heading.
 //! - **Full sheets** ([`shot_times`]): a shot gets the sheets its frames at [`Setup::fps`] need,
-//!   and then as many frames, evenly spaced, as fill them; so a shot's rate is at least the
-//!   chosen one and no request carries a half-empty sheet.
+//!   and then as many frames, evenly spaced from its first frame to its last, as fill them; so a
+//!   shot's rate is at least the chosen one, the moment before a cut is always seen and no request
+//!   carries a half-empty sheet.
 //! - The sheets are watched one a request, in order ([`Ask::Sheet`]), each with the notes so far.
 //! - [`Ask::Summary`] turns every note into the description: Summary, Shots, Timeline, Subjects,
 //!   Camera, Place.
@@ -42,8 +43,8 @@ pub const TEMPERATURE: f32 = 0.3;
 pub const SHEET_MAX_TOKENS: u32 = 2_400;
 pub const SUMMARY_MAX_TOKENS: u32 = 3_500;
 pub const SAVED_DIR: &str = "video_describe";
-/// The kind of saved file: 4 = sheets made shot by shot, every sheet full (older ones are made again).
-const SAVED_VERSION: u32 = 4;
+/// The kind of saved file: 5 = sheets made shot by shot, every sheet full, to each shot's last frame (older ones are made again).
+const SAVED_VERSION: u32 = 5;
 
 pub const SYSTEM_PROMPT: &str = "You watch videos the way a careful person studies them: as sheets of frames \
 taken at a steady rate, read left to right and top to bottom, each frame with its time in seconds printed in its \
@@ -384,7 +385,8 @@ pub fn make_saved(
     let mut sheets = Vec::new();
     for (k, (start, end)) in shot_spans(cuts, length).into_iter().enumerate() {
         let (first, last) = (frame_index(frames, start), frames.index_at((end - 1e-3).max(start)));
-        let mut times = shot_times(start, end, setup.fps, per, last.saturating_sub(first) + 1);
+        let last_t = crate::frames::frame_time(last, frames.fps);
+        let mut times = shot_times(start, end, last_t, setup.fps, per, last.saturating_sub(first) + 1);
         times.dedup_by_key(|t| frame_index(frames, *t));
         for group in times.chunks(per) {
             let cells: Vec<PathBuf> = group.iter().map(|&t| frames.frame(frame_index(frames, t))).collect();
@@ -406,14 +408,18 @@ pub fn make_saved(
     })
 }
 
-/// The frame times of a shot from `start` to `end`: the sheets of `per` its frames at `fps` need
-/// (7 frames at 6 a sheet: 2), filled with as many evenly spaced frames (12), from its first
-/// frame; at most the shot's `available` decoded frames.
-pub fn shot_times(start: f32, end: f32, fps: f32, per: usize, available: usize) -> Vec<f32> {
+/// The frame times of a shot from `start` to `end` whose last frame shows at `last`: the sheets of
+/// `per` its frames at `fps` need (7 frames at 6 a sheet: 2), filled with as many evenly spaced
+/// frames (12) from its first frame to its last (the moment before a cut is always seen); at most
+/// the shot's `available` decoded frames.
+pub fn shot_times(start: f32, end: f32, last: f32, fps: f32, per: usize, available: usize) -> Vec<f32> {
     let steady = sample_times(start, end, fps).len();
     let per = per.max(1);
     let n = (steady.div_ceil(per).max(1) * per).min(available.max(1));
-    let step = (end - start).max(0.0) / n as f32;
+    let step = match n {
+        1 => 0.0,
+        _ => (last - start).max(0.0) / (n - 1) as f32,
+    };
     (0..n).map(|i| ((start + step * i as f32) * 1000.0).round() / 1000.0).collect()
 }
 
@@ -703,15 +709,18 @@ mod tests {
         assert_eq!(sample_times(1.2, 1.5, 2.0), vec![1.2]);
         assert_eq!(sample_times(3.04, 4.62, 2.0), vec![3.04, 3.54, 4.04, 4.54]);
         // Every sheet full: 7 frames at 2 a second need 2 sheets of 6, so the shot gets 12.
-        let first = shot_times(0.0, 3.04, 2.0, 6, 73);
-        assert_eq!((first.len(), first[0], first[1]), (12, 0.0, 0.253));
-        assert!(*first.last().unwrap() < 3.04);
+        // From the shot's first frame to its last (3 s at 24 a second, right before the cut).
+        let first = shot_times(0.0, 3.04, 3.0, 2.0, 6, 73);
+        assert_eq!((first.len(), first[0], first[1], first[11]), (12, 0.0, 0.273, 3.0));
+        // 0-2.42 s at 4 a second: 10 frames, 2 sheets of 6 ending on the last frame, 2.375 s.
+        let quick = shot_times(0.0, 2.42, 2.375, 4.0, 6, 58);
+        assert_eq!((quick.len(), quick[11]), (12, 2.375));
         // 4 frames need 1 sheet: 6; with 4 a sheet, exactly 1 sheet of 4.
-        assert_eq!(shot_times(3.04, 4.62, 2.0, 6, 38).len(), 6);
-        assert_eq!(shot_times(3.04, 4.62, 2.0, 4, 38), vec![3.04, 3.435, 3.83, 4.225]);
-        // A very short shot keeps the distinct frames it has.
-        assert_eq!(shot_times(1.2, 1.4, 2.0, 6, 5).len(), 5);
-        assert_eq!(shot_times(1.2, 1.4, 2.0, 6, 0).len(), 1);
+        assert_eq!(shot_times(3.04, 4.62, 4.583, 2.0, 6, 38).len(), 6);
+        assert_eq!(shot_times(3.04, 4.62, 4.58, 2.0, 4, 38), vec![3.04, 3.553, 4.067, 4.58]);
+        // A very short shot keeps the distinct frames it has; one frame is its first.
+        assert_eq!(shot_times(1.2, 1.4, 1.375, 2.0, 6, 5).len(), 5);
+        assert_eq!(shot_times(1.2, 1.4, 1.375, 2.0, 6, 0), vec![1.2]);
     }
 
     #[test]
