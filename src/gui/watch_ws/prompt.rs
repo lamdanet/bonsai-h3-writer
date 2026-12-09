@@ -134,31 +134,9 @@ fn undescribed(st: &WatchState) -> Vec<(String, PathBuf, RefRole)> {
         .collect()
 }
 
-/// Copy motion: descriptions the prompt needs are still missing (and none of them failed: a failed
-/// one is not asked again by itself, and the plan goes on without it).
-pub(super) fn looks_pending(st: &WatchState) -> bool {
-    let missing = undescribed(st);
-    !missing.is_empty() && !missing.iter().all(|(key, _, _)| st.prompt_jobs.failed.iter().any(|f| f.0 == *key))
-}
-
-/// Descriptions are being asked for.
-pub(super) fn looking(st: &WatchState) -> bool {
-    !st.prompt_jobs.describing.is_empty()
-}
-
-/// Ask for the missing descriptions (on the next frame).
-pub(super) fn ask_looks(st: &mut WatchState) {
-    st.prompt_jobs.armed = true;
-}
-
 /// The ticked shots with their texts, when every one is written.
 pub(super) fn shots_of(st: &WatchState) -> Option<Vec<SavedShot>> {
-    let shots = watched(st)?;
-    // Motion transfer: each shot as written again for the picture's character and place, when it is.
-    match st.transfer && st.saved.copy.adapts() {
-        true => Some(shots.iter().map(|s| st.saved.copy.transfer_shot(s).unwrap_or_else(|| s.clone())).collect()),
-        false => Some(shots),
-    }
+    watched(st)
 }
 
 /// The ticked shots as watched (their texts, every one written).
@@ -214,16 +192,10 @@ pub(super) fn stale(st: &WatchState) -> bool {
     now.as_deref() != Some(setup.made_from.as_str())
 }
 
-/// The step that makes the prompt on this page.
-pub(super) fn prompt_step(st: &WatchState) -> u8 {
-    if st.transfer || st.copy {
-        6
-    } else {
-        5
-    }
-}
+/// The step that makes the prompt.
+const PROMPT_STEP: u8 = 5;
 
-/// Stop writing the prompt (and, on Motion transfer, writing the shots for the picture first).
+/// Stop writing the prompt.
 pub(super) fn stop_writing(app: &mut AppState) {
     app.watch.prompt_jobs.write_after = false;
     if let Some((id, _)) = app.watch.prompt_jobs.writing.take() {
@@ -241,17 +213,6 @@ pub(super) fn relint(st: &mut WatchState) {
         }
         _ => None,
     };
-}
-
-/// Who and where, in a line (step 4 folded): the picture's subject and the place.
-pub(super) fn who_where(st: &WatchState) -> String {
-    let setup = &st.saved.prompt;
-    let name = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
-    video_prompt::summary(
-        setup,
-        &name(setup.picture.as_deref()).unwrap_or_default(),
-        &name(setup.place_picture.as_deref()).unwrap_or_default(),
-    )
 }
 
 /// Step 4, Change (optional): a picture, and for each part of the subject and the place where it
@@ -625,12 +586,11 @@ pub(super) fn tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptA
     let shots = shots_of(st);
     let src = st.src.clone();
     let video_len = st.frames.as_ref().map(|f| f.length_s);
-    let transfer = st.transfer;
     let lint = st.prompt_jobs.lint.clone();
     let setup = &mut st.saved.prompt;
     if setup.prompt.trim().is_empty() {
         let text =
-            format!("No prompt yet: Make the prompt (step {}, left) once the shots are watched.", prompt_step(st));
+            format!("No prompt yet: Make the prompt (step {}, left) once the shots are watched.", PROMPT_STEP);
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         return;
     }
@@ -638,16 +598,13 @@ pub(super) fn tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptA
         let text = format!(
             "{} This prompt is from before the last change (shots, picture or text). Make the prompt again (step {}).",
             icons::WARN,
-            prompt_step(st)
+            PROMPT_STEP
         );
         ui.add(egui::Label::new(RichText::new(text).color(Palette::WARN)).wrap());
     }
     let setup = &mut st.saved.prompt;
     let without = (!setup.with_video).then(|| variants::without_video(&setup.prompt)).flatten();
-    // Motion transfer shows its own (with the input video it makes).
-    if !transfer {
-        comfy_line(ui, setup, shots.as_deref(), src.as_deref(), video_len);
-    }
+    comfy_line(ui, setup, shots.as_deref(), src.as_deref(), video_len);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let shown = without.as_deref().unwrap_or(&setup.prompt);

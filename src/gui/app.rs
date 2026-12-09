@@ -34,22 +34,14 @@ pub enum Workspace {
     /// page.
     #[default]
     Watch,
-    /// A watched video's movements done by another subject, with no video in the render and no
-    /// times inside a shot (Watch's video and watching, shared).
-    CopyMotion,
-    /// A watched video's motion on another subject WITH the video as <Video 1>, the ticked shots
-    /// made into ComfyUI's input video (Watch's video and watching, shared).
-    MotionTransfer,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 10] {
+    pub fn all() -> [Workspace; 8] {
         [
             Workspace::Watch,
-            Workspace::MotionTransfer,
-            Workspace::CopyMotion,
             Workspace::Nodes,
             Workspace::History,
             Workspace::Chat,
@@ -66,8 +58,6 @@ impl Workspace {
             Workspace::Library => "Library",
             Workspace::Convert => "Convert",
             Workspace::Watch => "Watch",
-            Workspace::CopyMotion => "Copy motion",
-            Workspace::MotionTransfer => "Motion transfer",
             Workspace::History => "History",
             Workspace::Server => "Model",
             Workspace::Settings => "Settings",
@@ -81,8 +71,6 @@ impl Workspace {
             Workspace::Library => icons::LIBRARY,
             Workspace::Convert => icons::FILM_STRIP,
             Workspace::Watch => icons::WATCH,
-            Workspace::CopyMotion => icons::COPY_MOTION,
-            Workspace::MotionTransfer => icons::MOTION_TRANSFER,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
             Workspace::Settings => icons::SETTINGS,
@@ -97,10 +85,6 @@ impl Workspace {
             Workspace::Library => "System prompts, templates, fixes and guides",
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Watch => "A video to its prompt, step by step: {model} watches it, you change what you like",
-            Workspace::CopyMotion => {
-                "A video's movements done by the subject of a picture: no video in ComfyUI, each movement given time"
-            }
-            Workspace::MotionTransfer => "Make the subject of your picture move like a video",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The model server: which model runs, its files and the GPU",
             Workspace::Settings => "Look, prompt writing and the model server",
@@ -108,7 +92,8 @@ impl Workspace {
         model.fill(text)
     }
     /// From a name like `watch`, `chat`, `model` / `server` (`bonsai`: the page's old name). The
-    /// removed pages (Write, New action, Review, Camera, Fix, LoRAs) give none: Watch opens.
+    /// removed pages (Write, New action, Review, Camera, Fix, LoRAs, Copy motion,
+    /// Motion transfer) give none: Watch opens.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "nodes" | "node" => Some(Workspace::Nodes),
@@ -116,8 +101,6 @@ impl Workspace {
             "library" => Some(Workspace::Library),
             "convert" | "prep" => Some(Workspace::Convert),
             "watch" => Some(Workspace::Watch),
-            "copy motion" | "copy" | "copy-motion" => Some(Workspace::CopyMotion),
-            "motion transfer" | "transfer" | "motion-transfer" => Some(Workspace::MotionTransfer),
             "history" => Some(Workspace::History),
             "server" | "model" | "bonsai" | "models" => Some(Workspace::Server),
             "settings" => Some(Workspace::Settings),
@@ -715,8 +698,6 @@ impl eframe::App for BonsaiApp {
             Workspace::Library => library_ws::show(&mut self.state, ctx),
             Workspace::Convert => super::convert_ws::show(&mut self.state, ctx),
             Workspace::Watch => super::watch_ws::show(&mut self.state, ctx),
-            Workspace::CopyMotion => super::watch_ws::show_copy(&mut self.state, ctx),
-            Workspace::MotionTransfer => super::watch_ws::show_transfer(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),
             Workspace::Settings => settings::show(&mut self.state, ctx),

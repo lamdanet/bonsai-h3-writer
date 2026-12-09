@@ -576,7 +576,7 @@ fn list_area(app: &mut AppState, ui: &mut Ui) {
         empty_list(
             ui,
             "No prompts yet",
-            "Prompts written by Watch, Motion transfer, Copy motion, Nodes and bh3 are saved here.",
+            "Prompts written by Watch, Nodes and bh3 are saved here.",
             "Reload",
             Action::Refresh,
             &mut actions,
