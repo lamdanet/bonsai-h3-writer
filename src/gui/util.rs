@@ -67,6 +67,15 @@ pub fn pick_file(title: &str, filter: &str, extensions: &[&str], start: Option<&
     dialog.pick_file()
 }
 
+/// Native "open files" dialog for several files of the given extensions.
+pub fn pick_files(title: &str, filter: &str, extensions: &[&str], start: Option<&Path>) -> Vec<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(title).add_filter(filter, extensions);
+    if let Some(dir) = start.and_then(|p| if p.is_dir() { Some(p) } else { p.parent() }).filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.pick_files().unwrap_or_default()
+}
+
 /// Native "open images" dialog (several files).
 pub fn pick_images(title: &str) -> Vec<PathBuf> {
     rfd::FileDialog::new().set_title(title).add_filter("Images", &IMAGE_EXTENSIONS).pick_files().unwrap_or_default()
