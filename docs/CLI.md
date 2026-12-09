@@ -571,7 +571,7 @@ ComfyUI: H3 reads every frame of the video as 1/24 s - give it a 24 fps copy, si
 ## describe-video
 
 ```text
-bh3 describe-video <VIDEO> [--fps 1-8] [--per-sheet 4|6|9] [--again] [--sheets-only] [--ffmpeg FILE] [options]
+bh3 describe-video <VIDEO> [--fps 1-8] [--per-sheet 4|6|9] [--thinking LEVEL] [--again] [--sheets-only] [--ffmpeg FILE] [options]
 ```
 
 Describes a video the way Claude watches one (the app's **Describe** page): frames every 1/fps
@@ -591,6 +591,7 @@ right before a cut is always on a sheet). `--json` gives each sheet's `shot`.
 |---|---|
 | `VIDEO` | the video (anything ffmpeg reads) |
 | `--fps N` | frames a second on the sheets, 1 to 8 [default: the video's last, else the Describe page's, else 2] |
+| `--thinking LEVEL` | thinking for each sheet's notes: `off`, `low`, `medium` (High in the app), `high` (xhigh) [default: the Describe page's, else high]; the description always thinks high |
 | `--per-sheet N` | frames on one sheet: 4 (2x2), 6 (3x2 portrait, 2x3 landscape) or 9 (3x3) [default: as `--fps`, else 6] |
 | `--again` | drop the saved notes and description of this video and start over |
 | `--sheets-only` | only make the sheets and print their paths (no model) |
@@ -600,7 +601,7 @@ right before a cut is always on a sheet). `--json` gives each sheet's `shot`.
 Every answer is saved per video, frame rate and frames per sheet as it comes
 (`<config folder>\video_describe\<key>-<fps>fps.json`, `-<n>a-sheet` added when not 6; shared with
 the app), so running it again goes on where it stopped. Prints the description; with `--json`:
-`description`, `cuts` (seconds), `sheets[]` (`path`, `start_s`, `end_s`, `notes`),
+`description`, `cuts` (seconds), `sheets[]` (`path`, `shot`, `start_s`, `end_s`, `notes`, `thinking`, `took_s`),
 `started_server`, `stopped_server`, `warnings`.
 
 ## frame

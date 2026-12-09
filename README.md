@@ -311,7 +311,10 @@ of frames taken at a steady rate, looked at one sheet at a time, in order.
   default (1 to 8: more catches quicker movements but makes more sheets). **Frames per sheet** is
   6 by default (3x2 for a portrait video, 2x3 for a landscape one); 4 (2x2) makes more, smaller
   sheets with frames as big, 9 (3x3) fewer sheets with smaller frames. The panel shows how big
-  each frame is on its sheet.
+  each frame is on its sheet. **Thinking for notes** is Off, Low, High or xhigh (xhigh by
+  default): how much the model thinks over each sheet; Off is fastest, xhigh follows movement
+  most carefully but is slowest. It can change during a run (from the next sheet) and keeps the
+  notes; the description always thinks at xhigh.
 - **Shots first**: the video's cuts are found when it opens (the same cuts Watch and Convert use
   and save; change them there), and the video is split at them before the sheets are made: every
   sheet shows one shot, starting from the shot's first frame, so the model never has to tell a
@@ -335,8 +338,9 @@ of frames taken at a steady rate, looked at one sheet at a time, in order.
 - The middle shows the **Sheets** (exactly what the model sees, the one being read marked; click
   one to show its file), the **Notes** and the **Description**. The Notes are a card per sheet
   under its shot: the sheet small beside its notes (hover to see it large, click to show its
-  file), each line's time in colour, a **Copy** on every card and **Copy all notes**; the sheet
-  being read shows its answer as it is written. The Description is a card per section (Summary,
+  file), each line's time in colour, the thinking it was written with and how long it took, a
+  **Copy** on every card and **Copy all notes**; the sheet being read shows the model's thinking
+  as it comes (open while it thinks, as in Chat) and then its answer as it is written. The Description is a card per section (Summary,
   Shots, Timeline, Subjects, Camera, Place) with its own **Copy**, plus **Copy all** and **Open
   in Chat**; copied text has no markdown marks. Each request thinks at xhigh, a minute or more each. **Stop** keeps what is
   answered and **Go on** continues; everything is saved per video, frame rate and frames per

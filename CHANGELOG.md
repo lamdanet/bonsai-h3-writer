@@ -21,7 +21,9 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   the moment right before a cut is always seen. Saved per video,
   frame rate and frames per sheet; the settings are remembered; Stop and Go on. Notes are a
   card per sheet (the sheet beside its notes, times in colour, Copy on each, Copy all notes) and
-  the description a card per section, each with its own Copy. Also `bh3 describe-video`.
+  the description a card per section, each with its own Copy. Thinking for notes: Off, Low, High
+  or xhigh (describe-video --thinking); each card shows the thinking and time it took, and the
+  sheet being read shows its thinking live as in Chat. Also `bh3 describe-video`.
 - **Frames of a video as pictures** - any frame, at the video's full size, as a PNG. On the
   Convert page: **Save this frame** (the player's frame), **Save last frame**, and **Frames of
   videos** (the first or last frame of several videos at once), saved in the Save as folder. In
