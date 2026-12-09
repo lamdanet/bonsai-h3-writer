@@ -581,8 +581,8 @@ the notes so far, then the description from all the notes, with the headings Sum
 request.
 
 The video's cuts are the saved ones of Watch and Convert, else found with ffmpeg and saved for
-them. The first frame of every shot is on the sheets too (yellow border, `SHOT n`), and each
-request names the shots its sheet shows.
+them. The video is split at them first: every sheet shows one shot (its frames spread evenly
+over the shot's sheets), and each request names its shot. `--json` gives each sheet's `shot`.
 
 | Option | Meaning |
 |---|---|

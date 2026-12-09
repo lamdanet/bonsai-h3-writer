@@ -312,11 +312,13 @@ of frames taken at a steady rate, looked at one sheet at a time, in order.
   6 by default (3x2 for a portrait video, 2x3 for a landscape one); 4 (2x2) makes more, smaller
   sheets with frames as big, 9 (3x3) fewer sheets with smaller frames. The panel shows how big
   each frame is on its sheet.
-- **Shots**: the video's cuts are found when it opens (the same cuts Watch and Convert use and
-  save; change them there). The first frame of every shot is on the sheets too, with a yellow
-  border and **SHOT n**, so even a shot shorter than the gap between frames is seen. Each request
-  tells the model which shots its sheet shows and that a cut is no movement. The Video panel
-  shows the shot count and cut times, and each sheet's title its shots.
+- **Shots first**: the video's cuts are found when it opens (the same cuts Watch and Convert use
+  and save; change them there), and the video is split at them before the sheets are made: every
+  sheet shows one shot, starting from the shot's first frame, so the model never has to tell a
+  cut from a movement. A shot's frames are spread evenly over its sheets (7 frames at 6 a sheet:
+  4 and 3), and every frame is the same size. Each request names its shot, and the first sheet
+  after a cut says a cut comes right before it. The Video panel shows the shot count and cut
+  times; the Sheets tab shows the sheets under each shot.
 - **Describe** sends one sheet a request, in order, each with the notes written so far: as many
   looks as there are sheets. The model writes what happens: every subject and what it does, the
   camera's framing, moves and cuts, the place, the light and any text on screen.

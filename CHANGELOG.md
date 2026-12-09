@@ -14,8 +14,8 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
   rate (1 to 8 a second, 2 by default) on contact sheets of 4, 6 or 9 frames with each frame's
   time printed on it, looked at one sheet a request in order with the notes so far, then the
   description (Summary, Shots, Timeline, Subjects, Camera, Place) to copy or open in Chat. Videos
-  with several shots: the cuts (shared with Watch and Convert) put every shot's first frame on
-  the sheets with a yellow border and SHOT n, and each request is told its shots. Saved per video,
+  with several shots are split at their cuts (shared with Watch and Convert) before the sheets
+  are made, so every sheet shows one shot and each request is told its shot. Saved per video,
   frame rate and frames per sheet; the settings are remembered; Stop and Go on. Also
   `bh3 describe-video`.
 - **Frames of a video as pictures** - any frame, at the video's full size, as a PNG. On the
