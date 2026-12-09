@@ -34,14 +34,18 @@ pub enum Workspace {
     /// page.
     #[default]
     Watch,
+    /// A video described the way Claude watches one: timed contact sheets read in order, closer
+    /// looks at fast moments, then the description.
+    Describe,
     Server,
     Settings,
 }
 
 impl Workspace {
-    pub fn all() -> [Workspace; 8] {
+    pub fn all() -> [Workspace; 9] {
         [
             Workspace::Watch,
+            Workspace::Describe,
             Workspace::Nodes,
             Workspace::History,
             Workspace::Chat,
@@ -58,6 +62,7 @@ impl Workspace {
             Workspace::Library => "Library",
             Workspace::Convert => "Convert",
             Workspace::Watch => "Watch",
+            Workspace::Describe => "Describe",
             Workspace::History => "History",
             Workspace::Server => "Model",
             Workspace::Settings => "Settings",
@@ -71,6 +76,7 @@ impl Workspace {
             Workspace::Library => icons::LIBRARY,
             Workspace::Convert => icons::FILM_STRIP,
             Workspace::Watch => icons::WATCH,
+            Workspace::Describe => icons::DESCRIBE,
             Workspace::History => icons::HISTORY,
             Workspace::Server => icons::SERVER,
             Workspace::Settings => icons::SETTINGS,
@@ -85,6 +91,9 @@ impl Workspace {
             Workspace::Library => "System prompts, templates, fixes and guides",
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Watch => "A video to its prompt, step by step: {model} watches it, you change what you like",
+            Workspace::Describe => {
+                "{model} describes a video the way Claude watches one: timed frame sheets in order, then what happens"
+            }
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The model server: which model runs, its files and the GPU",
             Workspace::Settings => "Look, prompt writing and the model server",
@@ -101,6 +110,7 @@ impl Workspace {
             "library" => Some(Workspace::Library),
             "convert" | "prep" => Some(Workspace::Convert),
             "watch" => Some(Workspace::Watch),
+            "describe" | "describe video" | "describe-video" => Some(Workspace::Describe),
             "history" => Some(Workspace::History),
             "server" | "model" | "bonsai" | "models" => Some(Workspace::Server),
             "settings" => Some(Workspace::Settings),
@@ -170,6 +180,7 @@ pub struct AppState {
     /// The Convert workspace.
     pub convert: super::convert_ws::ConvertState,
     pub watch: super::watch_ws::WatchState,
+    pub describe: super::describe_ws::DescribeState,
     pub server_ws: server_ws::ServerWsState,
     /// Downloads, imports and the Models area.
     pub models: models_ws::ModelsState,
@@ -434,6 +445,7 @@ impl BonsaiApp {
             library_ws: library_ws::LibraryState::default(),
             convert: Default::default(),
             watch: Default::default(),
+            describe: Default::default(),
             server_ws: server_ws::ServerWsState::default(),
             models: models_ws::ModelsState::default(),
             activity: None,
@@ -502,6 +514,7 @@ impl BonsaiApp {
                     chat::on_event(&mut self.state, &other);
                     library_ws::on_event(&mut self.state, &other);
                     super::watch_ws::on_event(&mut self.state, &other);
+                    super::describe_ws::on_event(&mut self.state, &other);
                     history_ws::on_event(&mut self.state, &other);
                     server_ws::on_event(&mut self.state, &other);
                     models_ws::on_event(&mut self.state, &other);
@@ -698,6 +711,7 @@ impl eframe::App for BonsaiApp {
             Workspace::Library => library_ws::show(&mut self.state, ctx),
             Workspace::Convert => super::convert_ws::show(&mut self.state, ctx),
             Workspace::Watch => super::watch_ws::show(&mut self.state, ctx),
+            Workspace::Describe => super::describe_ws::show(&mut self.state, ctx),
             Workspace::History => history_ws::show(&mut self.state, ctx),
             Workspace::Server => server_ws::show(&mut self.state, ctx),
             Workspace::Settings => settings::show(&mut self.state, ctx),

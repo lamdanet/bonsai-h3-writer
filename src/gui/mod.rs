@@ -5,6 +5,7 @@
 pub mod app;
 pub mod chat;
 pub mod convert_ws;
+pub mod describe_ws;
 pub mod history_ws;
 pub mod library_ws;
 pub mod lora_panel;

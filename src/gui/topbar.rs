@@ -35,7 +35,7 @@ const NAV_GAP: f32 = 4.0;
 pub const SCALE_MIN: f32 = 0.75;
 pub const SCALE_MAX: f32 = 2.0;
 const SCALE_STEP: f32 = 0.1;
-/// Ctrl+1..8 select the workspaces in [`Workspace::all`] order (9 is spare).
+/// Ctrl+1..9 select the workspaces in [`Workspace::all`] order.
 const WORKSPACE_KEYS: [Key; 9] =
     [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
 /// egui memory key of the About dialog's open flag.

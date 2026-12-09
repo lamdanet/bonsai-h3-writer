@@ -375,10 +375,11 @@ fn left_parts(app: &AppState) -> (Vec<Part>, Option<String>) {
         Workspace::History
         | Workspace::Convert
         | Workspace::Watch
+        | Workspace::Describe
         | Workspace::Server
         | Workspace::Settings => &[],
     };
-    for (key, what) in hints.iter().chain(&[("Ctrl+1…8", "Workspaces")]) {
+    for (key, what) in hints.iter().chain(&[("Ctrl+1…9", "Workspaces")]) {
         parts.push(Part::Key(key.to_string()));
         parts.push(Part::Text(what.to_string(), Palette::TEXT_DIM));
     }
