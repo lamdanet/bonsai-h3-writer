@@ -91,6 +91,12 @@ struct Acts {
 
 pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let ffmpeg = video::find_ffmpeg(app.config.ffmpeg_path.as_deref());
+    // `BH3_DESCRIBE_VIDEO=<file>` (screenshots): open that video once.
+    if app.describe.src.is_none() && app.describe.error.is_none() {
+        if let Some(path) = std::env::var_os("BH3_DESCRIBE_VIDEO").map(PathBuf::from) {
+            open(app, ctx, path, ffmpeg.as_deref());
+        }
+    }
     let dropped = ctx.input(|i| video_panel::dropped_video(&i.raw.dropped_files));
     if let Some(path) = dropped {
         if !app.describe.busy() {
@@ -545,10 +551,27 @@ fn middle(ui: &mut Ui, st: &mut DescribeState, now: f64, model: &str, acts: &mut
     }
 }
 
-/// One sheet, as wide as the page allows (at most its own size).
-fn sheet_image(ui: &mut Ui, sheet: &vd::Sheet, acts: &mut Acts) {
-    let width = ui.available_width().min(vd::SHEET_SIDE as f32);
-    let resp = ui.add(egui::Image::new(util::file_uri(&sheet.path)).max_width(width).sense(egui::Sense::click()));
+/// Sheets side by side (one part, one request), sharing the page's width.
+fn sheet_row(ui: &mut Ui, sheets: &[vd::Sheet], acts: &mut Acts) {
+    // Every sheet the same size, also a part's lone last sheet.
+    let n = sheets.len().max(vd::SHEETS_PER_PART) as f32;
+    let gap = ui.spacing().item_spacing.x;
+    let width = ((ui.available_width() - gap * (n - 1.0)) / n).clamp(120.0, vd::SHEET_SIDE as f32);
+    ui.horizontal_wrapped(|ui| {
+        for sheet in sheets {
+            sheet_image(ui, sheet, width, acts);
+        }
+    });
+}
+
+/// One sheet `width` wide.
+fn sheet_image(ui: &mut Ui, sheet: &vd::Sheet, width: f32, acts: &mut Acts) {
+    // Sized by the width only: an image fitted to the space left would shrink every sheet after
+    // the first to nothing in the scroll area.
+    let image = egui::Image::new(util::file_uri(&sheet.path))
+        .fit_to_exact_size(egui::vec2(width, f32::INFINITY))
+        .sense(egui::Sense::click());
+    let resp = ui.add(image);
     let (a, b) = (sheet.times[0], *sheet.times.last().unwrap_or(&sheet.times[0]));
     let tip = format!("{} to {} s, {} frames · click to show the file", vd::secs(a), vd::secs(b), sheet.times.len());
     if resp.on_hover_text(tip).clicked() {
@@ -570,10 +593,7 @@ fn sheets_tab(ui: &mut Ui, saved: &Saved, acts: &mut Acts) {
         let mark = if part.notes.is_some() { icons::CHECK } else { "" };
         let title = format!("Part {} · {} to {} s {mark}", n + 1, vd::secs(part.start_s), vd::secs(part.end_s));
         ui.label(RichText::new(title).strong());
-        for sheet in &part.sheets {
-            sheet_image(ui, sheet, acts);
-            ui.add_space(4.0);
-        }
+        sheet_row(ui, &part.sheets, acts);
         for c in saved.closer.iter().filter(|c| c.part == n && !c.sheets.is_empty()) {
             let title = format!(
                 "Closer look · {} to {} s at {} frames a second",
@@ -582,10 +602,7 @@ fn sheets_tab(ui: &mut Ui, saved: &Saved, acts: &mut Acts) {
                 vd::secs(vd::CLOSER_FPS)
             );
             ui.label(RichText::new(title).color(Palette::INFO));
-            for sheet in &c.sheets {
-                sheet_image(ui, sheet, acts);
-                ui.add_space(4.0);
-            }
+            sheet_row(ui, &c.sheets, acts);
         }
         ui.add_space(10.0);
     }
