@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _};
 use bh3::service::{Command, Event, JobId};
-use bh3::video::{self, RenderInfo, VideoScan};
+use bh3::video::{self, FrameAt, RenderInfo, VideoScan};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Margin, Rect, RichText, Sense, Ui};
 use serde::{Deserialize, Serialize};
 
@@ -388,9 +388,11 @@ pub fn mention_text(name: &str) -> String {
 pub const MENTION_NOTE: &str = "(In my message, @[name] means the attached file, picture or video with that name.)";
 
 /// What was done to a chip of the message box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ChipAct {
     Remove,
+    /// Videos: attach this frame as a picture.
+    Frame(FrameAt),
     /// Clicked: put its name in the message at the cursor.
     Mention,
     /// Double-clicked (text files): rename it.
@@ -460,9 +462,10 @@ pub fn file_chip(ui: &mut Ui, file: &ChatFile) -> Option<ChipAct> {
     act
 }
 
-/// A video tile of the message box: its first still, the name and length (or "Reading..."), a remove
-/// button. Its still mentions it (click or drag).
-pub fn video_chip(ui: &mut Ui, video: &PendingVideo) -> Option<ChipAct> {
+/// A video tile of the message box: its first still, the name and length (or "Reading..."), a frame
+/// menu and a remove button. Its still mentions it (click or drag). `at_text` is the frame menu's
+/// typed time or frame number.
+pub fn video_chip(ui: &mut Ui, video: &PendingVideo, at_text: &mut String) -> Option<ChipAct> {
     let mut act = None;
     let name = super::file_name(&video.path);
     chip_frame().show(ui, |ui| {
@@ -504,12 +507,57 @@ pub fn video_chip(ui: &mut Ui, video: &PendingVideo) -> Option<ChipAct> {
                     }
                 };
             });
+            if let Some(at) = frame_menu(ui, at_text) {
+                act = Some(ChipAct::Frame(at));
+            }
             if remove_button(ui, "Remove this video") {
                 act = Some(ChipAct::Remove);
             }
         });
     });
     act
+}
+
+/// A video chip's frame menu: the first, the last, or the frame at a typed time or number.
+fn frame_menu(ui: &mut Ui, at_text: &mut String) -> Option<FrameAt> {
+    let mut picked = None;
+    let button = RichText::new(icons::IMAGE).color(Palette::TEXT_DIM);
+    ui.menu_button(button, |ui| {
+        ui.label(RichText::new("Attach a frame as a picture (full size)").small().color(Palette::TEXT_DIM));
+        if ui.button("First frame").clicked() {
+            picked = Some(FrameAt::First);
+        }
+        if ui.button("Last frame").clicked() {
+            picked = Some(FrameAt::Last);
+        }
+        ui.horizontal(|ui| {
+            let edit = ui.add(egui::TextEdit::singleline(at_text).hint_text("3.04 or f120").desired_width(96.0));
+            let parsed = FrameAt::parse(at_text);
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let tip = match &parsed {
+                Ok(_) => "The frame shown at this time (seconds or MM:SS.mmm), or frame N counted from 1 (f120)"
+                    .to_string(),
+                Err(e) => format!("{e:#}"),
+            };
+            let attach = ui.add_enabled(parsed.is_ok(), egui::Button::new("Attach")).on_hover_text(tip.clone());
+            if let Ok(at) = parsed {
+                if attach.clicked() || enter {
+                    picked = Some(at);
+                }
+            }
+        });
+        if picked.is_some() {
+            ui.close_menu();
+        }
+    })
+    .response
+    .on_hover_text("Attach one of its frames as a picture: the first, the last or any (a time or a frame number)");
+    picked
+}
+
+/// Where a chat keeps the frames taken from a video: beside its shot stills.
+pub fn frame_path(video: &Path, at: FrameAt) -> PathBuf {
+    video::frames_dir(video).join("picked").join(video::frame_name(video, at))
 }
 
 /// A picture tile's draggable part (`resp`, the whole tile): as a chip's.

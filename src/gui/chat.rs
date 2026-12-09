@@ -13,7 +13,7 @@
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context as _;
 use bh3::client::Timings;
@@ -511,6 +511,10 @@ pub struct ChatState {
     last_mention: Option<(String, String)>,
     /// Chats picked with Ctrl / Shift+click in the list (to delete together).
     picked: Vec<String>,
+    /// The time or frame number typed in a video chip's frame menu.
+    frame_at_text: String,
+    /// Frames being taken from videos for the message box.
+    frame_jobs: Vec<FrameJob>,
 }
 
 /// A text file of the message box being renamed: its name now, and the new name typed so far.
@@ -778,6 +782,7 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     ensure_loaded(app);
     track_ime(app, ctx);
     take_dropped_files(app, ctx);
+    take_frames_done(app, ctx);
     shortcuts(app, ctx);
     save_settings_when_idle(app, ctx);
     refresh_activity(app);
@@ -1397,6 +1402,55 @@ fn clear_conversation(app: &mut AppState, id: &str) {
     };
     conv.messages.clear();
     save_by_id(app, id, false);
+}
+
+/// A frame being taken from a video for the message box, on its own thread.
+type FrameJob = Arc<Mutex<Option<Result<PathBuf, String>>>>;
+
+/// Take frame `at` of `video` on a thread; [`take_frames_done`] attaches it.
+fn take_frame(app: &mut AppState, ctx: &egui::Context, video: PathBuf, at: bh3::video::FrameAt) {
+    let Some(ffmpeg) = bh3::video::find_ffmpeg(app.config.ffmpeg_path.as_deref()) else {
+        app.toast(ToastKind::Error, bh3::video::NO_FFMPEG);
+        return;
+    };
+    let job: FrameJob = Arc::new(Mutex::new(None));
+    let (out, repaint) = (job.clone(), ctx.clone());
+    let spawned = std::thread::Builder::new().name("bh3-chat-frame".into()).spawn(move || {
+        let dst = attach::frame_path(&video, at);
+        let made = bh3::video::save_frame(&ffmpeg, &video, at, &dst).map(|()| dst).map_err(|e| format!("{e:#}"));
+        if let Ok(mut g) = out.lock() {
+            *g = Some(made);
+        }
+        repaint.request_repaint();
+    });
+    match spawned {
+        Ok(_) => app.chat.frame_jobs.push(job),
+        Err(e) => app.toast(ToastKind::Error, format!("Could not start ffmpeg: {e}")),
+    }
+}
+
+/// Attach the frames taken from videos.
+fn take_frames_done(app: &mut AppState, ctx: &egui::Context) {
+    if app.chat.frame_jobs.is_empty() {
+        return;
+    }
+    let mut done = Vec::new();
+    app.chat.frame_jobs.retain(|job| match job.lock().ok().and_then(|mut g| g.take()) {
+        Some(made) => {
+            done.push(made);
+            false
+        }
+        None => true,
+    });
+    for made in done {
+        match made {
+            Ok(path) => add_attachment(app, path),
+            Err(e) => app.toast(ToastKind::Error, e),
+        }
+    }
+    if !app.chat.frame_jobs.is_empty() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
 }
 
 fn add_attachment(app: &mut AppState, path: PathBuf) {
@@ -2615,6 +2669,7 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
     if has_attachments(&app.chat) {
         let mut file_act = None;
         let mut video_act = None;
+        let at_text = &mut app.chat.frame_at_text;
         ui.horizontal_wrapped(|ui| {
             for (i, file) in app.chat.files.iter().enumerate() {
                 if let Some(act) = attach::file_chip(ui, file) {
@@ -2622,7 +2677,7 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
                 }
             }
             for (i, video) in app.chat.videos.iter().enumerate() {
-                if let Some(act) = attach::video_chip(ui, video) {
+                if let Some(act) = attach::video_chip(ui, video, at_text) {
                     video_act = Some((i, act));
                 }
             }
@@ -2645,11 +2700,15 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
                 }
                 app.chat.file_rename = Some(FileRename { text: name.clone(), name, focus: true });
             }
-            None => {}
+            Some((_, ChipAct::Frame(_))) | None => {}
         }
         match video_act {
             Some((i, ChipAct::Remove)) => {
                 app.chat.videos.remove(i);
+            }
+            Some((i, ChipAct::Frame(at))) => {
+                let video = app.chat.videos[i].path.clone();
+                take_frame(app, ui.ctx(), video, at);
             }
             Some((i, _)) => {
                 let name = file_name(&app.chat.videos[i].path);
