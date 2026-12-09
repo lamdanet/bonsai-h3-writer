@@ -455,7 +455,10 @@ fn left(
                     let on = (st.setup.fps - f).abs() < 0.01;
                     let resp = ui
                         .selectable_label(on, vd::secs(f))
-                        .on_hover_text("More frames catch quicker movements, but make more sheets and requests");
+                        .on_hover_text(
+                            "At least this many frames a second: more catch quicker movements but make more sheets \
+                             and requests. A shot's last sheet is filled up with more frames, so every sheet is full.",
+                        );
                     if resp.clicked() && !on {
                         st.setup.fps = f;
                         acts.reload = st.src.is_some();

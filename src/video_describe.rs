@@ -9,6 +9,9 @@
 //!   Watch's and Convert's) before the sheets are made, so every sheet shows one shot, starting
 //!   with the shot's first frame; each request names its shot (and a cut just before it), and the
 //!   description gets a Shots heading.
+//! - **Full sheets** ([`shot_times`]): a shot gets the sheets its frames at [`Setup::fps`] need,
+//!   and then as many frames, evenly spaced, as fill them; so a shot's rate is at least the
+//!   chosen one and no request carries a half-empty sheet.
 //! - The sheets are watched one a request, in order ([`Ask::Sheet`]), each with the notes so far.
 //! - [`Ask::Summary`] turns every note into the description: Summary, Shots, Timeline, Subjects,
 //!   Camera, Place.
@@ -39,8 +42,8 @@ pub const TEMPERATURE: f32 = 0.3;
 pub const SHEET_MAX_TOKENS: u32 = 2_400;
 pub const SUMMARY_MAX_TOKENS: u32 = 3_500;
 pub const SAVED_DIR: &str = "video_describe";
-/// The kind of saved file: 3 = sheets made shot by shot, frames spread evenly (older ones are made again).
-const SAVED_VERSION: u32 = 3;
+/// The kind of saved file: 4 = sheets made shot by shot, every sheet full (older ones are made again).
+const SAVED_VERSION: u32 = 4;
 
 pub const SYSTEM_PROMPT: &str = "You watch videos the way a careful person studies them: as sheets of frames \
 taken at a steady rate, read left to right and top to bottom, each frame with its time in seconds printed in its \
@@ -233,6 +236,16 @@ impl Saved {
         (start, end.max(start))
     }
 
+    /// Frames a second on the sheets of shot `shot` (from 1): its frames over its length.
+    pub fn shot_rate(&self, shot: usize) -> f32 {
+        let frames: usize = self.sheets.iter().filter(|s| s.shot == shot).map(|s| s.times.len()).sum();
+        let (a, b) = self.shots().get(shot.max(1) - 1).copied().unwrap_or((0.0, self.length_s));
+        match b - a > 0.0 {
+            true => (frames as f32 / (b - a) * 10.0).round() / 10.0,
+            false => self.setup.fps,
+        }
+    }
+
     /// Sheet `n`'s place in its shot: (its number in the shot from 1, the shot's sheets).
     pub fn place_in_shot(&self, n: usize) -> (usize, usize) {
         let shot = self.sheets.get(n).map_or(1, |s| s.shot);
@@ -370,7 +383,10 @@ pub fn make_saved(
     let per = setup.sheet_size();
     let mut sheets = Vec::new();
     for (k, (start, end)) in shot_spans(cuts, length).into_iter().enumerate() {
-        for group in spread(&sample_times(start, end, setup.fps), per) {
+        let (first, last) = (frame_index(frames, start), frames.index_at((end - 1e-3).max(start)));
+        let mut times = shot_times(start, end, setup.fps, per, last.saturating_sub(first) + 1);
+        times.dedup_by_key(|t| frame_index(frames, *t));
+        for group in times.chunks(per) {
             let cells: Vec<PathBuf> = group.iter().map(|&t| frames.frame(frame_index(frames, t))).collect();
             let path = dir.join(format!("sheet_{:02}.jpg", sheets.len() + 1));
             make_sheet(&cells, group, per, &path)?;
@@ -390,11 +406,15 @@ pub fn make_saved(
     })
 }
 
-/// `times` on as few sheets of at most `per` as they need, spread evenly (7 for 6 a sheet: 4 and
-/// 3, not 6 and a lone 1).
-pub fn spread(times: &[f32], per: usize) -> Vec<&[f32]> {
-    let sheets = times.len().div_ceil(per.max(1)).max(1);
-    (0..sheets).map(|i| &times[times.len() * i / sheets..times.len() * (i + 1) / sheets]).collect()
+/// The frame times of a shot from `start` to `end`: the sheets of `per` its frames at `fps` need
+/// (7 frames at 6 a sheet: 2), filled with as many evenly spaced frames (12), from its first
+/// frame; at most the shot's `available` decoded frames.
+pub fn shot_times(start: f32, end: f32, fps: f32, per: usize, available: usize) -> Vec<f32> {
+    let steady = sample_times(start, end, fps).len();
+    let per = per.max(1);
+    let n = (steady.div_ceil(per).max(1) * per).min(available.max(1));
+    let step = (end - start).max(0.0) / n as f32;
+    (0..n).map(|i| ((start + step * i as f32) * 1000.0).round() / 1000.0).collect()
 }
 
 /// The decoded frame shown at `t` (a cut's time is its own first frame).
@@ -574,12 +594,12 @@ pub fn prepare(saved: &Saved, ask: Ask) -> anyhow::Result<Prepared> {
                 }
             };
             let text = format!(
-                "{facts}\nYou see it as frames taken {} times a second, {} to a sheet, one sheet at a time, read left \
+                "{facts}\nYou see it as frames taken about {} times a second here, {} to a sheet, one sheet at a time, read left \
                  to right and top to bottom; each frame shows its time in its top-left corner.\nThis is sheet {} of \
                  {}: {} frames from {} to {} s.{shots}\n\n{before}{WHAT_TO_WRITE}\nWrite about {} to {} s only, going \
                  on from your notes. When something changes too fast between two frames to follow, or you cannot \
                  tell what happens, say so.",
-                secs(saved.setup.fps),
+                secs(saved.shot_rate(sheet.shot)),
                 saved.setup.sheet_size(),
                 n + 1,
                 saved.sheets.len(),
@@ -682,14 +702,16 @@ mod tests {
         // Each shot is sampled from its own first frame; a shot shorter than the frame gap keeps it.
         assert_eq!(sample_times(1.2, 1.5, 2.0), vec![1.2]);
         assert_eq!(sample_times(3.04, 4.62, 2.0), vec![3.04, 3.54, 4.04, 4.54]);
-        // A shot's frames spread evenly over its sheets.
-        let seven: Vec<f32> = (0..7).map(|i| i as f32).collect();
-        let sizes = |n: usize, per: usize| spread(&seven[..n], per).iter().map(|g| g.len()).collect::<Vec<_>>();
-        assert_eq!(sizes(7, 6), vec![3, 4]);
-        assert_eq!(sizes(6, 6), vec![6]);
-        assert_eq!(sizes(1, 6), vec![1]);
-        assert_eq!(sizes(7, 4), vec![3, 4]);
-        assert_eq!(spread(&seven, 6).concat(), seven);
+        // Every sheet full: 7 frames at 2 a second need 2 sheets of 6, so the shot gets 12.
+        let first = shot_times(0.0, 3.04, 2.0, 6, 73);
+        assert_eq!((first.len(), first[0], first[1]), (12, 0.0, 0.253));
+        assert!(*first.last().unwrap() < 3.04);
+        // 4 frames need 1 sheet: 6; with 4 a sheet, exactly 1 sheet of 4.
+        assert_eq!(shot_times(3.04, 4.62, 2.0, 6, 38).len(), 6);
+        assert_eq!(shot_times(3.04, 4.62, 2.0, 4, 38), vec![3.04, 3.435, 3.83, 4.225]);
+        // A very short shot keeps the distinct frames it has.
+        assert_eq!(shot_times(1.2, 1.4, 2.0, 6, 5).len(), 5);
+        assert_eq!(shot_times(1.2, 1.4, 2.0, 6, 0).len(), 1);
     }
 
     #[test]
