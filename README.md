@@ -158,7 +158,9 @@ Talk to the model directly, as in its web UI.
     folds open to its text.
   - **Videos** (mp4, mov, webm ...): ffmpeg finds the shots and each shot goes to the model as one
     picture of three frames in time order, with the video's length and shot times (at most 12
-    shots, ~1,100 tokens each). Needs ffmpeg, as for reference videos.
+    shots, ~1,100 tokens each). Needs ffmpeg, as for reference videos. The picture button on a
+    video's chip attaches one of its frames as a full-size picture: the **first**, the **last**,
+    or any - type a time (`3.04`, `00:03.040`) or a frame number (`f120`) and press Attach.
   - **ComfyUI renders** (a video ComfyUI saved its workflow in): once scanned, what it was made
     from comes along, each as its own chip you can take off before sending - its **prompt** as a
     text chip ("Prompt of H3_00029_.mp4.txt", which tells the model which video it made, the seed
@@ -194,6 +196,11 @@ A copy of an original video as a ComfyUI input for the H3 workflows, like the
 clip costs ComfyUI several GB of RAM to decode.
 
 - **Original video**: Choose or drop it; ffmpeg reads its length, size and frame rate.
+- **Frames as pictures** (PNG at the video's full size, saved in the Save as folder): **Save this
+  frame** saves the frame the player shows (`<name>_3.040s.png`), **Save last frame** the final
+  one (`<name>_last.png`), and **Frames of videos** saves the first or the last frame of several
+  videos at once, chosen in a dialog. A picture of the same name is replaced; **Show in folder**
+  and **Copy the name** follow.
 - **Player and part**: the video plays on the page (click the picture or Space; a frame back /
   on with Left / Right; 1x, 1/2x, 1/4x; **Loop** plays the part over and over). The timeline
   shows the cuts and the part between two blue handles to drag (the player shows the frame at a

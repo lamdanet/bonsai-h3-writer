@@ -25,6 +25,7 @@ A compact guide for LLM agents is in [AGENT_GUIDE.md](AGENT_GUIDE.md) (also `bh3
 - [write](#write)
 - [describe](#describe)
 - [video](#video)
+- [frame](#frame)
 - [fix](#fix)
 - [lint](#lint)
 - [forms](#forms)
@@ -565,6 +566,35 @@ are left out (with a note). The check facts come from these lines: `--video-role
 ...` retention line, and for `motion` the person only from the pictures.
 
 ComfyUI: H3 reads every frame of the video as 1/24 s - give it a 24 fps copy, sized down.
+
+## frame
+
+```text
+bh3 frame <VIDEO>... [--at last|first|TIME|fN] [--out DIR] [--ffmpeg FILE]
+```
+
+Saves one frame of each video as a PNG at the video's full size (turned upright like a player
+shows it) - e.g. the last frame of a render to start the next clip from. Each picture is named
+after its video and the frame, and one of the same name is replaced:
+
+| `--at` | Frame | Saved as |
+|---|---|---|
+| `last` (default), `end` | the final frame | `clip_last.png` |
+| `first`, `start` | the first frame | `clip_first.png` |
+| `3.04`, `3.04s`, `00:03.040` | the frame shown at that time | `clip_3.040s.png` |
+| `f120`, `#120`, `frame120` | frame 120, counted from 1 | `clip_frame120.png` |
+
+| Option | Meaning |
+|---|---|
+| `VIDEO...` | one or more videos (mp4, mov, webm ...: anything ffmpeg reads) |
+| `--at FRAME` | which frame (table above) |
+| `--out DIR` | the folder [default: the Convert page's save folder - the `convert_dir` setting, else ComfyUI's input folder - else each video's own folder] |
+| `--ffmpeg FILE` | ffmpeg.exe [default: the `ffmpeg_path` setting, `BH3_FFMPEG`, the PATH] |
+
+Prints each saved picture's path. With `--json`: one object per video with `video`, `frame` (the
+picture, or `null`) and `error` (or `null`). A time after the video's end, a frame number past its
+last frame or a missing video is an error for that video; the others are still saved, and the exit
+code is 1.
 
 ## fix
 

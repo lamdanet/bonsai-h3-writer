@@ -10,6 +10,12 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
+- **Frames of a video as pictures** - any frame, at the video's full size, as a PNG. On the
+  Convert page: **Save this frame** (the player's frame), **Save last frame**, and **Frames of
+  videos** (the first or last frame of several videos at once), saved in the Save as folder. In
+  Chat, a video chip's picture button attaches its first, last or any frame (a time like `3.04`
+  or a frame number like `f120`). On the command line: `bh3 frame VIDEO... --at
+  last|first|TIME|fN [--out DIR]`.
 - **Delete several chats at once** - in Chat's conversation list, Ctrl+click picks chats,
   Shift+click a run of them, Ctrl+A all; a bar shows how many with Delete... and Cancel (Esc), and
   Del or a picked row's menu deletes them together. The list's ... menu has Select all and

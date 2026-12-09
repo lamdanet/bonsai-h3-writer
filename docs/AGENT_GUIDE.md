@@ -30,6 +30,10 @@ hand-write or hand-edit H3 prompts. Full reference: `docs/CLI.md`, or `bh3 <comm
   and the one in the video never appears; `recreate`: the person in the video is the subject;
   `camera`: only cut times and camera moves. Ask for the clip length `bh3 video <file> --json`
   gives as `.suggested_duration`.
+- A **frame of a video as a picture** (e.g. a render's last frame to start the next clip, or a
+  reference picture from a video): `bh3 frame <file>... --at last|first|<seconds>|f<N> --json` saves
+  full-size PNGs (`<name>_last.png` ...) in the Convert save folder (ComfyUI's input) or `--out DIR`.
+  No model needed.
 - Use `--stop-after` when the user renders in ComfyUI next: it stops the model (frees the VRAM, ~5.7 GB
   for Qwen4 35B A3B at its default 128K context) if your command started it. A model that was already running is left alone.
 - Do not run `bh3 stop`, `bh3 restart` or `bh3 start --force` unless the user asks: `stop` ends every
