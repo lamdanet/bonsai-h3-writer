@@ -181,7 +181,7 @@ const OLD_QWEN4_ID: &str = "qwen4-35b-heretic";
 pub const CATALOG: [CatalogModel; 1] = [CatalogModel {
     id: "qwen4-35b-uncensored",
     title: "Qwen4 35B A3B Uncensored GSQ-RCO IQ3_XXS, tanarchy (recommended)",
-    label: "Qwen4 35B A3B",
+    label: "Qwen4 35B A3B Uncensored",
     brief: "Experts split between the 8 GB GPU and RAM, the n-gram table read from the disk",
     repo: REPO_QWEN4,
     model: CatalogFile {
@@ -1134,7 +1134,7 @@ pub fn apply_choice(cfg: &mut AppConfig, choice: &ModelChoice) {
     }
 }
 
-/// The short name texts use for the model the app talks to: "Bonsai", "Qwen4 35B A3B", a file
+/// The short name texts use for the model the app talks to: "Bonsai", "Qwen4 35B A3B Uncensored", a file
 /// stem, or "The model" when none is known. `Display` gives the form that starts a sentence;
 /// [`mid`](Self::mid) the one inside a sentence ("Start the model").
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1175,7 +1175,7 @@ impl std::fmt::Display for ModelName {
     }
 }
 
-/// The short name of a model file: its catalog label ("Qwen4 35B A3B"), the label of the
+/// The short name of a model file: its catalog label ("Qwen4 35B A3B Uncensored"), the label of the
 /// catalog file it is another uncensored version of (both names without "-Uncensored",
 /// "-Heretic", "-v2" match, and the file has such a tag), or its file stem.
 pub fn model_file_label(file_name: &str) -> String {
@@ -2823,8 +2823,8 @@ mod tests {
     #[test]
     fn uncensored_remakes_get_the_catalog_label() {
         let q4 = "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf";
-        assert_eq!(model_file_label(q4), "Qwen4 35B A3B");
-        assert_eq!(model_file_label(&q4.to_ascii_lowercase()), "Qwen4 35B A3B", "any case");
+        assert_eq!(model_file_label(q4), "Qwen4 35B A3B Uncensored");
+        assert_eq!(model_file_label(&q4.to_ascii_lowercase()), "Qwen4 35B A3B Uncensored", "any case");
         assert_eq!(
             model_file_label("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"),
             "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002",
@@ -3425,7 +3425,7 @@ mod tests {
 
         let choices = model_choices(&cfg);
         let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["Bonsai", "Qwen4 35B A3B", "Bonsai-Custom"], "a missing file is left out");
+        assert_eq!(labels, ["Bonsai", "Qwen4 35B A3B Uncensored", "Bonsai-Custom"], "a missing file is left out");
         assert_eq!(choices.iter().map(|c| c.active).collect::<Vec<_>>(), [false, true, false]);
         assert!(choices.iter().all(|c| c.usable));
         let (bonsai, q, other) = (&choices[0], &choices[1], &choices[2]);
@@ -3438,14 +3438,17 @@ mod tests {
 
         let name = |n: &str| find_choice(&choices, n).map(|c| c.label.clone());
         assert_eq!(name("BONSAI").unwrap(), "Bonsai", "the folder before the prefix of Bonsai-Custom");
-        assert_eq!(name("qwen").unwrap(), "Qwen4 35B A3B");
-        assert_eq!(name("qwen4-35b-uncensored").unwrap(), "Qwen4 35B A3B");
-        assert_eq!(name(" qwen4 35b a3b ").unwrap(), "Qwen4 35B A3B");
-        assert_eq!(name("Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf").unwrap(), "Qwen4 35B A3B");
+        assert_eq!(name("qwen").unwrap(), "Qwen4 35B A3B Uncensored");
+        assert_eq!(name("qwen4-35b-uncensored").unwrap(), "Qwen4 35B A3B Uncensored");
+        assert_eq!(name(" qwen4 35b a3b ").unwrap(), "Qwen4 35B A3B Uncensored");
+        assert_eq!(
+            name("Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf").unwrap(),
+            "Qwen4 35B A3B Uncensored"
+        );
         assert_eq!(name("bonsai-c").unwrap(), "Bonsai-Custom");
         assert_eq!(name(custom.to_str().unwrap()).unwrap(), "Bonsai-Custom");
         let unknown = name("llama").unwrap_err();
-        assert!(unknown.contains("Bonsai, Qwen4 35B A3B, Bonsai-Custom"), "{unknown}");
+        assert!(unknown.contains("Bonsai, Qwen4 35B A3B Uncensored, Bonsai-Custom"), "{unknown}");
         let many = name("bo").unwrap_err();
         assert!(many.contains("more than one") && many.contains("Bonsai-Custom"), "{many}");
         assert!(name("").is_err());
@@ -3463,7 +3466,7 @@ mod tests {
         // A folder that is not usable is only listed while it is in use.
         cfg.bonsai_dir = Some(dir.join("no-folder"));
         let labels: Vec<String> = model_choices(&cfg).into_iter().map(|c| c.label).collect();
-        assert_eq!(labels, ["Qwen4 35B A3B", "Bonsai-Custom"]);
+        assert_eq!(labels, ["Qwen4 35B A3B Uncensored", "Bonsai-Custom"]);
         cfg.runtime.model = None;
         let folder_only = model_choices(&cfg);
         assert!(folder_only[0].is_folder() && folder_only[0].active && !folder_only[0].usable);
@@ -3500,13 +3503,13 @@ mod tests {
         assert_eq!(model_name(&cfg, Some(in_folder)).to_string(), "Bonsai");
         assert_eq!(
             model_name(&cfg, Some(q4.to_str().unwrap())).to_string(),
-            "Qwen4 35B A3B",
+            "Qwen4 35B A3B Uncensored",
             "the server is the truth"
         );
         let q4_in_folder = folder.join("models").join(q4.file_name().unwrap());
         assert_eq!(
             model_name(&cfg, q4_in_folder.to_str()).to_string(),
-            "Qwen4 35B A3B",
+            "Qwen4 35B A3B Uncensored",
             "a catalog model keeps its name"
         );
         let other_model_in_folder = folder.join("models").join("Other-7B-Q4_K_M.gguf");
@@ -3516,13 +3519,16 @@ mod tests {
 
         cfg.runtime.use_model(q4.clone(), None);
         let name = model_name(&cfg, None);
-        assert_eq!((name.to_string(), name.mid()), ("Qwen4 35B A3B".to_string(), "Qwen4 35B A3B"));
-        assert_eq!(name.fill("Starting {model}..."), "Starting Qwen4 35B A3B...");
+        assert_eq!(
+            (name.to_string(), name.mid()),
+            ("Qwen4 35B A3B Uncensored".to_string(), "Qwen4 35B A3B Uncensored")
+        );
+        assert_eq!(name.fill("Starting {model}..."), "Starting Qwen4 35B A3B Uncensored...");
         assert_eq!(
             model_name(&cfg, Some(in_folder)).to_string(),
             "Ternary-Bonsai-2-27B-PTQ1_0",
             "the folder is not chosen"
         );
-        assert_eq!(model_name(&cfg, Some("")).to_string(), "Qwen4 35B A3B");
+        assert_eq!(model_name(&cfg, Some("")).to_string(), "Qwen4 35B A3B Uncensored");
     }
 }

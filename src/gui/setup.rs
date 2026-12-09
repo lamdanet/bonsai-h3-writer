@@ -4,7 +4,7 @@
 //!   a `*mmproj*.gguf` next to it is found by itself (else an optional second picker). The files
 //!   stay where they are. Without a known llama-server.exe the same page offers the server build
 //!   for this PC (picked from nvidia-smi) with a progress bar; "Use this model" saves the paths.
-//! - **Download the model**: the server build + Qwen4 35B A3B Uncensored Heretic v2 (with its n-gram table) + its projector into the app's
+//! - **Download the model**: the server build + Qwen4 35B A3B Uncensored (tanarchy's GSQ-RCO IQ3_XXS, with its n-gram table) + its projector into the app's
 //!   folder, with sizes and the free disk space.
 //! - **Use a Bonsai-demo folder**: the installs found in the usual places or with Browse...,
 //!   what each one contains, then use it as before - or import its files into the app.
@@ -829,7 +829,7 @@ fn download_plan(app: &mut AppState) -> (Option<Backend>, bool, u64) {
 fn download_page(ui: &mut Ui, st: &mut SetupState, app: &mut AppState) {
     ui.add(
         egui::Label::new(
-            RichText::new("Downloads the server build and Qwen4 35B A3B Uncensored Heretic v2 (GSQ-RCO IQ3_XXS, with its 41 GB n-gram table) and its vision projector into the app's folder, then uses them.")
+            RichText::new("Downloads the server build and Qwen4 35B A3B Uncensored (tanarchy's GSQ-RCO IQ3_XXS, with its 41 GB n-gram table) and its vision projector into the app's folder, then uses them.")
                 .color(Palette::TEXT_DIM),
         )
         .wrap(),
