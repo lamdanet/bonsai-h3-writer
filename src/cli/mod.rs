@@ -137,9 +137,9 @@ Examples:
   bh3 describe-video clip.mp4 --fps 4 --per-sheet 9 --stop-after
   bh3 describe-video clip.mp4 --sheets-only
 The model watches the video as Claude does: frames every 1/fps s on contact sheets (6 frames each by default, the time
-on every frame), one sheet a request in order with its notes so far; then the description. Every shot's first frame is
-on the sheets (yellow border, SHOT n). Thinking xhigh: a minute or more a request. Saved per video: run it again to go
-on where it stopped, --again to start over. Same as the app's Describe page.";
+on every frame), one sheet a request in order with its notes so far; then the description. A video with cuts is split
+into its shots first: every sheet shows one shot. Thinking xhigh: a minute or more a request. Saved per video: run it
+again to go on where it stopped, --again to start over. Same as the app's Describe page.";
 
 const FRAME_EXAMPLES: &str = "\
 Examples:
@@ -2527,7 +2527,7 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
             "cuts": cuts_json(&saved.cuts),
             "sheets": saved.sheets.iter().enumerate().map(|(n, s)| {
                 let (start_s, end_s) = saved.span(n);
-                json!({ "path": s.path, "start_s": start_s, "end_s": end_s, "notes": s.notes })
+                json!({ "path": s.path, "shot": s.shot, "start_s": start_s, "end_s": end_s, "notes": s.notes })
             }).collect::<Vec<_>>(),
             "started_server": started,
             "stopped_server": stopped,

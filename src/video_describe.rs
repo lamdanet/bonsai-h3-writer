@@ -5,9 +5,10 @@
 //!   [`crate::frames::decode`]) laid out [`Setup::per_sheet`] to a sheet ([`make_sheet`], [`layout`]:
 //!   6 as 3x2 for a portrait video, 2x3 for a landscape one; 4 as 2x2; 9 as 3x3; the time in each
 //!   frame's top-left corner).
-//! - **Shots**: the video's cuts ([`find_cuts`], saved with the video like Watch's and Convert's);
-//!   the first frame of every shot is on the sheets too (yellow border, `SHOT n`), each request
-//!   says which shots its sheet shows, and the description gets a Shots heading.
+//! - **Shots first**: the video is split at its cuts ([`find_cuts`], saved with the video like
+//!   Watch's and Convert's) before the sheets are made, so every sheet shows one shot, starting
+//!   with the shot's first frame; each request names its shot (and a cut just before it), and the
+//!   description gets a Shots heading.
 //! - The sheets are watched one a request, in order ([`Ask::Sheet`]), each with the notes so far.
 //! - [`Ask::Summary`] turns every note into the description: Summary, Shots, Timeline, Subjects,
 //!   Camera, Place.
@@ -38,6 +39,8 @@ pub const TEMPERATURE: f32 = 0.3;
 pub const SHEET_MAX_TOKENS: u32 = 2_400;
 pub const SUMMARY_MAX_TOKENS: u32 = 3_500;
 pub const SAVED_DIR: &str = "video_describe";
+/// The kind of saved file: 3 = sheets made shot by shot, frames spread evenly (older ones are made again).
+const SAVED_VERSION: u32 = 3;
 
 pub const SYSTEM_PROMPT: &str = "You watch videos the way a careful person studies them: as sheets of frames \
 taken at a steady rate, read left to right and top to bottom, each frame with its time in seconds printed in its \
@@ -89,8 +92,15 @@ impl Setup {
 pub struct Sheet {
     pub path: PathBuf,
     pub times: Vec<f32>,
+    /// The shot it shows (from 1).
+    #[serde(default = "first_shot")]
+    pub shot: usize,
     #[serde(default)]
     pub notes: Option<String>,
+}
+
+fn first_shot() -> usize {
+    1
 }
 
 /// Everything about one video's description.
@@ -107,6 +117,8 @@ pub struct Saved {
     /// The cut times (each the first frame of a new shot), seconds; empty: one shot.
     #[serde(default)]
     pub cuts: Vec<f32>,
+    #[serde(default)]
+    pub version: u32,
 }
 
 /// The next request.
@@ -147,7 +159,9 @@ impl Saved {
     pub fn load(video: &Path, setup: Setup, cuts: &[f32]) -> Option<Self> {
         let text = std::fs::read_to_string(saved_path(video, setup)).ok()?;
         let saved: Saved = serde_json::from_str(&text).ok()?;
-        let sheets_there = !saved.sheets.is_empty() && saved.sheets.iter().all(|s| s.path.is_file());
+        let sheets_there = saved.version == SAVED_VERSION
+            && !saved.sheets.is_empty()
+            && saved.sheets.iter().all(|s| s.path.is_file());
         let same_setup =
             (saved.setup.fps - setup.fps).abs() < 0.01 && saved.setup.sheet_size() == setup.sheet_size();
         let same_cuts = saved.cuts.len() == cuts.len() && saved.cuts.iter().zip(cuts).all(|(a, b)| (a - b).abs() < 0.01);
@@ -219,6 +233,13 @@ impl Saved {
         (start, end.max(start))
     }
 
+    /// Sheet `n`'s place in its shot: (its number in the shot from 1, the shot's sheets).
+    pub fn place_in_shot(&self, n: usize) -> (usize, usize) {
+        let shot = self.sheets.get(n).map_or(1, |s| s.shot);
+        let before = self.sheets.iter().take(n).filter(|s| s.shot == shot).count();
+        (before + 1, self.sheets.iter().filter(|s| s.shot == shot).count())
+    }
+
     /// The shots as (start, end) seconds.
     pub fn shots(&self) -> Vec<(f32, f32)> {
         shot_spans(&self.cuts, self.length_s)
@@ -227,25 +248,6 @@ impl Saved {
     /// The shot (from 1) shown at `t`.
     pub fn shot_at(&self, t: f32) -> usize {
         shot_at(&self.cuts, t)
-    }
-
-    /// The first and last shot sheet `n` shows.
-    pub fn sheet_shots(&self, n: usize) -> (usize, usize) {
-        let times = self.sheets.get(n).map(|s| s.times.as_slice()).unwrap_or_default();
-        let first = times.first().copied().unwrap_or(0.0);
-        let last = times.last().copied().unwrap_or(first);
-        (self.shot_at(first), self.shot_at(last))
-    }
-
-    /// The shots that show between `a` and `b`, as "shot 2 (3.04 to 4.61 s), shot 3 (4.61 to 6 s)".
-    fn shots_in(&self, a: f32, b: f32) -> String {
-        let shots = self.shots();
-        let (first, last) = (self.shot_at(a), self.shot_at(b.max(a)));
-        (first..=last)
-            .filter_map(|k| shots.get(k - 1).map(|&(s, e)| (k, s, e)))
-            .map(|(k, s, e)| format!("shot {k} ({} to {} s)", secs(s), secs(e)))
-            .collect::<Vec<_>>()
-            .join(", ")
     }
 
     /// The video's facts: `Video: dance.mp4, 11.54 s long, 1152x604 (landscape).` and its shots.
@@ -270,13 +272,17 @@ impl Saved {
         text
     }
 
-    /// The notes so far, before sheet `upto`, each under its span.
+    /// The notes so far, before sheet `upto`, each under its span (and its shot, with cuts).
     fn notes_before(&self, upto: usize) -> String {
         let mut out = String::new();
         for (n, sheet) in self.sheets.iter().enumerate().take(upto) {
             let Some(notes) = &sheet.notes else { continue };
             let (a, b) = self.span(n);
-            out.push_str(&format!("{} to {} s:\n{}\n\n", secs(a), secs(b), notes.trim()));
+            let shot = match self.cuts.is_empty() {
+                true => String::new(),
+                false => format!("Shot {}, ", sheet.shot),
+            };
+            out.push_str(&format!("{shot}{} to {} s:\n{}\n\n", secs(a), secs(b), notes.trim()));
         }
         out.trim_end().to_string()
     }
@@ -330,20 +336,6 @@ pub fn find_cuts(ffmpeg: &Path, video: &Path, frames: &PlayFrames) -> anyhow::Re
     Ok(times.map(|t| (t * 1000.0).round() / 1000.0).collect())
 }
 
-/// The sheet frames' times: every 1/`fps` s and the first frame of every shot (a steady time just
-/// after a cut gives way to it).
-pub fn sample_shots(length: f32, fps: f32, cuts: &[f32]) -> Vec<f32> {
-    let close = 0.4 / fps.max(0.1);
-    let mut times: Vec<f32> = sample_times(0.0, length, fps)
-        .into_iter()
-        .filter(|&t| !cuts.iter().any(|&c| t >= c - 1e-3 && t < c + close))
-        .collect();
-    times.extend(cuts.iter().copied().filter(|&c| c > 0.0 && c < length));
-    times.sort_by(f32::total_cmp);
-    times.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
-    times
-}
-
 /// Times from `start` to before `end`, `fps` a second (the start when none fits).
 pub fn sample_times(start: f32, end: f32, fps: f32) -> Vec<f32> {
     let step = 1.0 / fps.max(0.1);
@@ -363,7 +355,8 @@ pub fn sample_times(start: f32, end: f32, fps: f32) -> Vec<f32> {
     out
 }
 
-/// The sheets of the whole video for `setup`, made from the decoded frames.
+/// The sheets of the whole video for `setup`, made from the decoded frames shot by shot: each
+/// shot's frames from its first, every 1/fps s, on sheets of its own.
 pub fn make_saved(
     info: &VideoInfo,
     frames: &PlayFrames,
@@ -372,9 +365,18 @@ pub fn make_saved(
     cuts: &[f32],
 ) -> anyhow::Result<Saved> {
     let length = if frames.length_s > 0.0 { frames.length_s } else { info.length_s };
-    let times = sample_shots(length, setup.fps, cuts);
     let dir = sheets_dir(video).join(setup.tag());
-    let sheets = make_sheets(frames, &times, cuts, setup.sheet_size(), &dir)?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+    let per = setup.sheet_size();
+    let mut sheets = Vec::new();
+    for (k, (start, end)) in shot_spans(cuts, length).into_iter().enumerate() {
+        for group in spread(&sample_times(start, end, setup.fps), per) {
+            let cells: Vec<PathBuf> = group.iter().map(|&t| frames.frame(frame_index(frames, t))).collect();
+            let path = dir.join(format!("sheet_{:02}.jpg", sheets.len() + 1));
+            make_sheet(&cells, group, per, &path)?;
+            sheets.push(Sheet { path, times: group.to_vec(), shot: k + 1, notes: None });
+        }
+    }
     Ok(Saved {
         video: video.to_path_buf(),
         length_s: length,
@@ -384,7 +386,15 @@ pub fn make_saved(
         sheets,
         summary: None,
         cuts: cuts.to_vec(),
+        version: SAVED_VERSION,
     })
+}
+
+/// `times` on as few sheets of at most `per` as they need, spread evenly (7 for 6 a sheet: 4 and
+/// 3, not 6 and a lone 1).
+pub fn spread(times: &[f32], per: usize) -> Vec<&[f32]> {
+    let sheets = times.len().div_ceil(per.max(1)).max(1);
+    (0..sheets).map(|i| &times[times.len() * i / sheets..times.len() * (i + 1) / sheets]).collect()
 }
 
 /// The decoded frame shown at `t` (a cut's time is its own first frame).
@@ -392,38 +402,19 @@ fn frame_index(frames: &PlayFrames, t: f32) -> usize {
     frames.index_at(t + 1e-3)
 }
 
-/// Sheets of the frames shown at `times`, `per` to a sheet, saved in `dir` as `sheet_01.jpg` ...;
-/// with cuts, the first frame of every shot is marked.
-fn make_sheets(frames: &PlayFrames, times: &[f32], cuts: &[f32], per: usize, dir: &Path) -> anyhow::Result<Vec<Sheet>> {
-    std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-    let starts_shot = |t: f32| !cuts.is_empty() && (t < 1e-3 || cuts.iter().any(|&c| (c - t).abs() < 1e-3));
-    times
-        .chunks(per.max(1))
-        .enumerate()
-        .map(|(n, group)| {
-            let cells: Vec<PathBuf> = group.iter().map(|&t| frames.frame(frame_index(frames, t))).collect();
-            let marks: Vec<Option<usize>> =
-                group.iter().map(|&t| starts_shot(t).then(|| shot_at(cuts, t))).collect();
-            let path = dir.join(format!("sheet_{:02}.jpg", n + 1));
-            make_sheet(&cells, group, &marks, per, &path)?;
-            Ok(Sheet { path, times: group.to_vec(), notes: None })
-        })
-        .collect()
-}
-
 /// Grey between frames, and its width.
 const GAP: u32 = 6;
 const GAP_COLOR: Rgb<u8> = Rgb([24, 24, 24]);
 
 /// Columns and rows for `n` frames on a sheet made for `per`: 4 as 2x2, 9 as 3x3, 6 as 3 across
-/// for a portrait frame and 2 for a landscape one (a last sheet with fewer frames keeps the columns).
+/// for a portrait frame and 2 for a landscape one. A sheet with fewer frames keeps the columns (and
+/// so the frame size), with fewer rows.
 pub fn layout(per: usize, n: usize, width: u32, height: u32) -> (u32, u32) {
     let cols: u32 = match per {
         0..=4 => 2,
         5..=6 if height < width => 2,
         _ => 3,
     };
-    let cols = cols.min(n.max(1) as u32);
     let rows = (n.max(1) as u32).div_ceil(cols);
     (cols, rows)
 }
@@ -443,19 +434,9 @@ fn cell_for(cols: u32, rows: u32, fw: u32, fh: u32) -> (u32, u32) {
     (((fw as f32 * scale) as u32).max(8), ((fh as f32 * scale) as u32).max(8))
 }
 
-/// Border and label colour of a shot's first frame.
-const SHOT_COLOR: Rgb<u8> = Rgb([255, 214, 0]);
-
 /// One sheet of `frames` (JPEG files) with `times`, the longest side [`SHEET_SIDE`], each frame's
-/// time in its top-left corner; a frame with a `marks` shot number (the first of that shot) gets a
-/// yellow border and `SHOT n` under its time; laid out for `per` frames ([`layout`]). Saved as a JPEG.
-pub fn make_sheet(
-    frames: &[PathBuf],
-    times: &[f32],
-    marks: &[Option<usize>],
-    per: usize,
-    out: &Path,
-) -> anyhow::Result<()> {
+/// time in its top-left corner, laid out for `per` frames ([`layout`]). Saved as a JPEG.
+pub fn make_sheet(frames: &[PathBuf], times: &[f32], per: usize, out: &Path) -> anyhow::Result<()> {
     if frames.is_empty() {
         bail!("no frames for a sheet");
     }
@@ -472,21 +453,7 @@ pub fn make_sheet(
         let cell = image::imageops::resize(picture, cw, ch, image::imageops::FilterType::Triangle);
         let (x, y) = (GAP + c * (cw + GAP), GAP + r * (ch + GAP));
         image::imageops::replace(&mut sheet, &cell, x as i64, y as i64);
-        let px = (cw / 110).clamp(2, 4);
-        let white = Rgb([255, 255, 255]);
-        draw_label(&mut sheet, x + 4, y + 4, &format!("{}s", secs(t)), px, Rgb([0, 0, 0]), white);
-        if let Some(shot) = marks.get(i).copied().flatten() {
-            let border = px * 2;
-            for yy in y..y + ch {
-                for xx in x..x + cw {
-                    if xx < x + border || xx >= x + cw - border || yy < y + border || yy >= y + ch - border {
-                        sheet.put_pixel(xx, yy, SHOT_COLOR);
-                    }
-                }
-            }
-            let below = y + 4 + 11 * px + 4;
-            draw_label(&mut sheet, x + 4, below, &format!("SHOT {shot}"), px, SHOT_COLOR, Rgb([0, 0, 0]));
-        }
+        draw_label(&mut sheet, x + 4, y + 4, &format!("{}s", secs(t)), (cw / 110).clamp(2, 4));
     }
     let part = out.with_extension("part.jpg");
     sheet.save_with_format(&part, image::ImageFormat::Jpeg).with_context(|| format!("saving {}", part.display()))?;
@@ -494,7 +461,7 @@ pub fn make_sheet(
     Ok(())
 }
 
-/// 5x7 pixel glyphs of the characters a label uses.
+/// 5x7 pixel glyphs of the characters a time label uses.
 fn glyph(c: char) -> Option<[u8; 7]> {
     Some(match c {
         '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
@@ -509,17 +476,12 @@ fn glyph(c: char) -> Option<[u8; 7]> {
         '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
         '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
         's' => [0x00, 0x00, 0x0E, 0x10, 0x0E, 0x01, 0x1E],
-        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        ' ' => [0x00; 7],
         _ => return None,
     })
 }
 
-/// `text` in `fg` on a `bg` box at `x, y`, each glyph pixel `px` pixels.
-fn draw_label(img: &mut RgbImage, x: u32, y: u32, text: &str, px: u32, bg: Rgb<u8>, fg: Rgb<u8>) {
+/// White `text` on a black box at `x, y`, each glyph pixel `px` pixels.
+fn draw_label(img: &mut RgbImage, x: u32, y: u32, text: &str, px: u32) {
     let chars: Vec<[u8; 7]> = text.chars().filter_map(glyph).collect();
     let pad = px * 2;
     let w = chars.len() as u32 * 6 * px - px + pad * 2;
@@ -527,7 +489,7 @@ fn draw_label(img: &mut RgbImage, x: u32, y: u32, text: &str, px: u32, bg: Rgb<u
     let (iw, ih) = img.dimensions();
     for yy in y..(y + h).min(ih) {
         for xx in x..(x + w).min(iw) {
-            img.put_pixel(xx, yy, bg);
+            img.put_pixel(xx, yy, Rgb([0, 0, 0]));
         }
     }
     for (i, rows) in chars.iter().enumerate() {
@@ -541,7 +503,7 @@ fn draw_label(img: &mut RgbImage, x: u32, y: u32, text: &str, px: u32, bg: Rgb<u
                     for dx in 0..px {
                         let (px_x, px_y) = (gx + col * px + dx, y + pad + row as u32 * px + dy);
                         if px_x < iw && px_y < ih {
-                            img.put_pixel(px_x, px_y, fg);
+                            img.put_pixel(px_x, px_y, Rgb([255, 255, 255]));
                         }
                     }
                 }
@@ -566,10 +528,9 @@ pub fn params(ask: Ask) -> GenParams {
     crate::gen::thinking_step(GenParams { temperature: TEMPERATURE, max_tokens, ..GenParams::default() })
 }
 
-/// What a request with cuts says about them.
-const SHOTS_NOTE: &str = "A frame with a yellow border and a SHOT label under its time is the first frame of that \
-shot, right after a cut. A cut jumps to another camera position or place: it is no movement. Begin each shot with a \
-line of its own, \"Shot 2 (from 3.04 s):\", and describe each shot on its own.";
+/// What the first sheet after a cut says.
+const AFTER_CUT: &str = "A cut comes right before this sheet: the camera jumps to another position or place. That \
+jump from your notes is no movement; say what the new shot shows and how it is framed.";
 
 const WHAT_TO_WRITE: &str = "Write lines in time order, each starting with a time or a span (\"3.5 s:\" or \
 \"3.5-5 s:\"), about:
@@ -596,7 +557,21 @@ pub fn prepare(saved: &Saved, ask: Ask) -> anyhow::Result<Prepared> {
             };
             let shots = match saved.cuts.is_empty() {
                 true => String::new(),
-                false => format!(" It shows {}.\n{SHOTS_NOTE}", saved.shots_in(start, last)),
+                false => {
+                    let (s, e) = saved.shots().get(sheet.shot - 1).copied().unwrap_or((start, end));
+                    let (k, of) = saved.place_in_shot(n);
+                    let cut = match (k, sheet.shot) {
+                        (1, 2..) => format!("\n{AFTER_CUT}"),
+                        _ => String::new(),
+                    };
+                    format!(
+                        "\nAll its frames are from shot {} of {} ({} to {} s; sheet {k} of {of} of this shot).{cut}",
+                        sheet.shot,
+                        saved.shots().len(),
+                        secs(s),
+                        secs(e)
+                    )
+                }
             };
             let text = format!(
                 "{facts}\nYou see it as frames taken {} times a second, {} to a sheet, one sheet at a time, read left \
@@ -615,7 +590,12 @@ pub fn prepare(saved: &Saved, ask: Ask) -> anyhow::Result<Prepared> {
                 secs(end),
             );
             let mut image = ImageAttachment::from_file(&sheet.path)?;
-            image.caption = Some(format!("Sheet {} of {}: {} to {} s.", n + 1, saved.sheets.len(), secs(start), secs(last)));
+            let shot = match saved.cuts.is_empty() {
+                true => String::new(),
+                false => format!(" (shot {})", sheet.shot),
+            };
+            image.caption =
+                Some(format!("Sheet {} of {}: {} to {} s{shot}.", n + 1, saved.sheets.len(), secs(start), secs(last)));
             ChatMessage::user(text).with_images(vec![image]).images_first()
         }
         Ask::Summary => {
@@ -658,6 +638,7 @@ mod tests {
         let sheet = |k: usize| Sheet {
             path: PathBuf::from(format!("sheet_{k}.jpg")),
             times: (0..6).map(|i| k as f32 * 3.0 + i as f32 * 0.5).collect(),
+            shot: 1,
             notes: None,
         };
         Saved {
@@ -669,6 +650,7 @@ mod tests {
             sheets: (0..n).map(sheet).collect(),
             summary: None,
             cuts: Vec::new(),
+            version: SAVED_VERSION,
         }
     }
 
@@ -693,25 +675,38 @@ mod tests {
     }
 
     #[test]
-    fn every_shot_starts_on_the_sheets() {
-        // A 0.3 s shot (1.2-1.5 s) between two steady frames is still seen.
-        let times = sample_shots(4.0, 2.0, &[1.2, 1.5, 3.04]);
-        assert_eq!(times, vec![0.0, 0.5, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 3.04, 3.5]);
-        // A steady frame right after a cut gives way to it.
-        assert_eq!(sample_shots(2.0, 2.0, &[0.95]), vec![0.0, 0.5, 0.95, 1.5]);
+    fn shots_are_split_before_the_sheets() {
         assert_eq!(shot_at(&[1.2, 3.04], 1.19), 1);
         assert_eq!(shot_at(&[1.2, 3.04], 1.2), 2);
         assert_eq!(shot_spans(&[1.2], 4.0), vec![(0.0, 1.2), (1.2, 4.0)]);
+        // Each shot is sampled from its own first frame; a shot shorter than the frame gap keeps it.
+        assert_eq!(sample_times(1.2, 1.5, 2.0), vec![1.2]);
+        assert_eq!(sample_times(3.04, 4.62, 2.0), vec![3.04, 3.54, 4.04, 4.54]);
+        // A shot's frames spread evenly over its sheets.
+        let seven: Vec<f32> = (0..7).map(|i| i as f32).collect();
+        let sizes = |n: usize, per: usize| spread(&seven[..n], per).iter().map(|g| g.len()).collect::<Vec<_>>();
+        assert_eq!(sizes(7, 6), vec![3, 4]);
+        assert_eq!(sizes(6, 6), vec![6]);
+        assert_eq!(sizes(1, 6), vec![1]);
+        assert_eq!(sizes(7, 4), vec![3, 4]);
+        assert_eq!(spread(&seven, 6).concat(), seven);
     }
 
     #[test]
     fn shots_reach_the_requests() {
-        let mut s = saved_with(2);
-        s.cuts = vec![2.0];
-        assert!(s.facts().contains("It has 2 shots (cuts between them): shot 1 0 to 2 s; shot 2 2 to 6 s."), "{}", s.facts());
-        assert_eq!(s.shots_in(0.0, 2.5), "shot 1 (0 to 2 s), shot 2 (2 to 6 s)");
-        assert_eq!(s.shots_in(3.0, 5.5), "shot 2 (2 to 6 s)");
-        assert_eq!((s.sheet_shots(0), s.sheet_shots(1)), ((1, 2), (2, 2)));
+        // Shot 1: 0-3 s (sheet 1); shot 2: 3-6 s (sheets 2 and 3).
+        let mut s = saved_with(3);
+        s.length_s = 6.0;
+        s.cuts = vec![3.0];
+        s.sheets[1].times = vec![3.0, 3.5, 4.0];
+        s.sheets[2].times = vec![4.5, 5.0, 5.5];
+        s.sheets[1].shot = 2;
+        s.sheets[2].shot = 2;
+        assert!(s.facts().contains("It has 2 shots (cuts between them): shot 1 0 to 3 s; shot 2 3 to 6 s."), "{}", s.facts());
+        assert_eq!((s.place_in_shot(0), s.place_in_shot(1), s.place_in_shot(2)), ((1, 1), (1, 2), (2, 2)));
+        s.take_answer(Ask::Sheet(0), "1 s: waves.");
+        s.take_answer(Ask::Sheet(1), "3 s: close-up.");
+        assert_eq!(s.notes_before(2), "Shot 1, 0 to 3 s:\n1 s: waves.\n\nShot 2, 3 to 4.5 s:\n3 s: close-up.");
         let Prepared { messages, .. } = prepare(&s, Ask::Summary).expect("summary");
         assert!(messages[1].content.contains("Shots: one line per shot, all 2 of them"));
     }
@@ -721,7 +716,8 @@ mod tests {
         assert_eq!(layout(6, 6, 512, 768), (3, 2));
         assert_eq!(layout(6, 6, 768, 432), (2, 3));
         assert_eq!(layout(6, 4, 512, 768), (3, 2));
-        assert_eq!(layout(6, 1, 768, 432), (1, 1));
+        assert_eq!(layout(6, 1, 768, 432), (2, 1));
+        assert_eq!(layout(6, 1, 512, 768), (3, 1));
         assert_eq!(layout(4, 4, 512, 768), (2, 2));
         assert_eq!(layout(4, 4, 768, 432), (2, 2));
         assert_eq!(layout(9, 9, 768, 432), (3, 3));
@@ -768,8 +764,7 @@ mod tests {
             })
             .collect();
         let out = dir.join("sheet.jpg");
-        let marks = [None, None, None, None, Some(2), None];
-        make_sheet(&frames, &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5], &marks, 6, &out).expect("sheet");
+        make_sheet(&frames, &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5], 6, &out).expect("sheet");
         let sheet = image::open(&out).expect("open").to_rgb8();
         let (w, h) = sheet.dimensions();
         assert!(w <= SHEET_SIDE && h <= SHEET_SIDE && w > 900, "{w}x{h}");
@@ -779,11 +774,6 @@ mod tests {
         assert!(px[1] > 150 && px[2] > 150 && px[0] < 80, "{px:?}");
         let label = sheet.get_pixel(GAP + 6, GAP + 6);
         assert!(label[0] < 40 && label[1] < 40, "{label:?}");
-        // The fifth frame starts shot 2: a yellow border; the first frame has none.
-        let edge = sheet.get_pixel(GAP * 2 + cw + cw / 2, GAP * 2 + ch + 2);
-        assert!(edge[0] > 200 && edge[1] > 170 && edge[2] < 90, "{edge:?}");
-        let plain = sheet.get_pixel(GAP + cw / 2, GAP + 2);
-        assert!(plain[0] > 150 && plain[1] < 80, "{plain:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

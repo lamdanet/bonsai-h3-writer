@@ -430,7 +430,7 @@ fn left(
                 }
             };
             ui.add(egui::Label::new(dim(text)).wrap()).on_hover_text(
-                "The first frame of every shot is on the sheets, with a yellow border and SHOT n. The cuts are the \
+                "The video is split at its cuts before the sheets are made: every sheet shows one shot. The cuts are the \
                  ones Watch and Convert use: change them there and reopen the video.",
             );
         }
@@ -597,36 +597,65 @@ fn middle(ui: &mut Ui, st: &mut DescribeState, now: f64, model: &str, acts: &mut
     }
 }
 
-/// "Sheet 2 · 3 to 6 s · shot 1" (and "shots 1 to 2").
-fn sheet_title(saved: &Saved, n: usize) -> String {
+/// "Sheet 2 · 3 to 6 s" (and "· shot 1" in the Notes of a video with cuts).
+fn sheet_title(saved: &Saved, n: usize, with_shot: bool) -> String {
     let (a, b) = saved.span(n);
-    let shots = match (saved.cuts.is_empty(), saved.sheet_shots(n)) {
-        (true, _) => String::new(),
-        (false, (x, y)) if x == y => format!(" · shot {x}"),
-        (false, (x, y)) => format!(" · shots {x} to {y}"),
+    let shot = match (with_shot && !saved.cuts.is_empty(), saved.sheets.get(n)) {
+        (true, Some(sheet)) => format!(" · shot {}", sheet.shot),
+        _ => String::new(),
     };
-    format!("Sheet {} · {} to {} s{shots}", n + 1, vd::secs(a), vd::secs(b))
+    format!("Sheet {} · {} to {} s{shot}", n + 1, vd::secs(a), vd::secs(b))
 }
 
-/// Every sheet with its title, as many across as fit (each at least 300 px wide), all the same size.
+/// Every sheet with its title, as many across as fit (each at least 300 px wide), all the same
+/// size; with cuts, under a heading for each shot.
 fn sheets_tab(ui: &mut Ui, saved: &Saved, reading: Option<usize>, acts: &mut Acts) {
-    ui.add(
-        egui::Label::new(dim(
-            "What the model sees: one sheet a request, in order; read left to right, top to bottom, the time on \
-             every frame. Click a sheet to show its file.",
-        ))
-        .wrap(),
-    );
+    let text = match saved.cuts.is_empty() {
+        true => "What the model sees: one sheet a request, in order; read left to right, top to bottom, the time on \
+                 every frame. Click a sheet to show its file.",
+        false => "What the model sees: the video split into its shots, one sheet a request, in order; read left to \
+                  right, top to bottom, the time on every frame. Click a sheet to show its file.",
+    };
+    ui.add(egui::Label::new(dim(text)).wrap());
     ui.add_space(6.0);
     let gap = 12.0;
     let avail = ui.available_width();
     let cols = ((avail + gap) / (300.0 + gap)).floor().clamp(1.0, 3.0) as usize;
     let width = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).min(vd::SHEET_SIDE as f32);
-    for (row, group) in saved.sheets.chunks(cols).enumerate() {
+    let shots = saved.shots();
+    let mut first = 0;
+    while first < saved.sheets.len() {
+        let shot = saved.sheets[first].shot;
+        let count = saved.sheets[first..].iter().take_while(|s| s.shot == shot).count();
+        if !saved.cuts.is_empty() {
+            let (a, b) = shots.get(shot - 1).copied().unwrap_or_default();
+            let title = format!("Shot {shot} of {} · {} to {} s", shots.len(), vd::secs(a), vd::secs(b));
+            ui.label(RichText::new(title).strong().size(15.0).color(Palette::INFO));
+            ui.add_space(2.0);
+        }
+        sheet_grid(ui, saved, first, count, cols, width, reading, acts);
+        first += count;
+    }
+}
+
+/// Sheets `first..first + count` in rows of `cols`, each `width` wide with its title.
+#[allow(clippy::too_many_arguments)]
+fn sheet_grid(
+    ui: &mut Ui,
+    saved: &Saved,
+    first: usize,
+    count: usize,
+    cols: usize,
+    width: f32,
+    reading: Option<usize>,
+    acts: &mut Acts,
+) {
+    let gap = 12.0;
+    for (row, group) in saved.sheets[first..first + count].chunks(cols).enumerate() {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for (k, sheet) in group.iter().enumerate() {
-                let n = row * cols + k;
+                let n = first + row * cols + k;
                 ui.allocate_ui(egui::vec2(width, 0.0), |ui| {
                     ui.set_width(width);
                     ui.vertical(|ui| {
@@ -635,7 +664,7 @@ fn sheets_tab(ui: &mut Ui, saved: &Saved, reading: Option<usize>, acts: &mut Act
                             (false, true) => (format!(" {}", icons::CHECK), Palette::TEXT),
                             (false, false) => (String::new(), Palette::TEXT),
                         };
-                        let title = format!("{}{mark}", sheet_title(saved, n));
+                        let title = format!("{}{mark}", sheet_title(saved, n, false));
                         ui.add(egui::Label::new(RichText::new(title).strong().color(color)).truncate());
                         sheet_image(ui, sheet, width, acts);
                     });
@@ -666,7 +695,7 @@ fn notes_tab(ui: &mut Ui, saved: &Saved, asking: Option<&Asking>, now: f64, mode
     for (n, sheet) in saved.sheets.iter().enumerate() {
         let Some(notes) = &sheet.notes else { continue };
         any = true;
-        ui.label(RichText::new(sheet_title(saved, n)).strong());
+        ui.label(RichText::new(sheet_title(saved, n, true)).strong());
         ui.add(egui::Label::new(RichText::new(notes.trim()).color(Palette::TEXT)).selectable(true).wrap());
         ui.add_space(8.0);
     }
