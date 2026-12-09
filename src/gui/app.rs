@@ -34,8 +34,8 @@ pub enum Workspace {
     /// page.
     #[default]
     Watch,
-    /// A video described the way Claude watches one: timed contact sheets read in order, closer
-    /// looks at fast moments, then the description.
+    /// A video described the way Claude watches one: timed contact sheets read one at a time in
+    /// order, then the description.
     Describe,
     Server,
     Settings,
@@ -92,7 +92,7 @@ impl Workspace {
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Watch => "A video to its prompt, step by step: {model} watches it, you change what you like",
             Workspace::Describe => {
-                "{model} describes a video the way Claude watches one: timed frame sheets in order, then what happens"
+                "{model} watches a video sheet by sheet, as Claude does, and describes it"
             }
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The model server: which model runs, its files and the GPU",

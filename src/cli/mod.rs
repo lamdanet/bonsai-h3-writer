@@ -134,11 +134,11 @@ ffmpeg: --ffmpeg, the ffmpeg_path setting, BH3_FFMPEG or the PATH (winget instal
 const DESCRIBE_VIDEO_EXAMPLES: &str = "\
 Examples:
   bh3 describe-video clip.mp4
-  bh3 describe-video clip.mp4 --fps 3 --closer 5 --stop-after
+  bh3 describe-video clip.mp4 --fps 4 --per-sheet 9 --stop-after
   bh3 describe-video clip.mp4 --sheets-only
-The model watches the video as Claude does: frames every 1/fps s on contact sheets (6 frames each, the time on every
-frame), two sheets a request in order with its notes so far; where it asks (Closer: 3-4.5 s) that span is sent again at
-6 frames a second; then the description. Thinking xhigh: a minute or more a request. Saved per video: run it again to go
+The model watches the video as Claude does: frames every 1/fps s on contact sheets (6 frames each by default, the time
+on every frame), one sheet a request in order with its notes so far; then the description. Every shot's first frame is
+on the sheets (yellow border, SHOT n). Thinking xhigh: a minute or more a request. Saved per video: run it again to go
 on where it stopped, --again to start over. Same as the app's Describe page.";
 
 const FRAME_EXAMPLES: &str = "\
@@ -238,8 +238,8 @@ enum Cmd {
     /// Find the shots of a reference video with ffmpeg (and describe them with the model) for <Video 1>
     #[command(after_help = VIDEO_EXAMPLES)]
     Video(VideoArgs),
-    /// Describe a video the way Claude watches one: timed contact sheets read in order, a closer look
-    /// at fast moments, then the description (Summary, Timeline, Subjects, Camera, Place)
+    /// Describe a video the way Claude watches one: timed contact sheets read one at a time in order,
+    /// then the description (Summary, Shots, Timeline, Subjects, Camera, Place)
     #[command(after_help = DESCRIBE_VIDEO_EXAMPLES)]
     DescribeVideo(DescribeVideoArgs),
     /// Save one frame (the last, the first, at a time or by number) of one or more videos as PNG pictures
@@ -425,9 +425,6 @@ struct DescribeVideoArgs {
     /// Frames on one sheet: 4 (2x2), 6 or 9 (3x3) [default: as --fps, else 6]
     #[arg(long, value_name = "N", value_parser = parse_per_sheet)]
     per_sheet: Option<usize>,
-    /// Closer looks at fast moments allowed for the video, 0-6 [default: as --fps, else 3]
-    #[arg(long, value_name = "N", value_parser = parse_closer)]
-    closer: Option<usize>,
     /// Describe it again (the saved description of this video is dropped)
     #[arg(long)]
     again: bool,
@@ -2416,13 +2413,6 @@ fn parse_frame_at(text: &str) -> Result<video::FrameAt, String> {
     video::FrameAt::parse(text).map_err(|e| format!("{e:#}"))
 }
 
-fn parse_closer(text: &str) -> Result<usize, String> {
-    match text.trim().parse::<usize>() {
-        Ok(n) if n <= video_describe::CLOSER_MOST => Ok(n),
-        _ => Err(format!("'{text}' is not 0 to {} closer looks", video_describe::CLOSER_MOST)),
-    }
-}
-
 fn parse_describe_fps(text: &str) -> Result<f32, String> {
     match text.trim().parse::<f32>() {
         Ok(f) if (1.0..=video_describe::FPS_MOST).contains(&f) => Ok(f),
@@ -2437,6 +2427,11 @@ fn parse_per_sheet(text: &str) -> Result<usize, String> {
     }
 }
 
+/// Cut times for JSON, to the millisecond (no f32 noise).
+fn cuts_json(cuts: &[f32]) -> Vec<f64> {
+    cuts.iter().map(|&c| (f64::from(c) * 1000.0).round() / 1000.0).collect()
+}
+
 fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
     let cfg = ctx.config();
     if !args.video.is_file() {
@@ -2448,7 +2443,6 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
     let base = video_describe::Saved::last_setup(&args.video).or(cfg.describe).unwrap_or_default();
     let setup = video_describe::Setup {
         fps: args.fps.unwrap_or(base.fps),
-        closer: args.closer.unwrap_or(base.closer),
         per_sheet: args.per_sheet.unwrap_or(base.sheet_size()),
     };
     ctx.note(format!("Reading the frames of {} (once per video)...", args.video.display()));
@@ -2466,13 +2460,13 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
             }
             saved
         }
-        None => video_describe::make_parts(&info, &frames, &args.video, setup, &cuts).map_err(fail)?,
+        None => video_describe::make_saved(&info, &frames, &args.video, setup, &cuts).map_err(fail)?,
     };
     saved.save().map_err(fail)?;
-    let sheets: Vec<PathBuf> = saved.parts.iter().flat_map(|p| p.sheets.iter().map(|s| s.path.clone())).collect();
+    let sheets: Vec<PathBuf> = saved.sheets.iter().map(|s| s.path.clone()).collect();
     if args.sheets_only {
         if ctx.json {
-            print_json(&json!({ "video": args.video, "sheets": sheets, "parts": saved.parts.len(), "cuts": saved.cuts }))?;
+            print_json(&json!({ "video": args.video, "sheets": sheets, "cuts": cuts_json(&saved.cuts) }))?;
         } else {
             print_line(&sheets.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
         }
@@ -2483,24 +2477,19 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
     let mut warnings = Vec::new();
     if saved.next().is_some() {
         let (done, all) = saved.progress();
-        ctx.note(format!(
-            "{} sheets in {} parts; {done} of about {all} requests done before.",
-            sheets.len(),
-            saved.parts.len()
-        ));
+        ctx.note(format!("{} sheets, one a request, then the description; {done} of {all} done before.", sheets.len()));
         let mut session = ctx.ensure_ready(&args.run)?;
         started = session.started;
         let mut failed = None;
         while let Some(ask) = saved.next() {
             ctx.note(format!("{}...", ask.label(&saved)));
-            let prepared = match video_describe::prepare(&saved, ask, Some(&frames)) {
+            let prepared = match video_describe::prepare(&saved, ask) {
                 Ok(p) => p,
                 Err(e) => {
                     failed = Some(fail(e));
                     break;
                 }
             };
-            video_describe::keep_sheets(&mut saved, &prepared);
             match ctx.generate(&mut session, &prepared.messages, &prepared.params, args.run.stream) {
                 Ok(result) if !result.content.trim().is_empty() => {
                     if result.finish_reason == "length" {
@@ -2535,10 +2524,11 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
         print_json(&json!({
             "video": args.video,
             "description": summary,
-            "cuts": saved.cuts,
-            "parts": saved.parts.iter().map(|p| json!({ "start_s": p.start_s, "end_s": p.end_s, "notes": p.notes })).collect::<Vec<_>>(),
-            "closer": saved.closer.iter().map(|c| json!({ "start_s": c.start_s, "end_s": c.end_s, "notes": c.notes })).collect::<Vec<_>>(),
-            "sheets": sheets,
+            "cuts": cuts_json(&saved.cuts),
+            "sheets": saved.sheets.iter().enumerate().map(|(n, s)| {
+                let (start_s, end_s) = saved.span(n);
+                json!({ "path": s.path, "start_s": start_s, "end_s": end_s, "notes": s.notes })
+            }).collect::<Vec<_>>(),
             "started_server": started,
             "stopped_server": stopped,
             "warnings": warnings,

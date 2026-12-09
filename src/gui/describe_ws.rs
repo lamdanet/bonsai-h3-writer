@@ -1,11 +1,11 @@
 //! Describe workspace: the model describes a video the way Claude watches one
-//! ([`bh3::video_describe`]) - contact sheets of timed frames read in order, a closer look at
-//! fast moments, then the description.
+//! ([`bh3::video_describe`]) - contact sheets of timed frames, one sheet a request in order, then
+//! the description.
 //!
-//! - Left: the video (Choose or drop), frames a second and closer looks, Describe / Stop /
-//!   Start over with the progress.
-//! - Middle: Sheets (what the model sees), Notes (part by part, closer looks, the answer being
-//!   written) and Description (Copy, Open in Chat).
+//! - Left: the video (Choose or drop) with its shots, frames a second and frames per sheet,
+//!   Describe / Stop / Start over with the progress.
+//! - Middle: Sheets (what the model sees, the one being read marked), Notes (sheet by sheet, the
+//!   answer being written) and Description (Copy, Open in Chat).
 //! - Everything is saved per video (shared with `bh3 describe-video`): reopening a video shows it,
 //!   and Describe goes on where it stopped.
 
@@ -15,17 +15,17 @@ use std::sync::{Arc, Mutex};
 use bh3::frames;
 use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
-use bh3::video::{self, PlayFrames, VideoInfo};
+use bh3::video::{self, VideoInfo};
 use bh3::video_describe::{self as vd, Ask, Prepared, Saved, Setup};
 use eframe::egui::{self, Margin, RichText, ScrollArea, Ui};
 
 use super::app::AppState;
+use super::app::ToastKind;
 use super::prompt_common;
 use super::theme::Palette;
 use super::util;
 use super::video_panel;
 use super::widgets::{self, icons};
-use super::app::ToastKind;
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
 
@@ -52,14 +52,13 @@ pub struct DescribeState {
     src: Option<PathBuf>,
     setup: Setup,
     info: Option<VideoInfo>,
-    frames: Option<PlayFrames>,
     /// Reading the frames and making the sheets, on a thread.
-    loading: Option<Slot<Result<(VideoInfo, PlayFrames, Saved), String>>>,
+    loading: Option<Slot<Result<(VideoInfo, Saved), String>>>,
     saved: Option<Saved>,
     error: Option<String>,
     /// Describe was clicked: requests follow each other until the description is done.
     running: bool,
-    /// The next request being made (a closer look's sheets), on a thread.
+    /// The next request being made (its sheet read), on a thread.
     preparing: Option<Slot<Result<Prepared, String>>>,
     asking: Option<Asking>,
     run_error: Option<String>,
@@ -81,9 +80,9 @@ impl DescribeState {
 struct Acts {
     choose: bool,
     choose_ffmpeg: bool,
-    /// Make the sheets again at another frame rate.
+    /// Make the sheets again with another setup.
     reload: bool,
-    /// Frames a second or closer looks changed: remembered in the settings.
+    /// Frames a second or frames per sheet changed: remembered in the settings.
     setup_changed: bool,
     describe: bool,
     stop: bool,
@@ -124,8 +123,8 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
     let model = app.model_name();
     egui::SidePanel::left("describe-left")
         .resizable(true)
-        .default_width(330.0)
-        .width_range(280.0..=440.0)
+        .default_width(350.0)
+        .width_range(320.0..=460.0)
         .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::same(10)))
         .show(ctx, |ui| {
             ScrollArea::vertical().id_salt("describe-left-scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -211,7 +210,7 @@ fn apply(app: &mut AppState, ctx: &egui::Context, ffmpeg: Option<&Path>, acts: A
 }
 
 /// Open `path`: read its frames and make (or reopen) its sheets on a thread. With `adopt` the
-/// video opens at the frame rate it was last described at (a frame rate just picked does not).
+/// video opens with the setup it was last described with (a setup just picked stays).
 fn open(app: &mut AppState, ctx: &egui::Context, path: PathBuf, ffmpeg: Option<&Path>, adopt: bool) {
     let mut setup = app.describe.setup;
     if adopt {
@@ -227,7 +226,7 @@ fn open(app: &mut AppState, ctx: &egui::Context, path: PathBuf, ffmpeg: Option<&
         app.describe.error = Some(video::NO_FFMPEG.to_string());
         return;
     };
-    let slot: Slot<Result<(VideoInfo, PlayFrames, Saved), String>> = Arc::new(Mutex::new(None));
+    let slot: Slot<Result<(VideoInfo, Saved), String>> = Arc::new(Mutex::new(None));
     let (out, repaint) = (slot.clone(), ctx.clone());
     let work = move || {
         let made = (|| {
@@ -235,10 +234,10 @@ fn open(app: &mut AppState, ctx: &egui::Context, path: PathBuf, ffmpeg: Option<&
             let cuts = vd::find_cuts(&ffmpeg, &path, &frames)?;
             let saved = match Saved::load(&path, setup, &cuts) {
                 Some(saved) => saved,
-                None => vd::make_parts(&info, &frames, &path, setup, &cuts)?,
+                None => vd::make_saved(&info, &frames, &path, setup, &cuts)?,
             };
             saved.save()?;
-            anyhow::Ok((info, frames, saved))
+            anyhow::Ok((info, saved))
         })()
         .map_err(|e| format!("{e:#}"));
         if let Ok(mut g) = out.lock() {
@@ -258,14 +257,13 @@ fn poll_loading(app: &mut AppState) {
     let Some(made) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
     st.loading = None;
     match made {
-        Ok((info, frames, saved)) => {
+        Ok((info, saved)) => {
             if saved.summary.is_some() {
                 st.tab = Tab::Description;
-            } else if saved.parts.iter().any(|p| p.notes.is_some()) {
+            } else if saved.sheets.iter().any(|s| s.notes.is_some()) {
                 st.tab = Tab::Notes;
             }
             st.info = Some(info);
-            st.frames = Some(frames);
             st.saved = Some(saved);
         }
         Err(e) => st.error = Some(e),
@@ -288,11 +286,10 @@ fn drive(app: &mut AppState, ctx: &egui::Context) {
         app.toast(ToastKind::Ok, "The description is done.");
         return;
     };
-    let frames = st.frames.clone();
     let slot: Slot<Result<Prepared, String>> = Arc::new(Mutex::new(None));
     let (out, repaint) = (slot.clone(), ctx.clone());
     let work = move || {
-        let made = vd::prepare(&saved, ask, frames.as_ref()).map_err(|e| format!("{e:#}"));
+        let made = vd::prepare(&saved, ask).map_err(|e| format!("{e:#}"));
         if let Ok(mut g) = out.lock() {
             *g = Some(made);
         }
@@ -323,13 +320,7 @@ fn poll_preparing(app: &mut AppState) {
     if !app.describe.running {
         return; // Stop came while it was made.
     }
-    let label = match app.describe.saved.as_mut() {
-        Some(saved) => {
-            vd::keep_sheets(saved, &prepared);
-            prepared.ask.label(saved)
-        }
-        None => return,
-    };
+    let Some(label) = app.describe.saved.as_ref().map(|saved| prepared.ask.label(saved)) else { return };
     let id = app.submit(JobKind::Chat { messages: prepared.messages, params: prepared.params });
     let now = app.time;
     let st = &mut app.describe;
@@ -381,6 +372,10 @@ pub fn on_event(app: &mut AppState, ev: &Event) {
     }
 }
 
+fn dim(text: impl Into<String>) -> RichText {
+    RichText::new(text.into()).small().color(Palette::TEXT_DIM)
+}
+
 fn left(
     ui: &mut Ui,
     st: &mut DescribeState,
@@ -390,13 +385,12 @@ fn left(
     model: &str,
     acts: &mut Acts,
 ) {
-    ui.label(
-        RichText::new(format!(
-            "{model} watches the video the way Claude does: frames at a steady rate on sheets, each with its time, \
-             read in order; a closer look where it moves fast; then the description."
-        ))
-        .small()
-        .color(Palette::TEXT_DIM),
+    ui.add(
+        egui::Label::new(dim(format!(
+            "{model} watches the video the way Claude does: frames at a steady rate on sheets, each frame with its \
+             time, one sheet at a time in order; then it writes the description."
+        )))
+        .wrap(),
     );
     ui.add_space(8.0);
     if !has_ffmpeg {
@@ -425,59 +419,62 @@ fn left(
             }
         });
         if let Some(i) = &st.info {
-            let text = format!("{} s · {}x{} · {:.0} fps", vd::secs(i.length_s), i.width, i.height, i.fps);
-            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            ui.label(dim(format!("{} s · {}x{} · {:.0} fps", vd::secs(i.length_s), i.width, i.height, i.fps)));
         }
         if let Some(saved) = &st.saved {
             let text = match saved.cuts.len() {
                 0 => "One shot (no cuts found)".to_string(),
                 n => {
-                    let at: Vec<String> = saved.cuts.iter().map(|&c| format!("{} s", vd::secs(c))).collect();
-                    format!("{} shots · cuts at {}", n + 1, at.join(", "))
+                    let at: Vec<String> = saved.cuts.iter().map(|&c| vd::secs(c)).collect();
+                    format!("{} shots · cuts at {} s", n + 1, at.join(", "))
                 }
             };
-            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM))
-                .on_hover_text("The first frame of every shot is on the sheets, with a yellow border and SHOT n. The cuts are the ones Watch and Convert use: change them there and reopen the video.");
+            ui.add(egui::Label::new(dim(text)).wrap()).on_hover_text(
+                "The first frame of every shot is on the sheets, with a yellow border and SHOT n. The cuts are the \
+                 ones Watch and Convert use: change them there and reopen the video.",
+            );
         }
         if st.loading.is_some() {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(13.0));
-                ui.label(RichText::new("Reading the frames, making the sheets...").small().color(Palette::TEXT_DIM));
+                ui.label(dim("Reading the frames, making the sheets..."));
             });
         }
         if let Some(e) = &st.error {
-            ui.label(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR));
+            ui.add(egui::Label::new(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR)).wrap());
         }
     });
 
     widgets::panel(ui, "describe-setup", "How it watches", true, |ui| {
-        widgets::prop_row(ui, "Frames a second", |ui| {
-            let options: Vec<(f32, String)> = vd::FPS_CHOICES.iter().map(|&f| (f, vd::secs(f))).collect();
-            ui.add_enabled_ui(!busy, |ui| {
-                for (f, label) in &options {
+        ui.label(RichText::new("Frames a second").strong());
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.spacing_mut().button_padding.x = 9.0;
+                for f in vd::FPS_CHOICES {
                     let on = (st.setup.fps - f).abs() < 0.01;
-                    let resp = ui.selectable_label(on, label).on_hover_text(
-                        "More frames catch quicker movements, but make more sheets and requests",
-                    );
+                    let resp = ui
+                        .selectable_label(on, vd::secs(f))
+                        .on_hover_text("More frames catch quicker movements, but make more sheets and requests");
                     if resp.clicked() && !on {
-                        st.setup.fps = *f;
+                        st.setup.fps = f;
                         acts.reload = st.src.is_some();
                         acts.setup_changed = true;
                     }
                 }
             });
         });
-        widgets::prop_row(ui, "Frames per sheet", |ui| {
-            let (w, h) = st.info.as_ref().map(|i| (i.width, i.height)).unwrap_or((512, 768));
-            ui.add_enabled_ui(!busy, |ui| {
+        ui.add_space(6.0);
+        ui.label(RichText::new("Frames per sheet").strong());
+        let (w, h) = st.info.as_ref().map(|i| (i.width, i.height)).unwrap_or((512, 768));
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
                 for per in vd::PER_SHEET_CHOICES {
                     let on = st.setup.sheet_size() == per;
-                    let (cw, ch) = vd::cell_size(per, w, h);
                     let (cols, rows) = vd::layout(per, per, w, h);
-                    let resp = ui.selectable_label(on, per.to_string()).on_hover_text(format!(
-                        "{cols} x {rows} on a sheet, each frame about {cw}x{ch} px. Fewer frames on a sheet: \
-                         smaller sheets and more requests; more: smaller frames, fine detail gets lost."
-                    ));
+                    let resp = ui.selectable_label(on, format!(" {per} ({cols}x{rows}) ")).on_hover_text(
+                        "Fewer frames on a sheet: more requests; more: smaller frames, so fine detail gets lost",
+                    );
                     if resp.clicked() && !on {
                         st.setup.per_sheet = per;
                         acts.reload = st.src.is_some();
@@ -486,34 +483,19 @@ fn left(
                 }
             });
         });
-        widgets::prop_row(ui, "Closer looks", |ui| {
-            let resp = ui.add_enabled(!busy, egui::Slider::new(&mut st.setup.closer, 0..=vd::CLOSER_MOST));
-            if resp.changed() {
-                acts.setup_changed = true;
-                if let Some(saved) = st.saved.as_mut() {
-                    saved.setup.closer = st.setup.closer;
-                }
-            }
-            resp.on_hover_text(format!(
-                "Spans of up to {} s that moved too fast, sent again at {} frames a second. The model names them; \
-                 where it names none, the app takes a part's clear peak of change, and a video with none at all \
-                 gets one at its fastest moment.",
-                vd::secs(vd::CLOSER_MAX_S),
-                vd::secs(st.setup.closer_fps())
-            ));
-        });
-        if let Some(saved) = &st.saved {
-            let sheets: usize = saved.parts.iter().map(|p| p.sheets.len()).sum();
-            let (cw, ch) = st.info.as_ref().map(|i| vd::cell_size(saved.setup.sheet_size(), i.width, i.height)).unwrap_or_default();
-            let text = format!(
-                "{sheets} sheets of {} frames (each about {cw}x{ch} px) in {} parts: about {} requests with the \
-                 closer looks and the description; with xhigh thinking each takes a minute or more.",
-                saved.setup.sheet_size(),
-                saved.parts.len(),
-                saved.parts.len() + saved.setup.closer.min(saved.parts.len() * 2) + 1
-            );
-            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
-        }
+        ui.add_space(6.0);
+        let per = st.setup.sheet_size();
+        let (cw, ch) = vd::cell_size(per, w, h);
+        let text = match &st.saved {
+            Some(saved) => format!(
+                "{} sheets, each frame about {cw}x{ch} px. {} requests: one a sheet, then the description; with \
+                 xhigh thinking each takes a minute or more.",
+                saved.sheets.len(),
+                saved.sheets.len() + 1
+            ),
+            None => format!("Each frame about {cw}x{ch} px on its sheet."),
+        };
+        ui.add(egui::Label::new(dim(text)).wrap());
     });
 
     ui.add_space(8.0);
@@ -521,7 +503,7 @@ fn left(
     let (done, all) = saved.progress();
     let finished = saved.next().is_none();
     if st.running || st.asking.is_some() {
-        let label = st.asking.as_ref().map_or_else(|| "Making the next sheets...".to_string(), |a| a.label.clone());
+        let label = st.asking.as_ref().map_or_else(|| "Getting the next sheet ready...".to_string(), |a| a.label.clone());
         let secs = st.asking.as_ref().map_or(0, |a| (now - a.started).max(0.0) as u64);
         ui.add(
             egui::ProgressBar::new(done as f32 / all.max(1) as f32)
@@ -538,13 +520,14 @@ fn left(
         };
         let ready = has_ffmpeg && blocked.is_none() && !finished && st.loading.is_none();
         let resp = ui
-            .allocate_ui(egui::vec2(240.0, 36.0), |ui| widgets::primary_button(ui, &text, ready))
+            .allocate_ui(egui::vec2(ui.available_width(), 36.0), |ui| widgets::primary_button(ui, &text, ready))
             .inner
             .on_disabled_hover_text(blocked.unwrap_or("Choose a video (and ffmpeg)"));
         if resp.clicked() {
             acts.describe = true;
         }
         if done > 0 {
+            ui.add_space(4.0);
             let over = match st.confirm_over {
                 true => "Click again to start over",
                 false => "Start over",
@@ -558,38 +541,8 @@ fn left(
             }
         }
     }
-    closer_status(ui, saved);
     if let Some(e) = &st.run_error {
         ui.add(egui::Label::new(RichText::new(format!("{} {e}", icons::WARN)).small().color(Palette::ERR)).wrap());
-    }
-}
-
-/// How many closer looks were taken, and by whom.
-fn closer_status(ui: &mut Ui, saved: &Saved) {
-    let watched = saved.parts.iter().filter(|p| p.notes.is_some()).count();
-    if watched == 0 {
-        return;
-    }
-    let asked = saved.closer.iter().filter(|c| c.picked.is_none()).count();
-    let picked = saved.closer.len() - asked;
-    let text = match (saved.closer.len(), saved.setup.closer) {
-        (_, 0) => "Closer looks are off (0).".to_string(),
-        (0, _) if watched < saved.parts.len() => "No closer look yet.".to_string(),
-        (0, _) => "No closer look: nothing moved fast enough.".to_string(),
-        (n, allowed) => format!(
-            "Closer looks: {n} of {allowed} ({asked} asked by the model, {picked} picked by the app), {} done.",
-            saved.closer.iter().filter(|c| c.notes.is_some()).count()
-        ),
-    };
-    ui.add_space(4.0);
-    ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
-}
-
-/// "asked by the model" or "picked by the app: <why>".
-fn closer_who(c: &vd::Closer) -> String {
-    match &c.picked {
-        Some(why) => format!("picked by the app: {why}"),
-        None => "asked by the model".to_string(),
     }
 }
 
@@ -600,7 +553,8 @@ fn middle(ui: &mut Ui, st: &mut DescribeState, now: f64, model: &str, acts: &mut
                 Some(_) => "Reading the video's frames and making the sheets...".to_string(),
                 None => format!(
                     "Choose (or drop) a video. {model} looks at it as sheets of frames taken {} times a second, each \
-                     with its time, part by part in order - the way Claude watches a video - and writes what happens.",
+                     with its time, one sheet at a time in order - the way Claude watches a video - and writes what \
+                     happens.",
                     vd::secs(st.setup.fps)
                 ),
             };
@@ -608,18 +562,24 @@ fn middle(ui: &mut Ui, st: &mut DescribeState, now: f64, model: &str, acts: &mut
         });
         return;
     };
+    let noted = saved.sheets.iter().filter(|s| s.notes.is_some()).count();
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut st.tab, Tab::Sheets, format!("{} Sheets", icons::FRAMES));
-        ui.selectable_value(&mut st.tab, Tab::Notes, format!("{} Notes", icons::NOTE));
-        ui.selectable_value(&mut st.tab, Tab::Description, format!("{} Description", icons::FILE_TEXT));
+        ui.selectable_value(&mut st.tab, Tab::Sheets, format!("{} Sheets ({})", icons::FRAMES, saved.sheets.len()));
+        ui.selectable_value(&mut st.tab, Tab::Notes, format!("{} Notes ({noted})", icons::NOTE));
+        let mark = if saved.summary.is_some() { format!(" {}", icons::CHECK) } else { String::new() };
+        ui.selectable_value(&mut st.tab, Tab::Description, format!("{} Description{mark}", icons::FILE_TEXT));
     });
     ui.add_space(6.0);
+    let reading = st.asking.as_ref().and_then(|a| match a.ask {
+        Ask::Sheet(n) => Some(n),
+        Ask::Summary => None,
+    });
     match st.tab {
         Tab::Sheets => {
             ScrollArea::vertical()
                 .id_salt("describe-sheets")
                 .auto_shrink([false, false])
-                .show(ui, |ui| sheets_tab(ui, &saved, acts));
+                .show(ui, |ui| sheets_tab(ui, &saved, reading, acts));
         }
         Tab::Notes => {
             ScrollArea::vertical()
@@ -637,17 +597,53 @@ fn middle(ui: &mut Ui, st: &mut DescribeState, now: f64, model: &str, acts: &mut
     }
 }
 
-/// Sheets side by side (one part, one request), sharing the page's width.
-fn sheet_row(ui: &mut Ui, sheets: &[vd::Sheet], acts: &mut Acts) {
-    // Every sheet the same size, also a part's lone last sheet.
-    let n = sheets.len().max(vd::SHEETS_PER_PART) as f32;
-    let gap = ui.spacing().item_spacing.x;
-    let width = ((ui.available_width() - gap * (n - 1.0)) / n).clamp(120.0, vd::SHEET_SIDE as f32);
-    ui.horizontal_wrapped(|ui| {
-        for sheet in sheets {
-            sheet_image(ui, sheet, width, acts);
-        }
-    });
+/// "Sheet 2 · 3 to 6 s · shot 1" (and "shots 1 to 2").
+fn sheet_title(saved: &Saved, n: usize) -> String {
+    let (a, b) = saved.span(n);
+    let shots = match (saved.cuts.is_empty(), saved.sheet_shots(n)) {
+        (true, _) => String::new(),
+        (false, (x, y)) if x == y => format!(" · shot {x}"),
+        (false, (x, y)) => format!(" · shots {x} to {y}"),
+    };
+    format!("Sheet {} · {} to {} s{shots}", n + 1, vd::secs(a), vd::secs(b))
+}
+
+/// Every sheet with its title, as many across as fit (each at least 300 px wide), all the same size.
+fn sheets_tab(ui: &mut Ui, saved: &Saved, reading: Option<usize>, acts: &mut Acts) {
+    ui.add(
+        egui::Label::new(dim(
+            "What the model sees: one sheet a request, in order; read left to right, top to bottom, the time on \
+             every frame. Click a sheet to show its file.",
+        ))
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    let gap = 12.0;
+    let avail = ui.available_width();
+    let cols = ((avail + gap) / (300.0 + gap)).floor().clamp(1.0, 3.0) as usize;
+    let width = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).min(vd::SHEET_SIDE as f32);
+    for (row, group) in saved.sheets.chunks(cols).enumerate() {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (k, sheet) in group.iter().enumerate() {
+                let n = row * cols + k;
+                ui.allocate_ui(egui::vec2(width, 0.0), |ui| {
+                    ui.set_width(width);
+                    ui.vertical(|ui| {
+                        let (mark, color) = match (reading == Some(n), sheet.notes.is_some()) {
+                            (true, _) => (format!(" · {} reading", icons::PLAY), Palette::INFO),
+                            (false, true) => (format!(" {}", icons::CHECK), Palette::TEXT),
+                            (false, false) => (String::new(), Palette::TEXT),
+                        };
+                        let title = format!("{}{mark}", sheet_title(saved, n));
+                        ui.add(egui::Label::new(RichText::new(title).strong().color(color)).truncate());
+                        sheet_image(ui, sheet, width, acts);
+                    });
+                });
+            }
+        });
+        ui.add_space(10.0);
+    }
 }
 
 /// One sheet `width` wide.
@@ -665,90 +661,14 @@ fn sheet_image(ui: &mut Ui, sheet: &vd::Sheet, width: f32, acts: &mut Acts) {
     }
 }
 
-/// The frames a second a closer look's sheet was made at (from its frame times; the setup's when
-/// it holds one frame).
-fn closer_rate(sheet: &vd::Sheet, setup: vd::Setup) -> f32 {
-    match sheet.times.as_slice() {
-        [a, b, ..] if b > a => (1.0 / (b - a)).round(),
-        _ => setup.closer_fps(),
-    }
-}
-
-fn sheets_tab(ui: &mut Ui, saved: &Saved, acts: &mut Acts) {
-    ui.label(
-        RichText::new(
-            "What the model sees: each part is one request; read left to right, top to bottom, the time on every \
-             frame.",
-        )
-        .small()
-        .color(Palette::TEXT_DIM),
-    );
-    ui.add_space(6.0);
-    for (n, part) in saved.parts.iter().enumerate() {
-        let mark = if part.notes.is_some() { icons::CHECK } else { "" };
-        let shots = match (saved.cuts.is_empty(), saved.shot_at(part.start_s), saved.shot_at(part.end_s - 0.001)) {
-            (true, _, _) => String::new(),
-            (false, a, b) if a == b => format!(" · shot {a}"),
-            (false, a, b) => format!(" · shots {a} to {b}"),
-        };
-        let title =
-            format!("Part {} · {} to {} s{shots} {mark}", n + 1, vd::secs(part.start_s), vd::secs(part.end_s));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).strong());
-            if let Some(c) = vd::fast_peak(&part.changes) {
-                let text = format!(
-                    "fast moment measured at {} to {} s ({} % of the picture changed)",
-                    vd::secs(c.from_s),
-                    vd::secs(c.to_s),
-                    c.pct.round()
-                );
-                ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
-            }
-        });
-        sheet_row(ui, &part.sheets, acts);
-        for c in saved.closer.iter().filter(|c| c.part == n) {
-            let title = format!(
-                "Closer look · {} to {} s at {} frames a second · {}",
-                vd::secs(c.start_s),
-                vd::secs(c.end_s),
-                vd::secs(c.sheets.first().map_or(saved.setup.closer_fps(), |s| closer_rate(s, saved.setup))),
-                closer_who(c)
-            );
-            ui.add(egui::Label::new(RichText::new(title).color(Palette::INFO)).wrap());
-            match c.sheets.is_empty() {
-                true => {
-                    ui.label(RichText::new("Its sheets are made when it is asked.").small().color(Palette::TEXT_DIM));
-                }
-                false => sheet_row(ui, &c.sheets, acts),
-            }
-        }
-        ui.add_space(10.0);
-    }
-}
-
 fn notes_tab(ui: &mut Ui, saved: &Saved, asking: Option<&Asking>, now: f64, model: &str) {
     let mut any = false;
-    for (n, part) in saved.parts.iter().enumerate() {
-        if let Some(notes) = &part.notes {
-            any = true;
-            let title = format!("Part {} · {} to {} s", n + 1, vd::secs(part.start_s), vd::secs(part.end_s));
-            ui.label(RichText::new(title).strong());
-            ui.add(egui::Label::new(RichText::new(notes.trim()).color(Palette::TEXT)).selectable(true).wrap());
-            ui.add_space(6.0);
-        }
-        for c in saved.closer.iter().filter(|c| c.part == n) {
-            let title = format!("Closer look · {} to {} s · {}", vd::secs(c.start_s), vd::secs(c.end_s), closer_who(c));
-            ui.add(egui::Label::new(RichText::new(title).color(Palette::INFO)).wrap());
-            match &c.notes {
-                Some(notes) => {
-                    ui.add(egui::Label::new(RichText::new(notes.trim()).color(Palette::TEXT)).selectable(true).wrap());
-                }
-                None => {
-                    ui.label(RichText::new("Asked for; comes next.").small().color(Palette::TEXT_DIM));
-                }
-            }
-            ui.add_space(6.0);
-        }
+    for (n, sheet) in saved.sheets.iter().enumerate() {
+        let Some(notes) = &sheet.notes else { continue };
+        any = true;
+        ui.label(RichText::new(sheet_title(saved, n)).strong());
+        ui.add(egui::Label::new(RichText::new(notes.trim()).color(Palette::TEXT)).selectable(true).wrap());
+        ui.add_space(8.0);
     }
     if let Some(a) = asking {
         any = true;
@@ -760,21 +680,20 @@ fn notes_tab(ui: &mut Ui, saved: &Saved, asking: Option<&Asking>, now: f64, mode
             ui.label(RichText::new(format!("{} · {model} is {what} · {secs}", a.label)).strong());
         });
         if a.live.is_empty() && a.thinking > 0 {
-            let text = format!("about {} words of thinking so far", a.thinking / 6);
-            ui.label(RichText::new(text).small().color(Palette::TEXT_DIM));
+            ui.label(dim(format!("about {} words of thinking so far", a.thinking / 6)));
         }
         if !a.live.is_empty() {
             ui.add(egui::Label::new(RichText::new(a.live.trim()).color(Palette::TEXT_DIM)).wrap());
         }
     }
     if !any {
-        ui.label(RichText::new("No notes yet: Describe (left) starts with part 1.").color(Palette::TEXT_DIM));
+        ui.label(RichText::new("No notes yet: Describe (left) starts with sheet 1.").color(Palette::TEXT_DIM));
     }
 }
 
 fn description_tab(ui: &mut Ui, saved: &Saved, model: &str, acts: &mut Acts) {
     let Some(text) = &saved.summary else {
-        let text = format!("No description yet: {model} writes it after the last part (Describe, left).");
+        let text = format!("No description yet: {model} writes it after the last sheet (Describe, left).");
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         return;
     };
