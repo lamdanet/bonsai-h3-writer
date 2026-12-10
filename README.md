@@ -158,7 +158,11 @@ Talk to the model directly, as in its web UI.
     folds open to its text.
   - **Videos** (mp4, mov, webm ...): ffmpeg finds the shots and each shot goes to the model as one
     picture of three frames in time order, with the video's length and shot times (at most 12
-    shots, ~1,100 tokens each). Needs ffmpeg, as for reference videos. The picture button on a
+    shots, ~1,100 tokens each). Needs ffmpeg, as for reference videos. The frames button on a
+    video's chip (it shows the number, **3** by default) sends **6, 9 or 12 frames a shot** instead:
+    one grid per shot, each frame's time printed in its corner, the grid 1024 px on its longest
+    side, so more frames means each is smaller. Choosing 3 again goes back to the strip as before;
+    the last choice is kept for the next videos. The picture button on a
     video's chip attaches one of its frames as a full-size picture: the **first**, the **last**,
     or any - type a time (`3.04`, `00:03.040`) or a frame number (`f120`) and press Attach.
   - **ComfyUI renders** (a video ComfyUI saved its workflow in): once scanned, what it was made
