@@ -122,9 +122,8 @@ pub enum Command {
     CancelTask(JobId),
     /// Find the shots of a reference video with ffmpeg on its own thread ([`crate::video::scan`];
     /// `starts` given: only their stills), answered with `VideoScanned` or `VideoScanFailed`.
-    /// `per_shot` above [`crate::video::STRIP_FRAMES`] also makes a grid of that many frames per
-    /// shot (the scan's `grids`, for Chat). Needs no Bonsai.
-    ScanVideo { id: JobId, video: std::path::PathBuf, starts: Option<Vec<f32>>, threshold: f32, per_shot: usize },
+    /// Needs no Bonsai.
+    ScanVideo { id: JobId, video: std::path::PathBuf, starts: Option<Vec<f32>>, threshold: f32 },
     /// Cancel everything, stop the server if the settings say so, then end the service.
     Shutdown,
 }
@@ -869,9 +868,7 @@ impl Service {
                 self.dirty = true;
             }
             Command::RunTask { id, task } => self.run_task(id, task),
-            Command::ScanVideo { id, video, starts, threshold, per_shot } => {
-                self.scan_video(id, video, starts, threshold, per_shot)
-            }
+            Command::ScanVideo { id, video, starts, threshold } => self.scan_video(id, video, starts, threshold),
             Command::CancelTask(id) => {
                 if let Some(task) = self.tasks.iter().find(|t| t.id == id) {
                     task.cancel.store(true, Ordering::SeqCst);
@@ -1287,24 +1284,12 @@ impl Service {
     }
 
     /// Run [`crate::video::scan`] on its own thread (ffmpeg from the settings, `BH3_FFMPEG` or the PATH).
-    fn scan_video(
-        &mut self,
-        id: JobId,
-        video: std::path::PathBuf,
-        starts: Option<Vec<f32>>,
-        threshold: f32,
-        per_shot: usize,
-    ) {
+    fn scan_video(&mut self, id: JobId, video: std::path::PathBuf, starts: Option<Vec<f32>>, threshold: f32) {
         let ffmpeg = self.config.ffmpeg_path.clone();
         let out = self.out.clone();
         let work = move || {
-            let found = crate::video::require_ffmpeg(ffmpeg.as_deref()).and_then(|ffmpeg| {
-                let mut scan = crate::video::scan(&ffmpeg, &video, starts.as_deref(), threshold, None)?;
-                if per_shot > crate::video::STRIP_FRAMES {
-                    scan.grids = crate::video::shot_grids(&ffmpeg, &scan, per_shot)?;
-                }
-                Ok(scan)
-            });
+            let found = crate::video::require_ffmpeg(ffmpeg.as_deref())
+                .and_then(|ffmpeg| crate::video::scan(&ffmpeg, &video, starts.as_deref(), threshold, None));
             out.send(match found {
                 Ok(scan) => Event::VideoScanned { id, scan: Box::new(scan) },
                 Err(e) => Event::VideoScanFailed { id, error: format!("{e:#}") },

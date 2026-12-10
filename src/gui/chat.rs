@@ -642,8 +642,7 @@ impl ChatState {
                     path: video.path.clone(),
                     job,
                     ready: Some(video.clone()),
-                    skip_render_inputs: false,
-                    per_shot: video.frames_per_shot(),
+                    from_render: false,
                 });
             }
         }
@@ -2702,13 +2701,12 @@ fn input_area(app: &mut AppState, ui: &mut Ui) {
                 }
                 app.chat.file_rename = Some(FileRename { text: name.clone(), name, focus: true });
             }
-            Some((_, ChipAct::Frame(_) | ChipAct::Frames(_))) | None => {}
+            Some((_, ChipAct::Frame(_))) | None => {}
         }
         match video_act {
             Some((i, ChipAct::Remove)) => {
                 app.chat.videos.remove(i);
             }
-            Some((i, ChipAct::Frames(per))) => attach::set_frames(app, i, per),
             Some((i, ChipAct::Frame(at))) => {
                 let video = app.chat.videos[i].path.clone();
                 take_frame(app, ui.ctx(), video, at);
@@ -3511,7 +3509,7 @@ mod tests {
             starts: vec![0.0, 2.0],
             stills: vec![a, b],
             portrait: true,
-            ..ChatVideo::default()
+            dropped: 0,
         };
         let conv = Conversation {
             messages: vec![
