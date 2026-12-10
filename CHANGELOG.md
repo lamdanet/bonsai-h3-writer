@@ -10,11 +10,6 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ### Added
 
-- **Chat: more frames of a video's shots** - a video chip's frames button sends 6, 9 or 12
-  frames of each shot as a grid with each frame's time on it (laid out as the Describe page's
-  sheets) instead of the three-frame strip; 3 stays the default and goes back to the strip as
-  before. The choice is remembered for the next videos; the grids are made once per video and
-  kept beside its stills.
 - **Describe page** - the model describes a video the way Claude watches one: frames at a steady
   rate (1 to 8 a second, 2 by default) on contact sheets of 4, 6 or 9 frames with each frame's
   time printed on it, looked at one sheet a request in order with the notes on the sheet before (asked once more
