@@ -57,6 +57,12 @@ const STRIP_FRAME_HEIGHT: u32 = 512;
 const STRIP_FRAME_WIDTH: u32 = 640;
 /// Gap between the frames of a still.
 const STRIP_GAP: u32 = 8;
+/// Frames in a shot's still ([`shot_strip`]): Chat's default frames per shot.
+pub const STRIP_FRAMES: usize = 3;
+/// Frames per shot Chat offers: [`STRIP_FRAMES`] sends the still, more a grid ([`shot_grid`]).
+pub const SHOT_FRAME_CHOICES: [usize; 4] = [STRIP_FRAMES, 6, 9, 12];
+/// Longest side of a frame taken for a grid (the grid makes it smaller).
+const GRID_FRAME_SIDE: u32 = 512;
 /// Longest side of the frame Bonsai describes the person from (Recreate).
 const PERSON_FRAME_SIDE: u32 = 1024;
 /// Longest side of a shot's start, middle and end frames ([`shot_frames`]).
@@ -1063,6 +1069,77 @@ pub fn shot_strip(
     picture(ffmpeg, video, start, &filter, out)
 }
 
+/// The times of a shot's frames on a grid of `per`: spread evenly, each in the middle of its
+/// part of the shot (6 frames of a 6 s shot: 0.5, 1.5 ... 5.5 s), or its middle for a shot
+/// under 0.6 s.
+pub fn grid_times(start: f32, end: f32, per: usize) -> Vec<f32> {
+    let len = (end - start).max(0.0);
+    if len < 0.6 || per <= 1 {
+        vec![start + len / 2.0]
+    } else {
+        (0..per).map(|i| start + len * (i as f32 + 0.5) / per as f32).collect()
+    }
+}
+
+/// A shot's grid of `per` frames ([`grid_times`]), each with its time from the video's start in
+/// its top-left corner, laid out as the Describe page's sheets
+/// ([`crate::video_describe::make_sheet`]: 6 as 3 across for a portrait video, 2 for a landscape
+/// one, 9 and 12 three across), the longest side 1024 px, written as JPEG to `out`. The frames are
+/// taken by one ffmpeg run next to `out` and deleted once the grid is made.
+pub fn shot_grid(
+    ffmpeg: &Path,
+    video: &Path,
+    info: &VideoInfo,
+    start: f32,
+    end: f32,
+    per: usize,
+    out: &Path,
+) -> anyhow::Result<()> {
+    let numbers = frame_numbers(info, start, &grid_times(start, end, per));
+    let fps = if info.fps > 0.0 { info.fps } else { 24.0 };
+    let scale = match info.portrait() {
+        true => format!("-2:{GRID_FRAME_SIDE}"),
+        false => format!("{GRID_FRAME_SIDE}:-2"),
+    };
+    let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let frame = |i: usize| out.with_file_name(format!("{stem}-{i}.jpg"));
+    let pattern = out.with_file_name(format!("{stem}-%d.jpg"));
+    let filter = format!("{},scale={scale}", select_filter(&numbers));
+    pictures(ffmpeg, video, start, &filter, numbers.len(), pattern.as_os_str(), &frame(1))?;
+    let (frames, times): (Vec<PathBuf>, Vec<f32>) = numbers
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| (frame(i + 1), start + n as f32 / fps))
+        .filter(|(p, _)| p.is_file())
+        .unzip();
+    let made = crate::video_describe::make_sheet(&frames, &times, per, out);
+    for frame in &frames {
+        let _ = std::fs::remove_file(frame);
+    }
+    made
+}
+
+/// A grid of `per` frames for every shot of `scan` ([`shot_grid`]), beside its stills
+/// (`shot-01-0-3036.jpg` -> `shot-01-0-3036-g6.jpg`); grids that exist are reused. [`STRIP_FRAMES`]
+/// or fewer: the stills themselves.
+pub fn shot_grids(ffmpeg: &Path, scan: &VideoScan, per: usize) -> anyhow::Result<Vec<PathBuf>> {
+    if per <= STRIP_FRAMES {
+        return Ok(scan.strips.clone());
+    }
+    let mut grids = Vec::with_capacity(scan.strips.len());
+    for (i, strip) in scan.strips.iter().enumerate() {
+        let start = scan.starts.get(i).copied().unwrap_or(0.0);
+        let end = scan.starts.get(i + 1).copied().unwrap_or(scan.info.length_s);
+        let stem = strip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let out = strip.with_file_name(format!("{stem}-g{per}.jpg"));
+        if !out.is_file() {
+            shot_grid(ffmpeg, &scan.video, &scan.info, start, end, per, &out)?;
+        }
+        grids.push(out);
+    }
+    Ok(grids)
+}
+
 /// The shot stills and frames of a video live in `config_dir()\video_frames\<key>`, the key from
 /// the file's path, size and time (a changed file gets new stills).
 pub fn frames_dir(video: &Path) -> PathBuf {
@@ -1088,6 +1165,9 @@ pub struct VideoScan {
     /// One still per shot ([`shot_strip`]), in shot order (its framing frames are next to it:
     /// [`frames_of`]).
     pub strips: Vec<PathBuf>,
+    /// A grid of more frames per shot ([`shot_grids`]), when asked for (Chat): one per strip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grids: Vec<PathBuf>,
     /// A frame of the person (the middle of the longest shot), for Recreate.
     pub person_frame: Option<PathBuf>,
     /// What ComfyUI saved in the video when it is a render ([`render_info`]): its prompt and the
@@ -1143,7 +1223,15 @@ pub fn scan(
         picture(ffmpeg, video, middle, &format!("scale={scale}"), &person)?;
     }
     let render = render_info(ffmpeg, video).ok().filter(RenderInfo::is_render);
-    Ok(VideoScan { video: video.to_path_buf(), info, starts, strips, person_frame: Some(person), render })
+    Ok(VideoScan {
+        video: video.to_path_buf(),
+        info,
+        starts,
+        strips,
+        grids: Vec::new(),
+        person_frame: Some(person),
+        render,
+    })
 }
 
 /// What ComfyUI saved in a render's metadata: the prompt text it was made from and the files it
@@ -1684,6 +1772,21 @@ encoder=Lavf61
         }
         let first_shot = image::open(&frames_of(&found.strips[0])[2]).expect("end of shot 1").to_rgb8();
         assert!(first_shot.get_pixel(10, 10)[0] > 200, "the end frame of shot 1 is still red");
+        // Chat's grids: six frames a shot, 3 across for a portrait video, the frames taken removed.
+        assert_eq!(shot_grids(&ffmpeg, &found, STRIP_FRAMES).expect("three"), found.strips);
+        let grids = shot_grids(&ffmpeg, &found, 6).expect("grids");
+        assert_eq!(grids.len(), 3);
+        assert!(grids[0].to_string_lossy().ends_with("-g6.jpg"), "{}", grids[0].display());
+        let grid = image::open(&grids[1]).expect("grid").to_rgb8();
+        let side = grid.width().max(grid.height());
+        assert!((1000..=1024).contains(&side), "{}x{}", grid.width(), grid.height());
+        let (cell_w, cell_h) = crate::video_describe::cell_size(6, 240, 360);
+        let blue = grid.get_pixel(18 + cell_w * 5 / 2, 12 + cell_h * 3 / 2);
+        assert!(blue[2] > 200 && blue[0] < 60, "the last frame of shot 2 is blue: {blue:?}");
+        let left: Vec<_> = std::fs::read_dir(dir.join("frames")).expect("dir").flatten().map(|e| e.file_name()).collect();
+        assert!(!left.iter().any(|n| n.to_string_lossy().contains("-g6-")), "{left:?}");
+        assert_eq!(grid_times(0.0, 6.0, 6), vec![0.5, 1.5, 2.5, 3.5, 4.5, 5.5]);
+        assert_eq!(grid_times(1.0, 1.4, 9).len(), 1, "a short shot: its middle");
         // Given starts are used as they are; existing stills are reused.
         let again = scan(&ffmpeg, &clip, Some(&[2.0]), DEFAULT_THRESHOLD, Some(&dir.join("frames"))).expect("again");
         assert_eq!(again.starts, vec![0.0, 2.0]);

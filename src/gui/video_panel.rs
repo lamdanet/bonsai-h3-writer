@@ -289,7 +289,7 @@ fn start_scan(app: &mut AppState, slot: VideoSlot, starts: Option<Vec<f32>>, the
     p.work.scan =
         Some(ScanJob { id, describe_after, new_video, for_run, stills_only, redescribe: false, started: now });
     p.work.error = None;
-    app.send(Command::ScanVideo { id, video, starts, threshold: video::DEFAULT_THRESHOLD });
+    app.send(Command::ScanVideo { id, video, starts, threshold: video::DEFAULT_THRESHOLD, per_shot: video::STRIP_FRAMES });
 }
 
 /// A video from a draft or a saved canvas has shots but no stills yet: make them once (no

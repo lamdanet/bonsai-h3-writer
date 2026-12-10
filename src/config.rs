@@ -162,6 +162,10 @@ pub struct AppConfig {
     pub fix_plan_first: bool,
     /// Defaults for free chat.
     pub chat_params: GenParams,
+    /// Frames per shot of a video sent in Chat, as last chosen on a video chip: 3 (the default)
+    /// sends each shot's still of three frames, 6, 9 or 12 a grid with each frame's time
+    /// ([`crate::video::SHOT_FRAME_CHOICES`]).
+    pub chat_video_frames: usize,
     /// Default clip length (seconds) in the request builder.
     pub default_duration: u32,
     /// Save every written prompt to the history folder.
@@ -270,6 +274,7 @@ impl Default for AppConfig {
             fix_steps_thinking: DEFAULT_FIX_STEPS_THINKING,
             fix_plan_first: true,
             chat_params: GenParams::chat(),
+            chat_video_frames: crate::video::STRIP_FRAMES,
             default_duration: 6,
             save_history: true,
             auto_describe: true,

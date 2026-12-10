@@ -6,7 +6,9 @@
 //!   ("Pasted text 1.txt") instead of filling the message box.
 //! - A video is scanned by the service (`ScanVideo`: ffmpeg finds its shots and makes a still of
 //!   each, three frames in time order); the stills are cached in `video_frames` and sent as
-//!   pictures, after a line with the video's length and shot times.
+//!   pictures, after a line with the video's length and shot times. The chip's frames menu sends
+//!   6, 9 or 12 frames a shot instead, as a grid with each frame's time ([`video::shot_grids`]);
+//!   3, the default, is the strip as before (the choice is kept in the settings).
 //! - A ComfyUI render (a video whose metadata holds the workflow it was made with) brings its
 //!   inputs along once scanned ([`add_render_inputs`]): its prompt as a text file that says what
 //!   it is, the pictures it read and its motion video, found in ComfyUI's input folder. Each is
@@ -68,23 +70,38 @@ pub struct ChatVideo {
     pub length_s: f32,
     /// Shot starts (the first is 0), of the shots sent.
     pub starts: Vec<f32>,
-    /// One still per shot, in order (its frames side by side, or stacked for a landscape video).
+    /// One still per shot, in order (its frames side by side, or stacked for a landscape video;
+    /// a grid with each frame's time when [`ChatVideo::per_shot`] is more than three).
     pub stills: Vec<PathBuf>,
     pub portrait: bool,
     /// Shots left out after [`MAX_VIDEO_SHOTS`].
     pub dropped: usize,
+    /// Frames per shot (0 in chats saved before it could be chosen: three).
+    pub per_shot: usize,
 }
 
 impl ChatVideo {
-    fn from_scan(scan: VideoScan) -> Self {
+    fn from_scan(scan: VideoScan, per_shot: usize) -> Self {
         let keep = scan.strips.len().min(MAX_VIDEO_SHOTS);
+        let gridded = per_shot > video::STRIP_FRAMES && scan.grids.len() == scan.strips.len();
+        let stills = if gridded { scan.grids } else { scan.strips };
         Self {
             path: scan.video,
             length_s: scan.info.length_s,
             starts: scan.starts.into_iter().take(keep).collect(),
-            dropped: scan.strips.len() - keep,
-            stills: scan.strips.into_iter().take(keep).collect(),
+            dropped: stills.len() - keep,
+            stills: stills.into_iter().take(keep).collect(),
             portrait: scan.info.portrait(),
+            per_shot: if gridded { per_shot } else { video::STRIP_FRAMES },
+        }
+    }
+
+    /// Frames per shot of its stills.
+    pub fn frames_per_shot(&self) -> usize {
+        if self.per_shot == 0 {
+            video::STRIP_FRAMES
+        } else {
+            self.per_shot
         }
     }
 
@@ -92,16 +109,29 @@ impl ChatVideo {
         super::file_name(&self.path)
     }
 
-    /// "6.0 s · 3 shots".
+    /// "6.0 s · 3 shots" ("· 6 frames each" for a grid).
     pub fn size_note(&self) -> String {
         let n = self.stills.len() + self.dropped;
-        format!("{:.1} s · {n} shot{}", self.length_s, plural(n))
+        let mut note = format!("{:.1} s · {n} shot{}", self.length_s, plural(n));
+        if self.frames_per_shot() > video::STRIP_FRAMES {
+            note.push_str(&format!(" · {} frames each", self.frames_per_shot()));
+        }
+        note
     }
 
     /// The line before its stills: what the pictures are and when each shot runs.
     pub fn note(&self, first_picture: usize) -> String {
         let n = self.stills.len();
-        let frames = if self.portrait { "left to right" } else { "top to bottom" };
+        let frames = match self.frames_per_shot() {
+            per if per > video::STRIP_FRAMES => format!(
+                "{per} frames of its shot in time order, left to right and row by row, each with its time \
+                 in seconds from the start of the video in its top-left corner (a short shot has fewer)"
+            ),
+            _ => {
+                let way = if self.portrait { "left to right" } else { "top to bottom" };
+                format!("three frames of its shot in time order, {way}")
+            }
+        };
         let mut shots = Vec::new();
         for (i, start) in self.starts.iter().enumerate() {
             let end = self.starts.get(i + 1).copied().unwrap_or(self.length_s);
@@ -114,7 +144,7 @@ impl ChatVideo {
         };
         let mut text = format!(
             "<video name=\"{}\" length=\"{:.1} s\">\n{pictures} its {n} shot{} in order ({}); each picture shows \
-             three frames of its shot in time order, {frames}.",
+             {frames}.",
             self.name(),
             self.length_s,
             plural(n),
@@ -133,8 +163,20 @@ pub struct PendingVideo {
     pub path: PathBuf,
     pub job: JobId,
     pub ready: Option<ChatVideo>,
-    /// Attached as a render's motion video: its own render inputs are not added.
-    pub from_render: bool,
+    /// Its render inputs are not added when it is scanned: a render's motion video, or a video
+    /// scanned again for other frames per shot (they were added the first time).
+    pub skip_render_inputs: bool,
+    /// Frames per shot asked for ([`video::SHOT_FRAME_CHOICES`]).
+    pub per_shot: usize,
+}
+
+/// `per` when Chat offers it, else the default ([`video::STRIP_FRAMES`]).
+pub fn frames_choice(per: usize) -> usize {
+    if video::SHOT_FRAME_CHOICES.contains(&per) {
+        per
+    } else {
+        video::STRIP_FRAMES
+    }
 }
 
 /// Read a text file for a chat (UTF-8, no NUL bytes, at most 1 MiB).
@@ -221,13 +263,41 @@ fn add_video(app: &mut AppState, path: PathBuf) {
     scan_video(app, path, false);
 }
 
-fn scan_video(app: &mut AppState, path: PathBuf, from_render: bool) {
+fn scan_video(app: &mut AppState, path: PathBuf, skip_render_inputs: bool) {
     if app.chat.videos.iter().any(|v| v.path == path) {
         return;
     }
-    let job = app.new_job_id();
-    app.send(Command::ScanVideo { id: job, video: path.clone(), starts: None, threshold: video::DEFAULT_THRESHOLD });
-    app.chat.videos.push(PendingVideo { path, job, ready: None, from_render });
+    let per_shot = frames_choice(app.config.chat_video_frames);
+    let job = send_scan(app, path.clone(), per_shot);
+    app.chat.videos.push(PendingVideo { path, job, ready: None, skip_render_inputs, per_shot });
+}
+
+fn send_scan(app: &mut AppState, video: PathBuf, per_shot: usize) -> JobId {
+    let id = app.new_job_id();
+    app.send(Command::ScanVideo { id, video, starts: None, threshold: video::DEFAULT_THRESHOLD, per_shot });
+    id
+}
+
+/// Make the stills of message-box video `index` again with `per_shot` frames a shot (the shots
+/// are found again from the cache, the grids made once), and keep it for the next videos.
+pub fn set_frames(app: &mut AppState, index: usize, per_shot: usize) {
+    let per_shot = frames_choice(per_shot);
+    if app.config.chat_video_frames != per_shot {
+        app.config.chat_video_frames = per_shot;
+        app.save_config();
+    }
+    let Some(path) = app.chat.videos.get(index).map(|v| v.path.clone()) else {
+        return;
+    };
+    if app.chat.videos[index].per_shot == per_shot && app.chat.videos[index].ready.is_some() {
+        return;
+    }
+    let job = send_scan(app, path, per_shot);
+    let pending = &mut app.chat.videos[index];
+    pending.job = job;
+    pending.per_shot = per_shot;
+    pending.ready = None;
+    pending.skip_render_inputs = true;
 }
 
 /// The text of a render's prompt chip: what the prompt is, then the prompt.
@@ -328,14 +398,14 @@ pub fn on_event(app: &mut AppState, ev: &Event) -> bool {
             let Some(pending) = app.chat.videos.iter_mut().find(|v| v.job == *id) else {
                 return false;
             };
-            let ready = ChatVideo::from_scan((**scan).clone());
+            let ready = ChatVideo::from_scan((**scan).clone(), pending.per_shot);
             if ready.stills.is_empty() {
                 let name = ready.name();
                 app.chat.videos.retain(|v| v.job != *id);
                 app.toast(ToastKind::Error, format!("No stills could be taken from {name}."));
                 return true;
             }
-            let render = scan.render.as_ref().filter(|_| !pending.from_render).cloned();
+            let render = scan.render.as_ref().filter(|_| !pending.skip_render_inputs).cloned();
             let path = pending.path.clone();
             if ready.dropped > 0 {
                 let text = format!(
@@ -393,6 +463,8 @@ pub enum ChipAct {
     Remove,
     /// Videos: attach this frame as a picture.
     Frame(FrameAt),
+    /// Videos: send this many frames a shot.
+    Frames(usize),
     /// Clicked: put its name in the message at the cursor.
     Mention,
     /// Double-clicked (text files): rename it.
@@ -507,6 +579,9 @@ pub fn video_chip(ui: &mut Ui, video: &PendingVideo, at_text: &mut String) -> Op
                     }
                 };
             });
+            if let Some(per) = frames_menu(ui, video.per_shot) {
+                act = Some(ChipAct::Frames(per));
+            }
             if let Some(at) = frame_menu(ui, at_text) {
                 act = Some(ChipAct::Frame(at));
             }
@@ -516,6 +591,35 @@ pub fn video_chip(ui: &mut Ui, video: &PendingVideo, at_text: &mut String) -> Op
         });
     });
     act
+}
+
+/// A video chip's frames-per-shot menu (`per`: now): 3 sends each shot's still, more a grid.
+fn frames_menu(ui: &mut Ui, per: usize) -> Option<usize> {
+    let mut picked = None;
+    let button = RichText::new(format!("{} {per}", icons::FRAMES)).color(Palette::TEXT_DIM);
+    ui.menu_button(button, |ui| {
+        ui.label(RichText::new("Frames of each shot the model sees").small().color(Palette::TEXT_DIM));
+        for choice in video::SHOT_FRAME_CHOICES {
+            let label = match choice {
+                video::STRIP_FRAMES => format!("{choice} frames (default)"),
+                _ => format!("{choice} frames, with their times"),
+            };
+            let tip = match choice {
+                video::STRIP_FRAMES => "One strip of three frames per shot, as before (15%, 50% and 85% of the shot)",
+                _ => "A grid per shot, each frame's time in its corner: the grid stays 1024 px, so each frame is smaller",
+            };
+            if ui.radio(per == choice, label).on_hover_text(tip).clicked() {
+                picked = Some(choice);
+                ui.close_menu();
+            }
+        }
+    })
+    .response
+    .on_hover_text(format!(
+        "{per} frames of each shot are sent: click for more (a grid with times) or back to {} (the default)",
+        video::STRIP_FRAMES
+    ));
+    picked
 }
 
 /// A video chip's frame menu: the first, the last, or the frame at a typed time or number.
@@ -705,12 +809,21 @@ mod tests {
             starts: vec![0.0, 2.5],
             stills: vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")],
             portrait: true,
-            dropped: 0,
+            ..ChatVideo::default()
         };
+        // A chat saved before frames per shot could be chosen (0): the three-frame strip, as before.
         let note = v.note(2);
         assert!(note.starts_with("<video name=\"dance.mp4\" length=\"6.0 s\">"), "{note}");
         assert!(note.contains("Pictures 2-3 are its 2 shots in order (shot 1 0.0-2.5 s, shot 2 2.5-6.0 s)"), "{note}");
-        assert!(note.contains("left to right"), "{note}");
+        assert!(note.contains("each picture shows three frames of its shot in time order, left to right."), "{note}");
+        assert_eq!(v.size_note(), "6.0 s · 2 shots");
+        // A grid of nine: the frames' times are on them.
+        let grid = ChatVideo { per_shot: 9, ..v };
+        let note = grid.note(1);
+        assert!(note.contains("each picture shows 9 frames of its shot in time order, left to right and row by row"), "{note}");
+        assert!(note.contains("its time in seconds from the start of the video in its top-left corner"), "{note}");
+        assert_eq!(grid.size_note(), "6.0 s · 2 shots · 9 frames each");
+        assert_eq!((frames_choice(9), frames_choice(7), frames_choice(0)), (9, 3, 3));
     }
 
     #[test]
