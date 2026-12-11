@@ -8,6 +8,8 @@ The section of a version becomes the notes of its GitHub release (see `docs/RELE
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - **Describe page** - the model describes a video the way Claude watches one: frames at a steady

@@ -2456,7 +2456,11 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
     let fail = |e: anyhow::Error| CliError::fail(format!("{e:#}"));
     let cuts = video_describe::find_cuts(&ffmpeg, &args.video, &frames).map_err(fail)?;
     if !cuts.is_empty() {
-        ctx.note(format!("{} shots (cuts at {}).", cuts.len() + 1, cuts.iter().map(|c| format!("{c:.2} s")).collect::<Vec<_>>().join(", ")));
+        ctx.note(format!(
+            "{} shots (cuts at {}).",
+            cuts.len() + 1,
+            cuts.iter().map(|c| format!("{c:.2} s")).collect::<Vec<_>>().join(", ")
+        ));
     }
     let mut saved = match video_describe::Saved::load(&args.video, setup, &cuts) {
         Some(mut saved) => {
@@ -2506,7 +2510,9 @@ fn cmd_describe_video(ctx: &Ctx, args: &DescribeVideoArgs) -> CliResult {
                     saved.save().map_err(fail)?;
                     retried = None;
                 }
-                Ok(result) if video_describe::ran_out(&result.content, &result.finish_reason) && retried != Some(ask) => {
+                Ok(result)
+                    if video_describe::ran_out(&result.content, &result.finish_reason) && retried != Some(ask) =>
+                {
                     // Thinking went round in circles until the limit: ask the same once more.
                     let label = ask.label(&saved);
                     ctx.note(format!("{label}: thinking used the whole limit without an answer; asking once more."));

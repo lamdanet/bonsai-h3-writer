@@ -535,8 +535,9 @@ fn frame_menu(ui: &mut Ui, at_text: &mut String) -> Option<FrameAt> {
             let parsed = FrameAt::parse(at_text);
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let tip = match &parsed {
-                Ok(_) => "The frame shown at this time (seconds or MM:SS.mmm), or frame N counted from 1 (f120)"
-                    .to_string(),
+                Ok(_) => {
+                    "The frame shown at this time (seconds or MM:SS.mmm), or frame N counted from 1 (f120)".to_string()
+                }
                 Err(e) => format!("{e:#}"),
             };
             let attach = ui.add_enabled(parsed.is_ok(), egui::Button::new("Attach")).on_hover_text(tip.clone());

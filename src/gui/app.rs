@@ -91,9 +91,7 @@ impl Workspace {
             Workspace::Library => "System prompts, templates, fixes and guides",
             Workspace::Convert => "A video as a ComfyUI input: 24 fps, small, one shot or all, with its sound",
             Workspace::Watch => "A video to its prompt, step by step: {model} watches it, you change what you like",
-            Workspace::Describe => {
-                "{model} watches a video sheet by sheet, as Claude does, and describes it"
-            }
+            Workspace::Describe => "{model} watches a video sheet by sheet, as Claude does, and describes it",
             Workspace::History => "Every prompt written, with its check",
             Workspace::Server => "The model server: which model runs, its files and the GPU",
             Workspace::Settings => "Look, prompt writing and the model server",

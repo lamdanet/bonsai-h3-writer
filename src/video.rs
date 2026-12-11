@@ -708,7 +708,6 @@ fn file_label(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-
 /// The facts of `ffmpeg -i` output: `Duration: 00:00:11.75`, the first `Video:` stream's `WxH` and
 /// `N fps`, and a 90-degree `displaymatrix` rotation (portrait phone videos).
 pub fn parse_probe(log: &str) -> Option<VideoInfo> {

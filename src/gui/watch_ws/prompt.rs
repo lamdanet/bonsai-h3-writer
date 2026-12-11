@@ -589,8 +589,7 @@ pub(super) fn tab(ui: &mut Ui, st: &mut WatchState, now: f64, acts: &mut PromptA
     let lint = st.prompt_jobs.lint.clone();
     let setup = &mut st.saved.prompt;
     if setup.prompt.trim().is_empty() {
-        let text =
-            format!("No prompt yet: Make the prompt (step {}, left) once the shots are watched.", PROMPT_STEP);
+        let text = format!("No prompt yet: Make the prompt (step {}, left) once the shots are watched.", PROMPT_STEP);
         ui.label(RichText::new(text).color(Palette::TEXT_DIM));
         return;
     }

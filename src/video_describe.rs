@@ -180,12 +180,11 @@ impl Saved {
         let text = std::fs::read_to_string(saved_path(video, setup)).ok()?;
         let mut saved: Saved = serde_json::from_str(&text).ok()?;
         saved.setup.thinking = setup.thinking;
-        let sheets_there = saved.version == SAVED_VERSION
-            && !saved.sheets.is_empty()
-            && saved.sheets.iter().all(|s| s.path.is_file());
-        let same_setup =
-            (saved.setup.fps - setup.fps).abs() < 0.01 && saved.setup.sheet_size() == setup.sheet_size();
-        let same_cuts = saved.cuts.len() == cuts.len() && saved.cuts.iter().zip(cuts).all(|(a, b)| (a - b).abs() < 0.01);
+        let sheets_there =
+            saved.version == SAVED_VERSION && !saved.sheets.is_empty() && saved.sheets.iter().all(|s| s.path.is_file());
+        let same_setup = (saved.setup.fps - setup.fps).abs() < 0.01 && saved.setup.sheet_size() == setup.sheet_size();
+        let same_cuts =
+            saved.cuts.len() == cuts.len() && saved.cuts.iter().zip(cuts).all(|(a, b)| (a - b).abs() < 0.01);
         (same_setup && same_cuts && sheets_there).then_some(saved)
     }
 
@@ -210,7 +209,8 @@ impl Saved {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
         }
-        std::fs::write(&path, serde_json::to_string_pretty(self)?).with_context(|| format!("writing {}", path.display()))
+        std::fs::write(&path, serde_json::to_string_pretty(self)?)
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     /// The next request, or `None` when the description is done.
@@ -777,7 +777,11 @@ pub fn prepare(saved: &Saved, ask: Ask) -> anyhow::Result<Prepared> {
             ChatMessage::user(text)
         }
     };
-    Ok(Prepared { ask, messages: vec![ChatMessage::system(SYSTEM_PROMPT), user], params: params(ask, saved.setup.thinking) })
+    Ok(Prepared {
+        ask,
+        messages: vec![ChatMessage::system(SYSTEM_PROMPT), user],
+        params: params(ask, saved.setup.thinking),
+    })
 }
 
 #[cfg(test)]
@@ -875,7 +879,10 @@ mod tests {
     #[test]
     fn notes_think_as_set_and_the_description_at_the_default() {
         let low = params(Ask::Sheet(0), ThinkingMode::Low);
-        assert_eq!((low.thinking, low.max_tokens), (ThinkingMode::Low, SHEET_MAX_TOKENS + crate::gen::STEP_THINKING_ROOM));
+        assert_eq!(
+            (low.thinking, low.max_tokens),
+            (ThinkingMode::Low, SHEET_MAX_TOKENS + crate::gen::STEP_THINKING_ROOM)
+        );
         let off = params(Ask::Sheet(0), ThinkingMode::Off);
         assert_eq!((off.thinking, off.max_tokens), (ThinkingMode::Off, SHEET_MAX_TOKENS));
         assert_eq!(params(Ask::Summary, ThinkingMode::Off).thinking, crate::gen::DEFAULT_THINKING);
@@ -901,7 +908,10 @@ mod tests {
             RgbImage::from_pixel(8, 8, Rgb([9, 9, 9])).save(&sheet.path).expect("sheet");
         }
         let first = prepare(&s, Ask::Sheet(0)).expect("prepare").messages[1].content.clone();
-        assert!(first.contains("Write about 0 to 2.5 s only (the frames on this sheet); the next sheet goes on from 3 s"), "{first}");
+        assert!(
+            first.contains("Write about 0 to 2.5 s only (the frames on this sheet); the next sheet goes on from 3 s"),
+            "{first}"
+        );
         let last = prepare(&s, Ask::Sheet(1)).expect("prepare").messages[1].content.clone();
         assert!(last.contains("Write about 3 to 5.5 s only (the frames on this sheet), going on"), "{last}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -940,7 +950,11 @@ mod tests {
         s.sheets[2].times = vec![4.5, 5.0, 5.5];
         s.sheets[1].shot = 2;
         s.sheets[2].shot = 2;
-        assert!(s.facts().contains("It has 2 shots (cuts between them): shot 1 0 to 3 s; shot 2 3 to 6 s."), "{}", s.facts());
+        assert!(
+            s.facts().contains("It has 2 shots (cuts between them): shot 1 0 to 3 s; shot 2 3 to 6 s."),
+            "{}",
+            s.facts()
+        );
         assert_eq!((s.place_in_shot(0), s.place_in_shot(1), s.place_in_shot(2)), ((1, 1), (1, 2), (2, 2)));
         s.take_answer(Ask::Sheet(0), "1 s: waves.");
         s.take_answer(Ask::Sheet(1), "3 s: close-up.");

@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bh3::frames;
+use bh3::gen::ThinkingMode;
 use bh3::server::ServerState;
 use bh3::service::{Command, Event, JobId, JobKind};
 use bh3::video::{self, VideoInfo};
-use bh3::gen::ThinkingMode;
 use bh3::video_describe::{self as vd, Ask, Prepared, Saved, Setup};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, Layout, Margin, RichText, ScrollArea, Ui};
@@ -134,12 +134,12 @@ pub fn show(app: &mut AppState, ctx: &egui::Context) {
         .frame(egui::Frame::new().fill(Palette::SIDE).inner_margin(Margin::same(10)))
         .show(ctx, |ui| {
             ScrollArea::vertical().id_salt("describe-left-scroll").auto_shrink([false, false]).show(ui, |ui| {
-                left(ui, &mut app.describe, ffmpeg.is_some(), blocked.as_deref(), now, &model.mid(), &mut acts);
+                left(ui, &mut app.describe, ffmpeg.is_some(), blocked.as_deref(), now, model.mid(), &mut acts);
             });
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(Palette::REGION).inner_margin(Margin::same(12)))
-        .show(ctx, |ui| middle(ui, &mut app.describe, now, &model.mid(), &mut acts));
+        .show(ctx, |ui| middle(ui, &mut app.describe, now, model.mid(), &mut acts));
     apply(app, ctx, ffmpeg.as_deref(), acts);
 }
 
@@ -338,7 +338,8 @@ fn poll_preparing(app: &mut AppState) {
     let id = app.submit(JobKind::Chat { messages: prepared.messages, params: prepared.params });
     let now = app.time;
     let st = &mut app.describe;
-    st.asking = Some(Asking { id, ask: prepared.ask, label, started: now, live: String::new(), reasoning: String::new() });
+    st.asking =
+        Some(Asking { id, ask: prepared.ask, label, started: now, live: String::new(), reasoning: String::new() });
     if st.tab == Tab::Sheets {
         st.tab = Tab::Notes;
     }
@@ -483,12 +484,10 @@ fn left(
                 ui.spacing_mut().button_padding.x = 9.0;
                 for f in vd::FPS_CHOICES {
                     let on = (st.setup.fps - f).abs() < 0.01;
-                    let resp = ui
-                        .selectable_label(on, vd::secs(f))
-                        .on_hover_text(
-                            "At least this many frames a second: more catch quicker movements but make more sheets \
+                    let resp = ui.selectable_label(on, vd::secs(f)).on_hover_text(
+                        "At least this many frames a second: more catch quicker movements but make more sheets \
                              and requests. A shot's last sheet is filled up with more frames, so every sheet is full.",
-                        );
+                    );
                     if resp.clicked() && !on {
                         st.setup.fps = f;
                         acts.reload = st.src.is_some();
@@ -559,7 +558,8 @@ fn left(
     let (done, all) = saved.progress();
     let finished = saved.next().is_none();
     if st.running || st.asking.is_some() {
-        let label = st.asking.as_ref().map_or_else(|| "Getting the next sheet ready...".to_string(), |a| a.label.clone());
+        let label =
+            st.asking.as_ref().map_or_else(|| "Getting the next sheet ready...".to_string(), |a| a.label.clone());
         let secs = st.asking.as_ref().map_or(0, |a| (now - a.started).max(0.0) as u64);
         ui.add(
             egui::ProgressBar::new(done as f32 / all.max(1) as f32)
@@ -667,10 +667,14 @@ fn sheet_title(saved: &Saved, n: usize, with_shot: bool) -> String {
 /// size; with cuts, under a heading for each shot.
 fn sheets_tab(ui: &mut Ui, saved: &Saved, reading: Option<usize>, acts: &mut Acts) {
     let text = match saved.cuts.is_empty() {
-        true => "What the model sees: one sheet a request, in order; read left to right, top to bottom, the time on \
-                 every frame. Click a sheet to show its file.",
-        false => "What the model sees: the video split into its shots, one sheet a request, in order; read left to \
-                  right, top to bottom, the time on every frame. Click a sheet to show its file.",
+        true => {
+            "What the model sees: one sheet a request, in order; read left to right, top to bottom, the time on \
+                 every frame. Click a sheet to show its file."
+        }
+        false => {
+            "What the model sees: the video split into its shots, one sheet a request, in order; read left to \
+                  right, top to bottom, the time on every frame. Click a sheet to show its file."
+        }
     };
     ui.add(egui::Label::new(dim(text)).wrap());
     ui.add_space(6.0);
@@ -822,10 +826,11 @@ fn live_answer(ui: &mut Ui, a: &Asking, now: f64, model: &str) {
     if !a.reasoning.trim().is_empty() {
         let open = a.live.is_empty().then_some(true);
         let id = egui::Id::new(("describe-think", a.id));
-        ScrollArea::vertical().id_salt(("describe-think-scroll", a.id)).max_height(320.0).stick_to_bottom(true).show(
-            ui,
-            |ui| super::chat::reasoning_section(ui, id, &a.reasoning, open),
-        );
+        ScrollArea::vertical()
+            .id_salt(("describe-think-scroll", a.id))
+            .max_height(320.0)
+            .stick_to_bottom(true)
+            .show(ui, |ui| super::chat::reasoning_section(ui, id, &a.reasoning, open));
     }
     if !a.live.is_empty() {
         for line in a.live.lines() {

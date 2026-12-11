@@ -637,7 +637,7 @@ mod tests {
         let (w, h) = size(&ImageAttachment::for_description(&small).expect("small"));
         assert!((w * h) as u64 >= DESCRIBE_MIN_PIXELS - 2000, "{w}x{h}");
         assert_eq!(describe_scale(1024, 1536), 1.0);
-        assert!(DESCRIBE_MAX_TOKENS >= 3400);
+        const { assert!(DESCRIBE_MAX_TOKENS >= 3400) };
         let _ = std::fs::remove_dir_all(&dir);
     }
 
