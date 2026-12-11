@@ -176,7 +176,7 @@ $contents = @(
     [pscustomobject]@{ Entry = 'docs/CLI.md'; Source = (Join-Path $root 'docs\CLI.md') }
     [pscustomobject]@{ Entry = 'docs/AGENT_GUIDE.md'; Source = (Join-Path $root 'docs\AGENT_GUIDE.md') }
     [pscustomobject]@{ Entry = 'docs/MCP.md'; Source = (Join-Path $root 'docs\MCP.md') }
-    [pscustomobject]@{ Entry = 'licenses/Inter-OFL.txt'; Source = (Join-Path $root 'assetsonts\Inter-OFL.txt') }
+    [pscustomobject]@{ Entry = 'licenses/Inter-OFL.txt'; Source = (Join-Path $root 'assets\fonts\Inter-OFL.txt') }
 )
 
 $missing = @($contents | Where-Object { -not (Test-Path -LiteralPath $_.Source -PathType Leaf) })
